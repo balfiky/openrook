@@ -365,6 +365,10 @@ def _configure_identity(*, input_fn: InputFn, output_fn: OutputFn, show_identity
         )
     for line in _identity_summary(payload):
         output_fn(line)
+    if _prompt_yes_no("Edit its spontaneity, starting interests and opinions?", default=False, input_fn=input_fn):
+        _edit_starting_self(payload, input_fn=input_fn, output_fn=output_fn)
+        for line in _starting_self_summary(payload):
+            output_fn(line)
     if show_identity:
         output_fn("Identity file contents:")
         output_fn(json.dumps(payload, ensure_ascii=False, indent=2))
@@ -380,6 +384,13 @@ def _identity_summary(payload: dict) -> list[str]:
         ranked = sorted(mapping.items(), key=lambda item: -item[1])[:count]
         return ", ".join(f"{key} {value:.2f}" for key, value in ranked) or "none"
 
+    from config.glossary import setting_roles
+
+    roles = setting_roles(payload)
+    through_reading = sorted(name for field in ("core_values", "initial_traits")
+                             for name, entry in roles[field].items() if entry["role"] == "reading")
+    built_in = sorted(name for field in ("dispositions", "core_values", "initial_traits")
+                      for name, entry in roles[field].items() if entry["role"] == "built_in")
     return [
         "",
         f"Personality for {payload.get('name', '')}:",
@@ -390,7 +401,83 @@ def _identity_summary(payload: dict) -> list[str]:
         f"  Strongest traits: {top(payload.get('initial_traits', {}))}",
         f"  Temperament: {top(payload.get('dispositions', {}), 4)}",
         f"  Strongest drives: {top(payload.get('drives', {}))}",
+        "  Every value and trait counts in its choices.",
+        f"    Used by name in the decision: {', '.join(built_in) or 'none'}",
+        f"    Act through the reading of each request: {', '.join(through_reading) or 'none'}",
+        *_starting_self_summary(payload),
     ]
+
+
+def _starting_self_summary(payload: dict) -> list[str]:
+    from config.loader import DEFAULT_SPONTANEITY
+
+    lines = [f"  Spontaneity: {float(payload.get('spontaneity', DEFAULT_SPONTANEITY)):.2f} (how much chance enters its "
+             "choices: at 0.5 about one close call in ten goes the other way)"]
+    interests, opinions = payload.get("interests") or [], payload.get("opinions") or []
+    lines.append("  Starting interests:" if interests else "  Starting interests: none")
+    lines += [f"    - {item['topic']} ({float(item.get('weight', 0.0)):.2f})" for item in interests]
+    lines.append("  Starting opinions:" if opinions else "  Starting opinions: none")
+    lines += [f"    - {item['view']} ({float(item.get('confidence', 0.0)):.2f} sure)" for item in opinions]
+    return lines
+
+
+def _prompt_unit(label: str, default: float, *, input_fn: InputFn, output_fn: OutputFn) -> float:
+    while True:
+        raw = _prompt_text(label, f"{default:.2f}", input_fn=input_fn)
+        try:
+            value = float(raw)
+        except ValueError:
+            value = -1.0
+        if 0 <= value <= 1:
+            return value
+        output_fn("Enter a number from 0 to 1.")
+
+
+def _edit_starting_self(payload: dict, *, input_fn: InputFn, output_fn: OutputFn) -> None:
+    """Edit spontaneity and the starting interests and opinions. A blank answer keeps what is shown."""
+    from config.loader import canonical_interests, canonical_opinions
+
+    def parts(text: str) -> list[str]:
+        return [part.strip() for part in text.split(";") if part.strip()]
+
+    def edit(items: list[dict], noun: str, head: str, fields) -> list[dict]:
+        kept = []
+        for item in [*items, None]:
+            if item is None:
+                output_fn(f"Add a starting {noun}; leave the first answer blank to finish.")
+            while True:
+                current = item or {}
+                first = _prompt_text(f"{noun.capitalize()} {head}" + (" ('-' removes it)" if item else ""),
+                                     str(current.get(head, "")), input_fn=input_fn)
+                if not first or first == "-":
+                    break
+                entry = {**current, head: first}
+                for key, label, kind in fields:
+                    if kind == "unit":
+                        entry[key] = _prompt_unit(f"  {label}", float(current.get(key, 0.5)), input_fn=input_fn,
+                                                  output_fn=output_fn)
+                    elif kind == "list":
+                        entry[key] = parts(_prompt_text(f"  {label} (separate with ;)",
+                                                        "; ".join(current.get(key, [])), input_fn=input_fn))
+                    else:
+                        entry[key] = _prompt_text(f"  {label}", str(current.get(key, "")), input_fn=input_fn)
+                kept.append(entry)
+                if item is not None:
+                    break
+        return kept
+
+    from config.loader import DEFAULT_SPONTANEITY
+
+    payload["spontaneity"] = _prompt_unit("Spontaneity, 0 (none) to 1",
+                                          float(payload.get("spontaneity", DEFAULT_SPONTANEITY)),
+                                          input_fn=input_fn, output_fn=output_fn)
+    payload["interests"] = canonical_interests(edit(
+        list(payload.get("interests") or []), "interest", "topic",
+        (("why", "Why it matters", "text"), ("questions", "Open questions", "list"),
+         ("weight", "How much it matters, 0 to 1", "unit"))))
+    payload["opinions"] = canonical_opinions(edit(
+        list(payload.get("opinions") or []), "opinion", "view",
+        (("reasons", "Reasons", "list"), ("confidence", "How sure, 0 to 1", "unit"))))
 
 
 def _identity_preset(mode: str) -> dict:

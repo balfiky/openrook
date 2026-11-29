@@ -38,10 +38,21 @@ still leaves what was decided. It is completed after delivery.
 
 ## The counterfactual
 
+A decision keeps its random element: the draw (one number in [-1, 1] per stance act, request
+component and own intention), where it came from (`system` for real randomness) and the bound that
+scaled it (`TurnDecision.draw`, `.draw_source`, `.noise_bound`, all in the stored record). See
+[Phase 3](phase3-whole-personality.md#3-real-spontaneity).
+
 `core/study_record.py::counterfactual` re-runs the pure `decide` of `core/willingness.py` on the
 decision's own recorded inputs with the noise bound at zero. No model is called and no behaviour
-changes. The entry records:
+changes. `core/study_record.py::replay` re-runs it with the stored bound and draw and returns the same
+decision, field for field. Both go through `decide_from_record`, which rebuilds every input from the
+stored decision record alone, so a study entry is enough to reproduce its turn. `draw_source` is
+`system` for real randomness, `seed` in research mode, `injected` when a test supplied it. The entry
+records:
 
+- `draw`, `draw_source` and `replay_matches`: the stored draw, its source, and whether replaying it
+  gave the identical decision (null for a turn stored without a draw);
 - the outcome with and without the random element (grants, declines, silence, selected intention,
   utility, stance) and the stance shift;
 - `noise_changed_outcome` and `changes`: which grants, silence or intention the random element flipped;
@@ -68,7 +79,9 @@ them on start, per relationship database:
    are deleted.
 
 Repeating it, or restarting between the steps, inserts nothing twice and finishes the removal. A
-migrated entry has no counterfactual (its decision cannot be re-run from the stored form). Live turns
+migrated entry has no counterfactual (its decision cannot be re-run from the stored form). An entry
+written before draws were kept has a counterfactual without `draw`; it opens as before, the page
+says that no draw was stored, and `replay` refuses it. Live turns
 write to the study log only; `recent_events` no longer returns decision records even from an unmigrated
 database.
 

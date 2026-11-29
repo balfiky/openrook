@@ -92,6 +92,7 @@ def test_terminal_setup_writes_config_identity_and_completion(tmp_path):
         "n",       # tools
         "Jarvis",  # identity name
         "2",       # operator
+        "",        # keep its spontaneity, starting interests and opinions
     ])
 
     config = _run_terminal_setup(
@@ -134,6 +135,7 @@ def test_terminal_setup_can_configure_tools_and_custom_workspace(tmp_path):
         str(workspace),
         "",       # identity name
         "",       # steady
+        "",       # keep its spontaneity, starting interests and opinions
     ])
 
     _run_terminal_setup(
@@ -160,7 +162,7 @@ def test_terminal_setup_does_not_prompt_for_character_independence(tmp_path, ind
     RuntimeConfig(
         data_dir=str(tmp_path / "data"), character_independence=independence,
     ).write_yaml(str(config_path))
-    answers = iter(["", "codex", "", "n", "n", "n", "", ""])
+    answers = iter(["", "codex", "", "n", "n", "n", "", "", ""])
     transcript = []
 
     def answer(prompt):
@@ -180,7 +182,7 @@ def test_terminal_setup_does_not_prompt_for_character_independence(tmp_path, ind
 
 def test_terminal_setup_codex_keeps_failed_connection_nonfatal(tmp_path, monkeypatch):
     config_path = tmp_path / "runtime_config.yaml"
-    answers = iter(["", "codex", "", "y", "n", "n", "", ""])
+    answers = iter(["", "codex", "", "y", "n", "n", "", "", ""])
     lines = []
     checked = []
 
@@ -387,7 +389,7 @@ def test_terminal_empty_catalog_saves_no_model_and_skips_generation(tmp_path, mo
         pytest.fail("Setup with no selected model must not generate a completion")
 
     monkeypatch.setattr("interface.setup.check_llm_connection", unexpected_check)
-    answers = iter(["", "ollama", "", "", "", "n", "n", "", ""])
+    answers = iter(["", "ollama", "", "", "", "n", "n", "", "", ""])
     path = tmp_path / "setup.yaml"
     config = _run_terminal_setup(
         config_path=path, data_dir="workspace", force=False,

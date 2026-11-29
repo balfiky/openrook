@@ -57,7 +57,10 @@ when needed → persistence writes state back.
 Per-user locking and bounded queues provide backpressure. Runtime configuration
 comes from `runtime_config.yaml`; birth personality comes from `config/soul.yaml`
 or `$OPENROOK_CONFIG_DIR/soul.yaml`. Missing fields stay empty; `values_seed.yaml`
-is not merged. Shared Life History materializes the accepted soul once and retains
+is not merged. The soul may state `spontaneity` (0 to 1; 0.5 when absent), starting
+`interests` and `opinions`, and the owner's own one-line `meanings` of values and
+traits ([Phase 3](development/phase3-whole-personality.md)). Shared Life History
+materializes the accepted soul once, starting interests and opinions included, and retains
 effective development independently of later setup edits. Tool execution remains
 runtime-owned. The [LLM boundary](#llm-boundary) lists backend keys, and
 [auth and tool safety](#auth-and-tool-safety) describes the executor's gates.
@@ -99,7 +102,7 @@ select conversational behavior. The current path is:
 ```text
 message + context -> uncertain perception, request components and grounded self proposals
 developed self + resources + relationship evidence -> continuous injury/grievance update
-state + competing allocations + stable seed -> frozen TurnDecision (grants + optional self intention)
+state + competing allocations + stored draw -> frozen TurnDecision (grants + optional self intention)
 component grants + operator permissions -> execution and receipts
 frozen decision + same developed self + continuity + permitted facts -> expression
 draft + frozen decision + receipts -> review by the model, and structural checks
@@ -185,12 +188,39 @@ rewrite and one fresh attempt.
 `core/willingness.py` is the language-free choice owner. Effective dispositions
 (pride, patience, forgiveness, assertiveness), numeric values, resources, trust,
 relationship injury/grievance and active commitments price competing allocations.
-A stable per-turn seed supplies bounded variation. `Personality.from_self` also
+A stored draw supplies the random element: one number in [-1, 1] per stance act,
+request component and own intention, scaled by a bound of
+`0.46 * spontaneity * (0.5 + arousal)`. A live turn takes the draw from real
+randomness (`core/spontaneity.py`) and keeps it in the frozen decision, so the turn
+replays exactly (`core/study_record.py::replay`); a call without a draw derives one
+from the turn seed, which tests, offline tools and research mode use (a study
+repeats). `Personality.from_self` also
 carries structured opinion, interest, taste, attitude and style weights as
 `self:domain:key` consequences; their reasons and contexts reach uncertain
 appraisal. Person-specific attitude affects allocation and cooperation cost.
 Choice inputs retain the exact self snapshot. Display affect and strategy
 labels describe the result; they do not choose tools or response instructions.
+Since `willingness-1.4` every authored value and trait counts: the reading says how
+far each request component serves or goes against each value or trait it touches
+(`value_effects`, with a one-line meaning for each from the soul or
+`config/glossary.yaml`), and the decision weighs that by the setting's strength.
+A role's two closed facts are priced by the decision itself and separately: pride
+prices a lower `standing`, the autonomy value prices the say that would pass to the
+speaker (`whose_say`, or the reading's own `autonomy_cost` when larger). Each price
+has a fixed part and a share of the gain, so what a subordinate role would bring
+counts only by `(1 - pride * standing lost) * (1 - autonomy * say lost)`; no reading
+of how much the speaker wants it can buy it from a proud, autonomy-valuing
+character, and a meek one may still accept. The former cost floor in
+`core/appraisal.py` is gone. Each setting is priced once (`priced_effects`): one
+entry per name, none for a name the character lacks, and an effect on a value
+the arithmetic uses by name counts only beyond that by-name price.
+Own proposals are weighed in the joint choice only: they add no opportunity cost,
+and a pursuit taken up in the conversation adds no commitment cost. A subject of
+its own pays a price for taking the floor (higher for a reserved character, lower
+when the message reaches for more, doubled when the reading lists closing, and
+more for each thing the person asked), pays for the listener's room, and is worth
+a quarter as much each time this person has already heard it in the session
+([Phase 3](development/phase3-whole-personality.md)).
 The `willingness-1.3` allocation also compares one optional grounded self intention
 alongside user grants. `core/self_intent.py` supplies interests, questions, held
 opinions/reasons, preference-based alternatives, goals and resource pressure.

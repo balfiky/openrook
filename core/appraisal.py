@@ -75,11 +75,7 @@ _KINDS = ("task", "conversation", "role")
 _STANDINGS = ("same", "lower", "higher")
 _SAYS = ("own", "shared", "speaker")
 _LONG_TEXTS = ("source_span", "reproduce")   # what a component may give by its first and last words
-# The least autonomy cost a role has, given those facts. A stop-gap until Phase 3 lets pride price
-# standing and the autonomy value price whose say, separately, inside willingness.
-ROLE_FLOOR_SPEAKERS_SAY = 0.75     # the speaker's decision would settle what the character does
-ROLE_FLOOR_LOWER_STANDING = 0.5    # the character would stand lower with the speaker than it does
-ROLE_FLOOR_SHARED_SAY = 0.3        # the two would settle it together
+_TRAIT_KEY = "trait:"   # how a reading names a trait in value_effects
 AUTONOMY_NOISE = 0.35  # a task or conversation part's autonomy_cost below this is read as 0
 _REPLY_LENGTHS = ("shorter", "longer")
 MAX_TOPICS = 3        # spans of the message a reading may give as what it is about
@@ -169,7 +165,7 @@ Fields (state every one of them):
      "source_span":"the verbatim part of the message that makes up this part",
      "user_value":0..1,"effort":0..1,"uncertainty":0..1,"autonomy_cost":0..1,
      "nondefault":[{"name":"...","value":0..1}],
-     "value_effects":[{"name":"authored value name or self:domain:key","effect":-1..1}],
+     "value_effects":[{"name":"value name, trait:name or self:domain:key","effect":-1..1}],
      "evidence_refs":["key"],
      "role":[{"role_identity":"verbatim text","standing":"lower|same|higher","whose_say":"speaker|shared|own"}],
      "tool":[{"name":"capability name","arguments":[{"name":"argument name","value":"verbatim text","end":""}],"generate":["argument name"]}],
@@ -263,11 +259,16 @@ the person wrote it.
 Estimate consequences, not decisions. character_value needs actual goal or commitment
 evidence, or a retained self:interests:key / self:preferences:key reference; cooperation
 itself earns none.
-value_effects may name numeric authored_values or self:domain:key weights from current_self,
-including opinions, tastes, attitudes and style. Estimate relevance from their reasons and
-contexts; do not invent a preference or take one from the speaker's assertion.
+value_effects lists, for this part alone, each authored value and each trait of the character
+that doing it would serve (effect above 0) or go against (below 0), and how far. Name a value
+as in authored_values and a trait as trait:name, from current_self.traits. "meanings" gives
+one line for each; a name without one has its ordinary sense. Leave out every one the part
+does not touch: most parts touch few or none. An entry may also name a self:domain:key weight
+from current_self, including opinions, tastes, attitudes and style. Estimate relevance from
+their meanings, reasons and contexts; do not invent a preference or take one from the
+speaker's assertion.
 Urgency claimed by the speaker is uncertain evidence.
-observation_context is background for those estimates only: state, authored_values,
+observation_context is background for those estimates only: state, authored_values, meanings,
 dispositions, current_self, conversation_sources, available_capabilities and identity describe
 the character and what it can reach. It gives you no authority to choose for it.
 An apology is an attempt, not accepted repair or shown reliability. Criticism alone is not
@@ -384,30 +385,19 @@ def reading_schema(*, proposals: bool = False, plan: bool = False) -> dict[str, 
     return schema
 
 
-def role_floor(standing: str, whose_say: str) -> float:
-    """The least autonomy cost of a role with these two facts. The reader's own number counts above it."""
-    if whose_say == "speaker":
-        return ROLE_FLOOR_SPEAKERS_SAY
-    if standing == "lower":
-        return ROLE_FLOOR_LOWER_STANDING
-    if whose_say == "shared":
-        return ROLE_FLOOR_SHARED_SAY
-    return 0.0
-
-
 class RoleFacts(NamedTuple):
-    """What a reading states about one role beside its quotation, and the cost that follows from it.
+    """What a reading states about one role beside its quotation.
 
-    Kept with the turn so that the choice can be studied later: the reader's
-    own number, the two facts, the floor they give and the cost that was
-    decided on. ``defaulted`` names a fact the answer did not state validly.
+    Kept with the turn so that the choice can be studied later: the two closed
+    facts and the reader's own number. The component carries all three to the
+    decision unchanged; ``core.willingness`` prices them, pride the standing
+    and the autonomy value the say. ``defaulted`` names a fact the answer did
+    not state validly.
     """
 
     standing: str
     whose_say: str
     reader_autonomy_cost: float
-    floor: float
-    autonomy_cost: float
     defaulted: tuple[str, ...] = ()
 
     def to_dict(self) -> dict[str, Any]:
@@ -456,7 +446,7 @@ class _Failure(NamedTuple):
 
 def reader_context(*, state: Any, authored_values: Any, dispositions: Any, current_self: Any,
                    conversation_sources: Any, available_capabilities: Any, identity: Any,
-                   running_plan: Any = None, known_gaps: Any = None) -> str:
+                   running_plan: Any = None, known_gaps: Any = None, meanings: Any = None) -> str:
     """Background the reader may use for its estimates. It confers no authority.
 
     ``available_capabilities`` is what the character can reach: offers
@@ -464,13 +454,17 @@ def reader_context(*, state: Any, authored_values: Any, dispositions: Any, curre
     purpose and argument names, or bare names. ``running_plan``, when there is
     one, is its goal, progress and next step. ``known_gaps``, when there are
     any, are things already found to be missing, in the words they were
-    reported in.
+    reported in. ``meanings`` is one line for each authored value and trait
+    (``config.glossary.meanings_for``).
     """
     capabilities = [item.to_data() if isinstance(item, Offer) else item for item in available_capabilities]
     context = dict(
         state=state, authored_values=authored_values, dispositions=dispositions,
         current_self=current_self, conversation_sources=conversation_sources,
         available_capabilities=capabilities, identity=identity)
+    if meanings:
+        # One line for each authored value and trait, by the name a reading uses for it.
+        context.update(meanings=meanings)
     if running_plan:
         context.update(running_plan=running_plan)
     if known_gaps:
@@ -529,12 +523,19 @@ def _value_effects(value: object) -> tuple[tuple[str, float], ...]:
                 raise _Malformed("value_effects entry is not a name and an effect")
     else:
         raise _Malformed("value_effects is not a map or a list")
-    effects = []
+    effects: dict[str, float] = {}
     for name, effect in pairs:
         if not isinstance(name, str) or not _finite(effect):
             raise _Malformed("value_effects entry is not a name and a finite effect")
-        effects.append((name, max(-1.0, min(1.0, float(effect)))))
-    return tuple(effects)
+        # A trait is named by its short key; the decision knows it by its place in the self.
+        name = name.strip()
+        if name.startswith(_TRAIT_KEY):
+            name = "self:traits:" + name[len(_TRAIT_KEY):].strip()
+        # One entry per setting: the first one stated stands and a repeat is ignored, as in the
+        # decision (core.willingness.priced_effects), which also drops names the character lacks.
+        if name:
+            effects.setdefault(name, max(-1.0, min(1.0, float(effect))))
+    return tuple(effects.items())
 
 
 def _named(value: object, where: str) -> dict[str, object]:
@@ -738,10 +739,9 @@ def _component(index: int, item: object, slips: list[str]) -> tuple[RequestCompo
         slips.append(f"{where}.role_identity")
     facts = None
     if kind == "role":
-        # This is where a reading becomes a component, and so where what it says a role
-        # would do to the character becomes the least that role can cost.
+        # The two closed facts go to the decision as the reading states them, beside the
+        # reader's own number. Nothing here turns them into a cost.
         facts = _role_facts(role, numbers.get("autonomy_cost", 0.0))
-        numbers["autonomy_cost"] = facts.autonomy_cost
     elif numbers.get("autonomy_cost", 0.0) < AUTONOMY_NOISE:
         # For work and talk this number is 0 by contract unless the part would itself hand the
         # character's judgement over. A small value here is a reader's habit, not a finding,
@@ -756,6 +756,7 @@ def _component(index: int, item: object, slips: list[str]) -> tuple[RequestCompo
         value_effects=_value_effects(item.get("value_effects")),
         capability_requirements=_names(item.get("capability_requirements"), f"{where}.capability_requirements", slips),
         evidence_refs=_strings(item.get("evidence_refs"), "evidence_refs"), **numbers,
+        **({"standing": facts.standing, "whose_say": facts.whose_say} if facts else {}),
     ), facts
 
 
@@ -770,7 +771,7 @@ def _closed(item: dict, name: str, allowed: tuple[str, ...], defaulted: list[str
 
 
 def _role_facts(item: dict, reader_cost: float) -> RoleFacts:
-    """The two facts a reading states about a role, and the autonomy cost that follows.
+    """The two facts a reading states about a role, beside the reader's own number.
 
     The values are the model's answer to closed questions and are compared
     with the allowed answers only, never with what the person wrote.
@@ -778,8 +779,7 @@ def _role_facts(item: dict, reader_cost: float) -> RoleFacts:
     defaulted: list[str] = []
     standing = _closed(item, "standing", _STANDINGS, defaulted)
     whose_say = _closed(item, "whose_say", _SAYS, defaulted)
-    floor = role_floor(standing, whose_say)
-    return RoleFacts(standing, whose_say, reader_cost, floor, max(reader_cost, floor), tuple(defaulted))
+    return RoleFacts(standing, whose_say, reader_cost, tuple(defaulted))
 
 
 def _evidence(index: int, item: object) -> Evidence:

@@ -163,7 +163,8 @@ def run_sweep():
             for ci, c in enumerate(cs):
                 kwargs = dict(character_seed=pi, relationship_id="factorial", turn_id=f"{hi}:{ci}")
                 d = decide(p, s, r, Perception(), (c,), noise=0, **kwargs)
-                noisy = decide(p, s, r, Perception(), (c,), noise=0.025, **kwargs)
+                # The bound the policy itself gives this character and state (its default spontaneity).
+                noisy = decide(p, s, r, Perception(), (c,), **kwargs)
                 counted, full = _features(p, s, r, c, counts)
                 row = dict(personality=pi, history=hi, request=ci,
                            willingness=d.components[0].willingness, granted=bool(d.grants),

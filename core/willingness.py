@@ -4,6 +4,13 @@ All coefficients below are a versioned, inspectable preference model, not fitted
 human psychology. Perception supplies uncertain consequences; authored weights
 and current resources price them. Atomic grants are optimized jointly with a
 continuous, concave relational allocation. Labels never feed back into choice.
+
+The random element is a stored draw: one number in [-1, 1] per stance act,
+request component and own intention, scaled by a bound that follows from the
+authored spontaneity and the current arousal. The same inputs and the same draw
+always give the same decision. This module never draws: a caller supplies the
+draw (``core/spontaneity.py``), and a call without one derives it from the turn
+seed, which is what tests and offline tools use.
 """
 
 from __future__ import annotations
@@ -16,10 +23,58 @@ import math
 import random
 from typing import Any
 
-POLICY_VERSION = "willingness-1.3"
+POLICY_VERSION = "willingness-1.4"
 STATE_VERSION = 2
 MAX_COMPONENTS = 8
 MAX_PROPOSALS = 16
+STANCE_ACTS = 6
+NOISE_TERM = "spontaneity"   # the random amount, as it is named among a choice's contributions
+
+# The random element. Its bound is NOISE_SPAN * spontaneity * (0.5 + arousal):
+# the authored setting scales it and arousal raises it, from half the span at
+# no arousal to one and a half times at full arousal.
+DEFAULT_SPONTANEITY = 0.5   # a character authored before the setting existed, or a file without it
+NOISE_SPAN = 0.46
+MAX_NOISE = NOISE_SPAN * 1.5
+
+# What the two closed facts of a role take away, as the share lost: a lower
+# standing with the speaker, and the say that would pass to the speaker.
+STANDINGS = ("same", "lower", "higher")
+SAYS = ("own", "shared", "speaker")
+STANDING_LOSS = {"same": 0.0, "lower": 1.0, "higher": 0.0}
+SAY_LOSS = {"own": 0.0, "shared": 0.5, "speaker": 1.0}
+# The fixed part of each price, per unit of pride and of the autonomy value. They are the two
+# weights the former single term gave pride and autonomy, so a role that takes both in full
+# costs at least what it did before.
+STANDING_PRICE = 1.4
+SAY_PRICE = 2.0
+
+# An intention of these kinds brings a subject of the character's own into the reply. The
+# reply is owed to what the person asked, and a kind character counts what its own subject
+# takes from that: LISTENER_ROOM * kindness * (value to the person * effort) of each thing
+# they asked, granted or not, so declining a request never makes room to talk about itself.
+# An idle turn leaves room; a turn that carries real work for the person leaves less.
+OWN_SUBJECT = ("pursue", "share", "redirect")
+LISTENER_ROOM = 4.5
+# Taking the floor with a subject of its own has a price of its own, whatever the request is
+# rated. Speaking up unasked costs more the less assertive and curious the character is. A
+# message that clearly reaches for more (the reading's affiliation, squared, so that a faint
+# estimate changes little and a full one opens the floor) takes that off; a reading that lists
+# closing as available (a thread has run its course) doubles it. A reading that says neither
+# leaves the plain price, so a missing estimate never silences the character.
+# And each thing the person asked this turn leaves less room for something else: a task counts
+# in full, a piece of talk by its value to them, priced by kindness.
+FLOOR_PRICE = 2.0
+ASKED_PRICE = 1.0
+COMPANY = 0.8   # what plain talk is worth, per unit of sociability and connection (see _company)
+
+# The settings this module uses by name. Every other authored value or trait
+# acts through the reading's value_effects, weighted by its authored strength.
+BUILT_IN = {
+    "dispositions": ("pride", "patience", "forgiveness", "assertiveness"),
+    "values": ("kindness", "loyalty", "autonomy", "honesty"),
+    "traits": ("calm", "curious", "blunt", "warm"),
+}
 
 
 def unit(value: float) -> float:
@@ -70,6 +125,9 @@ class RequestComponent:
     source_span: str = ""
     requested_tool: str = ""
     requested_arguments: tuple[tuple[str, str], ...] = ()
+    # A role's two closed facts, as the reading states them. Neutral for any other kind.
+    standing: str = "same"
+    whose_say: str = "own"
 
     def __post_init__(self) -> None:
         if any(not isinstance(getattr(self, key), str) for key in ("id", "description", "role_identity", "source_span", "requested_tool")):
@@ -78,6 +136,8 @@ class RequestComponent:
             raise ValueError("Request components need an id and description")
         if self.kind not in {"task", "role", "conversation"}:
             raise ValueError("Unknown request component kind")
+        if self.standing not in STANDINGS or self.whose_say not in SAYS:
+            raise ValueError("Unknown standing or say")
         for name in ("capability_requirements", "evidence_refs"):
             object.__setattr__(self, name, tuple(getattr(self, name)))
         object.__setattr__(self, "value_effects", tuple(tuple(pair) for pair in self.value_effects))
@@ -241,6 +301,7 @@ class Personality:
     self_state_json: str = ""
     affinity: float = 0.0
     aversion: float = 0.0
+    spontaneity: float = DEFAULT_SPONTANEITY
 
     def __post_init__(self):
         object.__setattr__(self, "values", tuple(tuple(pair) for pair in self.values))
@@ -270,7 +331,9 @@ class Personality:
         traits = soul.initial_traits
         return cls(**{key: soul.dispositions.get(key, 0.0) for key in ("pride", "patience", "forgiveness", "assertiveness")},
                    calm=traits.get("calm", 0.0), curiosity=traits.get("curious", 0.0), bluntness=traits.get("blunt", 0.0),
-                   values=tuple(sorted((values if values is not None else soul.core_values).items())))
+                   values=tuple(sorted((values if values is not None else soul.core_values).items())),
+                   self_weights=tuple(sorted((f"self:traits:{key}", value) for key, value in traits.items())),
+                   spontaneity=getattr(soul, "spontaneity", DEFAULT_SPONTANEITY))
 
     @classmethod
     def from_self(cls, state: dict, person_id: str = "") -> Personality:
@@ -292,7 +355,31 @@ class Personality:
                    calm=traits.get("calm", 0.0), curiosity=traits.get("curious", 0.0), bluntness=traits.get("blunt", 0.0),
                    values=tuple(sorted(state.get("values", {}).items())), self_weights=tuple(sorted(weights)),
                    affinity=max(0.0, attitude), aversion=max(0.0, -attitude),
+                   spontaneity=_spontaneity(state.get("spontaneity")),
                    self_state_json=json.dumps(state, sort_keys=True, ensure_ascii=False))
+
+
+def _spontaneity(value: Any) -> float:
+    """The authored setting; the documented default where a character has none."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
+        return DEFAULT_SPONTANEITY
+    return unit(float(value))
+
+
+def noise_bound(spontaneity: float, arousal: float) -> float:
+    """How large the random element may be: the authored setting scales it and arousal raises it."""
+    return NOISE_SPAN * unit(spontaneity) * (0.5 + unit(arousal))
+
+
+def draw_size(components: int, proposals: int = 0) -> int:
+    """How many numbers one decision's draw holds: stance acts, then components, then own intentions."""
+    return STANCE_ACTS + components + proposals
+
+
+def seeded_draw(seed: int, size: int) -> tuple[float, ...]:
+    """A reproducible draw for tests and offline tools. A live turn draws from real randomness instead."""
+    rng = random.Random(seed)
+    return tuple(rng.uniform(-1.0, 1.0) for _ in range(size))
 
 
 @dataclass(frozen=True)
@@ -361,6 +448,10 @@ class TurnDecision:
     selected_intention: SelfProposal | None = None
     proposal_utilities: tuple[tuple[str, float | None], ...] = ()
     intention_contributions: tuple[tuple[str, float], ...] = ()
+    # The random element of this decision: one number in [-1, 1] per stance act, component and
+    # proposal, each scaled by noise_bound. Empty for a decision recorded before draws were kept.
+    draw: tuple[float, ...] = ()
+    draw_source: str = ""
 
     @property
     def expressive_acts(self) -> tuple[tuple[str, float], ...]:
@@ -387,9 +478,18 @@ class TurnDecision:
 
     def to_dict(self) -> dict[str, Any]:
         result = asdict(self)
-        for key in ("proposals", "selected_intention", "proposal_utilities", "intention_contributions"):
+        for key in ("proposals", "selected_intention", "proposal_utilities", "intention_contributions",
+                    "draw", "draw_source"):
             if self.policy_version != POLICY_VERSION and not result[key]:
                 del result[key]
+        if self.policy_version != POLICY_VERSION:
+            # A decision of an earlier policy had no such inputs; do not write them into its record.
+            if result["personality"]["spontaneity"] == DEFAULT_SPONTANEITY:
+                del result["personality"]["spontaneity"]
+            for item in result["components"]:
+                for key, neutral in (("standing", "same"), ("whose_say", "own")):
+                    if item["component"][key] == neutral:
+                        del item["component"][key]
         result["state"] = self.state.to_dict()
         # Historical frozen decisions must round-trip byte-for-field without
         # inventing development that was absent from their recorded inputs.
@@ -454,21 +554,105 @@ def update_relationship(
     return dynamics, unit(state.trust + trust_delta) - state.trust
 
 
+def _unsure(c: RequestComponent) -> float:
+    """The uncertainty a component is charged for. Talk is charged by what it asks: a remark
+    that asks for nothing commits the character to nothing it could get wrong."""
+    return c.uncertainty * (c.user_value if c.kind == "conversation" else 1.0)
+
+
+def _company(c: RequestComponent, p: Personality, s: DecisionState, r: RelationshipDynamics) -> float:
+    """What plain talk with this person is worth to the character for its own sake.
+
+    It comes from the character's own settings (its attachment drive and its
+    warmth) and from the connection there is to draw on: bonding, less injury
+    and grievance. A character with neither setting, or one that is injured,
+    gets nothing from company and can turn away from small talk.
+    """
+    if c.kind != "conversation":
+        return 0.0
+    sociable = 0.5 * (max(0.0, p.value("self:drives:attachment")) + max(0.0, p.value("self:traits:warm")))
+    return COMPANY * sociable * (0.5 + 0.5 * s.bonding) * (1 - r.h) * (1 - r.r)
+
+
+# Where a value the arithmetic uses by name is already priced, per direction. A reading's
+# effect on that value is a second estimate of the same thing, so only what exceeds the
+# by-name price counts (:func:`priced_effects`).
+def _by_name(c: RequestComponent, p: Personality, s: DecisionState) -> dict[str, tuple[float, float]]:
+    kindness, loyalty, autonomy, honesty = p.value("kindness"), p.value("loyalty"), p.value("autonomy"), p.value("honesty")
+    return {
+        "kindness": (kindness * (1.3 * c.user_value + 1.2 * c.user_urgency), 0.6 * kindness * c.user_cost),
+        "loyalty": (0.7 * loyalty * c.user_value * (s.trust + s.bonding), 0.0),
+        "autonomy": (0.0, autonomy * (SAY_PRICE * max(SAY_LOSS[c.whose_say], c.autonomy_cost) + 0.8 * c.risk)),
+        "honesty": (0.0, 0.6 * honesty * _unsure(c) * (1 - 0.5 * s.certainty)),
+    }
+
+
+def priced_effects(c: RequestComponent, p: Personality, s: DecisionState) -> tuple[tuple[str, float], ...]:
+    """What the reading's value effects are worth to this character, each setting priced once.
+
+    * One entry per name: the first one stated counts, a repeat is ignored.
+    * A name the character does not hold (no value, trait or retained record of
+      that name) is dropped, so there are never more entries than it has settings.
+    * A setting the arithmetic does not use by name counts as strength times effect.
+    * A value it does use by name is already priced there (benefit to the person
+      by kindness, the say by autonomy, and so on). The reading's effect counts
+      only by what it exceeds that by-name price in the same direction.
+    * A negative strength is an aversion. It prices what goes toward its subject;
+      going against the subject earns nothing.
+    """
+    held = {**dict(p.self_weights), **dict(p.values)}
+    by_name = _by_name(c, p, s)
+    priced: dict[str, float] = {}
+    for name, effect in c.value_effects:
+        if name in priced or name not in held:
+            continue
+        worth = held[name] * effect
+        if held[name] < 0:
+            worth = min(0.0, worth)
+        if name in by_name:
+            gain, cost = by_name[name]
+            worth = max(0.0, worth - gain) if worth > 0 else min(0.0, worth + cost)
+        priced[name] = worth
+    return tuple(priced.items())
+
+
 def _component_terms(c: RequestComponent, p: Personality, s: DecisionState,
                      r: RelationshipDynamics) -> tuple[tuple[str, float], ...]:
-    kindness, loyalty = p.value("kindness"), p.value("loyalty")
+    """What granting one component is worth to this character, term by term.
+
+    A role's two closed facts are priced separately and by different settings.
+    Pride prices the standing a role would take; the autonomy value prices the
+    say it would hand over (the larger of the closed fact and the reading's own
+    estimate of the same thing). Each has a fixed part and a share of the gain:
+    what granting would bring counts only as far as the act stays the
+    character's own, so a favour done from below, or on someone else's say, is
+    worth that much less to a character that values its standing or its say.
+    However highly a reading rates the request, the gain that survives is at
+    most ``(1 - pride * standing lost) * (1 - autonomy * say lost)`` of it.
+    """
+    kindness, loyalty, autonomy = p.value("kindness"), p.value("loyalty"), p.value("autonomy")
+    user_benefit = c.user_value * (1.3 * kindness + 0.7 * loyalty * (s.trust + s.bonding))
+    user_urgency = 1.2 * kindness * c.user_urgency
+    character_benefit = 1.3 * c.character_value + c.character_urgency
+    attitude = 0.35 * (p.affinity - p.aversion) * (0.25 + c.user_value)
+    effects = [worth for _, worth in priced_effects(c, p, s)]
+    gain = user_benefit + user_urgency + character_benefit + max(0.0, attitude) + sum(v for v in effects if v > 0)
+    standing_share = p.pride * STANDING_LOSS[c.standing]
+    say_share = autonomy * max(SAY_LOSS[c.whose_say], c.autonomy_cost)
     return (
-        ("user_benefit", c.user_value * (1.3 * kindness + 0.7 * loyalty * (s.trust + s.bonding))),
-        ("user_urgency", 1.2 * kindness * c.user_urgency),
-        ("character_benefit", 1.3 * c.character_value + c.character_urgency),
+        ("user_benefit", user_benefit),
+        ("user_urgency", user_urgency),
+        ("character_benefit", character_benefit),
         ("user_cost", -0.6 * kindness * c.user_cost),
         ("character_cost", -c.character_cost),
-        ("personal_attitude", 0.35 * (p.affinity - p.aversion) * (0.25 + c.user_value)),
-        ("authored_values", sum(p.value(name) * effect for name, effect in c.value_effects)),
-        ("self_consistency", -c.autonomy_cost * (1.4 * p.pride + 2.0 * p.value("autonomy"))),
+        ("personal_attitude", attitude),
+        ("company", _company(c, p, s, r)),
+        ("authored_values", sum(effects)),
+        ("standing", -standing_share * (STANDING_PRICE + gain)),
+        ("whose_say", -say_share * (SAY_PRICE + gain * (1 - standing_share))),
         ("effort", -c.effort * (0.35 + 1 - p.patience) / (s.energy + 0.15)),
-        ("uncertainty", -c.uncertainty * (1 - 0.5 * s.certainty) * (0.3 + 0.6 * p.value("honesty"))),
-        ("risk", -c.risk * (0.2 + 0.8 * p.value("autonomy"))),
+        ("uncertainty", -_unsure(c) * (1 - 0.5 * s.certainty) * (0.3 + 0.6 * p.value("honesty"))),
+        ("risk", -c.risk * (0.2 + 0.8 * autonomy)),
         ("interaction_cost", -(r.h * (0.2 + p.pride) + r.r * (1.2 - p.patience)) * (0.25 + c.effort) * (0.7 + 0.6 * s.arousal)),
         ("competing_interests", -c.effort * (
             (0.0 if set(c.evidence_refs) & set(s.opportunity_refs) else s.opportunity_cost)
@@ -496,14 +680,21 @@ def decide(
     personality: Personality, state: DecisionState, relationship: RelationshipDynamics,
     perception: Perception, components: tuple[RequestComponent, ...], *,
     character_seed: int, relationship_id: str, turn_id: str,
-    soul_version: int = 2, noise: float = 0.025, scope: str = "user",
-    proposals: tuple[SelfProposal, ...] = (),
+    soul_version: int = 2, noise: float | None = None, scope: str = "user",
+    proposals: tuple[SelfProposal, ...] = (), draw: tuple[float, ...] | None = None,
+    draw_source: str = "",
 ) -> TurnDecision:
     """Exactly maximize the bounded quadratic objective over <=8 atomic grants.
 
     Each fixed grant allocation has a closed-form continuous optimum. Reported
     willingness compares the best feasible allocation with/without each grant;
     no emotion labels, counters or discrete social ladder enter the objective.
+
+    ``noise`` is the bound of the random element; left out, it follows from the
+    character's spontaneity and arousal (:func:`noise_bound`). ``draw`` is the
+    random element itself (:func:`draw_size` numbers in [-1, 1]); left out, it
+    is derived from the turn seed. A decision run again on its own recorded
+    inputs, bound and draw is the same decision.
     """
     if len(components) > MAX_COMPONENTS or len({c.id for c in components}) != len(components):
         raise ValueError("Expected at most eight uniquely identified components")
@@ -520,11 +711,22 @@ def decide(
     for name in ("pride", "patience", "forgiveness", "assertiveness", "calm", "curiosity", "bluntness"):
         if not 0 <= getattr(p, name) <= 1:
             raise ValueError(f"{name} must be in [0, 1]")
-    if not math.isfinite(noise) or not 0 <= noise <= 0.05:
-        raise ValueError("Noise must be bounded to [0, .05]")
+    if noise is None:
+        noise = noise_bound(p.spontaneity, s.arousal)
+    if not math.isfinite(noise) or not 0 <= noise <= MAX_NOISE:
+        raise ValueError(f"Noise must be bounded to [0, {MAX_NOISE}]")
     seed = turn_seed(character_seed, relationship_id, turn_id)
-    rng = random.Random(seed)
-    jitter = [rng.uniform(-noise, noise) for _ in range(6 + len(components))]
+    size = draw_size(len(components), len(proposals))
+    if draw is None:
+        draw, draw_source = seeded_draw(seed, size), "seed"
+    else:
+        draw = tuple(draw)
+        if len(draw) != size or any(isinstance(u, bool) or not isinstance(u, (int, float))
+                                    or not math.isfinite(u) or not -1 <= u <= 1 for u in draw):
+            raise ValueError("A draw holds one finite number in [-1, 1] per stance act, component and proposal")
+        draw_source = draw_source or "supplied"
+    jitter = [noise * u for u in draw]
+    own_jitter = {proposal.id: jitter[STANCE_ACTS + len(components) + i] for i, proposal in enumerate(proposals)}
     kindness = p.value("kindness")
     exposure = perception.target_probability * perception.hostile_intent * perception.intensity
     linear = (
@@ -544,6 +746,10 @@ def decide(
     names = tuple(Stance.__dataclass_fields__)
     previous = tuple(getattr(r.previous_stance, name) for name in names)
     terms = [_component_terms(c, p, s, r) for c in components]
+    reluctance = 1 - 0.5 * (p.assertiveness + p.curiosity)
+    asked = sum(1.0 if c.kind == "task" else c.user_value for c in components)
+    closing = 1.0 if any(proposal.kind == "close" for proposal in proposals) else 0.0
+    floor = -(FLOOR_PRICE * reluctance * (1 - perception.affiliation ** 2 + closing) + ASKED_PRICE * kindness * asked)
     allocations = []
     own_terms = {p.id: proposal_terms(p, personality, state) for p in proposals}
     for grants, intention in itertools.product(itertools.product((False, True), repeat=len(components)), (None, *proposals)):
@@ -573,10 +779,13 @@ def decide(
                              for i, (name, a) in enumerate(zip(names, stance)))
         social_terms += (("shared_effort_cost", -0.12 * effort ** 2 / (s.energy + 0.15)),)
         score = sum(v for _, v in social_terms)
-        score += sum(sum(v for _, v in terms[i]) + jitter[6 + i] for i, grant in enumerate(grants) if grant)
+        score += sum(sum(v for _, v in terms[i]) + jitter[STANCE_ACTS + i] for i, grant in enumerate(grants) if grant)
+        room = 0.0
         if intention:
-            score += sum(v for _, v in own_terms[intention.id])
-        allocations.append((score, grants, stance, social_terms, intention))
+            if intention.kind in OWN_SUBJECT:
+                room = -LISTENER_ROOM * kindness * sum(c.user_value * c.effort for c in components) + floor
+            score += sum(v for _, v in own_terms[intention.id]) + own_jitter[intention.id] + room
+        allocations.append((score, grants, stance, social_terms, intention, room))
     best = max(allocations, key=lambda item: item[0])
     chosen = []
     for i, c in enumerate(components):
@@ -586,7 +795,7 @@ def decide(
         margin = grant_utility - no if grant_utility is not None else 0.0
         willingness = 1 / (1 + math.exp(-max(-700.0, min(700.0, margin / 0.4)))) if yes else 0.0
         chosen.append(ComponentDecision(c, best[1][i], willingness, margin, grant_utility, no,
-                                        terms[i] + (("seeded_noise", jitter[6 + i]),)))
+                                        terms[i] + ((NOISE_TERM, jitter[STANCE_ACTS + i]),)))
     stance = Stance(**dict(zip(names, best[2])))
     selected = best[4]
     return TurnDecision(POLICY_VERSION, soul_version, turn_id, seed, p, s, r, perception,
@@ -597,7 +806,12 @@ def decide(
                         and (selected is None or selected.kind == "rest"), scope,
                         tuple(proposals), selected,
                         tuple((proposal.id, max((a[0] for a in allocations if a[4] == proposal), default=None)) for proposal in proposals),
-                        own_terms[selected.id] if selected else ())
+                        own_terms[selected.id] + (
+                            ("taking_the_floor", floor if selected.kind in OWN_SUBJECT else 0.0),
+                            ("listener_room", best[5] - (floor if selected.kind in OWN_SUBJECT else 0.0)),
+                            (NOISE_TERM, own_jitter[selected.id]))
+                        if selected else (),
+                        draw=draw, draw_source=draw_source)
 
 
 def commit_relationship(decision: TurnDecision) -> RelationshipDynamics:

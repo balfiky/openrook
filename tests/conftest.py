@@ -21,6 +21,10 @@ and so do pipelines built in tests: a fake backend that scripts no reading gives
 an unavailable reading, exactly as in production. Tests that need a particular
 reading script it (``tests/support/readings.py``).
 
+A live turn's random element comes from real randomness. In tests every
+pipeline draws zeros unless the test injects a draw (``_no_random_element``);
+a direct ``decide`` call is not covered by that and states its own noise or draw.
+
 Some older tests were written against the former keyword perception. They are
 marked ``@pytest.mark.keyword_reader`` and read with the TEST-ONLY
 ``tests.support.keyword_reader`` for their duration. Runtime code never imports
@@ -148,6 +152,28 @@ def _stub_url_dns_resolution(monkeypatch):
         "runtime.security._resolve_hostname",
         lambda host, port: [_FAKE_PUBLIC_IP],
     )
+
+
+@pytest.fixture(autouse=True)
+def _no_random_element(monkeypatch):
+    """A live turn draws its random element from real randomness (``core/spontaneity.py``).
+
+    Tests must not depend on chance, so every pipeline built in a test draws
+    zeros, recorded as ``test-zeros``: the decision is then what it would be
+    with no random element. A test about the random element injects its own
+    draw, with ``draw_source=`` on the pipeline, ``draw=`` on ``decide``, or by
+    replacing ``fresh_draw`` again. A research-mode pipeline does not ask for a
+    fresh draw at all: it derives the draw from the turn seed.
+
+    This covers pipelines only. A test that calls ``decide`` directly and gives
+    neither ``draw`` nor ``noise`` gets the seeded draw at the bound that follows
+    from the character's spontaneity (0.23 for the defaults), which is
+    reproducible but not zero; such a test passes ``noise=0`` or a draw.
+    """
+    from core import spontaneity
+
+    monkeypatch.setattr(spontaneity, "fresh_draw", lambda size: (0.0,) * size)
+    monkeypatch.setattr(spontaneity, "SOURCE", "test-zeros")   # recorded truthfully: not the system's randomness
 
 
 @pytest.fixture(autouse=True)

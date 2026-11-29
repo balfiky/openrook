@@ -49,7 +49,27 @@ def birth_state(soul: SoulConfig | dict) -> dict:
     style = {key: {"description": payload[key], "weight": 1.0, "confidence": 1.0,
                    "reasons": [], "evidence_refs": ["birth"]}
              for key in ("voice", "relational_stance") if payload.get(key)}
+    # Authored starting interests and opinions become the first records of the same
+    # structures later development writes. Nothing is added to what was authored.
+    interests = {}
+    for item in payload.get("interests") or []:
+        why = item.get("why", "")
+        interests[item["topic"]] = {
+            "subject": item["topic"], "description": why, "weight": item["weight"], "confidence": 1.0,
+            "questions": list(item.get("questions", [])), "reasons": [why] if why else [],
+            "evidence_refs": ["birth"]}
+    opinions = {}
+    for item in payload.get("opinions") or []:
+        opinions[item["topic"]] = {
+            "proposition": item["view"], "confidence": item["confidence"],
+            "reasons": list(item.get("reasons", [])), "evidence_refs": ["birth"]}
+    extra = {}
+    if "spontaneity" in payload:
+        extra["spontaneity"] = payload["spontaneity"]
+    if payload.get("meanings"):
+        extra["meanings"] = dict(payload["meanings"])
     return {
+        **extra,
         "schema_version": 1, "revision": 0, "birth_hash": fingerprint(payload),
         "name": payload.get("name", ""), "identity": payload.get("identity", ""),
         "character_seed": payload.get("character_seed", 0),
@@ -59,7 +79,7 @@ def birth_state(soul: SoulConfig | dict) -> dict:
         "values": dict(payload.get("core_values", {})),
         "drives": {name: {"value": value, "baseline": value, "birth_baseline": value}
                    for name, value in payload.get("drives", {}).items()},
-        "opinions": {}, "interests": {}, "preferences": preferences, "attitudes": {}, "style": style,
+        "opinions": opinions, "interests": interests, "preferences": preferences, "attitudes": {}, "style": style,
     }
 
 
@@ -86,6 +106,8 @@ def soul_from_self(state: dict) -> SoulConfig:
         drives={k: v["value"] for k, v in state.get("drives", {}).items()},
         likes=[k for k, v in preferences.items() if v.get("weight", 0) > 0],
         dislikes=[k for k, v in preferences.items() if v.get("weight", 0) < 0],
+        **({"spontaneity": state["spontaneity"]} if "spontaneity" in state else {}),
+        meanings=dict(state.get("meanings", {})),
     )
 
 

@@ -215,6 +215,14 @@ class ContagionDetectionConfig:
     ellipsis_valence: float = -0.05
 
 
+DEFAULT_SPONTANEITY = 0.5        # the same default the decision uses for a character without the setting
+DEFAULT_INTEREST_WEIGHT = 0.5    # an authored interest that states no weight
+DEFAULT_OPINION_CONFIDENCE = 0.5  # an authored opinion that does not say how sure
+MAX_STARTING_RECORDS = 12
+MAX_STARTING_LINES = 8           # questions of an interest, reasons of an opinion
+MEANING_LIMIT = 200
+
+
 @dataclass
 class SoulConfig:
     """Seed identity authored by the user before experience-driven growth."""
@@ -233,6 +241,13 @@ class SoulConfig:
     core_values: dict[str, float] = field(default_factory=dict)
     initial_traits: dict[str, float] = field(default_factory=dict)
     drives: dict[str, float] = field(default_factory=dict)
+    # How much chance enters its choices, 0..1. A file without it takes the documented default.
+    spontaneity: float = DEFAULT_SPONTANEITY
+    # Starting interests: {topic, why, questions, weight}. Starting opinions: {topic, view, reasons, confidence}.
+    interests: list[dict] = field(default_factory=list)
+    opinions: list[dict] = field(default_factory=list)
+    # The owner's own one-line meaning of a value or trait, by its name.
+    meanings: dict[str, str] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
         if self.schema_version > 2 or self.schema_version < 1:
@@ -241,10 +256,80 @@ class SoulConfig:
             raise ValueError("character_seed must be an integer")
         self.dispositions = canonical_dispositions(self.dispositions, self.initial_traits)
         self.schema_version = 2
-        for mapping in (self.core_values, self.initial_traits, self.drives):
+        for mapping in (self.core_values, self.initial_traits, self.drives, {"spontaneity": self.spontaneity}):
             for key, value in mapping.items():
                 if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value) or not 0 <= value <= 1:
                     raise ValueError(f"Soul weight {key!r} must be finite and in [0, 1]")
+        self.interests = canonical_interests(self.interests)
+        self.opinions = canonical_opinions(self.opinions)
+        if not isinstance(self.meanings, dict):
+            raise ValueError("Soul meanings must map a name to one line")
+        self.meanings = {str(name).strip(): " ".join(str(line).split())[:MEANING_LIMIT]
+                         for name, line in self.meanings.items() if str(name).strip() and str(line).strip()}
+
+
+def _line(value: object, limit: int) -> str:
+    return " ".join(str(value).split())[:limit] if isinstance(value, (str, int, float)) and not isinstance(value, bool) else ""
+
+
+def _lines(value: object, limit: int = 500) -> list[str]:
+    if isinstance(value, str):
+        value = value.splitlines()
+    if not isinstance(value, (list, tuple)):
+        return []
+    return list(dict.fromkeys(line for line in (_line(item, limit) for item in value) if line))[:MAX_STARTING_LINES]
+
+
+def _strength(value: object, default: float, name: str) -> float:
+    if value is None:
+        return default
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value) or not 0 <= value <= 1:
+        raise ValueError(f"Soul {name} must be finite and in [0, 1]")
+    return float(value)
+
+
+def canonical_interests(items: object) -> list[dict]:
+    """Starting interests as authored: a topic, why it matters, open questions and how much it matters.
+
+    An entry without a topic is dropped; nothing is added to one that is kept
+    except the documented default weight.
+    """
+    if not items:
+        return []
+    if not isinstance(items, (list, tuple)):
+        raise ValueError("Soul interests must be a list")
+    result, seen = [], set()
+    for item in items:
+        if not isinstance(item, dict):
+            raise ValueError("A soul interest is a mapping with a topic")
+        topic = _line(item.get("topic", ""), 160)
+        if not topic or topic in seen:
+            continue
+        seen.add(topic)
+        result.append({"topic": topic, "why": _line(item.get("why", ""), 900),
+                       "questions": _lines(item.get("questions")),
+                       "weight": _strength(item.get("weight"), DEFAULT_INTEREST_WEIGHT, "interest weight")})
+    return result[:MAX_STARTING_RECORDS]
+
+
+def canonical_opinions(items: object) -> list[dict]:
+    """Starting opinions as authored: a view, its reasons and how sure. An entry without a view is dropped."""
+    if not items:
+        return []
+    if not isinstance(items, (list, tuple)):
+        raise ValueError("Soul opinions must be a list")
+    result, seen = [], set()
+    for item in items:
+        if not isinstance(item, dict):
+            raise ValueError("A soul opinion is a mapping with a view")
+        view = _line(item.get("view", ""), 1200)
+        topic = _line(item.get("topic", ""), 160) or view[:160]
+        if not view or topic in seen:
+            continue
+        seen.add(topic)
+        result.append({"topic": topic, "view": view, "reasons": _lines(item.get("reasons"), 900),
+                       "confidence": _strength(item.get("confidence"), DEFAULT_OPINION_CONFIDENCE, "opinion confidence")})
+    return result[:MAX_STARTING_RECORDS]
 
 
 def canonical_dispositions(values: dict | None, traits: dict | None = None) -> dict[str, float]:
@@ -487,6 +572,10 @@ def load_config(config_dir: str | Path | None = None) -> OpenRookConfig:
             core_values=dict(soul_data.get("core_values", cfg.soul.core_values)),
             initial_traits=dict(soul_data.get("initial_traits", cfg.soul.initial_traits)),
             drives=dict(soul_data.get("drives", {})),
+            spontaneity=soul_data.get("spontaneity", DEFAULT_SPONTANEITY),
+            interests=list(soul_data.get("interests") or []),
+            opinions=list(soul_data.get("opinions") or []),
+            meanings=dict(soul_data.get("meanings") or {}),
         )
     cfg.values = dict(cfg.soul.core_values)
 

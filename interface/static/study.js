@@ -137,6 +137,15 @@ function pairs(object, keys) {
   return table;
 }
 
+// The stored draw, when the entry has one. An entry written before draws were kept has none.
+function drawText(counter) {
+  if (!Array.isArray(counter.draw) || !counter.draw.length) return " No draw was stored with this turn.";
+  const source = counter.draw_source === "system" ? "real randomness" : (counter.draw_source || "unknown");
+  const replay = counter.replay_matches === true ? " Replaying the stored draw gives the same decision."
+    : counter.replay_matches === false ? " Replaying the stored draw did NOT give the same decision." : "";
+  return " Draw of " + counter.draw.length + " numbers from " + source + "." + replay;
+}
+
 function termText(terms) {
   return (terms || []).map((t) => t.term.replaceAll("_", " ") + " " + (t.value >= 0 ? "+" : "") + number(t.value)).join(", ");
 }
@@ -195,7 +204,7 @@ function renderDetail(entry) {
         : change.what + ": " + String(change.without_noise) + " without it, " + String(change.with_noise) + " with it.");
     }
     inside.append(block("Without the random element", el("div", "study-text", lines.join("\n")),
-      el("div", "muted", "Random amount is at most " + number(counter.noise_bound) + " per term.")));
+      el("div", "muted", "Random amount is at most " + number(counter.noise_bound) + " per term." + drawText(counter))));
     if ((counter.relational_leading_terms || []).length) {
       inside.append(block("Weighed most on the stance", el("div", "study-text", termText(counter.relational_leading_terms))));
     }

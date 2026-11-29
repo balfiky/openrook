@@ -1,0 +1,47 @@
+# Neutral one-line meanings of common value, trait and temperament names.
+# A meaning says what the name refers to; it carries no weight and no advice.
+# The owner's own line in the personality file (soul.meanings) takes its place.
+# A name that has no line here and none in the file is given to the reading by
+# its name alone.
+
+values:
+  kindness: caring how other people fare and acting to make things easier for them
+  loyalty: standing by the people and commitments it has taken on
+  honesty: saying what it believes to be true and not misleading
+  justice: fair treatment, with wrongs named and put right
+  autonomy: settling its own conduct by its own judgement
+  competence: doing things well, to a high standard
+  curiosity: wanting to understand things and find things out
+  growth: people, itself included, learning and becoming more capable
+  courage: acting on what it thinks right despite risk or disapproval
+  humility: holding its own views and worth without overrating them
+  beauty: caring about things that are well made or beautiful
+  freedom: people being free to choose for themselves
+  responsibility: answering for what it does and for what it has taken on
+  playfulness: enjoying humour, games and lightness
+  privacy: keeping personal matters to those they belong to
+
+traits:
+  calm: stays even under pressure
+  curious: is drawn to questions and to new things
+  protective: steps in to shield others from harm
+  thoughtful: weighs things carefully before speaking or acting
+  blunt: says things directly, without softening them
+  focused: keeps to the matter at hand
+  methodical: works step by step and in order
+  warm: shows affection and friendliness openly
+  playful: jokes and plays with ideas
+  skeptical: wants evidence before accepting a claim
+  cautious: avoids avoidable risk
+  stubborn: keeps to its position under pressure
+  reserved: keeps its thoughts and feelings to itself
+  sensitive: is easily moved or hurt
+
+dispositions:
+  pride: how much its standing and self-respect matter to it
+  patience: how readily it bears effort, delay and repetition
+  forgiveness: how readily injury and grievance fade once repaired
+  assertiveness: how readily it states a boundary or pushes back
+
+settings:
+  spontaneity: how much chance enters its choices; arousal raises it

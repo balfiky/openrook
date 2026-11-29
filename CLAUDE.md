@@ -1,8 +1,9 @@
 # OpenRook implementation notes
 
-The current conversational policy is `willingness-1.3`. See
+The current conversational policy is `willingness-1.4`. See
 [Phase 1](docs/development/phase1-willingness.md) and
 [Phase 2a/2b](docs/development/phase2-developing-self.md),
+[Phase 3](docs/development/phase3-whole-personality.md),
 [the reading contract](docs/development/reading-contract.md),
 [request routing](docs/development/request-routing.md),
 [the review contract](docs/development/review-contract.md) and
@@ -62,13 +63,11 @@ The current conversational policy is `willingness-1.3`. See
   questions: `standing` (lower, same, higher: where taking it on would put the
   character with the speaker) and `whose_say` (speaker, shared, own: whose
   decision would then settle what it does). Where the reading becomes a
-  component (`core/appraisal.py::_component`), its `autonomy_cost` is the
-  reader's number, not less than the floor those facts give: 0.75 for the
-  speaker's say, else 0.5 for a lower standing, else 0.3 for a shared say, else
-  0. The floor is a stop-gap until Phase 3 prices the two facts inside
-  willingness; `core/willingness.py` is not changed for it. A missing or invalid
-  fact takes `same` / `own`, recorded, with no retry; a withdrawn role takes its
-  facts with it; the reader's number, the facts and the floor are kept in the
+  component (`core/appraisal.py::_component`), the two facts are copied onto it
+  as stated, beside the reader's own `autonomy_cost`; nothing on the input side
+  turns them into a cost, and `core/willingness.py` prices them. A missing or
+  invalid fact takes `same` / `own`, recorded, with no retry; a withdrawn role
+  takes its facts with it; the reader's number and the facts are kept in the
   turn record. Compare those values with the model's answer only. Hostility
   toward the character and repair stand when some evidence quotes the message;
   otherwise the claim is withdrawn with the move, intent, event, blame and
@@ -184,8 +183,51 @@ The current conversational policy is `willingness-1.3`. See
   `tests/support/readings.py`); `tests/support/keyword_reader.py` is test-only and
   runtime code never imports it.
 - `core/willingness.py` owns choice. It uses authored dispositions and values,
-  resources, trust, continuous injury/grievance, commitments and a stable turn
-  seed. It contains no language matching or model calls.
+  resources, trust, continuous injury/grievance, commitments and a stored draw.
+  It contains no language matching or model calls.
+- Every authored value and trait counts. The reading lists, per component, each
+  value (by name) and trait (`trait:name`) it touches in `value_effects`, given
+  one line of meaning for each (soul `meanings`, else `config/glossary.yaml`,
+  else none); the decision weighs effects by authored strength. Do not add a
+  parallel mechanism. `BUILT_IN` names the settings the maths uses by name;
+  setup shows which is which. Each setting is priced once (`priced_effects`):
+  one entry per normalised name (the first stated), names the character lacks
+  are dropped, an effect on a by-name value counts only beyond its by-name
+  price in that direction, an aversion earns nothing for acting against its
+  subject, and a retained subject is priced by its effect or by grounding,
+  never both.
+- The random element is a draw of numbers in [-1, 1], scaled by
+  `0.46 * spontaneity * (0.5 + arousal)`. A live turn draws from real randomness
+  (`core/spontaneity.py`) and keeps the draw in the decision; `decide` never
+  draws, and replay and the counterfactual rebuild the decision from the stored
+  record (`decide_from_record`). Research mode uses the seeded draw
+  (`draw_source` `seed`) so studies repeat. Tests inject the draw (pipelines
+  draw zeros, recorded `test-zeros`). `spontaneity` absent means 0.5.
+- Pride prices a lower `standing`, the autonomy value prices the say
+  (`whose_say`, or the reading's `autonomy_cost` when larger), separately; each
+  takes a fixed price and its share of the gain, so a reading's high ratings
+  cannot buy a subordinate role from a proud, autonomy-valuing character, and a
+  meek one may accept. Do not restore a cost floor or a threshold on the input side.
+- Starting `interests` and `opinions` in the soul become the first records of
+  the developing self at birth, in the structures development writes later.
+- Own proposals are weighed once, in the joint choice: no opportunity cost for
+  them and no commitment cost for a conversational pursuit that is itself a
+  proposal (`outside=` alternatives still cost). A subject of its own pays the
+  listener's room (`LISTENER_ROOM * kindness * value * effort` of what was
+  asked, granted or not), and one this person has heard keeps a quarter of its
+  worth per delivery (`delivered_subjects`, session state). Taking the floor
+  has its own price, independent of how the request is rated:
+  `FLOOR_PRICE * reluctance * (1 - affiliation^2 + closing) + ASKED_PRICE *
+  kindness * asked`, reluctance falling with assertiveness and curiosity, a task
+  counting as asked in full. No counter, quota, cooldown or timer.
+- Talk (conversation components only) pays for uncertainty by its value to the
+  person, and earns `company`: `COMPANY * (attachment drive + warm trait) / 2 *
+  (0.5 + 0.5 * bonding) * (1 - h) * (1 - r)`. Answering an ordinary remark is
+  not a close call for the default; a character without those settings, or an
+  injured one, may still turn away. Tasks, roles and grievance pricing are
+  untouched by it.
+- Saving identity: a field the request does not state keeps the value of the
+  file in use.
 - The accepted setup soul is the sole birth personality. Missing fields stay
   empty; never merge values_seed or add fallback identity. Shared Life History
   freezes birth/provenance and consolidates one developing self. Decisions consume

@@ -155,6 +155,10 @@ const state = createSurfaceState({
     ["initial_traits", "Initial Traits", "map"],
     ["drives", "Birth Drives", "map"],
     ["dispositions", "Dispositions (pride, patience, forgiveness, assertiveness)", "map"],
+    ["spontaneity", "Spontaneity (0 to 1: how much chance enters its choices. At 0.5 about one close call in ten goes the other way and clear choices never do. A character created before this setting existed uses 0.5.)", "number"],
+    ["interests", "Starting interests (JSON list: topic, why, questions, weight)", "json"],
+    ["opinions", "Starting opinions (JSON list: topic, view, reasons, confidence)", "json"],
+    ["meanings", "Your own one-line meaning of a value or trait (JSON: name to line)", "json"],
   ];
 
   const els = {
@@ -359,11 +363,15 @@ const state = createSurfaceState({
     if (type === "list") {
       return `<textarea id="soul-${name}" data-soul-field="${name}">${escapeHtml(Array.isArray(value) ? value.join("\n") : "")}</textarea>`;
     }
+    if (type === "json") {
+      // A file that does not state the field shows what it is taken to say, and saving states it.
+      return `<textarea id="soul-${name}" data-soul-field="${name}" spellcheck="false">${escapeHtml(JSON.stringify(value ?? (state.soulDefaults || {})[name] ?? null, null, 2))}</textarea>`;
+    }
     if (type === "map") {
       const text = Object.entries(value || {}).map(([key, val]) => `${key}=${val}`).join("\n");
       return `<textarea id="soul-${name}" data-soul-field="${name}" spellcheck="false">${escapeHtml(text)}</textarea>`;
     }
-    return `<input id="soul-${name}" data-soul-field="${name}" type="text" value="${escapeAttr(value || "")}">`;
+    return `<input id="soul-${name}" data-soul-field="${name}" type="text" value="${escapeAttr(value ?? (state.soulDefaults || {})[name] ?? "")}">`;
   }
 
   function secretStatusText(status) {
@@ -1401,6 +1409,7 @@ const state = createSurfaceState({
       const data = await readJsonResponse(res);
       if (!res.ok) throw new Error(responseErrorMessage(data, "Soul HTTP " + res.status));
       state.soul = data.soul || {};
+      state.soulDefaults = data.defaults || {};
       renderIdentityForm();
       if (showMessage) showToast("Identity reloaded.");
     } catch (err) {
@@ -1597,7 +1606,13 @@ const state = createSurfaceState({
       if (!el) continue;
       if (type === "list") payload[name] = splitList(el.value);
       else if (type === "map") payload[name] = parseMap(el.value);
-      else if (type === "number") payload[name] = Number(el.value);
+      else if (type === "number") { if (el.value.trim() !== "") payload[name] = Number(el.value); }
+      else if (type === "json") {
+        let parsed;
+        try { parsed = JSON.parse(el.value); }
+        catch (err) { showToast(`${name} is not valid JSON: ${err.message}`); return; }
+        if (parsed !== null) payload[name] = parsed;
+      }
       else payload[name] = el.value;
     }
     await runJsonAction("soulOutput", async () => {
@@ -1609,6 +1624,7 @@ const state = createSurfaceState({
       const data = await readJsonResponse(res);
       if (!res.ok) throw new Error(data.detail || "HTTP " + res.status);
       state.soul = data.soul || {};
+      state.soulDefaults = data.defaults || {};
       renderIdentityForm();
       showToast("Identity saved.");
       return data;

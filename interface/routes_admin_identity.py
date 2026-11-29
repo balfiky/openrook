@@ -9,6 +9,7 @@ monkeypatching on ``interface.api`` keeps working.
 from __future__ import annotations
 
 import base64
+import copy
 import hashlib
 import json
 import os
@@ -27,9 +28,8 @@ router = APIRouter(dependencies=[Depends(api_mod._require_owner)])
 @router.get("/admin/soul")
 async def admin_get_soul() -> dict:
     """Return current seed identity for the admin Identity section."""
-    from config.loader import get_config
 
-    payload = _admin_soul_payload(get_config().soul, saved=True)
+    payload = _admin_soul_payload(_soul_in_use(), saved=True)
     # Exact source bytes belong only in authenticated reads/private recovery,
     # never in the shareable role-play artifacts or a YAML round trip.
     payload["file"] = _soul_file_snapshot()
@@ -112,7 +112,9 @@ async def admin_import_soul(req: api_mod.AdminSoulImportRequest) -> dict:
         )
     return {
         "ok": True,
-        "draft": draft.model_dump(),
+        # Plain text states no weights, interests or opinions. Its draft leaves them out, so
+        # saving it leaves them as they are in the file.
+        "draft": draft.model_dump(exclude=set(_CARRIED_SOUL_FIELDS) if source == "text" else None),
         "source": source,
         "notes": [
             "Parsed locally. Review the fields and press Save Identity to commit.",
@@ -123,8 +125,10 @@ async def admin_import_soul(req: api_mod.AdminSoulImportRequest) -> dict:
 @router.post("/admin/soul")
 async def admin_update_soul(req: api_mod.AdminSoulUpdateRequest) -> dict:
     """Save setup personality. Existing subjects retain their stored birth/self."""
-    from config.loader import get_config, reset_config
+    from config.loader import reset_config
 
+    path = api_mod._soul_yaml_path()
+    current = _stated_soul(_soul_path_in_use(path))
     payload = {
         "soul": {
             "schema_version": req.schema_version,
@@ -143,7 +147,13 @@ async def admin_update_soul(req: api_mod.AdminSoulUpdateRequest) -> dict:
             "drives": req.drives,
         }
     }
-    path = api_mod._soul_yaml_path()
+    # Unstated means unchanged. A field the request does not state keeps what the file in use
+    # says: the weights, and the optional fields, which are written only when stated somewhere.
+    for field in _CARRIED_SOUL_FIELDS:
+        if field in req.model_fields_set:
+            payload["soul"][field] = getattr(req, field)
+        elif field in current:
+            payload["soul"][field] = current[field]
     _write_soul_yaml(payload, path)
     reset_config()
     reloaded_manager, _ = api_mod._detach_session_manager_for_reload(
@@ -151,7 +161,7 @@ async def admin_update_soul(req: api_mod.AdminSoulUpdateRequest) -> dict:
     )
     api_mod._refresh_live_channel_session_manager()
     return _admin_soul_payload(
-        get_config().soul,
+        _soul_in_use(path),
         saved=True,
         path=path,
         reloaded_session_manager=reloaded_manager,
@@ -256,6 +266,50 @@ def _parse_soul_draft_json(raw: str) -> dict:
         )
 
 
+# Fields a personality file may leave out. The identity routes write and return them only when
+# they are stated, so a file without them is never given values its owner did not write.
+_OPTIONAL_SOUL_FIELDS = ("spontaneity", "interests", "opinions", "meanings")
+
+# What a save carries over from the file in use when the request does not state it.
+_CARRIED_SOUL_FIELDS = (*_OPTIONAL_SOUL_FIELDS, "core_values", "initial_traits", "drives", "dispositions")
+
+
+def _soul_path_in_use(target: str) -> str:
+    """The personality file a save changes: the write target, or the file read in its place.
+
+    Before the owner's own file exists, the packaged one is in use and a first
+    save starts from it. A run that names its own ``soul_path`` is separate: it
+    starts from nothing but what it is sent.
+    """
+    from config.loader import resolve_soul_path
+
+    if Path(target).exists() or api_mod._load_runtime_config().soul_path.strip():
+        return target
+    return str(resolve_soul_path(api_mod.RUNTIME_CONFIG_PATH))
+
+
+def _soul_in_use(target: str | None = None):
+    """The personality the running configuration uses, read from its own path."""
+    from config.loader import get_config, load_config
+
+    in_use = Path(_soul_path_in_use(target or api_mod._soul_yaml_path()))
+    if in_use.name == "soul.yaml" and in_use.exists():
+        return load_config(in_use.parent).soul
+    return get_config().soul
+
+
+def _stated_soul(path: str) -> dict:
+    """The fields the personality file at ``path`` states itself; empty when there is none to read."""
+    import yaml as _yaml
+
+    try:
+        loaded = _yaml.safe_load(Path(path).read_text(encoding="utf-8")) or {}
+    except (OSError, _yaml.YAMLError):
+        return {}
+    soul = loaded.get("soul", loaded) if isinstance(loaded, dict) else {}
+    return dict(soul) if isinstance(soul, dict) else {}
+
+
 _SOUL_FIELDS = {
     "schema_version", "character_seed", "dispositions",
     "name",
@@ -268,6 +322,7 @@ _SOUL_FIELDS = {
     "boundaries",
     "core_values",
     "initial_traits", "drives",
+    "spontaneity", "interests", "opinions", "meanings",
 }
 
 
@@ -419,6 +474,8 @@ def _coerce_soul_payload(data: dict) -> dict:
         "core_values": _coerce_weight_dict(data.get("core_values")),
         "initial_traits": _coerce_weight_dict(data.get("initial_traits")),
         "drives": _coerce_weight_dict(data.get("drives")),
+        # Left out when the document does not state them, so the request model's defaults apply.
+        **{field: data[field] for field in _OPTIONAL_SOUL_FIELDS if data.get(field) is not None},
     }
 
 
@@ -473,7 +530,11 @@ def _admin_soul_payload(
             notes.append(
                 "Active chat sessions were rebuilt; their stored developed self is retained."
             )
-    from config.loader import _DEFAULT_CONFIG_DIR
+    from config.glossary import setting_roles
+    from config.loader import DEFAULT_SPONTANEITY, _DEFAULT_CONFIG_DIR
+
+    # The file in use (the active runtime configuration's), not the environment's default.
+    stated = set(_stated_soul(_soul_path_in_use(path or api_mod._soul_yaml_path())))
     if Path(path or api_mod._soul_yaml_path()).resolve().parent == _DEFAULT_CONFIG_DIR.resolve():
         notes.append(
             "To make this identity survive `pip install --upgrade`, set "
@@ -496,7 +557,13 @@ def _admin_soul_payload(
             "core_values": dict(soul.core_values),
             "initial_traits": dict(soul.initial_traits),
             "drives": dict(soul.drives),
+            **{field: copy.deepcopy(getattr(soul, field)) for field in _OPTIONAL_SOUL_FIELDS if field in stated},
         },
+        # What a file that leaves the optional fields out is taken to say.
+        "defaults": {"spontaneity": DEFAULT_SPONTANEITY, "interests": [], "opinions": [], "meanings": {}},
+        # Each setting's one-line meaning, and whether the decision uses it by name or through the reading.
+        "settings": setting_roles({"core_values": soul.core_values, "initial_traits": soul.initial_traits,
+                                   "dispositions": soul.dispositions, "meanings": soul.meanings}),
         "is_default_name": soul.name.strip() == api_mod._DEFAULT_SOUL_NAME,
         "saved": saved,
         "path": path or api_mod._soul_yaml_path(),

@@ -48,7 +48,9 @@ def choose(state, components=(), *, context=None, energy=1, estimates=(), agenda
     personality = Personality.from_self(state)
     proposals = conversation_proposals(state, context or {}, components, energy, estimates) if agenda else ()
     resources, components = ground_conversation_allocation(personality, DecisionState(energy=energy), context or {}, components, proposals)
-    return decide(personality, resources, RelationshipDynamics(), Perception(), components,
+    # The message is read as reaching for more (full affiliation), so taking the floor with a subject of
+    # its own costs nothing here; what that costs otherwise is covered in tests/test_whole_personality.py.
+    return decide(personality, resources, RelationshipDynamics(), Perception(affiliation=1.0), components,
                   proposals=proposals, noise=0, character_seed=0, relationship_id="alice", turn_id="1")
 
 
@@ -77,7 +79,11 @@ def test_commitments_opportunity_and_character_value_have_actual_sources(soul):
                             evidence_refs=("self:interests:maps",))
     result = choose(state, (work,), context={"goals": [{"id": "survey", "status": "active", "description": "Finish comparing the survey."}]})
     assert result.state.commitments == 1  # legacy research goals have no priority field
-    assert result.state.opportunity_cost > 0
+    # Its own proposals are weighed in the joint choice, so they are not charged again as an opportunity cost.
+    assert result.state.opportunity_cost == 0 and result.proposals
+    personality = Personality.from_self(state)
+    apart, _ = ground_conversation_allocation(personality, DecisionState(), {}, (work,), (), outside=result.proposals)
+    assert apart.opportunity_cost > 0   # an alternative outside the joint choice still is
     assert result.components[0].component.character_value > 0
     assert dict(result.components[0].contributions)["competing_interests"] < 0
     unsupported = choose(birth_state(soul), (replace(work, evidence_refs=("invented",), character_value=1),))
@@ -90,11 +96,14 @@ def test_commitments_opportunity_and_character_value_have_actual_sources(soul):
     assert dict(own_work.components[0].contributions)["competing_interests"] == 0
     lesser_commitment = choose(state, (replace(work, evidence_refs=("survey",)),),
         context={"goals": [{"id": "survey", "status": "active", "priority": 0.1, "description": "Compare the survey."}]})
-    assert dict(lesser_commitment.components[0].contributions)["competing_interests"] < 0
+    assert dict(lesser_commitment.components[0].contributions)["competing_interests"] == 0
     assert "survey" not in lesser_commitment.state.opportunity_refs
     same_experience = choose(state, (replace(work, evidence_refs=("experience:2",)),))
     assert "experience:2" not in same_experience.state.opportunity_refs
-    assert dict(same_experience.components[0].contributions)["competing_interests"] < 0
+    assert dict(same_experience.components[0].contributions)["competing_interests"] == 0
+    shared, (grounded,) = ground_conversation_allocation(personality, DecisionState(), {},
+        (replace(work, evidence_refs=("experience:2",)),), (), outside=same_experience.proposals)
+    assert "experience:2" not in shared.opportunity_refs and shared.opportunity_cost > 0
 
 
 def test_feasible_benign_decline_from_taste_and_alternative_has_opportunity_cost(soul):
@@ -111,8 +120,16 @@ def test_feasible_benign_decline_from_taste_and_alternative_has_opportunity_cost
     request = RequestComponent("c0", "An optional long exercise", user_value=0.6, effort=0.6, uncertainty=0)
     alone = choose(neutral, (request,))
     competing = choose(retained(soul), (request,))
-    assert competing.components[0].willingness < alone.components[0].willingness
-    assert competing.state.opportunity_cost > alone.state.opportunity_cost
+    # Having subjects of its own does not make the same request less welcome: they are weighed
+    # beside it in the joint choice, and nothing is displaced by granting it.
+    assert competing.proposals and competing.components[0].willingness == pytest.approx(alone.components[0].willingness)
+    assert competing.state.opportunity_cost == alone.state.opportunity_cost == 0
+    # An alternative that is not part of the joint choice does compete with it.
+    personality = Personality.from_self(retained(soul))
+    apart, (same,) = ground_conversation_allocation(personality, DecisionState(), {}, (request,), (), outside=competing.proposals)
+    outside = decide(personality, apart, RelationshipDynamics(), Perception(), (same,), noise=0, character_seed=0,
+                     relationship_id="alice", turn_id="1")
+    assert apart.opportunity_cost > 0 and outside.components[0].willingness < alone.components[0].willingness
 
 
 def test_resource_allocation_allows_interruption_rest_and_no_initiative(soul):
@@ -209,7 +226,7 @@ def test_learned_pursuit_survives_interruption_and_restart_and_becomes_a_commitm
         develop_interest(store, 1)
     backend = VaryingExpressionBackend(drafts=("Small tributaries disappear at coarser scales.",))
     with configuration_scope(OpenRookConfig(soul=soul)), closing(CognitivePipeline(backend, runtime_config=cfg, db_path=db,
-            message_reader=ScriptedReader(read_as()))) as pipeline:
+            message_reader=ScriptedReader(read_as(affiliation=1.0)))) as pipeline:
         first = pipeline.process("I've finished my thought.", "alice")
         selected = first.debug.turn_decision.selected_intention
         assert selected.kind == "pursue" and "tributaries" in selected.content
@@ -218,17 +235,22 @@ def test_learned_pursuit_survives_interruption_and_restart_and_becomes_a_commitm
         interrupted = pipeline.process("Interrupt this for a time-consuming urgent matter.", "alice")
         assert interrupted.debug.turn_decision.permits("c0")
         assert interrupted.debug.turn_decision.selected_intention is None
-        assert interrupted.debug.turn_decision.state.commitments > 0
+        # The pursuit is kept: it is among the proposals of the interrupted turn, which is where it is weighed,
+        # and so it is not also charged to the interruption as a commitment.
+        kept = interrupted.debug.turn_decision
+        assert "goal:conversation:self:interests:maps" in kept.state.commitment_refs and kept.state.commitments == 0
+        assert any("goal:conversation:self:interests:maps" in p.evidence_refs for p in kept.proposals)
         saved = pipeline.export_session_state()
-    assert saved["owned_pursuits"]
+    assert saved["owned_pursuits"] and saved["delivered_subjects"]["self:interests:maps"] == 1
     fresh = VaryingExpressionBackend(drafts=("The missing tributaries still deserve comparison.",))
     with configuration_scope(OpenRookConfig(soul=soul)), closing(CognitivePipeline(fresh, runtime_config=cfg, db_path=db,
-            message_reader=ScriptedReader(read_as()))) as pipeline:
+            message_reader=ScriptedReader(read_as(affiliation=1.0)))) as pipeline:
         pipeline.restore_session_state(saved)
         resumed = pipeline.process("I'm back.", "alice")
         choice = resumed.debug.turn_decision
         assert set(choice.selected_intention.evidence_refs) & set(selected.evidence_refs)
-        assert choice.state.commitments > 0 and choice.state.opportunity_cost > 0
+        assert "goal:conversation:self:interests:maps" in choice.state.commitment_refs
+        assert choice.state.commitments == 0 and choice.state.opportunity_cost == 0
         generated = next(s for s, _ in fresh.calls if s.startswith("Express the committed"))
         assert choice.selected_intention.content in json.loads(generated.split("## Private expression controls (never spoken or cited as reasons)\n")[1].split("\n\n")[0])["selected_intention"]["content"]
 
@@ -243,7 +265,7 @@ def test_same_birth_different_learned_histories_and_agenda_ablation_change_choic
                     develop_interest(store, sign)
             for enabled in (True, False) if sign > 0 else (True,):
                 with closing(CognitivePipeline(ExpressionBackend(), runtime_config=cfg,
-                        features=PipelineFeatures(self_intent=enabled), message_reader=ScriptedReader(read_as()))) as pipeline:
+                        features=PipelineFeatures(self_intent=enabled), message_reader=ScriptedReader(read_as(affiliation=1.0)))) as pipeline:
                     choices.append(pipeline.process("I've finished my thought.", "alice").debug.turn_decision)
     engaging, ablated, boring, control = choices
     assert engaging.selected_intention.kind == "pursue"
@@ -267,7 +289,7 @@ def test_curiosity_questions_and_research_commitments_reach_normal_chat(tmp_path
     owner = SimpleNamespace(store=research_store, detach=lambda _: None)
     owner.conversation_context = lambda: AgentRuntime.conversation_context(owner)
     with configuration_scope(OpenRookConfig(soul=soul)), closing(CognitivePipeline(ExpressionBackend(), runtime_config=cfg,
-            message_reader=ScriptedReader(read_as()))) as pipeline:
+            message_reader=ScriptedReader(read_as(affiliation=1.0)))) as pipeline:
         pipeline._research_owner = owner
         pipeline._research_in_transition = True
         result = pipeline.process("That's where I got to.", "alice")
@@ -275,7 +297,7 @@ def test_curiosity_questions_and_research_commitments_reach_normal_chat(tmp_path
         assert any(f"question:{question['id']}" in p.evidence_refs for p in decision.proposals)
         assert any("contradictory contours" in p.content for p in decision.proposals)
         assert any("goal:survey" in p.evidence_refs for p in decision.proposals)
-        assert decision.state.commitments == 1 and decision.state.opportunity_cost > 0
+        assert decision.state.commitments == 1 and decision.state.opportunity_cost == 0
         pipeline._research_owner = None
 
 
@@ -322,7 +344,7 @@ def test_self_intention_cannot_bypass_copy_or_empty_expression_floors(soul, bad)
     backend = ExpressionBackend(drafts=[request if bad == "copy" else bad, good])
     with configuration_scope(OpenRookConfig(soul=soul)), closing(CognitivePipeline(backend,
             life_history_provider=lambda: {"developing_self": state},
-            message_reader=ScriptedReader(read_as(RequestComponent("c0", request, feasible=False))))) as pipeline:
+            message_reader=ScriptedReader(read_as(RequestComponent("c0", request, kind="conversation", user_value=0.0, feasible=False), affiliation=1.0)))) as pipeline:
         result = pipeline.process(request, "alice")
         assert result.debug.turn_decision.selected_intention is not None
         assert not result.debug.turn_decision.grants

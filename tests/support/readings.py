@@ -55,13 +55,18 @@ def operations(*steps: tuple) -> dict:
                      for span, capability, operands in steps))
 
 
-def read_as(*components: Any) -> AppraisalFrame:
+def read_as(*components: Any, affiliation: float = 0.0) -> AppraisalFrame:
     """A frame whose request components are exactly these, for tests that state the components themselves.
 
     ``ScriptedReader(read_as())`` reads every message as asking for nothing;
-    ``read_as(RequestComponent(...))`` as asking for exactly that.
+    ``read_as(RequestComponent(...))`` as asking for exactly that. ``affiliation``
+    is how far the message is read as reaching for more from the character, which
+    is what makes room for a subject of its own.
     """
-    return AppraisalFrame(provenance="model", request_components=tuple(components))
+    from core.willingness import Perception
+
+    return AppraisalFrame(provenance="model", request_components=tuple(components),
+                          perception=Perception(affiliation=affiliation))
 
 
 # The fixed messages older tool tests send, and the file capability each asks for.

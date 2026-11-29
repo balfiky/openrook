@@ -66,9 +66,11 @@ from core.perception import fold
 from core.request_routing import (
     LEARNING, LEARNING_GRANT, LEARNING_OFFER, Offer, Selection, held_operands, offers_of, plan_report, same_gap,
 )
+from config.glossary import meanings_for
+from core import spontaneity
 from core.willingness import (
-    DecisionState, Personality, RelationshipDynamics, RequestComponent,
-    commit_relationship, decide, update_relationship,
+    OWN_SUBJECT, DecisionState, Personality, RelationshipDynamics, RequestComponent,
+    commit_relationship, decide, draw_size, update_relationship,
 )
 from core.emotional_engine import EmotionalEngine
 from core.memory.short_term import ShortTermMemory
@@ -195,6 +197,7 @@ class CognitivePipeline:
         component_executor: Callable[..., ToolResult | None] | None = None,
         message_reader: MessageReader | None = None,
         expression_reviewer: ExpressionReviewer | None = None,
+        draw_source: Callable[[int], tuple[float, ...]] | None = None,
     ) -> None:
         """Create a cognitive pipeline.
 
@@ -332,6 +335,9 @@ class CognitivePipeline:
         # work of the turn and has no local substitute; ``appraisal_use_llm``
         # in older configuration files no longer switches anything.
         self._message_reader: MessageReader = message_reader or default_message_reader(self)
+        # Where a decision's random element comes from. None means real randomness
+        # (core/spontaneity.py); a test passes a function that returns the draw it wants.
+        self._draw_source = draw_source
         # Every draft that could be delivered is reviewed against the frozen
         # decision by the model. That review is required work too, and nothing
         # about a draft's wording decides whether it happens.
@@ -352,6 +358,8 @@ class CognitivePipeline:
         self._component_executor = component_executor
         self.last_intake_receipt: str = ""
         self._owned_pursuits: dict[str, dict] = {}
+        # How many times each subject of its own has been raised with this person in this session.
+        self._delivered_subjects: dict[str, int] = {}
         self._development_history: list[dict] = []
         self._development_episode_id = uuid.uuid4().hex
         self._development_checkpointed = False
@@ -689,7 +697,11 @@ class CognitivePipeline:
                 # Things already found to be missing, in the words they were reported in, so that
                 # the same need comes back in the same words.
                 known_gaps=[str(gap.get("gap_type") or "") for gap in self._capability_gaps.values()
-                            if gap.get("gap_type")][-KNOWN_GAPS:]),
+                            if gap.get("gap_type")][-KNOWN_GAPS:],
+                # One line for each of its values and traits, so that the reading can say which
+                # of them a request touches.
+                meanings=meanings_for(st.developing_self.get("values"), st.developing_self.get("traits"),
+                                      st.developing_self.get("meanings"))),
             research=self._research_mode,
         )
         base_appraisal = reconcile_social_appraisal(user_message, None, reading,
@@ -700,8 +712,8 @@ class CognitivePipeline:
                              language=base_appraisal.language, attempts_used=len(attempts),
                              truncated=any(item.get("truncated") for item in attempts), attempts=attempts,
                              about_self=base_appraisal.about_self, topics=list(base_appraisal.topics),
-                             # What the reading said each role would do to the character, the reader's own
-                             # number and the floor applied, kept so that the choice can be studied later.
+                             # What the reading said each role would do to the character and the reader's
+                             # own number, kept so that the choice can be studied later.
                              roles=[{"component": key, **facts.to_dict()}
                                     for key, facts in base_appraisal.role_facts.items()])
         if self._features.life_history_context and base_appraisal.about_self:
@@ -1800,6 +1812,10 @@ class CognitivePipeline:
         self._last_decision = st.turn_decision
         intention = st.turn_decision.selected_intention
         if intention and st.debug.delivery_outcome.startswith("delivered"):
+            if intention.kind in OWN_SUBJECT:
+                for ref in intention.evidence_refs:
+                    if ref.startswith(("self:", "question:")):
+                        self._delivered_subjects[ref] = self._delivered_subjects.get(ref, 0) + 1
             if intention.kind == "pursue":
                 for ref in intention.evidence_refs:
                     if ref.startswith(("self:interests:", "question:")):
@@ -1851,7 +1867,7 @@ class CognitivePipeline:
         if scope == "user":
             if self._features.self_intent:
                 proposals = conversation_proposals(st.developing_self, st.life_history_context, components,
-                    state.energy, st.appraisal.self_proposals)
+                    state.energy, st.appraisal.self_proposals, delivered=self._delivered_subjects)
             state, components = ground_conversation_allocation(personality, state, st.life_history_context, components, proposals)
         else:
             # Independent execution retains its already grounded component,
@@ -1860,10 +1876,22 @@ class CognitivePipeline:
         capabilities = {offer.name for offer in self._capability_offers()}
         components = tuple(replace(c, feasible=c.feasible and set(c.capability_requirements).issubset(capabilities))
                            for c in components)
+        # The random element is drawn here, from real randomness, and kept with the decision.
+        # A study must be repeatable: in research mode the draw is derived from the turn seed
+        # (character seed, person and turn), so two runs with the same inputs decide alike.
+        if self._draw_source is not None:
+            random_element = dict(draw=self._draw_source(draw_size(len(components), len(proposals))),
+                                  draw_source="injected")
+        elif self._research_mode:
+            random_element = {}
+        else:
+            random_element = dict(draw=spontaneity.fresh_draw(draw_size(len(components), len(proposals))),
+                                  draw_source=spontaneity.SOURCE)
         decision = decide(personality, state, st.dynamics, st.appraisal.perception,
                           components, character_seed=self.soul.character_seed,
                           relationship_id=st.user_id, turn_id=st.turn_id,
-                          soul_version=self.soul.schema_version, scope=scope, proposals=proposals)
+                          soul_version=self.soul.schema_version, scope=scope, proposals=proposals,
+                          **random_element)
         st.turn_decision = decision
         st.agency_decision = agency_summary(decision)
         st.debug.turn_decision = decision
@@ -2691,6 +2719,7 @@ class CognitivePipeline:
             "last_state_update_at": self._last_state_update_at,
             "last_external_input_at": self._last_external_input_at,
             "owned_pursuits": self._owned_pursuits if self._features.self_intent else {},
+            "delivered_subjects": self._delivered_subjects if self._features.self_intent else {},
             "development_history": self._development_history,
             "development_episode_id": self._development_episode_id,
             "development_checkpointed": self._development_checkpointed,
@@ -2726,6 +2755,7 @@ class CognitivePipeline:
         self._last_state_update_at = state.get("last_state_update_at", self._last_turn_time)
         if self._features.self_intent:
             self._owned_pursuits = dict(state.get("owned_pursuits", {}))
+            self._delivered_subjects = dict(state.get("delivered_subjects", {}))
         plan = state.get("active_task_plan")
         if plan:
             plan = dict(plan)

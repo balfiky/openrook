@@ -37,7 +37,7 @@ from config.loader import get_config
 from core.dual_process.generator import LLMBackend
 from core.inference_errors import ResearchBudgetExceeded, ResearchStudyLimit
 from core.types import AffectState, AgencyDecision, SelfIntent
-from core.willingness import MAX_PROPOSALS, DecisionState, Personality, SelfProposal, proposal_terms
+from core.willingness import MAX_PROPOSALS, OWN_SUBJECT, DecisionState, Personality, SelfProposal, proposal_terms
 
 
 CONVERSATION_INTENT_PROTOCOL = """
@@ -66,6 +66,10 @@ Entries state availability and estimated cost. Listing one neither requests nor 
 and none grants external work or tools.
 Component ids are c0, c1, and so on, in the order of request_components.
 """
+
+
+_OWN_PURSUIT = "goal:conversation:"   # the commitment a delivered pursuit of its own becomes
+HEARD_BEFORE = 0.25   # what is left of a subject's worth to raise, each time this person has heard it
 
 
 def _weight(value: Any) -> float:
@@ -134,13 +138,19 @@ def conversation_sources(current_self: dict, context: dict, energy: float) -> di
 
 
 def conversation_proposals(current_self: dict, context: dict, components: tuple, energy: float,
-                           estimates=()) -> tuple[SelfProposal, ...]:
+                           estimates=(), delivered: dict | None = None) -> tuple[SelfProposal, ...]:
     """Generate grounded alternatives; content survives selection verbatim as data.
 
     Deterministic sources keep the path useful without optional inference. The
     shared appraisal/self-intent inference can supply contextual alternatives,
     including disagreement and preference-based declines, using the same refs.
+
+    ``delivered`` says how many times each subject has already been raised with
+    this person in this session. A subject they have heard carries little that
+    is new for them: each delivery leaves ``HEARD_BEFORE`` of its worth to raise
+    again. It counts deliveries, not turns or time.
     """
+    delivered = delivered or {}
     sources = conversation_sources(current_self, context, energy)
     ids = {c.id for c in components}
     proposals = {}
@@ -180,6 +190,8 @@ def conversation_proposals(current_self: dict, context: dict, components: tuple,
         identifier = f"self:{kind}:" + "|".join(refs)
         try:
             evidence = tuple(dict.fromkeys([*refs, *(ref for record in records for ref in record.get("evidence_refs", []))]))
+            if kind in OWN_SUBJECT:
+                value = value * HEARD_BEFORE ** max((delivered.get(ref, 0) for ref in evidence), default=0)
             proposals[identifier] = SelfProposal(identifier, kind, content, reason, evidence,
                 value, effort=effort, uncertainty=uncertainty,
                 character_cost=cost, instead_of=tuple(instead))
@@ -195,7 +207,8 @@ def conversation_proposals(current_self: dict, context: dict, components: tuple,
         elif domain == "resources":
             add("rest", [ref], record["reason"], effort=0.0, instead=ids)
         elif domain == "preferences" and record.get("negative"):
-            affected = [c.id for c in components if ref in c.evidence_refs or dict(c.value_effects).get(ref, 0) > 0]
+            affected = [c.id for c in components if ref in c.evidence_refs
+                        or next((effect for name, effect in c.value_effects if name == ref), 0) > 0]
             if affected:
                 add("decline", [ref], record["reason"], effort=0.05, instead=affected)
     for estimate in estimates:
@@ -221,34 +234,44 @@ def conversation_proposals(current_self: dict, context: dict, components: tuple,
 
 
 def ground_conversation_allocation(personality: Personality, state: DecisionState, context: dict,
-                                  components: tuple, proposals: tuple) -> tuple[DecisionState, tuple]:
-    """Project actual commitments and the best available competing use of time."""
+                                  components: tuple, proposals: tuple, *, outside: tuple = ()) -> tuple[DecisionState, tuple]:
+    """Project the commitments and competing uses of time that the joint choice does not itself weigh.
+
+    ``proposals`` are the alternatives that go into the same joint choice as the
+    components. ``decide`` already weighs each of them against every grant, so
+    they add no opportunity cost here, and a pursuit taken up in this
+    conversation that is itself one of them adds no commitment cost: charging
+    either would price the same alternative twice. ``outside`` lists
+    alternatives that are not part of the joint choice; the best of those is
+    the opportunity cost.
+    """
     current_self = json.loads(personality.self_state_json) if personality.self_state_json else {}
     sources = conversation_sources(current_self, context, state.energy)
     commitments = {ref: record for ref, record in sources.items() if record["domain"] == "goals"}
     refs = tuple(dict.fromkeys(ref for key, record in commitments.items() for ref in (key, *record["evidence_refs"])))
     alternatives = [(sum(v for _, v in proposal_terms(p, personality, state))
                      - 0.12 * p.effort ** 2 / (state.energy + 0.15), p.evidence_refs)
-                    for p in proposals if p.kind != "rest" and p.effort <= state.energy]
+                    for p in outside if p.kind != "rest" and p.effort <= state.energy]
     opportunity, opportunity_refs = max(alternatives, key=lambda item: item[0], default=(0.0, ()))
     # Sharing provenance is not the same as advancing the same pursuit.
     opportunity_refs = tuple(ref for ref in opportunity_refs if ref in sources or ref in refs)
-    state = replace(state, commitments=min(1.0, sum(r["strength"] for r in commitments.values())),
+    # A pursuit it took up in this conversation is carried on by raising it again, which is one of
+    # the proposals. Other commitments (work outside the conversation) are not advanced by talk.
+    weighed = {ref for proposal in proposals for ref in proposal.evidence_refs if ref.startswith(_OWN_PURSUIT)}
+    state = replace(state, commitments=min(1.0, sum(r["strength"] for ref, r in commitments.items() if ref not in weighed)),
                     opportunity_cost=max(0.0, min(1.0, opportunity)), commitment_refs=refs,
                     opportunity_refs=opportunity_refs if opportunity > 0 else ())
     grounded = []
     for component in components:
-        effects = dict(component.value_effects)
-        supporting = [(ref, sources[ref]) for ref in set(component.evidence_refs) | effects.keys() if ref in sources]
+        # What a part is about gives it character value or cost. A reference the reading also
+        # gave an effect for is priced by that effect, in the decision, and not again here.
+        stated = {name for name, _ in component.value_effects}
+        supporting = [(ref, sources[ref]) for ref in set(component.evidence_refs) - stated if ref in sources]
         # Legacy goal references are bare IDs. Preserve their existing grants.
         supporting += [(ref, r) for ref, r in commitments.items() if set(r["evidence_refs"]) & set(component.evidence_refs)]
-        signed = [r["strength"] * (-1 if r.get("negative") else 1) * effects.get(ref, 1.0) for ref, r in supporting]
+        signed = [r["strength"] * (-1 if r.get("negative") else 1) for _, r in supporting]
         benefit = max((max(0.0, value) for value in signed), default=0.0)
         cost = max((max(0.0, -value) for value in signed), default=0.0)
-        # Explicit consequence directions override mere relevance. An opposing
-        # opinion is a cost, rather than a benefit for mentioning its subject.
-        benefit = max(benefit, max((max(0.0, personality.value(ref) * effect)
-            for ref, effect in effects.items() if ref.startswith("self:")), default=0.0))
         grounded.append(replace(component,
             character_value=min(1.0, max(min(component.character_value, benefit), benefit * (1 - component.uncertainty))),
             character_cost=max(component.character_cost, cost),

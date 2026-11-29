@@ -132,8 +132,7 @@
   "substantive"
  ],
  "core/self_intent.py::ground_conversation_allocation": [
-  "goals",
-  "self:"
+  "goals"
  ],
  "core/study_record.py::_outcome": [
   "chosen_silence",
@@ -148,6 +147,8 @@
   "changes",
   "component",
   "components",
+  "draw",
+  "draw_source",
   "grant",
   "granted",
   "intention",
@@ -160,6 +161,7 @@
   "noise_changed_outcome",
   "noise_changed_stance",
   "relational_leading_terms",
+  "replay_matches",
   "stance_shift",
   "stance_shift_max",
   "what",
@@ -202,13 +204,19 @@
   "clarify",
   "refuse"
  ],
+ "core/willingness.py::_by_name": [
+  "autonomy",
+  "honesty",
+  "kindness",
+  "loyalty"
+ ],
  "core/willingness.py::_component_terms": [
   "authored_values",
   "character_benefit",
+  "company",
   "competing_interests",
   "interaction_cost",
   "personal_attitude",
-  "self_consistency",
   "user_benefit"
  ],
  "core/willingness.py::decide": [
@@ -217,8 +225,10 @@
   "calm",
   "curiosity",
   "forgiveness",
+  "listener_room",
   "patience",
-  "pride"
+  "pride",
+  "taking_the_floor"
  ],
  "core/willingness.py::proposal_terms": [
   "character_benefit"
@@ -322,6 +332,7 @@
   "priority",
   "question:",
   "reading",
+  "self:",
   "self:interests:",
   "self_development",
   "source_ref",

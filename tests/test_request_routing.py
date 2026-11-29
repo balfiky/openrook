@@ -2165,7 +2165,9 @@ def test_a_tool_entry_names_the_capability_and_no_component_writes_what_does_not
     # The older field is still read when an answer states it.
     older = read(message, task("search the web for tide tables", capability_requirements=["web.search"]))
     assert older.request_components[0].capability_requirements == ("web.search",)
-    assert len(READING_SYS_PROMPT) < 13_000 and '"capability_requirements"' not in READING_SYS_PROMPT
+    # Raised from 13,000 in Phase 3: value_effects now says how to name each authored value and trait a
+    # part touches and where their one-line meanings are (about 400 characters).
+    assert len(READING_SYS_PROMPT) < 13_500 and '"capability_requirements"' not in READING_SYS_PROMPT
 
 
 # ---------------------------------------------------------------------------

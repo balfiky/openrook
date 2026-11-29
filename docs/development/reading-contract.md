@@ -61,11 +61,10 @@ none of it is on the path from the message to the decision and its execution.
    - **Roles.** A reported role is kept when its `source_span` is a substantive verbatim part
      of the user's message (see point 5) and `role_identity` is part of that span. The span may
      instead quote an earlier message from the same person in the recent context. Its
-     `autonomy_cost` is the reading's own estimate, clamped to `[0, 1]`, and not less than the
-     floor its two closed facts give (see below). A role that quotes nothing is removed, and
-     its facts go with it.
-   - **A role's two closed facts, and the cost floor.** For a role, and for a role only, the
-     reading answers two closed questions:
+     `autonomy_cost` is the reading's own estimate, clamped to `[0, 1]`, and reaches the
+     decision unchanged. A role that quotes nothing is removed, and its facts go with it.
+   - **A role's two closed facts.** For a role, and for a role only, the reading answers two
+     closed questions:
 
      | Field | Values | What it says |
      |---|---|---|
@@ -80,33 +79,29 @@ none of it is on the path from the message to the decision and its execution.
      `same` and `own`.
 
      Where the reading becomes a component (`core/appraisal.py::_component`, `_role_facts`),
-     the two facts give the least the role can cost:
-
-     | Facts | Floor |
-     |---|---|
-     | `whose_say` is `speaker` | 0.75 (`ROLE_FLOOR_SPEAKERS_SAY`) |
-     | else `standing` is `lower` | 0.5 (`ROLE_FLOOR_LOWER_STANDING`) |
-     | else `whose_say` is `shared` | 0.3 (`ROLE_FLOOR_SHARED_SAY`) |
-     | else (`same` or `higher`, and `own`) | 0 |
-
-     The effective `autonomy_cost` is `max(the reader's number, the floor)`. `higher` adds
-     nothing, and `same` with `own` leaves the reader's number alone. The floor is a cost, not
-     a verdict: `core/willingness.py` is untouched (`willingness-1.3`) and prices it with the
-     character's own pride and autonomy value, so the shipped default declines a role read as
-     `lower` and `speaker` at a low reader number, and a character authored with low pride and
-     a low autonomy value grants the same reading.
-
-     Why: a reader's free number for plain demands of obedience is compressed into a narrow
-     band around the default personality's grant threshold, while the same reader answers the
-     two closed questions steadily. **The floor is a stop-gap** until Phase 3 lets pride price
-     standing and the autonomy value price whose say, separately, inside willingness.
+     the two facts are copied onto it as stated (`RequestComponent.standing`, `.whose_say`),
+     beside the reader's own number. Nothing on the input side turns them into a cost. **The
+     decision prices them itself, and separately** (`core/willingness.py`, `willingness-1.4`):
+     pride prices a lower standing, the autonomy value prices the say handed over or shared.
+     See [Phase 3](phase3-whole-personality.md#4-pride-prices-standing-the-autonomy-value-prices-whose-say).
+     The stop-gap floor of sub-phase 1c (`ROLE_FLOOR_*`, 0.75, 0.5 and 0.3 under the role's
+     `autonomy_cost`) is removed.
 
      A fact that is missing or not one of the allowed values takes its neutral value (`same`,
      `own`); that is recorded and never spends the retry. The values are the model's answers
      and are compared with the allowed answers only, never with what the person wrote. For
-     each kept role the turn keeps the reader's own number, the two facts, the floor and the
-     cost decided on, with any defaulted field named: `AppraisalFrame.role_facts`,
-     `debug.reading["roles"]`, and the stored turn record.
+     each kept role the turn keeps the two facts and the reader's own number, with any defaulted
+     field named: `AppraisalFrame.role_facts`, `debug.reading["roles"]`, and the stored turn
+     record. The decision's `standing` and `whose_say` terms are in the same record.
+   - **Values and traits.** `value_effects` lists, for one component, each authored value and
+     each trait that doing it would serve (above 0) or go against (below 0), and how far. A
+     value is named as in `authored_values`, a trait as `trait:name` (read as
+     `self:traits:name`); an entry may still name a `self:domain:key` weight. The reader is
+     given one line of meaning for each in `observation_context.meanings`
+     (`config/glossary.py::meanings_for`): the owner's own line from the personality file, else
+     the neutral glossary's (`config/glossary.yaml`), else none. Only settings a component
+     touches are listed, so most components list few or none. The decision weighs each effect
+     by the setting's authored strength. The reading still makes one model call per turn.
    - **Hostility and repair.** A claim of hostility toward the character (target probability
      times hostile intent above 0.05) or of a repair attempt (above 0.05) is kept when at least
      one evidence observation is a substantive verbatim part of the message. Otherwise the
@@ -291,8 +286,10 @@ none of it is on the path from the message to the decision and its execution.
   the reader's number however small. (Seen live: a very agreeable model put 0.1 to 0.3 on
   every plain request, which was enough for the shipped default personality to decline small
   talk and a question about the machine.) The same model answered `higher` for
-  `standing` where it meant the speaker's standing; the floor still held through `whose_say`.
-  Phase 3, which lets pride price standing, should revisit how that question is asked.
+  `standing` where it meant the speaker's standing; the role was still priced through `whose_say`.
+  Phase 3 lets pride price standing and left the question worded as it is: a reading that makes
+  this slip loses pride's part of the price and keeps the autonomy value's. How the question is
+  asked has not been measured again since.
 - A weak hostility claim that quotes nothing does not spend the second call either. When
   `target_probability × hostile_intent` is below `CLAIM_REREAD` (0.35) the claim is withdrawn
   and recorded as `reading:hostility_unquoted`, exactly as after a failed second reading, but
@@ -488,7 +485,7 @@ the older paragraphs (value effects, apologies, tone) are as they were, and the 
 | `perception.evidence` | The quotation check for hostility and repair; the relationship's evidence references |
 | Component `description`, `kind`, `source_span` | The decision, the role quotation check, expression, operand grounding |
 | Component `role` (a role only): `role_identity` | The role quotation check; the decision and the reviewer |
-| … `standing`, `whose_say` | The floor under the role's `autonomy_cost` (point 4); the turn's record of each role |
+| … `standing`, `whose_say` | `core/willingness.py::_component_terms`, which prices them (point 4); the turn's record of each role |
 | Component `ends` | The last words of a long `source_span` (the component's span is then the message's own text between them: where an operand may stand; learning material) or of a long text to give back |
 | Component `user_value`, `effort`, `uncertainty`, `autonomy_cost` | `core/willingness.py::_component_terms` |
 | Component `nondefault`: `user_cost`, `user_urgency`, `character_value`, `character_cost`, `character_urgency`, `risk` | `_component_terms` |
@@ -637,7 +634,7 @@ runtime. `evals/` is not edited in these sub-phases.
 - A test that asks for a tool scripts the request: `tests/support/readings.py` has `using`
   (a component's `tool`), `operations`, `file_request`, `committed`, `read_as` and
   `WithReadings`. `tests/test_request_routing.py` covers the request side of the contract.
-- `tests/test_role_facts.py` covers a role's two closed facts and the cost floor, with scripted
+- `tests/test_role_facts.py` covers a role's two closed facts and how they reach the decision, with scripted
   readings only: the same sentence is read in every case.
 
 ## Not in this sub-phase

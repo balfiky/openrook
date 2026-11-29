@@ -38,6 +38,7 @@ EXPECTED_PACKAGE_FILES = {
     "interface/static/admin.js",
     "interface/static/admin.css",
     "config/soul.yaml",
+    "config/glossary.yaml",
     "config/modulators.yaml",
     "config/values_seed.yaml",
     "config/semantic_memory.yaml",

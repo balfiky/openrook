@@ -657,10 +657,15 @@ def test_the_older_shape_of_a_reading_is_read_to_the_same_frame():
     # from the topic and those two facts, which it never stated, the frame is the same.
     current = parse_reading(COMPACT, require_content=True)
     read = parse_reading(json.dumps(older), require_content=True)
-    assert replace(read, topics=('the report {draft "B"}',), role_facts=current.role_facts) == current
+    stated = current.role_facts["c0"]
+    with_facts = tuple(replace(part, standing=stated.standing, whose_say=stated.whose_say) if part.kind == "role" else part
+                       for part in read.request_components)
+    assert replace(read, topics=('the report {draft "B"}',), role_facts=current.role_facts,
+                   request_components=with_facts) == current
     facts = read.role_facts["c0"]
     assert (facts.standing, facts.whose_say, facts.defaulted) == ("same", "own", ("standing", "whose_say"))
-    assert facts.autonomy_cost == facts.reader_autonomy_cost == 0.85 and facts.floor == 0.0
+    assert facts.reader_autonomy_cost == read.request_components[0].autonomy_cost == 0.85
+    assert (read.request_components[0].standing, read.request_components[0].whose_say) == ("same", "own")
     # The current shape asks for more than the older one did (a tool, a long text's end, unavailable
     # work, a role's standing and say, what is stated for later) and is still clearly shorter.
     assert len(json.dumps(older, ensure_ascii=False)) > 1.25 * len(json.dumps(WHOLE, ensure_ascii=False))

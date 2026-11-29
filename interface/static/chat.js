@@ -169,6 +169,9 @@ function handleModuleAction(event) {
     'wizard-save-llm': wizardSaveLLM,
     'wizard-save-runtime': wizardSaveRuntimeChannels,
     'wizard-save-soul': wizardSaveSoul,
+    'wizard-add-interest': () => wizardAddRecord('interests'),
+    'wizard-add-opinion': () => wizardAddRecord('opinions'),
+    'wizard-remove-record': () => wizardRemoveRecord(target),
     'wizard-skip-life': wizardSkipLife,
     'wizard-save-life': wizardSaveLife,
     'wizard-finish': wizardFinish,
@@ -853,7 +856,19 @@ const WIZARD_SOUL_GROUPS = [
   ['dispositions', 'Temperament'],
   ['drives', 'Drives'],
 ];
-const WIZARD_SOUL_FIELDS = ['identity', 'voice', 'relational_stance', 'likes', 'dislikes', 'boundaries', 'growth_policy'];
+const WIZARD_SOUL_FIELDS = ['identity', 'voice', 'relational_stance', 'likes', 'dislikes', 'boundaries', 'growth_policy', 'meanings'];
+// Starting interests and opinions: [field in the identity file, row heading, [key, label, kind]...].
+// kind: line (one line), lines (one entry per line), unit (0 to 1).
+const WIZARD_SOUL_RECORDS = {
+  interests: ['Interest', [['topic', 'Topic', 'line'], ['why', 'Why it matters', 'line'],
+    ['questions', 'Open questions, one per line', 'lines'], ['weight', 'How much it matters', 'unit']]],
+  opinions: ['Opinion', [['view', 'View', 'line'], ['reasons', 'Reasons, one per line', 'lines'],
+    ['confidence', 'How sure', 'unit']]],
+};
+const WIZARD_ROLE_LABELS = {
+  built_in: ['used by name', 'The decision uses this setting by name in its own arithmetic. What the reading says a request does to it counts only beyond what that already prices.'],
+  reading: ['through the reading', 'The reading of each request estimates how it touches this setting, and the decision weighs that by its strength.'],
+};
 
 function setWizardOpen(open) {
   WizardState.open = open;
@@ -1118,16 +1133,81 @@ function wizardApplyArchetype(archetype) {
       const entries = Object.entries(soul[group] || {});
       if (!entries.length) return '';
       return '<div><label>' + esc(heading) + '</label><div class="wizard-slider-grid">' +
-        entries.map(([key, value]) => {
-          const pct = Math.round(Number(value) * 100);
-          return '<div class="wizard-slider"><div class="wizard-slider-head"><span>' + esc(key.replace(/_/g, ' ')) +
-            '</span><span class="wiz-val-label">' + (pct / 100).toFixed(2) + '</span></div>' +
-            '<input type="range" min="0" max="100" step="5" value="' + pct + '" id="wiz-val-' + esc(group) + '-' + esc(key) +
-            '" data-group="' + esc(group) + '" data-key="' + esc(key) + '"></div>';
-        }).join('') + '</div></div>';
-    }).join('');
+        entries.map(([key, value]) => wizardSliderHtml(group, key, value, ((preset.settings || {})[group] || {})[key])).join('') +
+        '</div></div>';
+    }).join('') +
+      '<div><label>Spontaneity</label><small>How much chance enters its choices. At 0 the same situation always gives the same choice. At 0.5 about one close call in ten goes the other way and clear choices never do; at 1 about three in ten. Strong feeling raises it.</small><div class="wizard-slider-grid">' +
+      wizardSliderHtml('spontaneity', 'spontaneity', soul.spontaneity === undefined ? 0.5 : soul.spontaneity,
+        ((preset.settings || {}).spontaneity || {}).spontaneity) + '</div></div>';
   }
+  Object.keys(WIZARD_SOUL_RECORDS).forEach(field => wizardRenderRecords(field, soul[field] || []));
   wizardUpdateSliderLabels();
+}
+
+function wizardSliderHtml(group, key, value, setting) {
+  const pct = Math.round(Number(value) * 100);
+  const role = WIZARD_ROLE_LABELS[(setting || {}).role];
+  const meaning = (setting || {}).meaning || '';
+  return '<div class="wizard-slider"><div class="wizard-slider-head"><span>' + esc(key.replace(/_/g, ' ')) +
+    (role ? ' <span class="wizard-role" title="' + escAttr(role[1]) + '">' + esc(role[0]) + '</span>' : '') +
+    '</span><span class="wiz-val-label">' + (pct / 100).toFixed(2) + '</span></div>' +
+    (meaning ? '<small class="wizard-meaning">' + esc(meaning) + '</small>' : '') +
+    '<input type="range" min="0" max="100" step="5" value="' + pct + '" id="wiz-val-' + escAttr(group) + '-' + escAttr(key) +
+    '" data-group="' + escAttr(group) + '" data-key="' + escAttr(key) + '"></div>';
+}
+
+// Starting interests and opinions are edited as rows; what the rows hold is what gets saved.
+function wizardRenderRecords(field, records) {
+  const host = document.getElementById('wiz-soul-' + field);
+  if (!host) return;
+  const [heading, columns] = WIZARD_SOUL_RECORDS[field];
+  host.innerHTML = records.map((record, index) =>
+    '<div class="wizard-record" data-record="' + escAttr(field) + '" data-topic="' + escAttr(record.topic || '') + '">' +
+    '<div class="wizard-slider-head"><span>' + esc(heading + ' ' + (index + 1)) + '</span>' +
+    '<button type="button" class="secondary" data-action="wizard-remove-record">Remove</button></div>' +
+    columns.map(([key, label, kind]) => {
+      const id = escAttr('wiz-soul-' + field + '-' + index + '-' + key);
+      const value = record[key];
+      let input;
+      if (kind === 'lines') {
+        input = '<textarea id="' + id + '" rows="2" data-key="' + escAttr(key) + '" data-kind="lines">' + esc((value || []).join('\n')) + '</textarea>';
+      } else if (kind === 'unit') {
+        input = '<input id="' + id + '" type="number" min="0" max="1" step="0.05" data-key="' + escAttr(key) + '" data-kind="unit" value="' +
+          escAttr(String(value === undefined ? 0.5 : value)) + '">';
+      } else {
+        input = '<input id="' + id + '" type="text" data-key="' + escAttr(key) + '" data-kind="line" value="' + escAttr(value || '') + '">';
+      }
+      return '<label for="' + id + '">' + esc(label) + '</label>' + input;
+    }).join('') + '</div>').join('');
+}
+
+function wizardReadRecords(field) {
+  const records = [];
+  document.querySelectorAll('#wiz-soul-' + field + ' .wizard-record').forEach(row => {
+    // An opinion keeps the topic it is filed under; a new one is filed under its view.
+    const record = row.dataset.topic ? {topic: row.dataset.topic} : {};
+    row.querySelectorAll('[data-key]').forEach(input => {
+      if (input.dataset.kind === 'lines') record[input.dataset.key] = input.value.split('\n').map(v => v.trim()).filter(Boolean);
+      else if (input.dataset.kind === 'unit') record[input.dataset.key] = Math.min(1, Math.max(0, Number(input.value) || 0));
+      else record[input.dataset.key] = input.value.trim();
+    });
+    records.push(record);
+  });
+  return records;
+}
+
+function wizardAddRecord(field) {
+  wizardRenderRecords(field, wizardReadRecords(field).concat([{}]));
+  wizardUpdateSoulPreview();
+}
+
+function wizardRemoveRecord(button) {
+  const row = button.closest('.wizard-record');
+  if (!row) return;
+  const field = row.dataset.record;
+  row.remove();
+  wizardRenderRecords(field, wizardReadRecords(field));
+  wizardUpdateSoulPreview();
 }
 
 function wizardUpdateSliderLabels() {
@@ -1163,6 +1243,11 @@ function wizardBuildSoulPayload() {
     });
     payload[group] = values;
   });
+  const spontaneity = document.getElementById('wiz-val-spontaneity-spontaneity');
+  payload.spontaneity = spontaneity ? Number(spontaneity.value) / 100 : (base.spontaneity === undefined ? 0.5 : base.spontaneity);
+  // A row without its first field (topic or view) is an empty row, not a record.
+  payload.interests = wizardReadRecords('interests').filter(record => record.topic);
+  payload.opinions = wizardReadRecords('opinions').filter(record => record.view);
   return payload;
 }
 
@@ -1311,6 +1396,7 @@ function gb(id) {
 function lines(id) { return gv(id).split('\n').map(s=>s.trim()).filter(Boolean); }
 function splitLoose(value) { return String(value || '').split(/[\n,]/).map(s=>s.trim()).filter(Boolean); }
 function esc(s) { const d = document.createElement('div'); d.textContent = s||''; return d.innerHTML; }
+function escAttr(s) { return esc(s).replace(/"/g, '&quot;'); }
 function trunc(s, n) { return s && s.length > n ? s.substring(0, n) + '...' : (s || ''); }
 function downloadJson(filename, data) {
   const blob = new Blob([JSON.stringify(data, null, 2)], {type: 'application/json'});

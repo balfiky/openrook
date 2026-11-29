@@ -21,6 +21,6 @@ def test_explanation_uses_decision_time_state_after_live_state_changes():
     explanation = explain_turn(debug)
     assert f"energy is {d.state.energy:.2f}" in explanation["state"]
     assert str(d.seed) in explanation["strategy"]
-    assert "self_consistency" in explanation["strategy"]
+    assert "whose_say" in explanation["strategy"]
     assert explanation["delivery"] == "backend_failure"
     assert asdict(d.state)["energy"] == 1

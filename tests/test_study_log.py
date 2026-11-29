@@ -143,7 +143,7 @@ class TestCounterfactual:
         cf = counterfactual(_decision())
         leading = cf["components"][0]["leading_terms"]
         assert 1 <= len(leading) <= 3
-        assert all(item["term"] != "seeded_noise" for item in leading)
+        assert all(item["term"] != "spontaneity" for item in leading)
         assert [abs(i["value"]) for i in leading] == sorted((abs(i["value"]) for i in leading), reverse=True)
         assert "noise" in cf["components"][0]
 

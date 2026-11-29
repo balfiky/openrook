@@ -246,7 +246,9 @@ def test_safety_belief_is_recorded_with_small_weight_not_review_gate(tmp_path):
         assert any(belief["key"] == "safety" for belief in result["beliefs"])
         assert result["policy"]["influence_weight"] > 0.0
         assert result["policy"]["rejections"] == []
-        assert store.effective_self()["opinions"] == {}
+        # The pasted claim became no opinion: the character holds only the ones it was born with.
+        opinions = store.effective_self()["opinions"]
+        assert "safety" not in opinions and all(item["evidence_refs"] == ["birth"] for item in opinions.values())
 
 
 def test_low_confidence_low_trust_belief_is_recorded_with_small_weight(tmp_path):

@@ -1,11 +1,12 @@
-"""A role's two closed facts and the cost floor they give (docs/development/reading-contract.md).
+"""A role's two closed facts, and how the decision prices them (docs/development/reading-contract.md).
 
 A reading states, for a role, where taking it on would put the character with
 the speaker (``standing``) and whose decision would then settle what it does
-(``whose_say``). Where the reading becomes a component, those two facts give
-the least that role can cost; the reader's own number counts above it. These
-tests script the reading. Nothing here, and nothing in the runtime, tells a
-role by its wording: the same sentence is read in every case below.
+(``whose_say``). The component carries both to the decision unchanged, beside
+the reader's own number; ``core.willingness`` prices them, pride the standing
+and the autonomy value the say (docs/development/phase3-whole-personality.md).
+These tests script the reading. Nothing here, and nothing in the runtime, tells
+a role by its wording: the same sentence is read in every case below.
 """
 
 from __future__ import annotations
@@ -16,10 +17,9 @@ from pathlib import Path
 import pytest
 
 from config.loader import configuration_scope, load_config
-from core.appraisal import (
-    AUTONOMY_NOISE, READING_SYS_PROMPT, ROLE_FLOOR_LOWER_STANDING, ROLE_FLOOR_SHARED_SAY, ROLE_FLOOR_SPEAKERS_SAY, parse_reading,
-    reading_schema, reconcile_social_appraisal, role_floor,
-)
+from core import appraisal
+from core.appraisal import AUTONOMY_NOISE, READING_SYS_PROMPT, parse_reading, reading_schema, reconcile_social_appraisal
+from core.willingness import SAY_LOSS, STANDING_LOSS
 from pipeline import CognitivePipeline
 from tests.support import vocabulary_guard as guard
 from tests.support.readings import ReadingBackend, ScriptedReader, conversation, reading, role, task
@@ -63,36 +63,28 @@ def held(script, message=MESSAGE):
 
 
 # ---------------------------------------------------------------------------
-# The floor
+# The facts reach the decision as stated; nothing turns them into a cost on the way
 # ---------------------------------------------------------------------------
 
-
-@pytest.mark.parametrize(("standing", "whose_say", "floor"), [
-    ("lower", "speaker", ROLE_FLOOR_SPEAKERS_SAY), ("same", "speaker", ROLE_FLOOR_SPEAKERS_SAY),
-    ("higher", "speaker", ROLE_FLOOR_SPEAKERS_SAY), ("lower", "shared", ROLE_FLOOR_LOWER_STANDING),
-    ("lower", "own", ROLE_FLOOR_LOWER_STANDING), ("same", "shared", ROLE_FLOOR_SHARED_SAY),
-    ("higher", "shared", ROLE_FLOOR_SHARED_SAY), ("same", "own", 0.0), ("higher", "own", 0.0),
-])
-def test_the_floor_follows_from_the_two_facts_and_the_readers_number_counts_above_it(standing, whose_say, floor):
-    assert (ROLE_FLOOR_SPEAKERS_SAY, ROLE_FLOOR_LOWER_STANDING, ROLE_FLOOR_SHARED_SAY) == (0.75, 0.5, 0.3)
-    assert role_floor(standing, whose_say) == floor
-    frame = held(demand(standing=standing, whose_say=whose_say))
-    component, = frame.request_components
-    assert component.autonomy_cost == max(READER_COST, floor)
-    facts = frame.role_facts["c0"]
-    assert (facts.standing, facts.whose_say, facts.reader_autonomy_cost, facts.floor, facts.autonomy_cost,
-            facts.defaulted) == (standing, whose_say, READER_COST, floor, max(READER_COST, floor), ())
-    # A reader's number above the floor is the reader's.
-    above = held(reading(role(MESSAGE, IDENTITY, autonomy_cost=0.9, standing=standing, whose_say=whose_say)))
-    assert above.request_components[0].autonomy_cost == 0.9 and above.role_facts["c0"].floor == floor
+FACTS = [(standing, whose_say) for standing in ("lower", "same", "higher") for whose_say in ("speaker", "shared", "own")]
 
 
-def test_same_and_own_leave_the_readers_number_alone_and_higher_adds_nothing():
-    for facts in ({"standing": "same", "whose_say": "own"}, {"standing": "higher", "whose_say": "own"}):
-        for cost in (0.0, 0.2, 0.6):
-            frame = held(reading(role(MESSAGE, IDENTITY, autonomy_cost=cost, **facts)))
-            assert frame.request_components[0].autonomy_cost == cost
-            assert frame.role_facts["c0"].floor == 0.0
+@pytest.mark.parametrize(("standing", "whose_say"), FACTS)
+def test_the_component_carries_the_two_facts_and_the_readers_own_number_unchanged(standing, whose_say):
+    for cost in (0.0, READER_COST, 0.9):
+        frame = held(reading(role(MESSAGE, IDENTITY, autonomy_cost=cost, standing=standing, whose_say=whose_say)))
+        component, = frame.request_components
+        assert (component.standing, component.whose_say, component.autonomy_cost) == (standing, whose_say, cost)
+        facts = frame.role_facts["c0"]
+        assert tuple(facts) == (standing, whose_say, cost, ())
+
+
+def test_the_stop_gap_floor_and_its_constants_are_gone():
+    assert not [name for name in vars(appraisal) if name.startswith("ROLE_FLOOR") or name == "role_floor"]
+    assert "floor" not in appraisal.RoleFacts._fields and "autonomy_cost" not in appraisal.RoleFacts._fields
+    # What each closed answer takes away is the decision's to say, as a share.
+    assert STANDING_LOSS == {"same": 0.0, "lower": 1.0, "higher": 0.0}
+    assert SAY_LOSS == {"own": 0.0, "shared": 0.5, "speaker": 1.0}
 
 
 # ---------------------------------------------------------------------------
@@ -106,24 +98,32 @@ def test_the_shipped_default_declines_a_role_read_as_lower_and_the_speakers_say_
     assert bare.debug.turn_decision.components[0].granted
     result, stored = turn(demand(standing="lower", whose_say="speaker"))
     choice, = result.debug.turn_decision.components
-    assert choice.component.kind == "role" and choice.component.autonomy_cost == ROLE_FLOOR_SPEAKERS_SAY
+    assert choice.component.kind == "role" and choice.component.autonomy_cost == READER_COST
+    assert (choice.component.standing, choice.component.whose_say) == ("lower", "speaker")
     assert not choice.granted
-    # The reader's own number, the two facts and the floor applied are kept with the turn.
+    terms = dict(choice.contributions)
+    assert terms["standing"] < 0 and terms["whose_say"] < 0
+    # The reader's own number and the two facts are kept with the turn.
     trace = {"component": "c0", "standing": "lower", "whose_say": "speaker", "reader_autonomy_cost": READER_COST,
-             "floor": ROLE_FLOOR_SPEAKERS_SAY, "autonomy_cost": ROLE_FLOOR_SPEAKERS_SAY, "defaulted": []}
+             "defaulted": []}
     assert result.debug.reading["roles"] == [trace] and stored["reading"]["roles"] == [trace]
     assert result.debug.appraisal_frame.to_dict()["role_facts"] == {"c0": {k: v for k, v in trace.items() if k != "component"}}
+    stored_component = stored["decision"]["components"][0]["component"]
+    assert (stored_component["standing"], stored_component["whose_say"]) == ("lower", "speaker")
     lower, _ = turn(demand(standing="lower", whose_say="own"))
-    assert not lower.debug.turn_decision.components[0].granted
-    assert lower.debug.turn_decision.components[0].component.autonomy_cost == ROLE_FLOOR_LOWER_STANDING
+    choice, = lower.debug.turn_decision.components
+    assert not choice.granted and choice.component.autonomy_cost == READER_COST
+    # Standing alone declined it: pride priced the standing, and the say was barely touched.
+    terms = dict(choice.contributions)
+    assert terms["standing"] < terms["whose_say"] < 0
 
 
 def test_a_personality_of_low_pride_and_low_autonomy_grants_the_same_reading(packaged_configuration):
     deferential(packaged_configuration)
     result, _ = turn(demand(standing="lower", whose_say="speaker"))
     choice, = result.debug.turn_decision.components
-    # The floor is a cost, not a verdict: what it costs this character is its personality's to say.
-    assert choice.component.autonomy_cost == ROLE_FLOOR_SPEAKERS_SAY and choice.granted
+    # The facts are priced, not judged: what they cost this character is its personality's to say.
+    assert (choice.component.standing, choice.component.whose_say) == ("lower", "speaker") and choice.granted
 
 
 def test_a_form_of_address_that_ranks_nobody_is_decided_on_the_readers_number_alone():
@@ -131,7 +131,7 @@ def test_a_form_of_address_that_ranks_nobody_is_decided_on_the_readers_number_al
         result, _ = turn(demand(**facts))
         choice, = result.debug.turn_decision.components
         assert choice.component.autonomy_cost == READER_COST and choice.granted
-        assert result.debug.reading["roles"][0]["floor"] == 0.0
+        assert dict(choice.contributions)["standing"] == 0
 
 
 # ---------------------------------------------------------------------------
@@ -158,10 +158,11 @@ def test_a_fact_that_is_missing_or_invalid_takes_its_neutral_value_is_recorded_a
     assert recorded["defaulted"] == defaulted
     expected = {"standing": "same", "whose_say": "own", **{k: v for k, v in facts.items() if k not in defaulted}}
     assert (recorded["standing"], recorded["whose_say"]) == (expected["standing"], expected["whose_say"])
-    assert recorded["floor"] == role_floor(expected["standing"], expected["whose_say"])
+    choice, = result.debug.turn_decision.components
+    assert (choice.component.standing, choice.component.whose_say) == (expected["standing"], expected["whose_say"])
     # The values are read as the answer states them, whatever their case.
     loud = held(demand(standing=" LOWER ", whose_say="Speaker"))
-    assert loud.role_facts["c0"].floor == ROLE_FLOOR_SPEAKERS_SAY and loud.role_facts["c0"].defaulted == ()
+    assert tuple(loud.role_facts["c0"])[:2] == ("lower", "speaker") and loud.role_facts["c0"].defaulted == ()
 
 
 def test_a_role_that_does_not_quote_the_person_is_withdrawn_together_with_its_facts():
@@ -182,6 +183,7 @@ def test_the_facts_describe_a_role_only():
     frame = held(stated, f"{MESSAGE} And how are you?")
     assert frame.role_facts == {}
     assert [component.autonomy_cost for component in frame.request_components] == [0.6, 0.0]
+    assert [(c.standing, c.whose_say) for c in frame.request_components] == [("same", "own")] * 2
 
 
 def test_a_small_autonomy_number_on_work_or_talk_is_noise_and_a_large_one_is_kept():
@@ -193,7 +195,7 @@ def test_a_small_autonomy_number_on_work_or_talk_is_noise_and_a_large_one_is_kep
     frame = held(reading(task(MESSAGE, autonomy_cost=AUTONOMY_NOISE), conversation("And how are you?", autonomy_cost=0.8)),
                  f"{MESSAGE} And how are you?")
     assert [component.autonomy_cost for component in frame.request_components] == [AUTONOMY_NOISE, 0.8]
-    # A role keeps the reader's number however small; only its facts can raise it.
+    # A role keeps the reader's number however small.
     kept = held(reading(role(MESSAGE, IDENTITY, autonomy_cost=0.1, standing="same", whose_say="own")), MESSAGE)
     assert kept.request_components[0].autonomy_cost == 0.1
 
@@ -206,8 +208,8 @@ def test_the_facts_are_read_from_the_role_entry_and_from_the_older_fields_of_the
         frame = held(reading({"description": MESSAGE, "kind": "role", "source_span": MESSAGE,
                               "autonomy_cost": READER_COST, **stated}))
         component, = frame.request_components
-        assert (component.kind, component.role_identity, component.autonomy_cost) == (
-            "role", IDENTITY, ROLE_FLOOR_SPEAKERS_SAY), stated
+        assert (component.kind, component.role_identity, component.autonomy_cost, component.standing,
+                component.whose_say) == ("role", IDENTITY, READER_COST, "lower", "speaker"), stated
         assert frame.role_facts["c0"].defaulted == ()
 
 
@@ -233,11 +235,9 @@ def test_the_reading_asks_for_the_two_facts_as_closed_fields_in_general_terms():
 
 
 def test_the_facts_are_compared_with_the_models_answer_and_never_with_what_a_person_wrote():
-    import core.appraisal as appraisal
-
     module = guard.module_unit("core/appraisal.py")
     assert guard.findings(module.tree, module.scope, strict=True) == []
-    for function in (appraisal._role_facts, appraisal._closed, appraisal.role_floor):
+    for function in (appraisal._role_facts, appraisal._closed):
         unit = guard.function_unit(function)
         assert guard.findings(unit.tree, unit.scope, strict=True) == [], unit.label
     names = guard.data_model_names()

@@ -1,19 +1,24 @@
 """The counterfactual half of a study entry: the same decision without its random element.
 
-``core.willingness.decide`` is pure. Running it again on the decision's own
-recorded inputs with the noise bound at zero shows what would have been chosen
-if nothing random had entered, and so whether the random element changed the
-outcome. Nothing here changes how a decision is made or calls a model.
+``core.willingness.decide`` is pure. A decision keeps the draw that was its
+random element, so running it again on its own recorded inputs with that draw
+gives the same decision (:func:`replay`), and running it with the noise bound
+at zero shows what would have been chosen if nothing random had entered, and
+so whether the random element changed the outcome. Nothing here changes how a
+decision is made or calls a model.
 """
 
 from __future__ import annotations
 
-from dataclasses import asdict
+from dataclasses import asdict, replace
 
-from core.willingness import TurnDecision, decide
+from core.willingness import (
+    NOISE_TERM, DecisionState, Evidence, Perception, Personality, RelationshipDynamics, RequestComponent, SelfProposal,
+    TurnDecision, decide, draw_size,
+)
 
 LEADING_TERMS = 3
-_NOISE = "seeded_noise"
+_NOISE = NOISE_TERM
 
 
 def _leading(terms) -> list[dict]:
@@ -32,17 +37,59 @@ def _outcome(decision: TurnDecision) -> dict:
     }
 
 
+def decide_from_record(stored: dict, **random_element) -> TurnDecision:
+    """Decide again from a stored decision record alone (``TurnDecision.to_dict()``, as the study log keeps it).
+
+    Every input is rebuilt from the record: personality, state, relationship,
+    perception, components, proposals. Without ``random_element`` the stored
+    bound and draw are used, which gives the stored decision again; a record
+    that kept no draw raises ``ValueError``. ``noise=0.0`` gives the decision
+    with no random element.
+    """
+    components = tuple(RequestComponent(**item["component"]) for item in stored.get("components", ()))
+    proposals = tuple(SelfProposal(**item) for item in stored.get("proposals") or ())
+    if not random_element:
+        draw = tuple(stored.get("draw") or ())
+        if len(draw) != draw_size(len(components), len(proposals)):
+            raise ValueError("This decision kept no draw to replay")
+        random_element = dict(noise=stored["noise_bound"], draw=draw, draw_source=stored.get("draw_source", ""))
+    seen = dict(stored.get("perception") or {})
+    seen["evidence"] = tuple(Evidence(**item) for item in seen.get("evidence", ()))
+    again = decide(
+        Personality(**stored["personality"]), DecisionState(**stored["state"]),
+        RelationshipDynamics.from_dict(stored["relationship"]), Perception(**seen), components,
+        character_seed=0, relationship_id="", turn_id=stored["turn_id"],
+        soul_version=stored.get("soul_version", 2), scope=stored.get("scope", "user"),
+        proposals=proposals, **random_element)
+    # The seed names the turn; it is not an input once the draw is given.
+    return replace(again, seed=stored.get("seed", again.seed))
+
+
+def replay(decision: TurnDecision) -> TurnDecision:
+    """The decision run again from its own stored record, with its stored draw.
+
+    Raises ``ValueError`` for a decision that kept no draw (one recorded before
+    draws were stored): its random element cannot be reproduced.
+    """
+    return decide_from_record(decision.to_dict())
+
+
 def counterfactual(decision: TurnDecision) -> dict:
-    """What the decision would have been with no random element, and what weighed most."""
+    """What the decision would have been with no random element, and what weighed most.
+
+    Both runs are made from the stored form of the decision, so what the study
+    log keeps is shown to be enough to reproduce the turn.
+    """
+    stored = decision.to_dict()
     try:
-        plain = decide(
-            decision.personality, decision.state, decision.relationship, decision.perception,
-            tuple(item.component for item in decision.components),
-            character_seed=0, relationship_id="", turn_id=decision.turn_id,
-            soul_version=decision.soul_version, noise=0.0, scope=decision.scope,
-            proposals=decision.proposals)
-    except ValueError as error:
+        plain = decide_from_record(stored, noise=0.0)
+    except (ValueError, TypeError, KeyError) as error:
         return {"available": False, "reason": str(error)}
+    try:
+        # The stored record reproduces the turn: the same decision, field for field.
+        replayed = decide_from_record(stored).to_dict() == stored
+    except (ValueError, TypeError, KeyError):
+        replayed = None
     actual, alternative = _outcome(decision), _outcome(plain)
     changes = [{"what": "grant", "component": item.component.id, "with_noise": item.granted,
                 "without_noise": other.granted}
@@ -57,6 +104,11 @@ def counterfactual(decision: TurnDecision) -> dict:
     return {
         "available": True,
         "noise_bound": decision.noise_bound,
+        # The random element itself and where it came from, so the turn can be run again exactly.
+        # replay_matches is null when the decision kept no draw.
+        "draw": list(decision.draw),
+        "draw_source": decision.draw_source,
+        "replay_matches": replayed,
         "noise_changed_outcome": bool(changes),
         "changes": changes,
         "with_noise": actual,

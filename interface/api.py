@@ -474,11 +474,25 @@ class AdminSoulUpdateRequest(BaseModel):
     core_values: dict[str, float] = Field(default_factory=dict)
     initial_traits: dict[str, float] = Field(default_factory=dict)
     drives: dict[str, float] = Field(default_factory=dict)
+    # How much chance enters its choices. The same documented default as a file without the setting.
+    spontaneity: float = Field(default=0.5, ge=0.0, le=1.0)
+    # Starting interests ({topic, why, questions, weight}) and opinions ({topic, view, reasons, confidence}).
+    interests: list[dict] = Field(default_factory=list, max_length=12)
+    opinions: list[dict] = Field(default_factory=list, max_length=12)
+    # The owner's own one-line meaning of a value or trait, by its name.
+    meanings: dict[str, str] = Field(default_factory=dict)
 
     @model_validator(mode="after")
     def _canonical_dispositions(self):
-        from config.loader import canonical_dispositions
-        self.dispositions = canonical_dispositions(self.dispositions, self.initial_traits)
+        from config.loader import canonical_dispositions, canonical_interests, canonical_opinions
+        canonical = canonical_dispositions(self.dispositions, self.initial_traits)
+        if "dispositions" in self.model_fields_set or canonical:
+            self.dispositions = canonical
+        # Only what the request states: an unstated field must not come to count as stated.
+        if "interests" in self.model_fields_set:
+            self.interests = canonical_interests(self.interests)
+        if "opinions" in self.model_fields_set:
+            self.opinions = canonical_opinions(self.opinions)
         self.schema_version = 2
         return self
 

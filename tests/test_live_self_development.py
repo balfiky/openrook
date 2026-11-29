@@ -97,7 +97,7 @@ def test_ordinary_interaction_develops_retained_self_and_choice_without_session_
         assert any("maps" in p.content for p in proposals[0])
         assert any("acoustics" in p.content for p in proposals[1])
         assert not proposals[-1]
-        choices = [decide(Personality.from_self(state), DecisionState(), RelationshipDynamics(), Perception(), (),
+        choices = [decide(Personality.from_self(state), DecisionState(), RelationshipDynamics(), Perception(affiliation=1.0), (),
                           proposals=proposed, character_seed=0, relationship_id="fixed", turn_id="probe", noise=0)
                    for state, proposed in zip(retained, proposals)]
         assert choices[0].selected_intention and choices[1].selected_intention
@@ -173,7 +173,7 @@ def test_selected_substantive_intention_is_not_silence_at_zero_relational_engage
     state = DecisionState(trust=0, bonding=0, energy=0.8)
     proposal = SelfProposal("view", "share", "Survey geometry differs from rendered geometry.",
                             "Repeated audits exposed omissions.", ("self:opinions:geometry",), 1, effort=0.1)
-    choice = decide(personality, state, RelationshipDynamics(h=1, r=1), Perception(), (), proposals=(proposal,),
+    choice = decide(personality, state, RelationshipDynamics(h=1, r=1), Perception(affiliation=1.0), (), proposals=(proposal,),
                     character_seed=0, relationship_id="fixed", turn_id="1", noise=0)
     assert choice.stance.engagement == 0 and choice.selected_intention == proposal
     assert not choice.chosen_silence

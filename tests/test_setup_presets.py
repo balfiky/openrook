@@ -138,7 +138,7 @@ def _run_setup(tmp_path, answers, prompts=None, **kwargs):
 
 def test_terminal_tools_prompt_defaults_to_yes(tmp_path):
     prompts: list[str] = []
-    _run_setup(tmp_path, _BASE + ["", "", "", "", "", ""], prompts)
+    _run_setup(tmp_path, _BASE + ["", "", "", "", "", "", ""], prompts)
     assert any("Enable agentic tools? [Y/n]" in p for p in prompts)
     saved = RuntimeConfig.from_yaml(str(tmp_path / "runtime_config.yaml"))
     assert saved.tools_enabled is True
@@ -146,9 +146,13 @@ def test_terminal_tools_prompt_defaults_to_yes(tmp_path):
 
 
 def test_terminal_prints_summary_not_json_unless_requested(tmp_path):
-    answers = _BASE + ["n", "Jarvis", "2"]
+    answers = _BASE + ["n", "Jarvis", "2", ""]
     out = "\n".join(_run_setup(tmp_path, answers))
     assert "Personality for Jarvis" in out and "Strongest drives" in out
+    # The summary says which settings the decision uses by name, and lists what it starts life with.
+    assert "Used by name in the decision:" in out and "Act through the reading of each request: competence" in out
+    assert "Spontaneity: 0.40" in out and "why projects run late (0.50)" in out
+    assert "Most meetings should have been one paragraph. (0.55 sure)" in out
     assert "Sharp operator:" in out and "Steady companion:" in out
     assert '"core_values"' not in out and "--show-identity" in out
     again = tmp_path / "again"
@@ -162,3 +166,149 @@ def test_prompt_ends_line_for_piped_input(monkeypatch, capsys):
     monkeypatch.setattr(setup_mod.sys, "stdin", type("S", (), {"isatty": lambda self: False})())
     setup_mod._prompt_yes_no("Configure Telegram now?", default=False, input_fn=input)
     assert capsys.readouterr().out == "\n"
+
+
+def test_terminal_setup_edits_spontaneity_starting_interests_and_opinions(tmp_path):
+    import yaml
+
+    answers = _BASE + ["n", "Jarvis", "2", "y",
+                       "0.9",                                   # spontaneity
+                       "", "", "", "",                          # first interest: kept as it is
+                       "-",                                     # second interest: removed
+                       "endgames", "", "Why is the king a fighter there?; When is a draw a win?", "0.3",
+                       "lighthouses", "They are built to be found.", "Who kept them?", "0.6",   # a new one
+                       "",                                      # no further interest
+                       "", "", "",                              # first opinion: kept
+                       "-", "-",                                # second and third opinion: removed
+                       "Checklists beat memory.", "Memory fails under load", "0.7",
+                       ""]                                      # no further opinion
+    out = "\n".join(_run_setup(tmp_path, answers))
+    soul = yaml.safe_load((tmp_path / "identity" / "soul.yaml").read_text(encoding="utf-8"))["soul"]
+    assert soul["spontaneity"] == 0.9
+    assert [item["topic"] for item in soul["interests"]] == ["why projects run late", "endgames", "lighthouses"]
+    assert soul["interests"][0]["weight"] == 0.5 and len(soul["interests"][0]["questions"]) == 2
+    assert soul["interests"][1] == {"topic": "endgames", "why": "With few pieces left there is nowhere to hide a bad idea.",
+                                    "questions": ["Why is the king a fighter there?", "When is a draw a win?"], "weight": 0.3}
+    assert soul["interests"][2] == {"topic": "lighthouses", "why": "They are built to be found.",
+                                    "questions": ["Who kept them?"], "weight": 0.6}
+    assert [item["view"] for item in soul["opinions"]] == ["Most meetings should have been one paragraph.",
+                                                           "Checklists beat memory."]
+    assert soul["opinions"][0]["topic"] == "meetings" and soul["opinions"][0]["confidence"] == 0.55
+    assert soul["opinions"][1] == {"topic": "Checklists beat memory.", "view": "Checklists beat memory.",
+                                   "reasons": ["Memory fails under load"], "confidence": 0.7}
+    assert "Spontaneity: 0.90" in out and "lighthouses (0.60)" in out
+    SoulConfig(**{key: value for key, value in soul.items()})
+
+
+def _identity_client(tmp_path, monkeypatch):
+    runtime_path = tmp_path / "runtime_config.yaml"
+    RuntimeConfig(data_dir=str(tmp_path / "data"), api_key="tok").write_yaml(str(runtime_path))
+    monkeypatch.setenv("OPENROOK_RUNTIME_CONFIG", str(runtime_path))
+    monkeypatch.setattr(api_mod, "RUNTIME_CONFIG_PATH", str(runtime_path))
+    monkeypatch.setattr(api_mod, "_detach_session_manager_for_reload", lambda reason="": (False, None))
+    monkeypatch.setattr(api_mod, "_refresh_live_channel_session_manager", lambda: None)
+    app = FastAPI()
+    app.include_router(identity_router)
+
+    def call(method, path, **kwargs):
+        async def go():
+            async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://t") as client:
+                return await client.request(method, path, headers={"Authorization": "Bearer tok"}, **kwargs)
+        return asyncio.run(go())
+
+    return call
+
+
+def test_identity_api_saves_and_returns_starting_interests_opinions_and_spontaneity(tmp_path, monkeypatch):
+    import yaml
+    from config.loader import reset_config
+
+    call = _identity_client(tmp_path, monkeypatch)
+    try:
+        packaged = call("GET", "/admin/soul").json()
+        assert packaged["soul"]["spontaneity"] == 0.5 and len(packaged["soul"]["interests"]) == 3
+        assert packaged["settings"]["core_values"]["justice"]["role"] == "reading"
+        assert packaged["settings"]["dispositions"]["pride"] == {
+            "meaning": "how much its standing and self-respect matter to it", "role": "built_in"}
+        operator = next(p for p in call("GET", "/admin/soul/presets").json()["presets"] if p["key"] == "operator")
+        soul = {**operator["soul"], "schema_version": 2, "character_seed": 0, "name": "Vex", "spontaneity": 0.85,
+                "meanings": {"competence": "getting it right the first time"}}
+        saved = call("POST", "/admin/soul", json=soul)
+        assert saved.status_code == 200 and saved.json()["soul"] == soul
+        written = yaml.safe_load((tmp_path / "config" / "soul.yaml").read_text(encoding="utf-8"))["soul"]
+        assert written["spontaneity"] == 0.85 and written["interests"] == operator["soul"]["interests"]
+        assert written["opinions"] == operator["soul"]["opinions"]
+        assert saved.json()["settings"]["core_values"]["competence"] == {
+            "meaning": "getting it right the first time", "role": "reading"}
+        # Unstated means unchanged: a save that leaves the new fields and the weights out keeps them.
+        optional = {"spontaneity", "interests", "opinions", "meanings"}
+        weights = {"core_values", "initial_traits", "drives", "dispositions"}
+        partial = {key: value for key, value in soul.items() if key not in optional | weights}
+        partial["identity"] = "A new line about itself."
+        again = call("POST", "/admin/soul", json=partial)
+        assert again.status_code == 200 and again.json()["soul"] == {**soul, "identity": "A new line about itself."}
+        written = yaml.safe_load((tmp_path / "config" / "soul.yaml").read_text(encoding="utf-8"))["soul"]
+        assert written["interests"] == soul["interests"] and written["core_values"] == soul["core_values"]
+        # The chat page's text box: the text is parsed to a draft that states no weights, interests
+        # or opinions, and saving that draft deletes none of them.
+        text = "Name: Vex\n\nA plainer line about itself.\n\nCore tone: Dry.\n\nLikes: tea, rain"
+        draft = call("POST", "/admin/soul/import", json={"raw": text}).json()
+        assert draft["source"] == "text" and not (optional | weights) & set(draft["draft"])
+        boxed = call("POST", "/admin/soul", json=draft["draft"]).json()["soul"]
+        assert boxed["identity"] == "A plainer line about itself." and boxed["likes"] == ["tea", "rain"]
+        for field in optional | weights:
+            assert boxed[field] == soul[field], field
+        # Stating a field empty does clear it.
+        cleared = call("POST", "/admin/soul", json={**partial, "interests": [], "meanings": {}}).json()["soul"]
+        assert cleared["interests"] == [] and cleared["meanings"] == {} and cleared["opinions"] == soul["opinions"]
+        plain = partial
+        assert again.json()["defaults"] == {"spontaneity": 0.5, "interests": [], "opinions": [], "meanings": {}}
+        for bad in ({"spontaneity": 1.5}, {"interests": [{"topic": "x", "weight": 3}]}, {"opinions": "a view"}):
+            assert call("POST", "/admin/soul", json={**plain, **bad}).status_code == 422
+        # A pasted personality file keeps them.
+        pasted = call("POST", "/admin/soul/import", json={"raw": yaml.safe_dump({"soul": soul})}).json()["draft"]
+        assert pasted["interests"] == soul["interests"] and pasted["spontaneity"] == 0.85
+    finally:
+        reset_config()
+
+
+def test_the_wizard_edits_interests_opinions_and_spontaneity_and_shows_each_settings_role():
+    script = (ROOT / "interface/static/chat.js").read_text(encoding="utf-8")
+    page = (ROOT / "interface/static/index.html").read_text(encoding="utf-8")
+    for needle in ("wizardRenderRecords", "wizardReadRecords", "payload.interests = wizardReadRecords('interests')",
+                   "payload.opinions = wizardReadRecords('opinions')", "payload.spontaneity =",
+                   "'wizard-add-interest'", "'wizard-add-opinion'", "'wizard-remove-record'",
+                   "through the reading", "used by name", "wizard-meaning"):
+        assert needle in script, needle
+    for needle in ('id="wiz-soul-interests"', 'id="wiz-soul-opinions"', 'data-action="wizard-add-interest"',
+                   'data-action="wizard-add-opinion"'):
+        assert needle in page, needle
+    settings = (ROOT / "interface/static/admin.js").read_text(encoding="utf-8")
+    assert '["interests", "Starting interests' in settings and '["spontaneity", "Spontaneity' in settings
+
+
+def test_a_first_save_starts_from_the_file_in_use_and_settings_read_the_active_path(tmp_path, monkeypatch):
+    """With no file of the owner's yet, the packaged personality is in use: a save keeps what it does not state,
+    and what Settings shows comes from the path the running configuration uses, not from the environment's."""
+    import yaml
+    from config.loader import reset_config
+
+    call = _identity_client(tmp_path, monkeypatch)
+    # The environment points somewhere else than the configuration the server is running with.
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    RuntimeConfig(data_dir=str(elsewhere / "data")).write_yaml(str(elsewhere / "runtime_config.yaml"))
+    (elsewhere / "config").mkdir()
+    (elsewhere / "config" / "soul.yaml").write_text(yaml.safe_dump({"soul": {"name": "Other"}}), encoding="utf-8")
+    try:
+        before = call("GET", "/admin/soul").json()["soul"]
+        text = "Name: Wren\n\nSomeone new.\n\nCore tone: Brief."
+        draft = call("POST", "/admin/soul/import", json={"raw": text}).json()["draft"]
+        monkeypatch.setenv("OPENROOK_RUNTIME_CONFIG", str(elsewhere / "runtime_config.yaml"))
+        saved = call("POST", "/admin/soul", json=draft).json()
+        assert saved["soul"]["name"] == "Wren" and len(saved["soul"]["interests"]) == 3
+        assert saved["soul"]["core_values"] == before["core_values"] and saved["soul"]["spontaneity"] == 0.5
+        written = yaml.safe_load((tmp_path / "config" / "soul.yaml").read_text(encoding="utf-8"))["soul"]
+        assert written["interests"] == before["interests"] and written["dispositions"] == before["dispositions"]
+    finally:
+        reset_config()

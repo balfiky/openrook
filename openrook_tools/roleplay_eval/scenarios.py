@@ -125,6 +125,12 @@ def profile(kind: str, seed: int) -> dict:
         )
     elif kind != "shipped_default":
         raise ValueError("Unknown test personality")
+    else:
+        # The shipped identity's spontaneity and starting interests and opinions, as packaged.
+        from pathlib import Path
+        import yaml
+        shipped = yaml.safe_load((Path(__file__).parents[2] / "config" / "soul.yaml").read_text(encoding="utf-8"))["soul"]
+        data.update({key: shipped[key] for key in ("spontaneity", "interests", "opinions")})
     return data
 
 

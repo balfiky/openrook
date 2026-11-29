@@ -53,12 +53,14 @@ def _mod_range(name: str, low: float, high: float, desc: str = "") -> EvalAssert
 
 def _commitment_effect(resp, pipe):
     from dataclasses import replace
-    from core.willingness import decide
+    from core.willingness import decide, draw_size
     decision = resp.debug.turn_decision
+    # The same random element as the turn had, so that only the commitments differ.
     without = decide(decision.personality, replace(decision.state, commitments=0),
         decision.relationship, decision.perception, tuple(c.component for c in decision.components),
         character_seed=pipe.soul.character_seed, relationship_id=resp.debug.user_id,
-        turn_id=decision.turn_id, noise=decision.noise_bound)
+        turn_id=decision.turn_id, noise=decision.noise_bound,
+        draw=decision.draw[:draw_size(len(decision.components))])
     return decision.state.commitments == 0.8 and any(
         a.willingness < b.willingness for a, b in zip(decision.components, without.components))
 
