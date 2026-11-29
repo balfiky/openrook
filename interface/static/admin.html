@@ -25,6 +25,7 @@
       <button class="nav-item" data-page="observability">Observability</button>
       <button class="nav-item" data-page="life">Life History</button>
       <button class="nav-item" data-page="study">Study</button>
+      <button class="nav-item" data-page="changes">How it has changed</button>
     </nav>
     <div class="sidebar-footer">
       <a href="/" class="text-link">Back to chat</a>
@@ -476,6 +477,42 @@
       </div>
     </section>
 
+    <section class="page" id="page-changes" aria-labelledby="changes-heading">
+      <div class="section-heading">
+        <div>
+          <h2 id="changes-heading">How it has changed</h2>
+          <p>What it was born as, what it is now, and the experiences behind each change. Opinions, interests, tastes, attitudes and style can form from one conversation, as tentative records. Values, traits, temperament and drives move in small steps and need at least two separate conversations. A well-established record gives way slowly. For the owner only.</p>
+        </div>
+        <div class="button-row">
+          <button class="secondary" id="changesRefreshBtn" type="button">Refresh</button>
+        </div>
+      </div>
+      <div class="panel" id="changesDescription" aria-live="polite">
+        <p class="empty-copy">Open this page to load how the character has changed.</p>
+      </div>
+      <div class="panel study-filters" role="group" aria-label="Filter records">
+        <label class="checkbox-row"><input type="checkbox" id="changesOnlyChanged" checked> <span>Only what changed</span></label>
+        <span class="muted" id="changesCount" role="status"></span>
+      </div>
+      <div class="changes-lanes">
+        <div class="panel">
+          <h3>Changes freely</h3>
+          <p class="muted">Opinions, interests, tastes, attitudes toward people, style.</p>
+          <div class="life-list" id="changesFast"></div>
+        </div>
+        <div class="panel">
+          <h3>Changes slowly</h3>
+          <p class="muted">Values, traits, temperament, drives.</p>
+          <div class="life-list" id="changesSlow"></div>
+        </div>
+      </div>
+      <div class="panel">
+        <h3>Not part of it yet</h3>
+        <p class="muted">Slow-lane observations that wait for a second experience, and episodes that no model has read yet.</p>
+        <div class="life-list" id="changesWaiting"></div>
+      </div>
+    </section>
+
   </main>
 </div>
 
@@ -503,5 +540,6 @@
 <div class="toast" id="toast" role="status" aria-live="polite" hidden></div>
 <script type="module" src="/admin/assets/admin.js"></script>
 <script type="module" src="/admin/assets/study.js"></script>
+<script type="module" src="/admin/assets/changes.js"></script>
 </body>
 </html>

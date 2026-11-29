@@ -71,6 +71,9 @@
   "continuity",
   "curiosity"
  ],
+ "core/memory/digestion.py::_llm_summarizer": [
+  "```json"
+ ],
  "core/memory/relationship.py::RelationshipMemory.recent_events": [
   "decision_committed",
   "turn_decision"
@@ -204,6 +207,20 @@
   "clarify",
   "refuse"
  ],
+ "core/willingness.py::Personality.from_self": [
+  "assertiveness",
+  "attitudes",
+  "dispositions",
+  "drives",
+  "forgiveness",
+  "interests",
+  "opinions",
+  "patience",
+  "preferences",
+  "pride",
+  "style",
+  "traits"
+ ],
  "core/willingness.py::_by_name": [
   "autonomy",
   "honesty",
@@ -284,6 +301,20 @@
   "input",
   "stage"
  ],
+ "pipeline/core.py::CognitivePipeline._episode_material": [
+  "assistant_dialogue_is_expression_not_independent_self_evidence",
+  "content",
+  "dialogue",
+  "expression",
+  "observed_outcomes",
+  "tool_outputs"
+ ],
+ "pipeline/core.py::CognitivePipeline._hand_on_old_turns": [
+  "autobiographical",
+  "development_only",
+  "input_mode",
+  "occurrence_id"
+ ],
  "pipeline/core.py::CognitivePipeline._note_unavailable_work": [
   "frustration_intensity",
   "gap_type",
@@ -303,6 +334,7 @@
   "observed_state",
   "pending",
   "pending_turns",
+  "tool_outputs",
   "turn_id"
  ],
  "pipeline/core.py::CognitivePipeline._record_self_observations": [
@@ -365,6 +397,77 @@
   "relationship",
   "spike",
   "topic"
+ ],
+ "runtime/developing_self.py::DevelopingSelf._fast_step": [
+  "attitudes",
+  "birth",
+  "context",
+  "interests",
+  "opinions",
+  "preferences",
+  "proposition",
+  "reasons",
+  "reworded",
+  "style",
+  "subject",
+  "support",
+  "text"
+ ],
+ "runtime/developing_self.py::DevelopingSelf._gather": [
+  "added"
+ ],
+ "runtime/developing_self.py::DevelopingSelf.consolidate": [
+  "after",
+  "already_at_its_limit",
+  "attitudes",
+  "baseline",
+  "before",
+  "birth_baseline",
+  "dispositions",
+  "domain",
+  "drives",
+  "experience",
+  "experience_id",
+  "interaction",
+  "interests",
+  "key",
+  "lane",
+  "matched",
+  "no_change",
+  "observed_outcome",
+  "opinions",
+  "preferences",
+  "record",
+  "record_id",
+  "rejected",
+  "sitting",
+  "size",
+  "style",
+  "traits",
+  "values"
+ ],
+ "runtime/developing_self.py::DevelopingSelf.shown_records": [
+  "attitudes",
+  "context",
+  "direction",
+  "dispositions",
+  "domain",
+  "drives",
+  "interests",
+  "key",
+  "opinions",
+  "pending",
+  "preferences",
+  "proposition",
+  "questions",
+  "style",
+  "subject",
+  "traits",
+  "values",
+  "weight"
+ ],
+ "runtime/developing_self.py::soul_from_self": [
+  "spontaneity"
  ],
  "runtime/learning_intake.py::_collect_material": [
   "Conversation learning note",

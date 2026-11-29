@@ -68,6 +68,7 @@ from openrook_tools.roleplay_eval import scenarios
 from pipeline import CognitivePipeline
 from runtime.config import RuntimeConfig
 from runtime.sessions.manager import SessionManager
+from tests.support import digests
 from tests.support import vocabulary_guard as guard
 from tests.support.readings import (
     ReadingBackend, ScriptedReader, conversation, hostility, reading, role, task, using,
@@ -99,16 +100,10 @@ EVAL_FAKES_IMPORTERS = {"evals/backends.py", "evals/runner.py"}
 # 1c. Each entry names what it does and where it goes; the list must match the
 # code exactly, so adding a keyword helper fails here and removing one means
 # deleting its line.
-PENDING_WORDING = {
-    "runtime/evolution_policy.py::detect_directive_override_markers": "Phase 4: autonomy-phrase memory filter",
-    "runtime/evolution_policy.py::detect_prompt_injection_markers": "Phase 4: instruction-phrase memory filter",
-    "runtime/life_history.py::_heuristic_digest": (
-        "Phase 4: keyword digest of an episode, used only when the model's digest of it is unavailable"),
-}
-# The files those entries may be in: memory filtering and the digestion of an
-# episode, both of which Phase 4 (development) replaces. Nothing in a file that
-# reads a message, decides, routes a request or checks a reply may be pending.
-PENDING_FILES = ("runtime/evolution_policy.py", "runtime/life_history.py")
+PENDING_WORDING: dict[str, str] = {}
+# Nothing is pending any more: the memory phrase filters and the keyword digest
+# of an episode went in Phase 4 (development). No file may hold a pending entry.
+PENDING_FILES: tuple[str, ...] = ()
 # A model answer quotes the message, so answer clean-up is reached by the text
 # too. It matches markup the model emits, or a field name of the answer the
 # runtime asked for, not anything a person wrote.
@@ -264,6 +259,30 @@ def fixture_executor(*, runner_responses=None):
     return executor
 
 
+class DigestingBackend(ReadingBackend):
+    """Also digests the episode handed on to development, quoting what the person wrote, so the
+    text is followed through digestion, both lanes of consolidation and the study record.
+
+    The text is in every field a digest fills with what was said or with prose about it: the
+    quote, the reason, the questions and the proposition. A record's ``key`` is different: it is
+    the digest's own short name for the record, and the runtime builds its ids and references
+    from it (``self:interests:<key>``). Code that looks such an id up or reads its prefix handles
+    the runtime's own identifiers, so the keys here carry no text. Nothing compares a key with
+    any vocabulary (``DevelopingSelf.consolidate`` holds it to no name list)."""
+
+    def generate(self, system_prompt: str, user_message: str) -> str:
+        if not system_prompt.startswith("Interpret the supplied interaction episode"):
+            return super().generate(system_prompt, user_message)
+        said = next(item["content"] for item in json.loads(digests.material(user_message))["dialogue"]
+                    if item["role"] == "user")
+        common = {"delta": 0.5, "confidence": 1.0, "evidence": said, "evidence_kind": "interaction",
+                  "reason": f"The talk about {MARKER} held its attention."}
+        return json.dumps({"summary": f"A talk about {MARKER}.", "confidence": 1.0, "self_updates": digests.answered([
+            {**common, "domain": "interests", "key": "tides", "questions": [f"Why does the {MARKER} tide differ?"]},
+            {**common, "domain": "opinions", "key": "tides", "proposition": f"The {MARKER} tide is worth watching."},
+            {**common, "domain": "traits", "key": "curious"}], user_message)})
+
+
 def traced_turns(tmp_path) -> guard.TextTrace:
     """Run real turns and record every runtime function the message text is handed to.
 
@@ -279,6 +298,12 @@ def traced_turns(tmp_path) -> guard.TextTrace:
     how it stands; a learning turn through the session manager; and a plain
     turn through the session manager, which wires the life-history, skill and
     learning providers.
+
+    It does not stop at delivery. An episode of the session is digested (a
+    scripted digest that quotes the person), so the text goes through both lanes
+    of consolidation and comes back, inside the developed self, into the next
+    turn's decision. And the end of a session is traced too: the session digest
+    and the last, still undigested turns.
     """
     trace = guard.TextTrace(MARKER)
     originals = {name: getattr(CognitivePipeline, name) for name in TRACED_STAGES}
@@ -291,6 +316,14 @@ def traced_turns(tmp_path) -> guard.TextTrace:
 
     for name, original in originals.items():
         setattr(CognitivePipeline, name, wrap(original))
+    # The end of a session: what was said is digested into memory there, after the last turn.
+    session_end = CognitivePipeline.end_session
+
+    def traced_end(self, user_id="default"):
+        with trace:
+            return session_end(self, user_id)
+
+    CognitivePipeline.end_session = traced_end
     patch = pytest.MonkeyPatch()
     patch.setattr("runtime.learning_intake.LifeHistoryStore", RecordingStore)
     RecordingStore.received.clear()
@@ -298,6 +331,7 @@ def traced_turns(tmp_path) -> guard.TextTrace:
         pipe = CognitivePipeline(ReadingBackend())
         pipe.process(MESSAGE, "guard")
         pipe.process(MESSAGE + " Again.", "guard")
+        pipe.end_session("guard")
         pipe.close()
         pipe = CognitivePipeline(ReadingBackend(quoting))
         pipe.process(MESSAGE, "guard")
@@ -364,7 +398,7 @@ def traced_turns(tmp_path) -> guard.TextTrace:
                 return None
             return reading(task(f"Take this in about {MARKER}", user_value=0.9, effort=0.1, tool=using("learning.intake")))
 
-        runtime = SessionManager(RuntimeConfig(data_dir=str(tmp_path)), backend_factory=lambda: ReadingBackend(
+        runtime = SessionManager(RuntimeConfig(data_dir=str(tmp_path)), backend_factory=lambda: DigestingBackend(
             session_reading, drafts=[f"Reply number {index}." for index in range(8)]))
 
         async def through_the_runtime():
@@ -373,6 +407,9 @@ def traced_turns(tmp_path) -> guard.TextTrace:
                 await runtime.handle_message("web", "guard", "chat", learning_message)
                 receipts = runtime.active_sessions["web:guard:chat"].last_debug.tool_trace.executed_results
                 assert [(r.tool_name, r.success) for r in receipts] == [("learning.intake", True)]
+                # A third turn, so that the session ends with a turn its digestion has not seen yet.
+                await runtime.handle_message("web", "guard", "chat", MESSAGE + " Once more.")
+                await runtime.evict_session("web:guard:chat")
             finally:
                 await runtime.shutdown()
 
@@ -380,6 +417,7 @@ def traced_turns(tmp_path) -> guard.TextTrace:
         assert len(RecordingStore.received) == 1 and MARKER in RecordingStore.received[0]["text"]
     finally:
         patch.undo()
+        CognitivePipeline.end_session = session_end
         for name, original in originals.items():
             setattr(CognitivePipeline, name, original)
     return trace
@@ -428,6 +466,21 @@ def test_every_function_the_text_reaches_is_clean_or_named_as_pending(reached):
                   "pipeline/core.py::CognitivePipeline._record_self_observations",
                   "core/memory/semantic.py::derive_semantic_entries"):
         assert not [finding for finding in flagged.get(label, ()) if finding.on_text or finding.kind == "regex"], label
+    # Development and the end of a session: the text is followed through the digest of an episode, both
+    # lanes of consolidation and the session digest. None of it is exempt: what consolidation holds is
+    # pinned labels, tested against nothing a person wrote, and session digestion holds no wording at all.
+    assert {"runtime/developing_self.py::DevelopingSelf.consolidate", "runtime/developing_self.py::DevelopingSelf._fast_step",
+            "runtime/life_history.py::LifeHistoryStore._ingest_text", "runtime/life_history.py::_try_llm_digest",
+            "pipeline/core.py::CognitivePipeline._episode_material",
+            "core/memory/digestion.py::digest_session", "core/memory/digestion.py::_llm_summarizer"} <= labels
+    assert "runtime/developing_self.py::DevelopingSelf.consolidate" not in MODEL_ANSWER_MARKUP
+    for label in ("runtime/developing_self.py::DevelopingSelf.consolidate",
+                  "runtime/developing_self.py::DevelopingSelf._fast_step",
+                  "core/memory/digestion.py::digest_session", "core/memory/digestion.py::_llm_summarizer"):
+        assert not [finding for finding in flagged.get(label, ()) if finding.on_text or finding.kind == "regex"], label
+    digestion = guard.module_unit("core/memory/digestion.py")
+    assert not [finding for finding in guard.findings(digestion.tree, digestion.scope) if finding.kind == "regex"]
+    assert "stopwords" not in digestion.source and "import re" not in digestion.source
 
 
 def test_the_trace_covers_routing_tool_selection_plans_and_learning(reached):

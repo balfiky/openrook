@@ -167,15 +167,16 @@ def test_later_development_writes_into_the_same_records(tmp_path):
                 self.evidence = evidence
 
             def generate(self, system_prompt, user_message):
-                return json.dumps({"summary": "A talk about tides.", "confidence": 1.0, "salience": 0.1, "self_updates": [{
+                from tests.support.digests import answered
+                return json.dumps({"summary": "A talk about tides.", "confidence": 1.0, "salience": 0.1, "self_updates": answered([{
                     "domain": "interests", "key": "tide tables", "delta": 0.9, "confidence": 1.0,
                     "reason": "The talk about harbours kept its attention.", "evidence_kind": "interaction",
-                    "evidence": self.evidence, "questions": ["How were tides predicted before computers?"]}]})
+                    "evidence": self.evidence, "questions": ["How were tides predicted before computers?"]}], user_message)})
 
         for index in range(4):
             text = f"Harbour visit {index} showed how the tide table was used at berth {index}."
             store.ingest_external_text(title="Encounter", text=text, source_type="conversation_learning_text",
-                                       source_ref="chat", participants=["alice"], llm_client=Digest(text))
+                                       source_ref=f"chat:{index}", participants=["alice"], llm_client=Digest(text))
         record = store.effective_self()["interests"]["tide tables"]
         # The birth record itself developed: same key, its birth ground kept beside the new experience.
         assert record["weight"] > 0.7 and record["evidence_refs"][0] == "birth" and len(record["evidence_refs"]) > 1

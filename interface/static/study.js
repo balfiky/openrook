@@ -90,7 +90,7 @@ function renderTimeline() {
     row.type = "button";
     row.setAttribute("aria-current", String(entry.entry_id === state.selected));
     const head = el("div", "life-row-head");
-    head.append(el("strong", "", entry.kind === "own_activity" ? "Own activity" : "Turn " + entry.turn_id),
+    head.append(el("strong", "", entry.kind === "own_activity" ? "Own activity" : entry.kind === "development" ? "Development" : "Turn " + entry.turn_id),
       el("span", "", when(entry.created_at)));
     row.append(head, el("div", "study-said", entry.user_input || "(no message)"));
     const chips = el("div", "chip-row");
@@ -150,8 +150,56 @@ function termText(terms) {
   return (terms || []).map((t) => t.term.replaceAll("_", " ") + " " + (t.value >= 0 ? "+" : "") + number(t.value)).join(", ");
 }
 
+// What development did with each item a digest proposed: which record it said it was, and what became of it.
+function developmentBlock(development) {
+  const parts = [];
+  parts.push(el("div", "study-text", "Digestion: " + (development.status || "none")
+    + (development.pending ? " (kept for a later attempt)" : "")
+    + (typeof development.revision_before === "number" ? ". Self revision " + development.revision_before + " to " + development.revision_after : "")));
+  const steps = development.steps || [];
+  if (steps.length) {
+    const table = el("table", "study-table");
+    const header = el("tr");
+    for (const name of ["Lane", "Record", "Said to be", "Outcome", "Size"]) header.append(el("th", "", name));
+    table.append(header);
+    for (const step of steps) {
+      const row = el("tr");
+      row.append(el("td", "", step.lane), el("td", "", step.domain + ": " + step.key),
+        el("td", "", step.matched ? "same as " + step.matched : String(step.record ?? "(no answer)")),
+        el("td", "", (step.side === "against" ? "against it: " : "") + (step.kind || step.status).replaceAll("_", " ") + (step.reason ? ": " + step.reason.replaceAll("_", " ") : "")),
+        el("td", "", step.status === "accepted" ? number(step.size) : "-"));
+      table.append(row);
+    }
+    parts.push(table);
+  }
+  if (development.description) {
+    parts.push(el("div", "study-text", "Its own description: " + development.description.status
+      + (development.description.reason ? " (" + String(development.description.reason).replaceAll("_", " ") + ")" : "")));
+  }
+  if (development.handed_on) {
+    parts.push(el("div", "study-text", development.handed_on.turns + " undigested turns were handed to Life History to wait there."));
+  }
+  for (const late of development.backlog || []) {
+    parts.push(el("div", "study-text", "Older episode \"" + (late.title || "") + "\": " + (late.status || "")
+      + (late.kept === "failed" ? ", given up on after " + late.attempts + " attempts (" + String(late.reason || "").replaceAll("_", " ") + ")" : "")));
+  }
+  for (const gone of development.dropped || []) {
+    parts.push(el("div", "study-text", "Let go to make room: \"" + (gone.title || gone.occurrence_id) + "\"."));
+  }
+  return block("How it developed", ...parts);
+}
+
 function renderDetail(entry) {
   const record = entry.record || {};
+  if (entry.kind === "development") {
+    const detail = $("studyDetail");
+    detail.replaceChildren(el("h3", "", "Development - " + when(entry.created_at)),
+      developmentBlock(record.self_development || {}));
+    const raw = el("details");
+    raw.append(el("summary", "", "Full record"), el("pre", "output study-raw", JSON.stringify(entry, null, 2)));
+    detail.append(raw);
+    return;
+  }
   const decision = record.decision || {};
   const counter = entry.counterfactual;
   const detail = $("studyDetail");
@@ -216,6 +264,10 @@ function renderDetail(entry) {
       ? "Not available: " + counter.reason : "Not recorded: this entry predates the study log.")));
   }
 
+  if (record.self_development && (record.self_development.steps || record.self_development.description
+      || record.self_development.backlog || record.self_development.handed_on)) {
+    inside.append(developmentBlock(record.self_development));
+  }
   columns.append(said, inside);
   detail.append(columns);
   const raw = el("details");

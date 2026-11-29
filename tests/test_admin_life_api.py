@@ -116,7 +116,7 @@ def test_admin_life_text_intake_without_digest_records_without_development(monke
         assert resp.status_code == 200
         payload = resp.json()
         assert payload["ok"] is True
-        assert payload["experience"]["metadata"]["heuristic_mutations_blocked"] is True
+        assert payload["experience"]["metadata"]["undigested"] is True
         assert payload["policy"]["influence_weight"] > 0.0
         assert payload["policy"]["rejections"] == []
         assert payload["evolution_events"] == []

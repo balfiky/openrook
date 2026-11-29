@@ -341,6 +341,24 @@ def _run_in(needle: tuple[str, ...], haystack: tuple[str, ...]) -> bool:
         for start in range(len(haystack) - size + 1))
 
 
+def quoted_run(span: str, text: str) -> tuple[str, ...] | None:
+    """The text's own words that a quotation resolves to: the first run it matches, or None.
+
+    Two quotations of one passage resolve to the same run however each was
+    typed (case, pointing, punctuation, an attached letter at an edge), so the
+    run, not the quoted string, says whether a passage was quoted before.
+    """
+    needle, haystack = tokens(span), tokens(text)
+    size = len(needle)
+    if not size:
+        return None
+    for start in range(len(haystack) - size + 1):
+        if all(_same_word(needle[index], haystack[start + index], leading=index == 0, trailing=index == size - 1)
+               for index in range(size)):
+            return haystack[start:start + size]
+    return None
+
+
 def quoted_in(span: str, text: str) -> bool:
     """Whether ``span`` is a verbatim part of ``text``: the same whole words, in a row."""
     return _run_in(tokens(span), tokens(text))

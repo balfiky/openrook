@@ -3,6 +3,7 @@
 The current conversational policy is `willingness-1.4`. See
 [Phase 1](docs/development/phase1-willingness.md) and
 [Phase 2a/2b](docs/development/phase2-developing-self.md),
+[Phase 4](docs/development/phase4-development.md),
 [Phase 3](docs/development/phase3-whole-personality.md),
 [the reading contract](docs/development/reading-contract.md),
 [request routing](docs/development/request-routing.md),
@@ -170,11 +171,13 @@ The current conversational policy is `willingness-1.4`. See
   granted (a tool turn, an open request, a generated file, a plan turn and a
   learning turn) and what the turn records after delivery, and fails on any
   vocabulary not named there. A literal tested against the user's text counts
-  whatever it is, as does a lookup table of any size. Its pending list holds no
-  request or tool routing and nothing a turn keeps as memory: the memory phrase
-  filters and the keyword fallback digest of an episode (both Phase 4), two
-  readers of a tool's own error text, and patterns for a model's own answer
-  format are named with their reasons.
+  whatever it is, as does a lookup table of any size. Its pending list is empty
+  and stays empty; two readers of a tool's own error text and patterns for a
+  model's own answer format are named with their reasons. The trace follows the
+  text through a digested episode, both lanes of consolidation (no exemption:
+  pinned labels only), the next turn's decision and the end of a session. A
+  record's `key` is the digest's own name for it and carries no traced text;
+  compare a key with no vocabulary.
   Runtime labels in reached functions are pinned in
   `tests/fixtures/perception_reviewed_labels.json`. A reply-length wish is the
   reading's, stored and read back by tag; a wish from a rejected answer is not
@@ -232,7 +235,7 @@ The current conversational policy is `willingness-1.4`. See
   empty; never merge values_seed or add fallback identity. Shared Life History
   freezes birth/provenance and consolidates one developing self. Decisions consume
   effective traits/dispositions/values and structured self preferences. Digestion
-  receives the current self; grounded independent evidence and bounded rates govern
+  receives the current self; grounded evidence and bounded rates govern
   development, never fixed source phrases or generated self-claims. Ordinary
   episodes consolidate in disjoint small batches after delivery using remaining
   optional inference, without ending the chat. Preserve pending evidence across
@@ -241,6 +244,74 @@ The current conversational policy is `willingness-1.4`. See
   self-update protocol is undigested, never successful development. Explicitly
   disabling autobiographical learning remains a no-learning control. Learned
   drive baselines may move.
+- Development has two speeds (`runtime/developing_self.py`,
+  [Phase 4](docs/development/phase4-development.md)). Fast lane (opinions,
+  interests, tastes, attitudes toward a person, style): one sitting creates a
+  tentative record (`FAST_FIRST`; not created at `FAST_REMOVE` or below), each
+  further sitting closes part of what is left to full confidence
+  (`FAST_REPEAT`), a sitting against it takes `FAST_COUNTER` reduced by the
+  record's `standing` (its strength and the sittings behind it; an authored
+  record counts as `AUTHORED_SITTINGS`), and a record weakened to `FAST_REMOVE`
+  is removed. Slow lane (values, traits, dispositions, drive baselines): more
+  than 1.0 evidence mass, so at least two sittings, at most `SLOW_STEP` a step;
+  a digest cannot add a disposition. Keep it continuous: no counter other than
+  counting separate sittings.
+- A sitting is one conversation from start to end (the pipeline names it;
+  learning intake in a chat carries the chat's) or one document. It counts once
+  for a record and once against it; more of the same sitting is
+  `sitting_already_counted`. One sitting can create a tentative record and dent
+  an established one; it cannot strengthen past tentative, move a slow number,
+  remove an authored record or bring a self-description about.
+- `delta` means one thing: positive supports the named record as it stands,
+  negative counts against it, whichever way the record points; for a number it
+  raises or lowers. Which way a new taste, attitude or tendency points is
+  `leaning`. Do not read the sign as a direction of weight.
+- Grounding: a reason, an observation, and a quote held to
+  `core/perception.py::backs_claim` (whole words in a row, substantive, by
+  Unicode category) against what was said to the character or read by it: the
+  other person's turns, the document, real tool output. Never serialized state,
+  a summary, its own replies or its own description. A passage counts once per
+  record by the run of words it resolves to (`quoted_run`), not by the string.
+- A repeat is matched by meaning, by the digest. Digestion is shown the existing
+  records with ids (`shown_records`, slow observations that still wait among
+  them; attitudes toward people not present are neither shown nor in its copy
+  of the self) and answers `record` for every item: a shown id, or `new` with an
+  unused key. Anything else is rejected and recorded with its reason, never
+  guessed. A digest in which no item gives a usable answer is undigested, not
+  empty. A record may be reworded by evidence: each wording keeps the support of
+  the sittings that used it, the record shows the best supported one and keeps
+  the rest. Add no text similarity, keyword or word-list matching anywhere here.
+- No phrase list filters, blocks or weights a memory or a document, and none
+  digests one; session digestion (`core/memory/digestion.py`) finds no topic,
+  commitment or resolution by wording and writes no relationship memory. A
+  document's text reaches digestion as data, never as prompt instructions, and
+  the digest is told so; what it says can only become proposals under the same
+  rules. Without a model's digest an experience stays undigested: a document is
+  recorded and marked, and an episode of its own conversations waits whole (in
+  the session while it runs, at most sixteen turns, older ones handed on; in
+  `pending_development` otherwise), is tried again with spare optional
+  inference, and is digested once. After `PENDING_ATTEMPTS` it is kept, marked
+  failed and no longer tried; past `PENDING_KEEP` the oldest keeps only its
+  entry, and the drop is recorded. Without a model's verdict no older belief is
+  revised. Deleting a user removes that platform's waiting episodes and closes
+  the sessions without ending the conversations.
+- The character's description and boundaries are its own to rewrite
+  (`LifeHistoryStore.describe_self`): when accepted change since the last write
+  reaches `DESCRIPTION_AFTER` (one sitting adds at most `SITTING_SHARE`), one
+  counted optional call, after delivery on a turn that digests nothing or at a
+  session's end, and one attempt per revision of the self, marked in the shared
+  store. Boundaries shift slowly: at most `BOUNDARY_SHARE` of them, in
+  proportion to the gathered change and never fewer than one, may be dropped,
+  added or reworded at once; an answer that drops them all or changes more is
+  refused whole and recorded. The birth text stays in the birth record, the
+  name is never asked for, and a failed, unusable or refused answer leaves the
+  previous text. Not in research mode and not under the no-learning control.
+- Every item a digest proposed, with its lane, sitting, the record it named,
+  the outcome, the reason for a rejection and the size, is in the turn's study
+  record (`self_development.steps`); development at a session's end is a study
+  entry of kind `development`. `GET /study/development` (owner only) backs the
+  Settings page "How it has changed": born as, now, and the experiences behind
+  each change (`self_changes`).
 - Capture one self per turn for choice and generation, including opinion
   reasons/confidence, ongoing questions, tastes, this person's attitudes and style.
   Review compares the draft with the decision made from that self and is given no

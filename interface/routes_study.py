@@ -113,6 +113,21 @@ def study_export(
                              headers={"Content-Disposition": 'attachment; filename="study-log.json"'})
 
 
+@router.get("/development")
+def study_development() -> dict:
+    """How the character has changed: born as, now, and the experiences behind each change.
+
+    Read-only, from the shared Life History. A character that has not started yet has no view.
+    """
+    from runtime.life_history import LifeHistoryStore, life_history_db_path
+
+    config = api_mod._load_runtime_config()
+    if not os.path.exists(life_history_db_path(config)):
+        return {"available": False, "records": [], "waiting": [], "pending_episodes": []}
+    with LifeHistoryStore(config, read_only=True) as store:
+        return {"available": True, **store.development_view()}
+
+
 @router.get("/last-turn")
 def study_last_turn(user_id: str = "default", chat_id: str = "default", platform: str = "") -> dict:
     """The study entry and full turn record of one live web session's latest turn: how evaluation tools

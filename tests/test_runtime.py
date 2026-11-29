@@ -373,7 +373,7 @@ Use a concise outline before drafting.
 
                     with LifeHistoryStore(config) as store:
                         experiences = store.list_experiences(limit=1)
-                        assert experiences[0]["metadata"]["heuristic_mutations_blocked"] is True
+                        assert experiences[0]["metadata"]["undigested"] is True
                         assert store.list_beliefs(limit=5) == []
                 finally:
                     await manager.shutdown()

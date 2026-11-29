@@ -28,6 +28,7 @@ log = logging.getLogger("openrook.study_log")
 
 CHAT_TURN = "chat_turn"
 OWN_ACTIVITY = "own_activity"
+DEVELOPMENT = "development"   # development that happened outside a turn (a session's end)
 
 # Relationship-memory event kinds that used to hold these records.
 LEGACY_COMMITTED = "decision_committed"
@@ -177,6 +178,20 @@ class StudyLog:
             return
         self._write("UPDATE entries SET status = 'complete', updated_at = ?, reply = ?, declined = ?,"
                     " self_initiated = ?, record = ? WHERE entry_id = ?", params)
+
+    def note(self, *, kind: str, person: str, record: dict, source: str = "", relationship: str = "") -> str:
+        """A complete entry that belongs to no turn; returns its id ("" if it could not be written)."""
+        try:
+            entry_id = uuid.uuid4().hex
+            now = time.time()
+            params = (entry_id, kind, person, now, now, _dumps(record), source, relationship)
+        except Exception:
+            log.exception("Study note could not be prepared")
+            return ""
+        done = self._write(
+            "INSERT INTO entries (entry_id, kind, person, created_at, updated_at, status, record, source, relationship)"
+            " VALUES (?, ?, ?, ?, ?, 'complete', ?, ?, ?)", params)
+        return entry_id if done else ""
 
     def _write(self, sql: str, params: tuple) -> bool:
         for attempt in (1, 2):

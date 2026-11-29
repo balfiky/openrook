@@ -441,12 +441,14 @@ generated file, a plan turn of each kind and a learning turn. A planted self-tes
 rule behind `_stage_post_process` and shows that the trace finds it tested against the person's
 text. `process_autonomous` and `process_proactive` take no message from a person and are not
 traced. The pending list holds no code that reads a message, decides, routes a request or keeps
-a turn's memory. What remains, each named with its reason:
+a turn's memory, and since Phase 4 it is empty: the memory phrase filters and the keyword digest
+are removed ([Phase 4](phase4-development.md)), and so are the phrase and stop-word rules of
+session digestion. The trace now also follows the text through the digest of an episode, both lanes
+of consolidation and the end of a session; consolidation holds pinned labels only. What the text
+still reaches that matches fixed text, each named with its reason:
 
 | Where | What | Why it stays |
 |---|---|---|
-| `runtime/evolution_policy.py` (two functions) | Autonomy and instruction phrases, in memory retrieval and storage | Phase 4 |
-| `runtime/life_history.py::_heuristic_digest` | A keyword digest of an episode, used only when the model's digest of it is unavailable | Phase 4 (digestion) |
 | `runtime/life_history.py::_extract_json`, `LifeHistoryStore._ingest_text` | A code fence and a field name in the model's digest of an episode | Not what a person wrote |
 | `core/tool_failures.py::is_operational_tool_failure`, `core/tool_memory.py::create_tool_unresolved_item` | The error text a tool or the runtime produced | Not what a person wrote |
 | `core/artifact_writer.py` (two patterns) | A file draft the model returned as invalid JSON | The runtime's own answer format |

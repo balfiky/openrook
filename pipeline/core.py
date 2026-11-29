@@ -77,7 +77,7 @@ from core.memory.short_term import ShortTermMemory
 from core.memory.long_term import LongTermMemory
 from core.memory.digestion import digest_session, DigestedSession
 from core.memory.relationship import NullRelationshipMemory, RelationshipMemory
-from core.memory.study_log import StudyLog, study_log_path
+from core.memory.study_log import DEVELOPMENT, StudyLog, study_log_path
 from core.study_record import counterfactual
 from core.memory.semantic import (
     BRIEF_REPLIES_TAG,
@@ -363,6 +363,8 @@ class CognitivePipeline:
         self._development_history: list[dict] = []
         self._development_episode_id = uuid.uuid4().hex
         self._development_checkpointed = False
+        self._development_new = 0            # turns added since digestion was last tried
+        self._development_backlog: bool | None = None   # whether older episodes still wait for a model
 
         # Session-scoped task plan (Phase 7)
         self._active_task_plan: TaskPlan | None = None
@@ -1012,7 +1014,7 @@ class CognitivePipeline:
         operands = dict(component.requested_arguments)
         request = learning_request(url=operands.get("url", ""), message=st.user_message,
                                    asked_in=component.source_span)
-        with granted_learning(request):
+        with granted_learning(request, sitting=self._sitting()["sitting"]):
             receipt = self._component_executor(component, st.user_id, self._llm_backend_fast)
         if receipt is None:
             receipt = ToolResult(LEARNING, False, "", metadata={"execution_started": False},
@@ -2741,6 +2743,7 @@ class CognitivePipeline:
         self._memory_write_baseline = self._memory_write_count()
         self._episode_id = str(state.get("episode_id") or self._episode_id)
         self._development_history = list(state.get("development_history", []))[-16:]
+        self._development_new = len(self._development_history)
         self._development_episode_id = str(state.get("development_episode_id") or self._development_episode_id)
         self._development_checkpointed = bool(state.get("development_checkpointed", False))
         self.short_term.restore_state(state.get("short_term", []))
@@ -2833,13 +2836,31 @@ class CognitivePipeline:
         # episodes. Assertions and self-expression are not independent evidence.
         if self._autobiographical_learning and self._features.life_history_context:
             try:
-                self._maybe_ingest_autobiography(result, user_id)
+                # Counted optional calls, like development after a turn: one for the episode,
+                # one for its own description when that is owed.
+                calls: list = []
+                with inference_turn(calls, research=self._research_mode, max_calls=2,
+                                    request_timeout_seconds=getattr(self._runtime_config, "llm_request_timeout_seconds", None),
+                                    auxiliary_timeout_seconds=getattr(self._runtime_config, "llm_auxiliary_timeout_seconds", None),
+                                    auxiliary_cooldown_seconds=getattr(self._runtime_config, "llm_auxiliary_cooldown_seconds", 30.0)):
+                    backend = SimpleNamespace(generate=lambda system, user: generate(
+                        self._llm_backend, "self_development", system, user, optional=True))
+                    development = self._maybe_ingest_autobiography(result, user_id, backend)
+                    if development is not None:
+                        if development.get("pending"):
+                            self._development_backlog = True
+                        elif development.get("description_due") and remaining_calls():
+                            development["description"] = self._describe_self(backend)
+                        development["llm_calls"] = calls
+                        self._study_note(user_id, {"at": "session_end", "self_development": development})
             except (ResearchBudgetExceeded, ResearchStudyLimit):
                 raise
             except Exception as exc:  # never let learning break session teardown
                 log.warning("Autobiographical ingest failed: %s", exc)
         self._episode_id = uuid.uuid4().hex
+        # An episode no model digested waits in Life History under its own id; the session's copy goes.
         self._development_history.clear()
+        self._development_new = 0
         self._development_episode_id = uuid.uuid4().hex
         self._development_checkpointed = False
 
@@ -2876,28 +2897,28 @@ class CognitivePipeline:
             or result.unresolved_flags
         )
 
-    def _maybe_ingest_autobiography(self, result: DigestedSession, user_id: str) -> None:
+    def _maybe_ingest_autobiography(self, result: DigestedSession, user_id: str, backend=None) -> dict | None:
         """Interpret an ordinary episode through the current retained self."""
         if self._runtime_config is None:
-            return
+            return None
+        backend = backend or self._llm_backend
         summary = (result.summary or "").strip()
         if not summary or not self._is_session_salient(result):
-            return
+            return None
         if self._research_owner is not None:
             self._research_owner.queue_autobiography(self._episode_id, result, user_id)
-            return
+            return None
         # Checkpointed turns already supplied evidence. Session-end summaries
         # must not repackage them as another independent encounter.
         if self._development_history:
-            self._ingest_live_development(user_id, self._llm_backend)
-            return
+            return self._ingest_live_development(user_id, backend, ending=True)
         if self._development_checkpointed:
-            return
+            return None
         from runtime.life_history import LifeHistoryStore
         agent_name = self.soul.name
         arc = result.emotional_arc_label or "a conversation"
         with LifeHistoryStore(self._runtime_config) as store:
-            store.ingest_external_text(
+            return store.ingest_external_text(
                 title=f"Lived experience with {user_id}: {arc}"[:180],
                 text=json.dumps({"session_summary": summary,
                     "dialogue": self._conversation_history[-40:],
@@ -2907,17 +2928,18 @@ class CognitivePipeline:
                 source_type="conversation_learning_text",
                 source_ref=f"session:{user_id}",
                 participants=[agent_name, user_id],
-                llm_client=self._llm_backend,
+                llm_client=backend,
                 metadata={
                     "input_mode": "autobiographical",
                     "development_only": True,
                     "occurrence_id": f"autobiography:{self._episode_id}",
+                    **self._sitting(),
                     "arc": arc,
                     "peak_intensity": round(result.peak_intensity, 3),
                     "trust_delta": round(result.trust_delta, 3),
                     "topics": result.topics[:8],
                 },
-            )
+            ).get("development")
 
     def _record_live_development(self, st: _TurnState) -> None:
         """Consolidate small, disjoint episodes after delivery, within its budget.
@@ -2925,6 +2947,10 @@ class CognitivePipeline:
         The batch size bounds interpretation cost; it requires no conversational
         behavior. Choice and expression keep their frozen pre-learning snapshot.
         Research retains its separate recorded learning-job lifecycle.
+
+        At most one optional call a turn: the waiting batch when it is due,
+        else the character's own description when enough has changed, else one
+        older episode that no model has digested yet.
         """
         if (self._research_mode or not self._autobiographical_learning
                 or not self._features.life_history_context or self._runtime_config is None):
@@ -2935,16 +2961,34 @@ class CognitivePipeline:
             "user": st.user_message, "expression": st.gen_result.response,
             "delivery_outcome": st.debug.delivery_outcome,
             "observed_state": self.engine.snapshot(), "turn_id": st.turn_id,
+            # What a tool really returned this turn is something that happened; a later digest may quote it.
+            "tool_outputs": [str(receipt.output)[:2000] for receipt in
+                             (st.debug.tool_trace.executed_results if st.debug.tool_trace else ())
+                             if receipt.success and receipt.output],
         })
-        self._development_history = self._development_history[-16:]
-        st.debug.self_development = {"status": "pending", "pending_turns": len(self._development_history)}
-        if len(self._development_history) < 2 or st.gen_result.deliberate_silence or not remaining_calls():
+        self._development_new += 1
+        handed_on = self._hand_on_old_turns(st)
+        st.debug.self_development = {"status": "pending", "pending_turns": len(self._development_history),
+                                     **({"handed_on": handed_on} if handed_on else {})}
+        if st.gen_result.deliberate_silence or not remaining_calls():
             return
         backend = SimpleNamespace(generate=lambda system, user: generate(
             self._llm_backend, "self_development", system, user, optional=True))
         started = time.perf_counter()
         try:
-            st.debug.self_development = self._ingest_live_development(st.user_id, backend)
+            if len(self._development_history) >= 2 and self._development_new >= 2:
+                st.debug.self_development = self._ingest_live_development(st.user_id, backend)
+                if st.debug.self_development.get("pending"):
+                    st.debug.self_development["pending_turns"] = len(self._development_history)
+            elif self._description_due():
+                st.debug.self_development["description"] = self._describe_self(backend)
+            elif self._development_backlog is not False:
+                digested = self._digest_backlog(backend)
+                if not digested:
+                    return
+                st.debug.self_development["backlog"] = digested
+            else:
+                return
         except (ResearchBudgetExceeded, ResearchStudyLimit):
             raise
         except Exception as exc:
@@ -2954,15 +2998,15 @@ class CognitivePipeline:
             st.debug.self_development["error"] = type(exc).__name__
         st.timings["self_development"] = (time.perf_counter() - started) * 1000
 
-    def _ingest_live_development(self, user_id: str, backend) -> dict:
+    def _ingest_live_development(self, user_id: str, backend, *, ending: bool = False) -> dict:
+        """Digest the turns that wait. While the session runs, turns no model digested stay
+        here (and in the saved session); when it ends they are handed to Life History to wait."""
         from runtime.life_history import LifeHistoryStore
         dialogue = [item for turn in self._development_history for item in (
             {"role": "user", "content": turn["user"]},
             {"role": "assistant", "content": turn["expression"]})]
-        material = {"dialogue": dialogue,
-            "observed_outcomes": [{k: v for k, v in turn.items() if k not in {"user", "expression"}}
-                                  for turn in self._development_history],
-            "assistant_dialogue_is_expression_not_independent_self_evidence": True}
+        material = self._episode_material(self._development_history)
+        self._development_new = 0
         with LifeHistoryStore(self._runtime_config) as store:
             result = store.ingest_external_text(
                 title=f"Interaction episode with {user_id}"[:180],
@@ -2970,12 +3014,88 @@ class CognitivePipeline:
                 source_type="conversation_learning_text", source_ref=f"session:{user_id}",
                 participants=[self.soul.name, user_id], llm_client=backend,
                 metadata={"input_mode": "autobiographical", "development_only": True,
+                    "held_by_session": not ending, **self._sitting(),
                     "occurrence_id": f"autobiography:{self._development_episode_id}"})
             development = result.get("development", {})
+        if development.get("pending"):
+            # No model digested it. The turns stay, under the same id, for the next attempt.
+            return development
         self._development_history.clear()
         self._development_episode_id = uuid.uuid4().hex
         self._development_checkpointed = True
         return development
+
+    @staticmethod
+    def _episode_material(turns: list[dict]) -> dict:
+        """An episode as digestion is given it. Only the other person's turns and real tool
+        output can be quoted as evidence; the rest is there to be understood, not cited."""
+        return {
+            "dialogue": [item for turn in turns for item in (
+                {"role": "user", "content": turn["user"]},
+                {"role": "assistant", "content": turn["expression"]})],
+            "tool_outputs": [output for turn in turns for output in turn.get("tool_outputs", [])],
+            "observed_outcomes": [{k: v for k, v in turn.items() if k not in {"user", "expression", "tool_outputs"}}
+                                  for turn in turns],
+            "assistant_dialogue_is_expression_not_independent_self_evidence": True}
+
+    def _sitting(self) -> dict:
+        """What marks this conversation, from its start to its end, as one sitting, and whose it is."""
+        return {"sitting": f"session:{self._episode_id}", "relationship": self._study_relationship}
+
+    def _hand_on_old_turns(self, st: _TurnState) -> dict | None:
+        """The session holds at most sixteen undigested turns. When digests keep failing, the
+        oldest eight are handed to Life History to wait there, whole; none is dropped."""
+        if len(self._development_history) <= 16:
+            return None
+        from runtime.life_history import LifeHistoryStore
+        old, kept = self._development_history[:8], self._development_history[8:]
+        try:
+            with LifeHistoryStore(self._runtime_config) as store:
+                handed = store.hold_pending_development(
+                    title=f"Interaction episode with {st.user_id}"[:180],
+                    text=json.dumps(self._episode_material(old), ensure_ascii=False),
+                    source_ref=f"session:{st.user_id}", participants=[self.soul.name, st.user_id],
+                    metadata={"input_mode": "autobiographical", "development_only": True, **self._sitting(),
+                              "occurrence_id": f"autobiography:{self._development_episode_id}"})
+        except Exception:
+            log.exception("Undigested turns could not be handed on; the session keeps them")
+            return None
+        self._development_history = kept
+        self._development_episode_id = uuid.uuid4().hex
+        self._development_backlog = True
+        return {"turns": len(old), **handed}
+
+    def _description_due(self) -> bool:
+        from runtime.developing_self import DevelopingSelf
+        return DevelopingSelf.description_open(self._effective_self or {})
+
+    def _describe_self(self, backend) -> dict:
+        """The character writes its own current description. A failed write leaves the previous
+        one. The store allows one attempt per revision of the self, across all sessions."""
+        from runtime.life_history import LifeHistoryStore
+        with LifeHistoryStore(self._runtime_config) as store:
+            return store.describe_self(backend)
+
+    def _digest_backlog(self, backend) -> list:
+        """One older episode that waited for a model, if any does."""
+        from runtime.life_history import LifeHistoryStore
+        current = f"autobiography:{self._development_episode_id}"
+        with LifeHistoryStore(self._runtime_config) as store:
+            waiting = [item for item in store.pending_development(status="waiting")
+                       if item["occurrence_id"] != current]
+            if not waiting:
+                self._development_backlog = False
+                return []
+            self._development_backlog = len(waiting) > 1 or None
+            return store.digest_pending_development(backend, limit=1, exclude=(current,))
+
+    def _study_note(self, user_id: str, record: dict) -> None:
+        """Development that happened outside a turn, for the owner's log."""
+        try:
+            self.study_log.note(kind=DEVELOPMENT, person=user_id, record=record,
+                                source=self.study_instance, relationship=self._study_relationship)
+        except Exception:
+            logging.getLogger("openrook.study_log").exception("Study note failed")
 
     def apply_rest(self, hours: float) -> None:
         """Simulate time passing between sessions. Recovers energy, decays modulators."""

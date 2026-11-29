@@ -509,7 +509,7 @@ class TestNeverAPromptInput:
                     named.append(relative)
         assert sorted(named) == ["core/memory/relationship.py", "pipeline/core.py"]
         source = (ROOT / "pipeline/core.py").read_text(encoding="utf-8")
-        assert re.findall(r"study_log\.(?!begin\b|complete\b|migrate_relationship_records\b|close\b)\w+", source) == []
+        assert re.findall(r"study_log\.(?!begin\b|complete\b|note\b|migrate_relationship_records\b|close\b)\w+", source) == []
 
     def test_the_store_is_imported_only_by_the_writer_and_the_owner_routes(self):
         importers = []
@@ -839,6 +839,13 @@ class TestDeleteUser:
             assert client.get("/study/entries").json()["total"] == 3
             result = client.delete("/v1/users/web/gone").json()
             assert result["study_entries_deleted"] == 2
+            # The sessions were closed without ending the conversations: ending them would have
+            # digested the dialogue being deleted into the character.
+            assert result["pending_episodes_removed"] == 0
+            from runtime.life_history import LifeHistoryStore
+            config = interface_api._load_runtime_config()
+            with LifeHistoryStore(config) as store:
+                assert store.pending_development() == [] and store.list_experiences() == []
             remaining = client.get("/study/entries").json()
             assert remaining["total"] == 1 and remaining["entries"][0]["person"] == "kept"
 

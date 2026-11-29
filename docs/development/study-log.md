@@ -23,7 +23,7 @@ One table, `entries`, one row per turn:
 | Field | Meaning |
 |---|---|
 | `entry_id` | Opaque id of the entry. |
-| `kind` | `chat_turn` (a reply to a person) or `own_activity` (an independent decision). New kinds can be added without a schema change. |
+| `kind` | `chat_turn` (a reply to a person), `own_activity` (an independent decision) or `development` (development that happened when a session ended, outside any turn). New kinds can be added without a schema change. |
 | `person`, `turn_id` | Whose turn, and the pipeline's turn id (`self:N` for own activity). |
 | `created_at`, `updated_at` | Written when the decision is committed; updated when the turn is delivered. |
 | `status` | `committed` (decision made, turn not finished) or `complete`. |
@@ -35,6 +35,20 @@ One table, `entries`, one row per turn:
 
 An entry is written when the decision is committed, before any work runs, so a turn that fails midway
 still leaves what was decided. It is completed after delivery.
+
+## Development
+
+A turn's record carries `self_development` ([Phase 4](phase4-development.md)): whether an episode was
+digested after the reply, and one line per item the digest proposed (`steps`) with its lane (`fast`
+or `slow`), its sitting, the record it said it was about (`record` as answered, `matched` when that
+was a shown id), whether it was for or against the record (`side`), what became of it (`accepted`
+with `kind` and signed `size`, `waiting_for_a_second_experience`, `no_change`, or `rejected` with
+`reason`) and the experience it belongs to. A rewrite of its own description or a refused one
+(`description`), an older episode digested late or given up on (`backlog`), undigested turns handed
+to Life History (`handed_on`) and waiting episodes that were let go (`dropped`) are in the same place.
+Development at a session's end has no turn, so it is written as an entry of kind `development`
+(`StudyLog.note`) with the same content. The owner page "How it has changed" reads
+`GET /study/development`: born as, now, and the experiences behind each change.
 
 ## The counterfactual
 
@@ -94,6 +108,7 @@ open when that is empty too, as before.
 
 The owner area:
 
+- `/study/development`: how the character has changed (born as, now, each change with its experience).
 - `/study/*`: `entries` (filters `declined`, `self_initiated`, `noise_changed`, `kind`, `person`, a
   `before_time`/`before_row` cursor), `entries/{id}`, `export` (streamed JSON download) and
   `last-turn`. The Study page is part of Settings (`/settings#study`; `/study` redirects there).

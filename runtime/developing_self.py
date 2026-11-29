@@ -14,10 +14,48 @@ from dataclasses import asdict, is_dataclass
 from typing import Any
 
 from config.loader import SoulConfig
+from core.clock import clock as time
+from core.perception import backs_claim, quoted_run
 
 
 NUMERIC_DOMAINS = {"traits", "dispositions", "values", "drives"}
 RECORD_DOMAINS = {"opinions", "interests", "preferences", "attitudes", "style"}
+# Two speeds. What the character is at its core moves slowly; what it thinks,
+# cares about, likes and how it talks can form from one experience.
+SLOW_DOMAINS, FAST_DOMAINS = NUMERIC_DOMAINS, RECORD_DOMAINS
+NEW = "new"            # a digest's answer for something that is none of the shown records
+SLOW_STEP = 0.03       # the most a slow number moves on one experience
+FAST_FIRST = 0.25      # confidence of a record one fully certain experience creates
+FAST_REPEAT = 0.35     # share of what is left to full confidence that one more experience closes
+FAST_COUNTER = 0.30    # confidence one fully certain experience against a record takes away
+FAST_REMOVE = 0.05     # a record weakened to this is removed
+SLOW_COUNTS_AS = 0.25  # what one slow step adds to the change gathered since the last self-description
+DESCRIPTION_AFTER = 2.0   # gathered change after which the character describes itself again
+SITTING_SHARE = 1.0       # the most one sitting adds to that gathered change
+AUTHORED_SITTINGS = 4     # an authored record stands as if this many sittings were behind it
+BOUNDARY_SHARE = 1 / 3    # share of its boundaries one self-description may change, at full gathered change
+OBSERVATIONS = {"experience", "observed_outcome", "interaction"}
+LEANING_DOMAINS = {"preferences", "attitudes", "style"}   # records whose weight points one way or the other
+# The field that says what a record holds, per domain. It can be reworded by evidence.
+CONTENT_FIELD = {"opinions": "proposition", "interests": "description", "preferences": "description",
+                 "attitudes": "description", "style": "description"}
+
+
+def standing(strength: float, sittings: float) -> float:
+    """How established a record is, in [0, 1): how strong it is, and how many separate
+    sittings stand behind it. An experience against the record takes this share less."""
+    sittings = max(0.0, sittings)
+    return bound(strength) * sittings / (sittings + 1)
+DESCRIPTION_CHARS, BOUNDARY_CHARS, BOUNDARY_COUNT = 2000, 400, 16
+
+
+def record_id(domain: str, key: str) -> str:
+    """A short stable id for one record, to show to digestion and take back."""
+    return f"{domain}-" + hashlib.sha256((domain + "\x00" + key).encode()).hexdigest()[:8]
+
+
+def _direction(proposal: dict) -> int:
+    return 1 if number(proposal.get("delta", 0.1)) >= 0 else -1
 
 
 def fingerprint(value: Any) -> str:
@@ -117,6 +155,7 @@ class DevelopingSelf:
     def __init__(self, connection: sqlite3.Connection, *, preserve_legacy_drive_priors: bool = False):
         self.conn = connection
         self.preserve_legacy_drive_priors = preserve_legacy_drive_priors
+        self.last_steps: list[dict] = []
 
     def initialize(self, soul: SoulConfig | dict, *, legacy: bool = False) -> None:
         self.conn.execute("""CREATE TABLE IF NOT EXISTS developing_self (
@@ -200,19 +239,45 @@ class DevelopingSelf:
     def _save(self, state: dict) -> None:
         self.conn.execute("UPDATE developing_self SET state_json = ? WHERE id = 1", (json.dumps(state, sort_keys=True),))
 
-    def candidates(self) -> list[dict]:
-        """Tentative interpretations for digestion, never effective identity."""
-        if not self._has_table("self_evidence"):
-            return []
-        candidates = {}
-        for row in self.conn.execute("SELECT experience_id, proposal_json FROM self_evidence ORDER BY id DESC LIMIT 64"):
-            proposal = json.loads(row["proposal_json"])
-            projected = {key: proposal[key] for key in ("domain", "key", "proposition", "questions", "description", "subject", "context") if key in proposal}
-            projected["direction"] = 1 if number(proposal.get("delta", 0.1)) >= 0 else -1
-            identifier = fingerprint(projected)
-            candidate = candidates.setdefault(identifier, {**projected, "reason": proposal["reason"], "evidence_refs": []})
-            candidate["evidence_refs"].append(f"experience:{row['experience_id']}")
-        return list(candidates.values())
+    def shown_records(self, state: dict | None = None, person_ids: list[str] | None = None) -> list[dict]:
+        """What digestion is shown, each with the id it answers with.
+
+        Effective records of both lanes, and the slow lane's observations that
+        are not effective yet (``pending``), so a second experience can say it
+        is the same thing. Attitudes are shown for the people present only.
+        """
+        state = self.read() if state is None else state
+        shown = []
+        for domain in sorted(SLOW_DOMAINS):
+            for key, value in state.get(domain, {}).items():
+                shown.append({"id": record_id(domain, key), "domain": domain, "key": key,
+                              "value": value.get("baseline") if isinstance(value, dict) else value})
+        for domain in sorted(FAST_DOMAINS):
+            for key, record in state.get(domain, {}).items():
+                if domain == "attitudes" and person_ids is not None and key not in person_ids:
+                    continue
+                item = {"id": record_id(domain, key), "domain": domain, "key": key,
+                        "confidence": record.get("confidence")}
+                for field in ("proposition", "subject", "description", "context", "questions", "weight"):
+                    if record.get(field) not in (None, "", []):
+                        item[field] = record[field]
+                shown.append(item)
+        known = {item["id"] for item in shown}
+        if self._has_table("self_evidence"):
+            for row in self.conn.execute("SELECT domain, subject, proposal_json FROM self_evidence ORDER BY id DESC LIMIT 96"):
+                identifier = record_id(row["domain"], row["subject"])
+                if identifier in known or row["domain"] not in SLOW_DOMAINS:
+                    continue
+                known.add(identifier)
+                proposal = json.loads(row["proposal_json"])
+                shown.append({"id": identifier, "domain": row["domain"], "key": row["subject"], "pending": True,
+                              "direction": _direction(proposal), "reason": proposal.get("reason", "")})
+        return shown
+
+    def answer(self, domain: str, key: str) -> str:
+        """The answer a caller that already knows the exact record gives: its id, or ``new``."""
+        identifier = record_id(domain, key)
+        return identifier if any(item["id"] == identifier for item in self.shown_records()) else NEW
 
     def _migrate_traits(self) -> None:
         rows = self.conn.execute("""SELECT e.*, x.raw_excerpt FROM evolution_events e
@@ -225,153 +290,399 @@ class DevelopingSelf:
             if "delta" not in metadata or not row["reason"] or not row["raw_excerpt"]:
                 continue
             self.consolidate(row["experience_id"], [{"domain": "traits", "key": row["subject"],
+                "record": self.answer("traits", row["subject"]),
                 "delta": metadata["delta"], "reason": row["reason"], "confidence": row["confidence"],
                 "evidence": row["raw_excerpt"], "evidence_kind": "experience"}],
                 text=row["raw_excerpt"], quality=1.0, influence=0.5)
 
     def consolidate(self, experience_id: int, proposals: list, *, text: str,
                     quality: float, influence: float, person_ids: list[str] | None = None,
-                    evidence_material: str | None = None) -> list[dict]:
-        """Accumulate independent grounded observations, then move slowly.
+                    sources: list[str] | None = None, shown: list[dict] | None = None,
+                    sitting: str | None = None) -> list[dict]:
+        """Take grounded observations into the self, at two speeds.
 
-        Assertions and generated self-descriptions are not observations. One
-        intake supplies at most 0.6 evidence mass per facet; consolidation needs
-        mass above 1.0 from distinct material. Duplicate/replayed material cannot
-        accumulate. Confidence scales both accumulation and the update rate.
+        Every item says which shown record it is about (``record``: an id, or
+        ``new``). An id that was not shown is rejected, never guessed, and
+        nothing here compares wording. ``delta`` means one thing: positive
+        supports the named record, negative counts against it. Which way a new
+        taste, attitude or style tendency points is its own field (``leaning``).
+
+        Grounding. The quote must be a run of whole words, long enough to say
+        something, of one of ``sources``: what the other person said, the
+        document that was read, or what a tool returned. Serialized state, a
+        summary and the character's own words are never sources. A passage
+        counts once per record however it is quoted again.
+
+        Sittings. A sitting (one conversation from start to end, or one
+        document) counts once for a record and once against it. So one sitting
+        can create a tentative record or dent an established one, and no more.
+
+        Slow lane (traits, dispositions, values, drives): more than 1.0
+        evidence mass, which takes at least two sittings, and at most
+        ``SLOW_STEP`` a step.
+
+        Fast lane (opinions, interests, preferences, attitudes, style): one
+        sitting creates a tentative record; each further sitting closes part
+        of what is left to full confidence; a sitting against a record takes
+        less the better established it is (:func:`standing`), and removes it
+        only when little is left.
+
+        What happened to each item is in ``last_steps``.
         """
         state = self.read()
-        changes = []
-        seen = set()
+        self._ensure_changes_table()
+        shown = self.shown_records(state) if shown is None else shown
+        by_id = {item["id"]: (item["domain"], item["key"]) for item in shown}
+        taken = set(by_id)   # ids that are already something: shown records, and what this digest creates
+        sources = [text] if sources is None else [source for source in sources if isinstance(source, str) and source.strip()]
+        sitting = sitting or f"experience:{experience_id}"
+        material = fingerprint(" ".join(text.casefold().split()))
+        changes, steps, seen = [], [], set()
+        self.last_steps = steps
         for raw in proposals:
             if not isinstance(raw, dict):
                 continue
-            domain, key = str(raw.get("domain", "")), str(raw.get("key", "")).strip()[:160]
-            if domain not in NUMERIC_DOMAINS | RECORD_DOMAINS or not key or (domain, key) in seen:
+            domain = str(raw.get("domain", ""))
+            named = str(raw.get("key", "")).strip()[:160]
+            step = {"domain": domain, "key": named, "record": raw.get("record"),
+                    "matched": None, "lane": "fast" if domain in FAST_DOMAINS else "slow", "status": "rejected",
+                    "size": 0.0, "experience_id": experience_id, "sitting": sitting}
+            steps.append(step)
+            if domain not in SLOW_DOMAINS | FAST_DOMAINS:
+                step["reason"] = "unknown_domain"
                 continue
-            if (domain in NUMERIC_DOMAINS or "delta" in raw) and not number(raw.get("delta")):
+            answer = raw.get("record")
+            if answer == NEW:
+                key = named
+                if not key:
+                    step["reason"] = "no_key"
+                    continue
+                if key in state[domain] or record_id(domain, key) in taken:
+                    step["reason"] = "key_in_use"
+                    continue
+                if domain == "dispositions":
+                    # Temperament is authored. Experience moves it; it does not add to it.
+                    step["reason"] = "not_a_record_of_the_self"
+                    continue
+            elif isinstance(answer, str) and answer in by_id:
+                if by_id[answer][0] != domain:
+                    step["reason"] = "record_of_another_domain"
+                    continue
+                key = by_id[answer][1]
+                step["key"], step["matched"] = key, answer
+            elif answer is None:
+                step["reason"] = "no_record_answer"
                 continue
-            seen.add((domain, key))
-            if domain == "dispositions" and key not in {"pride", "patience", "forgiveness", "assertiveness"}:
+            else:
+                step["reason"] = "unknown_record"
+                continue
+            side = _direction(raw)
+            step["side"] = "for" if side > 0 else "against"
+            if domain in SLOW_DOMAINS and not number(raw.get("delta")):
+                step["reason"] = "no_change_stated"
                 continue
             if domain == "attitudes" and key not in (person_ids or []):
+                step["reason"] = "person_not_present"
                 continue
             evidence = str(raw.get("evidence") or "").strip()
             reason = str(raw.get("reason") or "").strip()[:900]
-            if (raw.get("evidence_kind") not in {"experience", "observed_outcome", "interaction"}
-                    or not evidence or evidence not in (evidence_material if evidence_material is not None else text)
-                    or not reason):
+            if raw.get("evidence_kind") not in OBSERVATIONS:
+                step["reason"] = "not_an_observation"
                 continue
-            if domain == "opinions" and not str(raw.get("proposition") or "").strip():
+            run = next((quoted_run(evidence, source) for source in sources if backs_claim(evidence, source)), None)
+            if not run:
+                step["reason"] = "evidence_not_in_material"
                 continue
-            if domain == "interests" and (not isinstance(raw.get("questions"), list)
-                    or not any(q.strip() for q in raw["questions"] if isinstance(q, str))):
+            if not reason:
+                step["reason"] = "no_reason"
                 continue
+            existing = state[domain].get(key)
+            leaning = 1
+            if domain in FAST_DOMAINS and existing is None:
+                if side < 0:
+                    step["reason"] = "nothing_to_weaken"
+                    continue
+                if domain == "opinions" and not str(raw.get("proposition") or "").strip():
+                    step["reason"] = "no_proposition"
+                    continue
+                if domain == "interests" and (not isinstance(raw.get("questions"), list)
+                        or not any(q.strip() for q in raw["questions"] if isinstance(q, str))):
+                    step["reason"] = "no_questions"
+                    continue
+                if domain in LEANING_DOMAINS:
+                    leaning = number(raw.get("leaning"))
+                    if leaning not in (1, -1):
+                        step["reason"] = "no_leaning"
+                        continue
             confidence = bound(number(raw.get("confidence")))
-            weight = min(0.6, confidence * bound(quality))
+            certainty = confidence * bound(quality)
+            weight = min(0.6, certainty)
             if weight <= 0:
+                step["reason"] = "no_confidence"
                 continue
-            # A renamed title or occurrence ID cannot turn the same material
-            # into independent corroboration. Quotes are also deduplicated.
-            evidence_hash = fingerprint(" ".join(evidence.casefold().split()))
-            proposal = {**raw, "reason": reason, "evidence": evidence[:2000]}
+            if domain in FAST_DOMAINS and existing is None and FAST_FIRST * certainty <= FAST_REMOVE:
+                step["reason"] = "too_uncertain_to_keep"
+                continue
+            if (domain, key) in seen:
+                # One digest speaks once about a record; its first usable item is the one taken.
+                step["reason"] = "repeated_in_digest"
+                continue
+            seen.add((domain, key))
+            rows = self.conn.execute(
+                "SELECT proposal_json, weight, experience_id, sitting FROM self_evidence WHERE domain = ? AND subject = ?",
+                (domain, key)).fetchall()
+            earlier = [(_direction(json.loads(r[0])), r[1], r[2], r[3] or f"experience:{r[2]}") for r in rows]
+            if any(row[0] == side and row[3] == sitting for row in earlier):
+                # The same sitting saying it again is not a second experience.
+                step["reason"] = "sitting_already_counted"
+                continue
+            # A passage counts once per record, however it is quoted, retitled or re-sent.
+            proposal = {**raw, "key": key, "reason": reason, "evidence": evidence[:2000]}
             inserted = self.conn.execute("""INSERT OR IGNORE INTO self_evidence
-                (experience_id, domain, subject, fingerprint, material_hash, proposal_json, weight)
-                VALUES (?, ?, ?, ?, ?, ?, ?)""", (experience_id, domain, key, evidence_hash,
-                                               fingerprint(" ".join(text.casefold().split())),
-                                               json.dumps(proposal), weight)).rowcount
+                (experience_id, domain, subject, fingerprint, material_hash, proposal_json, weight, sitting)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)""", (experience_id, domain, key, fingerprint(" ".join(run)),
+                                                  material, json.dumps(proposal), weight, sitting)).rowcount
             if not inserted:
+                step["reason"] = "material_already_counted"
                 continue
-            rows = self.conn.execute("SELECT proposal_json, weight, experience_id FROM self_evidence WHERE domain = ? AND subject = ?",
-                                     (domain, key)).fetchall()
-            direction = 1 if number(raw.get("delta", 0.1)) >= 0 else -1
-            compatible = [r for r in rows if self._same_candidate(json.loads(r[0]), raw, direction)]
-            mass = sum(r[1] for r in compatible)
-            if mass <= 1.0 or len({r[2] for r in compatible}) < 2:
-                continue
-            rate = min(0.03, 0.04 * confidence * bound(quality) * (0.5 + 0.5 * bound(influence)))
-            before = copy.deepcopy(state[domain].get(key))
-            if domain in NUMERIC_DOMAINS:
-                delta = max(-rate, min(rate, number(raw.get("delta")) * confidence * bound(quality)))
+            taken.add(record_id(domain, key))
+            same_side = [*(row for row in earlier if row[0] == side), (side, weight, experience_id, sitting)]
+            before = copy.deepcopy(existing)
+            if domain in SLOW_DOMAINS:
+                if sum(row[1] for row in same_side) <= 1.0:
+                    step["status"] = "waiting_for_a_second_experience"
+                    continue
+                rate = min(SLOW_STEP, 0.04 * certainty * (0.5 + 0.5 * bound(influence)))
+                delta = max(-rate, min(rate, number(raw.get("delta")) * certainty))
                 if domain == "drives":
                     drive = state[domain].setdefault(key, {"value": 0.0, "baseline": 0.0, "birth_baseline": None})
+                    old = drive["value"]
                     drive["value"] = bound(drive["value"] + delta)
                     drive["baseline"] = bound(drive["baseline"] + delta)
+                    size = drive["value"] - old
                 else:
-                    state[domain][key] = bound(number(state[domain].get(key)) + delta)
+                    old = number(state[domain].get(key))
+                    state[domain][key] = bound(old + delta)
+                    size = state[domain][key] - old
+                kind, gathered = "moved", SLOW_COUNTS_AS
             else:
-                self._update_record(state, domain, key, raw, compatible, rate, direction)
+                supporting = len({row[3] for row in earlier if row[0] > 0})
+                kind, size = self._fast_step(state, domain, key, raw, certainty, side, leaning, experience_id,
+                                             reason, supporting)
+                gathered = abs(size)
             after = state[domain].get(key)
-            if after != before:
-                changes.append({"domain": domain, "key": key, "before": before, "after": copy.deepcopy(after),
-                                "reason": reason, "confidence": confidence, "evidence": evidence,
-                                "evidence_refs": [f"experience:{r[2]}" for r in compatible]})
+            if after == before:
+                step["status"], step["reason"] = "no_change", "already_at_its_limit"
+                continue
+            refs = [f"experience:{row[2]}" for row in same_side]
+            step.update(status="accepted", size=round(size, 6), kind=kind)
+            self._gather(state, sitting, gathered)
+            self.conn.execute("""INSERT INTO self_changes
+                (at, experience_id, domain, subject, record_id, lane, kind, size, before_json, after_json, reason, evidence)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""", (
+                time.time(), experience_id, domain, key, record_id(domain, key), step["lane"], kind, size,
+                json.dumps(before), json.dumps(after), reason, evidence[:2000]))
+            changes.append({"domain": domain, "key": key, "before": before, "after": copy.deepcopy(after),
+                            "reason": reason, "confidence": confidence, "evidence": evidence,
+                            "lane": step["lane"], "kind": kind, "size": size, "record_id": record_id(domain, key),
+                            "evidence_refs": refs})
         if changes:
             state["revision"] += 1
             self._save(state)
         return changes
 
     @staticmethod
-    def _same_candidate(previous: dict, current: dict, direction: int) -> bool:
-        if current.get("domain") == "opinions":
-            return previous.get("proposition") == current.get("proposition") and (1 if number(previous.get("delta", 0.1)) >= 0 else -1) == direction
-        if current.get("domain") == "style" and previous.get("description") != current.get("description"):
-            return False
-        if current.get("domain") == "interests" and previous.get("questions") != current.get("questions"):
-            return False
-        return (1 if number(previous.get("delta", 0.1)) >= 0 else -1) == direction
+    def _gather(state: dict, sitting: str, amount: float) -> None:
+        """Add to the change gathered since the last self-description. One sitting adds at
+        most ``SITTING_SHARE``, so no single sitting brings a rewrite about."""
+        held = state.get("unwritten_sitting") or {}
+        added = number(held.get("added")) if held.get("id") == sitting else 0.0
+        share = max(0.0, min(amount, SITTING_SHARE - added))
+        state["unwritten_sitting"] = {"id": sitting, "added": round(added + share, 6)}
+        state["unwritten_change"] = round(number(state.get("unwritten_change")) + share, 6)
 
     @staticmethod
-    def _update_record(state: dict, domain: str, key: str, proposal: dict,
-                       evidence: list, rate: float, direction: int) -> None:
+    def _fast_step(state: dict, domain: str, key: str, proposal: dict, certainty: float, side: int,
+                   leaning: float, experience_id: int, reason: str, supporting: int) -> tuple[str, float]:
+        """One sitting on a fast record. Returns what happened and its signed size.
+
+        ``side`` is +1 for the record and -1 against it, whichever way the
+        record's own weight points. ``supporting`` is how many separate sittings
+        stood behind the record before this one.
+        """
         record = state[domain].get(key)
-        refs = [f"experience:{r[2]}" for r in evidence]
-        reasons = list(dict.fromkeys(json.loads(r[0])["reason"] for r in evidence))[-8:]
-        if domain == "opinions":
-            proposition = str(proposal["proposition"]).strip()[:1200]
-            if record and record["proposition"] != proposition:
-                if direction < 0:
-                    return  # Evidence against an unowned rival is not against this opinion.
-                # Counterevidence first weakens the retained position. A rival
-                # with repeated support replaces it only after that confidence
-                # has fallen; pressure cannot instantly replace its reasons.
-                record["confidence"] = bound(record["confidence"] - rate)
-                record["counterevidence_refs"] = refs[-12:]
-                record["counterevidence_reasons"] = reasons
-                if record["confidence"] > rate * 2:
-                    return
-                record = None
-            if record is None:
-                if direction < 0:
-                    return
-                record = {"proposition": proposition, "confidence": 0.0}
-                state[domain][key] = record
-            record["confidence"] = bound(record["confidence"] + direction * rate)
-            if direction < 0:
-                record["counterevidence_refs"] = refs[-12:]
-                record["counterevidence_reasons"] = reasons
-                return
+        ref = f"experience:{experience_id}"
+        weighted = domain != "opinions"
+        field = CONTENT_FIELD[domain]
+        said = proposal.get(field)
+        said = said.strip()[:1200] if isinstance(said, str) else ""
+        if record is None:
+            size = FAST_FIRST * certainty
+            record = {"confidence": bound(size), "reasons": [], "evidence_refs": []}
+            if weighted:
+                record["weight"] = bound(leaning * size, -1.0)
+            for name in (field, "context", "subject"):
+                if isinstance(proposal.get(name), str) and proposal[name].strip():
+                    record[name] = proposal[name].strip()[:1200 if name == field else 900]
+            state[domain][key] = record
+            kind = "created"
         else:
-            if record is None:
-                record = {"weight": 0.0, "confidence": 0.0}
-                state[domain][key] = record
-            delta = max(-rate, min(rate, number(proposal.get("delta", direction * rate))))
-            record["weight"] = bound(record.get("weight", 0.0) + delta, -1.0)
-            record["confidence"] = bound(record.get("confidence", 0.0) + rate)
-            for field in ("description", "context", "subject"):
-                if proposal.get(field):
-                    description = str(proposal[field])[:900]
-                    if domain == "style" and field == "description" and record.get(field) and record[field] != description:
-                        tendencies = record.setdefault("developments", [])
-                        tendency = next((item for item in tendencies if item["description"] == description), None)
-                        if tendency is None:
-                            tendency = {"description": description, "weight": 0.0}
-                            tendencies.append(tendency)
-                        tendency["weight"] = bound(tendency["weight"] + delta, -1.0)
-                        tendency["evidence_refs"] = refs[-12:]
-                    else:
-                        record[field] = description
-            if domain == "interests":
-                record["questions"] = list(dict.fromkeys([*record.get("questions", []),
-                    *(q[:500] for q in proposal.get("questions", []) if isinstance(q, str) and q.strip())]))[-8:]
-        record["reasons"] = list(dict.fromkeys([*record.get("reasons", []), *reasons]))[-8:]
-        record["evidence_refs"] = list(dict.fromkeys([*record.get("evidence_refs", []), *refs]))[-12:]
+            held = number(record.get("weight")) if weighted else 1.0
+            way = -1 if held < 0 else 1
+            confidence = bound(number(record.get("confidence")))
+            behind = supporting + (AUTHORED_SITTINGS if "birth" in record.get("evidence_refs", []) else 0)
+            if side < 0:
+                strength = min(abs(held), confidence)
+                cut = FAST_COUNTER * certainty * (1 - standing(strength, behind))
+                record["confidence"] = bound(confidence - cut)
+                if weighted:
+                    record["weight"] = way * max(0.0, abs(held) - cut)
+                taken = (abs(held) - abs(record["weight"])) if weighted else confidence - record["confidence"]
+                record["counterevidence_refs"] = list(dict.fromkeys([*record.get("counterevidence_refs", []), ref]))[-12:]
+                record["counterevidence_reasons"] = list(dict.fromkeys([*record.get("counterevidence_reasons", []), reason]))[-8:]
+                if record["confidence"] <= FAST_REMOVE or (weighted and abs(record["weight"]) <= FAST_REMOVE):
+                    del state[domain][key]
+                    return "removed", -taken
+                return "weakened", -taken
+            record["confidence"] = bound(confidence + FAST_REPEAT * certainty * (1 - confidence))
+            if weighted:
+                record["weight"] = way * bound(abs(held) + FAST_REPEAT * certainty * (1 - abs(held)))
+            size = (abs(record["weight"]) - abs(held)) if weighted else record["confidence"] - confidence
+            kind = "strengthened"
+            # The same record put in other words. Each wording carries the sittings that used
+            # it; the record says what most of its support says, and keeps the rest.
+            current = record.get(field, "")
+            if record.get("wordings") or (said and said != current):
+                wordings = record.setdefault("wordings", [{"text": current, "support": float(behind)}])
+                chosen = said or current
+                entry = next((item for item in wordings if item["text"] == chosen), None)
+                if entry is None:
+                    entry = {"text": chosen, "support": 0.0}
+                    wordings.append(entry)
+                entry["support"] = round(entry["support"] + certainty, 6)
+                leading = max(wordings, key=lambda item: item["support"])
+                held_now = next((item for item in wordings if item["text"] == current), leading)
+                if leading["support"] > held_now["support"]:
+                    record[field] = leading["text"]
+                    kind = "reworded"
+                # A handful is kept: the one in use first, then by support.
+                wordings.sort(key=lambda item: (item is not (leading if kind == "reworded" else held_now), -item["support"]))
+                del wordings[6:]
+        if domain == "interests":
+            record["questions"] = list(dict.fromkeys([*record.get("questions", []),
+                *(q[:500] for q in proposal.get("questions") or [] if isinstance(q, str) and q.strip())]))[-8:]
+        record["reasons"] = list(dict.fromkeys([*record.get("reasons", []), reason]))[-8:]
+        record["evidence_refs"] = list(dict.fromkeys([*record.get("evidence_refs", []), ref]))[-12:]
+        return kind, size
+
+    # ------------------------------------------------------------------
+    # Its own description
+    # ------------------------------------------------------------------
+
+    def description_due(self, state: dict | None = None) -> bool:
+        """Enough accepted development has gathered since it last described itself."""
+        state = self.read() if state is None else state
+        return number(state.get("unwritten_change")) >= DESCRIPTION_AFTER
+
+    @staticmethod
+    def description_open(state: dict) -> bool:
+        """Due, and not already tried at this revision of the self (by any session)."""
+        return (number(state.get("unwritten_change")) >= DESCRIPTION_AFTER
+                and state.get("description_tried_at") != state.get("revision"))
+
+    def claim_description(self) -> bool:
+        """Take the one attempt this revision of the self allows. The mark lives in the shared
+        store, so two sessions cannot both rewrite the description of one revision."""
+        state = self.read()
+        if not self.description_open(state):
+            return False
+        state["description_tried_at"] = state["revision"]
+        self._save(state)
+        return True
+
+    @staticmethod
+    def boundaries_allowed(state: dict) -> int:
+        """How many boundaries one rewrite may change now: a share of them in proportion to
+        the accepted change gathered since the last rewrite, and never fewer than one."""
+        gathered = min(1.0, number(state.get("unwritten_change")) / DESCRIPTION_AFTER)
+        return max(1, round(len(state.get("boundaries", [])) * BOUNDARY_SHARE * gathered))
+
+    def write_description(self, identity: Any, boundaries: Any, *, experience_id: int | None = None) -> dict:
+        """Take the character's own description and boundaries, within what may change at once.
+
+        The birth text is another row and is never written here; the name is
+        not a field of this call. Boundaries shift slowly: one rewrite may
+        change (drop, add or reword) at most a share of them, in proportion to
+        the accepted change gathered behind it, and never fewer than one. A
+        list that drops every boundary, or changes more than that, is refused
+        whole and recorded; the previous text stays.
+        """
+        self._ensure_changes_table()
+        state = self.read()
+        before = {"identity": state.get("identity", ""), "boundaries": list(state.get("boundaries", []))}
+        gathered = number(state.get("unwritten_change"))
+        refused = ""
+        if not isinstance(identity, str) or not identity.strip() or len(identity) > DESCRIPTION_CHARS:
+            refused = "unusable_identity"
+        elif (not isinstance(boundaries, list) or len(boundaries) > BOUNDARY_COUNT
+                or any(not isinstance(item, str) or not item.strip() or len(item) > BOUNDARY_CHARS for item in boundaries)):
+            refused = "unusable_boundaries"
+        if refused:
+            return {"status": "unusable_answer", "reason": refused, "changed": False, "before": before,
+                    "gathered": gathered, "revision": state["revision"]}
+        after = {"identity": identity.strip(), "boundaries": list(dict.fromkeys(item.strip() for item in boundaries))}
+        held, offered = before["boundaries"], after["boundaries"]
+        # A boundary is the same one only when it is the same text. A reworded one is one dropped and one added.
+        moved = max(sum(item not in offered for item in held), sum(item not in held for item in offered))
+        allowed = self.boundaries_allowed(state)
+        if held and not offered:
+            refused = "boundaries_emptied"
+        elif moved > allowed:
+            refused = "too_much_of_the_boundaries_changed"
+        if refused:
+            self.conn.execute("""INSERT INTO self_changes
+                (at, experience_id, domain, subject, record_id, lane, kind, size, before_json, after_json, reason, evidence)
+                VALUES (?, ?, 'description', 'description', 'description', 'description', 'refused', 0, ?, ?, ?, '')""",
+                (time.time(), experience_id, json.dumps(before), json.dumps(after), refused))
+            return {"status": "refused", "reason": refused, "changed": False, "before": before, "offered": after,
+                    "boundaries_changed": moved, "boundaries_allowed": allowed, "gathered": gathered,
+                    "revision": state["revision"]}
+        state["unwritten_change"] = 0.0
+        state.pop("unwritten_sitting", None)
+        if after != before:
+            state.update(after)
+            state["description_writes"] = int(number(state.get("description_writes"))) + 1
+            state["revision"] += 1
+            self.conn.execute("""INSERT INTO self_changes
+                (at, experience_id, domain, subject, record_id, lane, kind, size, before_json, after_json, reason, evidence)
+                VALUES (?, ?, 'description', 'description', 'description', 'description', 'rewritten', ?, ?, ?, '', '')""",
+                (time.time(), experience_id, gathered, json.dumps(before), json.dumps(after)))
+        self._save(state)
+        return {"status": "written" if after != before else "kept", "before": before, "after": after,
+                "changed": after != before, "boundaries_changed": moved, "boundaries_allowed": allowed,
+                "gathered": gathered, "revision": state["revision"]}
+
+    def changes(self, limit: int = 2000) -> list[dict]:
+        if not self._has_table("self_changes"):
+            return []
+        experiences = self._has_table("experience_events")
+        rows = self.conn.execute(
+            "SELECT c.*" + (", x.source_title AS experience_title, x.source_type AS experience_source,"
+                            " x.timestamp AS experience_at FROM self_changes c"
+                            " LEFT JOIN experience_events x ON x.id = c.experience_id" if experiences else " FROM self_changes c")
+            + " ORDER BY c.id DESC LIMIT ?", (limit,)).fetchall()
+        result = []
+        for row in rows:
+            item = {key: row[key] for key in row.keys() if not key.endswith("_json")}
+            item["before"], item["after"] = json.loads(row["before_json"]), json.loads(row["after_json"])
+            result.append(item)
+        return result
+
+    def _ensure_changes_table(self) -> None:
+        if "sitting" not in {row[1] for row in self.conn.execute("PRAGMA table_info(self_evidence)")}:
+            self.conn.execute("ALTER TABLE self_evidence ADD COLUMN sitting TEXT")
+        self.conn.execute("""CREATE TABLE IF NOT EXISTS self_changes (
+            id INTEGER PRIMARY KEY, at REAL NOT NULL, experience_id INTEGER,
+            domain TEXT NOT NULL, subject TEXT NOT NULL, record_id TEXT NOT NULL, lane TEXT NOT NULL,
+            kind TEXT NOT NULL, size REAL NOT NULL, before_json TEXT NOT NULL, after_json TEXT NOT NULL,
+            reason TEXT NOT NULL, evidence TEXT NOT NULL)""")

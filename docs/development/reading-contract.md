@@ -533,12 +533,11 @@ user's text reaches any vocabulary-bearing function not named there.
 
 What is named there, and why:
 
-**Memory filters, to be removed in Phase 4**
+**Memory filters: removed in Phase 4**
 
-| Code | What it filters |
-|---|---|
-| `runtime/evolution_policy.py::detect_directive_override_markers`, `detect_prompt_injection_markers` | Autonomy and instruction phrases, in memory retrieval and storage |
-| `runtime/life_history.py::_heuristic_digest` | A keyword digest of an episode, used only when the model's digest of it is unavailable. It belongs to digestion, which Phase 4 rebuilds |
+The autonomy and instruction phrase lists of `runtime/evolution_policy.py` and the keyword digest
+of an episode (`runtime/life_history.py::_heuristic_digest`) are deleted
+([Phase 4](phase4-development.md)). Nothing is pending.
 
 **Text a tool or the runtime produced, not what a person wrote**
 
@@ -554,8 +553,11 @@ What is named there, and why:
   kept when the reading quoted it (`lasting`); the patterns for "I prefer …", "we decided …"
   and "let's …" are deleted, and so are the word list behind the curiosity salience bonus and
   the refusal pattern on the character's own reply.
-- The life-history store digests an episode with the model. Its keyword fallback, for when no
-  model digest is available, is the Phase 4 entry above.
+- The life-history store digests an episode with the model. Without a model's digest the
+  episode stays undigested and waits; there is no keyword fallback.
+- Session digestion (`core/memory/digestion.py`) no longer finds topics, commitments or their
+  resolution by phrases and stop-word lists, and writes no relationship memory. The guard's trace
+  runs through the end of a session.
 - A skill's trigger (`applies_when`) is the owner's own data and is matched as whole words in
   any script (`runtime/skills.py`).
 

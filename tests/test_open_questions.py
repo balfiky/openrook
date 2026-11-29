@@ -14,8 +14,6 @@ from __future__ import annotations
 
 import time
 
-import pytest
-
 from runtime.config import RuntimeConfig
 from runtime.life_history import LifeHistoryStore
 
@@ -62,6 +60,16 @@ def test_open_questions_starts_empty(tmp_path):
 # Contradiction emission
 # ---------------------------------------------------------------------------
 
+class _Verdict:
+    """A scripted model verdict: the new material contradicts the belief."""
+
+    def generate(self, system_prompt: str, user_message: str) -> str:
+        return '{"verdicts": [{"key": "autonomy", "relation": "contradicts", "confidence": 1.0}]}'
+
+
+CONTRADICTS = _Verdict()
+
+
 def test_contradiction_emits_open_question_per_revised_belief(tmp_path):
     config = _config(tmp_path)
     now = time.time()
@@ -79,7 +87,7 @@ def test_contradiction_emits_open_question_per_revised_belief(tmp_path):
 
         result = store.revise_beliefs_against_evidence({
             "evidence": "Autonomy is not just freedom; that framing is false."
-        })
+        }, llm_client=CONTRADICTS)
 
         questions = store.list_open_questions()
 
@@ -112,10 +120,10 @@ def test_contradiction_dedup_skips_existing_open_question(tmp_path):
 
         first = store.revise_beliefs_against_evidence({
             "evidence": "Autonomy is not just freedom."
-        })
+        }, llm_client=CONTRADICTS)
         second = store.revise_beliefs_against_evidence({
             "evidence": "Autonomy is false as a freedom-only model."
-        })
+        }, llm_client=CONTRADICTS)
 
         questions = store.list_open_questions()
 

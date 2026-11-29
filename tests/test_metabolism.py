@@ -67,6 +67,15 @@ def test_consistent_theme_promotes_to_belief_via_consolidation(tmp_path):
 # 2. Contradicting experience reduces confidence on existing beliefs
 # ---------------------------------------------------------------------------
 
+class Verdicts:
+    """A scripted model: it judges the belief contradicted, and gives no digest."""
+
+    def generate(self, system_prompt: str, user_message: str) -> str:
+        if system_prompt.startswith("You audit whether"):
+            return '{"verdicts": [{"key": "autonomy", "relation": "contradicts", "confidence": 1.0}]}'
+        return ""
+
+
 def test_contradicting_experience_reduces_existing_belief_confidence(tmp_path):
     """Sprint 1.5 wires revise_beliefs_against_evidence into _ingest_text.
 
@@ -94,15 +103,15 @@ def test_contradicting_experience_reduces_existing_belief_confidence(tmp_path):
                 "I no longer think autonomy is just freedom. The previous "
                 "framing is false; autonomy needs structure to mean anything."
             ),
+            llm_client=Verdicts(),
         )
 
         row = store._conn.execute(
             "SELECT confidence FROM beliefs WHERE key = 'autonomy'"
         ).fetchone()
         assert row is not None
-        # Contradiction revise reduces 0.8 to 0.56. The heuristic digest no
-        # longer fabricates a fresh autonomy belief by default (heuristic
-        # mutations require allow_heuristic_digest=True), so no merge follows.
+        # Contradiction revise reduces 0.8 to 0.56. That the material contradicts the
+        # belief is the model's verdict (scripted here), never a word near its name.
         # The key invariant: confidence DROPPED from the seeded 0.8.
         final = float(row["confidence"])
         assert final < 0.8, "contradicting evidence should lower confidence"

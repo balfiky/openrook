@@ -117,6 +117,7 @@ class LearningIntakeResult:
 # The learning request the turn in progress was granted, set by the pipeline
 # while it carries that grant out. Outside such a scope there is none.
 _granted: ContextVar[LearningRequest | None] = ContextVar("granted_learning_request", default=None)
+_sitting: ContextVar[str] = ContextVar("granted_learning_sitting", default="")
 
 
 def learning_request(*, url: str = "", message: str = "", asked_in: str = "") -> LearningRequest:
@@ -155,12 +156,18 @@ def _material(message: str, asked_in: str) -> str:
 
 
 @contextmanager
-def granted_learning(request: LearningRequest | None) -> Iterator[None]:
-    """Carry out a granted learning task: within this scope ``request`` is the turn's learning request."""
+def granted_learning(request: LearningRequest | None, *, sitting: str = "") -> Iterator[None]:
+    """Carry out a granted learning task: within this scope ``request`` is the turn's learning request.
+
+    ``sitting`` names the conversation the request was made in. What is taken in during one
+    conversation belongs to that one sitting, however many documents are handed over in it.
+    """
     token = _granted.set(request)
+    sitting_token = _sitting.set(sitting)
     try:
         yield
     finally:
+        _sitting.reset(sitting_token)
         _granted.reset(token)
 
 
@@ -230,7 +237,7 @@ def ingest_learning_from_message(
                 source_ref=source_ref,
                 participants=[actor, "OpenRook"],
                 llm_client=llm_client,
-                metadata=metadata,
+                metadata={**metadata, "sitting": _sitting.get()} if _sitting.get() else metadata,
             )
         return _to_learning_result(result)
     finally:

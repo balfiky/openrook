@@ -18,10 +18,6 @@ from core.life_influence import LifeInfluence, curiosity_salience_bonus
 from core.schema import ensure_schema_version
 from core.perception import MIN_TELLING_TEXTS, retrieval_words, telling
 from core.types import SemanticMemoryEntry
-from runtime.evolution_policy import (
-    detect_directive_override_markers,
-    detect_prompt_injection_markers,
-)
 
 
 # A standing wish about reply length, as the reading reported it. The record
@@ -47,13 +43,6 @@ def _trim(text: str, limit: int = 180) -> str:
     if len(text) <= limit:
         return text
     return text[: limit - 3].rstrip() + "..."
-
-
-def _has_directive_override_text(text: str) -> bool:
-    return bool(
-        detect_directive_override_markers(text)
-        or detect_prompt_injection_markers(text)
-    )
 
 
 def _score_entry(
@@ -220,8 +209,7 @@ class SQLiteSemanticMemory:
             (source_person, source_person),
         ).fetchall()
 
-        entries = [entry for entry in map(self._row_to_entry, rows)
-                   if not _has_directive_override_text(f"{entry.summary}\n{entry.content}")]
+        entries = list(map(self._row_to_entry, rows))
         # A word most of the stored memories contain tells none of them apart.
         spread = [_entry_words(entry) for entry in entries]
         if len(spread) < MIN_TELLING_TEXTS and source_person:
@@ -272,9 +260,7 @@ class SQLiteSemanticMemory:
         )
         for row in rows:
             entry = self._row_to_entry(row)
-            text = f"{entry.summary}\n{entry.content}"
-            if not _has_directive_override_text(text) and (
-                    BRIEF_REPLIES_TAG in entry.tags or DETAILED_REPLIES_TAG in entry.tags):
+            if BRIEF_REPLIES_TAG in entry.tags or DETAILED_REPLIES_TAG in entry.tags:
                 return entry
         return None
 
@@ -426,8 +412,6 @@ def derive_semantic_entries(
     entries: list[SemanticMemoryEntry] = []
     now = time.time()
     raw_text = f"User: {user_message}\nAssistant: {assistant_response}"
-    if _has_directive_override_text(raw_text):
-        return entries
     base_salience = max(0.2, min(1.0, 0.35 + event_intensity * 0.5))
     if life_influence is not None:
         base_salience = min(1.0, base_salience + curiosity_salience_bonus(life_influence, learned))

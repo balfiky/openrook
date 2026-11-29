@@ -113,9 +113,11 @@ async def test_end_session_reports_digestion_only_writes(pipeline_factory, memor
 
     result = await _end()
 
-    assert result["memories_written"] == 1
+    # Session digestion writes the session's own summary. It writes no relationship memory:
+    # a phrase in the reply ("I will remember") is not read as a commitment.
+    assert result["memories_written"] == (memory_kind == "summary")
     assert pipeline.long_term.count() == (memory_kind == "summary")
-    assert pipeline.relationship_memory.count_events() == (memory_kind == "relationship")
+    assert pipeline.relationship_memory.count_events() == 0
     assert (await _end())["memories_written"] == 0
 
 
@@ -128,8 +130,8 @@ async def test_end_session_reports_combined_turn_and_digestion_writes(pipeline_f
     result = await _end()
 
     assert pipeline.long_term.count() == 1
-    assert pipeline.relationship_memory.count_events() == 1
-    assert result["memories_written"] == 4
+    assert pipeline.relationship_memory.count_events() == 0
+    assert result["memories_written"] == 3
 
 
 async def test_end_session_reports_relationship_event_saved_before_digestion(pipeline_factory):

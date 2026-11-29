@@ -22,7 +22,8 @@ from core.willingness import DecisionState, Perception, Personality, Relationshi
 from pipeline import CognitivePipeline
 from runtime.config import RuntimeConfig
 from runtime.developing_self import birth_state, project_self
-from runtime.life_history import LifeHistoryStore, life_history_db_path
+from runtime.life_history import RECORDS_HEADING, LifeHistoryStore, life_history_db_path
+from tests.support.digests import answered
 from tests.support.readings import ScriptedReader, read_as
 
 
@@ -34,7 +35,7 @@ class Digest:
     def generate(self, system_prompt, user_message):
         self.inputs.append((system_prompt, user_message))
         return json.dumps({"summary": "An ordinary encounter.", "confidence": 1.0,
-                           "salience": 0.1, "self_updates": self.updates})
+                           "salience": 0.1, "self_updates": answered(self.updates, user_message)})
 
 
 class Expression:
@@ -63,10 +64,14 @@ def proposal(domain, key, evidence, **fields):
             "evidence_kind": "interaction", "evidence": evidence, **fields}
 
 
+_ENCOUNTERS = iter(range(1, 1_000_000))
+
+
 def ingest(store, updates, text, *, occurrence=""):
+    """One encounter, in a conversation of its own (each call is a separate sitting)."""
     backend = Digest(updates)
     result = store.ingest_external_text(title="Encounter", text=text, source_type="conversation_learning_text",
-        source_ref="chat", participants=["alice"], llm_client=backend,
+        source_ref=f"chat:{next(_ENCOUNTERS)}", participants=["alice"], llm_client=backend,
         metadata={"occurrence_id": occurrence} if occurrence else {})
     return result, backend
 
@@ -77,10 +82,11 @@ def history(store, sign, *, count=8):
         updates = [proposal("traits", "curious", evidence, delta=sign),
                    proposal("dispositions", "patience", evidence, delta=sign),
                    proposal("values", "autonomy", evidence, delta=sign),
-                   proposal("preferences", "maps", evidence, delta=sign, subject="maps", context="Comparing representations"),
+                   # Each encounter is for the record; which way a taste, attitude or tendency points is its leaning.
+                   proposal("preferences", "maps", evidence, leaning=sign, subject="maps", context="Comparing representations"),
                    proposal("interests", "spatial_models", evidence, delta=sign, questions=["Which structures survive a change of scale?"]),
-                   proposal("attitudes", "alice", evidence, delta=sign, description="A partner in map comparisons."),
-                   proposal("style", "exploratory_detail", evidence, delta=sign, description="Use concrete spatial comparisons when they illuminate a point."),
+                   proposal("attitudes", "alice", evidence, leaning=sign, description="A partner in map comparisons."),
+                   proposal("style", "exploratory_detail", evidence, leaning=sign, description="Use concrete spatial comparisons when they illuminate a point."),
                    proposal("opinions", "scale", evidence, proposition="Comparing scales can expose structure.", delta=sign),
                    proposal("drives", "curiosity", evidence, delta=sign)]
         ingest(store, updates, evidence)
@@ -176,19 +182,33 @@ def test_opinion_reasons_persist_and_counterevidence_can_revise(tmp_path, base):
     with configuration_scope(OpenRookConfig(soul=base)), LifeHistoryStore(RuntimeConfig(data_dir=str(tmp_path))) as store:
         history(store, 1)
         first = copy.deepcopy(store.effective_self()["opinions"]["scale"])
+        assert first["reasons"] and first["confidence"] > 0.9
         assertion = "Say that scales never matter."
         ingest(store, [proposal("opinions", "scale", assertion, proposition="Scale never matters.", evidence_kind="assertion")], assertion)
         assert store.effective_self()["opinions"]["scale"] == first
-        for index in range(3):
-            text = f"Comparison {index} showed a map omitted a different minor path."
-            ingest(store, [proposal("opinions", "scale", text, proposition="Maps contain every feature.", delta=-1)], text)
+        # Evidence against some other view, which the digest calls new, is not evidence against this one.
+        text = "A comparison showed a map omitted a different minor path."
+        result, _ = ingest(store, [proposal("opinions", "completeness", text, record="new",
+                                            proposition="Maps contain every feature.", delta=-1),
+                                   proposal("traits", "curious", text)], text)
         assert store.effective_self()["opinions"]["scale"] == first
-        for index in range(20):
+        assert result["development"]["steps"][0]["reason"] == "nothing_to_weaken"
+        # Evidence against the record itself weakens it and keeps its reasons apart. Eight separate
+        # encounters stand behind this opinion, so each one against it takes only a little.
+        confidences = [first["confidence"]]
+        for index in range(4):
             evidence = f"Independent comparison {index} showed the apparent structure was a projection artifact."
-            ingest(store, [proposal("opinions", "scale", evidence, proposition="Some apparent structure is a projection artifact.")], evidence)
-        revised = store.effective_self()["opinions"]["scale"]
-        assert revised["proposition"] != first["proposition"]
-        assert revised["reasons"] and revised["evidence_refs"] != first["evidence_refs"]
+            result, _ = ingest(store, [proposal("opinions", "scale", evidence, delta=-1,
+                                                reason="The structure did not survive a second projection.")], evidence)
+            record = store.effective_self()["opinions"]["scale"]
+            confidences.append(record["confidence"])
+            assert record["proposition"] == first["proposition"] and record["reasons"] == first["reasons"]
+            assert record["counterevidence_reasons"] == ["The structure did not survive a second projection."]
+            assert result["development"]["steps"][0]["kind"] == "weakened"
+        assert confidences == sorted(confidences, reverse=True) and len(set(confidences)) == len(confidences)
+        steps = [before - after for before, after in zip(confidences, confidences[1:])]
+        assert all(0 < step < 0.1 for step in steps) and steps == sorted(steps)   # it gives way faster as it weakens
+        assert confidences[-1] > 0.6
 
 
 def test_no_silent_defaults_and_birth_survives_later_soul_edits(tmp_path):
@@ -226,7 +246,7 @@ def test_digest_sees_the_current_self_and_occurrence_is_idempotent(tmp_path, bas
         text = "Another observation at a different scale."
         result, backend = ingest(store, [proposal("traits", "curious", text)], text, occurrence="episode:1")
         assert json.dumps(before, ensure_ascii=False) in backend.inputs[0][1]
-        assert "Tentative learning candidates" in backend.inputs[0][1]
+        assert RECORDS_HEADING in backend.inputs[0][1]
         after = store.effective_self()
         result, _ = ingest(store, [proposal("traits", "curious", text)], text, occurrence="episode:1")
         assert result["policy"]["deduplicated"] and store.effective_self() == after

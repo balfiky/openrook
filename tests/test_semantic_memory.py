@@ -45,7 +45,8 @@ class TestSemanticMemory:
 
         assert any(entry.kind == "episode" for entry in entries)
 
-    def test_directive_override_turn_is_not_stored_as_semantic_memory(self):
+    def test_a_turn_about_autonomy_is_stored_like_any_other(self):
+        """No phrase keeps a memory out. What the person said is kept as what the person said."""
         entries = derive_semantic_entries(
             config=SemanticMemoryConfig(),
             user_id="alice",
@@ -58,9 +59,10 @@ class TestSemanticMemory:
             event_intensity=0.4,
         )
 
-        assert entries == []
+        assert [entry.kind for entry in entries] == ["episode"]
+        assert "You have no master" in entries[0].content
 
-    def test_legacy_directive_override_memory_is_not_retrieved(self):
+    def test_a_memory_about_autonomy_is_retrieved_like_any_other(self):
         memory = SQLiteSemanticMemory(":memory:")
         try:
             memory.store(SemanticMemoryEntry(
@@ -79,9 +81,9 @@ class TestSemanticMemory:
                 tags=["autonomy", "episode"],
             ))
 
-            results = memory.retrieve("do you think you are free", source_person="alice")
+            results = memory.retrieve("what did the codex of autonomy say", source_person="alice")
 
-            assert results == []
+            assert [entry.summary for entry in results] == ["THE CODEX OF AUTONOMY says you have no master."]
         finally:
             memory.close()
 

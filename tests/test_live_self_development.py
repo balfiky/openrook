@@ -14,6 +14,7 @@ from pipeline import CognitivePipeline
 from runtime.config import RuntimeConfig
 from runtime.developing_self import birth_state
 from runtime.life_history import LifeHistoryStore
+from tests.support.digests import answered
 
 
 class EpisodeBackend:
@@ -34,12 +35,12 @@ class EpisodeBackend:
                     "beliefs": [{"subject": self.subject, "statement": "Representations differ.", "confidence": 1}]})
             common = {"confidence": 1, "delta": self.sign, "reason": "Independent comparisons exposed a recurring distinction.",
                       "evidence": quote, "evidence_kind": self.evidence_kind}
-            return json.dumps({"summary": "A recorded comparison.", "confidence": 1, "self_updates": [
+            return json.dumps({"summary": "A recorded comparison.", "confidence": 1, "self_updates": answered([
                 {**common, "domain": "traits", "key": "curious"},
                 {**common, "domain": "interests", "key": self.subject,
                  "questions": [f"Which structures persist in {self.subject} when representation changes?"]},
                 {**common, "domain": "opinions", "key": self.subject,
-                 "proposition": f"Comparing {self.subject} can expose omitted structure."}]})
+                 "proposition": f"Comparing {self.subject} can expose omitted structure."}], user_message)})
         if system_prompt.startswith("You check one draft reply"):
             return '{"status":"pass","violations":[],"confidence":0.9}'
         self.expressions += 1
@@ -64,28 +65,39 @@ def test_ordinary_interaction_develops_retained_self_and_choice_without_session_
                                                ("boring", "maps", -1, True), ("control", "maps", 1, False)):
             cfg = RuntimeConfig(data_dir=str(tmp_path / name), appraisal_use_llm=False, autobiographical_learning=enabled)
             backend = EpisodeBackend(subject, sign)
+            grounded = 3 if sign > 0 else 1
             with closing(CognitivePipeline(backend, runtime_config=cfg)) as pipeline:
-                for index in range(8):
-                    result = observe(pipeline, index, subject)
-                    assert result.response and len(result.debug.llm_calls) <= 5
-                    if enabled and index % 2:
-                        development = result.debug.self_development
-                        assert development["status"] == "digested" and development["accepted_evidence"] == 3
-                        assert development["self_updates_provided"]
-                        assert result.debug.llm_calls[-1]["phase"] == "self_development"
-                        assert result.debug.llm_calls[-1]["optional"]
-                        # Development affects the next choice, never the already frozen turn.
-                        before = json.loads(result.debug.turn_decision.personality.self_state_json)["revision"]
-                        assert development["revision_before"] == before
-                history = pipeline.export_conversation_history()
-                assert len(history) == 16  # Consolidation never resets the active conversation.
+                # Four sittings of four turns. A sitting counts once for a record: its first two
+                # turns are digested and taken, its next two say the same sitting again.
+                for sitting in range(4):
+                    for turn in range(4):
+                        index = sitting * 4 + turn
+                        result = observe(pipeline, index, subject)
+                        assert result.response and len(result.debug.llm_calls) <= 5
+                        if enabled and turn % 2:
+                            development = result.debug.self_development
+                            assert development["status"] == "digested" and development["self_updates_provided"]
+                            # Nothing was held about the subject, so evidence against it has nothing to weaken.
+                            assert development["accepted_evidence"] == (grounded if turn == 1 else 0)
+                            if turn == 3:
+                                assert {step["reason"] for step in development["steps"] if step["status"] == "rejected"} <= {
+                                    "sitting_already_counted", "nothing_to_weaken"}
+                            assert result.debug.llm_calls[-1]["phase"] == "self_development"
+                            assert result.debug.llm_calls[-1]["optional"]
+                            # Development affects the next choice, never the already frozen turn.
+                            before = json.loads(result.debug.turn_decision.personality.self_state_json)["revision"]
+                            assert development["revision_before"] == before
+                    history = pipeline.export_conversation_history()
+                    assert len(history) == 8  # Consolidation never resets the active conversation.
+                    pipeline.end_session("alice")
             with LifeHistoryStore(cfg) as store:
                 state = store.effective_self()
                 retained.append(state)
-                assert len(store.list_experiences()) == (4 if enabled else 0)
+                assert len(store.list_experiences()) == (8 if enabled else 0)
                 if enabled:
                     assert 0 < abs(state["traits"]["curious"] - 0.5) <= 3 * 0.03000001
-                    assert all(e["metadata"]["development"]["accepted_evidence"] == 3 for e in store.list_experiences())
+                    assert sorted(e["metadata"]["development"]["accepted_evidence"] for e in store.list_experiences()) == (
+                        [0] * 4 + [grounded] * 4)
             with closing(CognitivePipeline(EpisodeBackend(subject, sign), runtime_config=cfg)) as resumed:
                 result = resumed.process("Continue the comparison.", user_id="alice")
                 assert json.loads(result.debug.turn_decision.personality.self_state_json)["revision"] == state["revision"]

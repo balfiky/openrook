@@ -11,9 +11,18 @@ from runtime.life_history import LifeHistoryStore, life_history_db_path
 from tests._fakes import MockLLMBackend
 
 
-def _pipeline(tmp_path, *, enabled: bool) -> CognitivePipeline:
+class _DigestingBackend(MockLLMBackend):
+    """Also reads an episode, as a model would, and finds nothing in it to develop from."""
+
+    def generate(self, system_prompt, user_message):
+        if system_prompt.startswith("Interpret the supplied interaction episode"):
+            return '{"summary": "An ordinary exchange.", "confidence": 0.7, "self_updates": []}'
+        return super().generate(system_prompt, user_message)
+
+
+def _pipeline(tmp_path, *, enabled: bool, digests: bool = False) -> CognitivePipeline:
     cfg = RuntimeConfig(data_dir=str(tmp_path), autobiographical_learning=enabled)
-    backend = MockLLMBackend(response="I felt the user trust me more today.")
+    backend = (_DigestingBackend if digests else MockLLMBackend)(response="I felt the user trust me more today.")
     return CognitivePipeline(
         llm_backend=backend, llm_backend_fast=backend, runtime_config=cfg,
     )
@@ -73,7 +82,7 @@ class TestSalienceGate:
 
 class TestAutobiographicalIngest:
     def test_salient_session_records_experience(self, tmp_path):
-        pipe = _pipeline(tmp_path, enabled=True)
+        pipe = _pipeline(tmp_path, enabled=True, digests=True)
         cfg = pipe._runtime_config
         try:
             LifeHistoryStore(cfg).close()  # ensure db exists
@@ -92,13 +101,26 @@ class TestAutobiographicalIngest:
             pipe.close()
 
     def test_quiet_session_records_experience(self, tmp_path):
-        pipe = _pipeline(tmp_path, enabled=True)
+        pipe = _pipeline(tmp_path, enabled=True, digests=True)
         cfg = pipe._runtime_config
         try:
             LifeHistoryStore(cfg).close()
             before = _experience_count(cfg)
             pipe._maybe_ingest_autobiography(_quiet(), "alice")
             assert _experience_count(cfg) == before + 1
+        finally:
+            pipe.close()
+
+    def test_a_session_no_model_digested_waits_and_is_not_recorded_as_digested(self, tmp_path):
+        pipe = _pipeline(tmp_path, enabled=True)     # this model's answer is no digest
+        cfg = pipe._runtime_config
+        try:
+            development = pipe._maybe_ingest_autobiography(_salient(), "alice")
+            assert development["status"] == "undigested" and development["pending"] is True
+            assert _experience_count(cfg) == 0
+            with LifeHistoryStore(cfg) as store:
+                waiting = store.pending_development()
+            assert len(waiting) == 1 and "alice" in waiting[0]["title"]
         finally:
             pipe.close()
 

@@ -103,14 +103,13 @@ DELETED = ("core/social.py", "core/expression_claims.py", "core/response_style.p
 # still carries evaluation wording and where that goes. The list must match the
 # code exactly: a new offender fails, and so does an entry that has been fixed.
 SCENARIO_WORDING_PENDING = {
-    "runtime/evolution_policy.py": "Phase 4: instruction-phrase memory filter",
     "openrook_tools/replay_dignity.py": "offline replay tool: carries its own script of turns",
     "openrook_tools/roleplay_eval/legacy_claims.py": "evaluation harness: the former wording-based claim checks",
     "openrook_tools/roleplay_eval/legacy_social.py": "evaluation harness: the former social and role cues",
     "openrook_tools/roleplay_eval/legacy_routing.py": "evaluation harness: the former keyword routing of requests",
 }
-# No module a turn runs is on that list any more: what is left is a memory
-# filter of a later phase, an offline tool with its own script, and the harness.
+# No module a turn runs is on that list any more: what is left is an offline
+# tool with its own script, and the harness.
 TURN_PATH_PACKAGES = ("core/", "pipeline/")
 SCENARIO_CATALOG = "openrook_tools/roleplay_eval/scenarios.py"   # the wording's own home
 

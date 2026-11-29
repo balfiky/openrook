@@ -797,7 +797,7 @@ class AgentRuntime:
             )
             with LifeHistoryStore(self.config, read_only=True) as store:
                 current_self = store.effective_self()
-                learning_candidates = store.developing.candidates()
+                records = store.developing.shown_records(current_self, item.get("participants", []))
             digest = _digest_experience(
                 title=item["title"],
                 text=item["text"],
@@ -805,7 +805,7 @@ class AgentRuntime:
                 llm_client=backend,
                 research_mode=self.config.research_mode,
                 current_self=current_self,
-                learning_candidates=learning_candidates,
+                records=records,
             )
             if digest.get("digest_quality") != "high":
                 raise RuntimeError("Learning backend did not produce a usable digest")

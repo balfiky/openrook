@@ -349,7 +349,9 @@ def build_v1_router(
         prefix = f"{rel_key}:"
         evict_keys = [k for k in list(mgr.active_sessions.keys()) if k.startswith(prefix)]
         for key in evict_keys:
-            await mgr.evict_session(key)
+            # The conversation is not ended first: ending it would digest the dialogue that is
+            # being deleted into the character.
+            await mgr.evict_session(key, end_conversation=False)
 
         # Count session-state files before the wipe.
         session_files_removed = 0
@@ -360,10 +362,11 @@ def build_v1_router(
             )
 
         study_entries_deleted = _delete_study_entries(cfg, user_dir)
+        pending_episodes_removed = _delete_pending_episodes(cfg, user_dir)
         existed = os.path.isdir(user_dir)
         had_rows = any(isinstance(v, int) and v > 0 for v in rows_deleted.values())
 
-        if not existed and not had_rows and not evict_keys and not study_entries_deleted:
+        if not existed and not had_rows and not evict_keys and not study_entries_deleted and not pending_episodes_removed:
             raise HTTPException(
                 status_code=404,
                 detail=f"No data found for {rel_key}",
@@ -379,6 +382,7 @@ def build_v1_router(
             "user_id": user_id,
             "rows_deleted": rows_deleted,
             "study_entries_deleted": study_entries_deleted,
+            "pending_episodes_removed": pending_episodes_removed,
             "session_files_removed": session_files_removed,
             "sessions_evicted": evict_keys,
             "path_removed": user_dir if existed else None,
@@ -741,6 +745,26 @@ def _delete_study_entries(cfg, user_dir: str) -> int:
         return log.delete_relationship(os.path.relpath(os.path.abspath(user_dir), os.path.abspath(cfg.data_dir)))
     finally:
         log.close()
+
+
+def _delete_pending_episodes(cfg, user_dir: str) -> int:
+    """Remove this user's conversations that still wait, whole, for a model to digest them.
+
+    What the character already took from a conversation is its own and stays; the
+    undigested dialogue is still the user's. Episodes are matched by the user's own
+    directory (platform and id), like study entries, so the same id on another
+    platform is untouched. 0 when there is no Life History.
+    """
+    from runtime.life_history import LifeHistoryStore, life_history_db_path
+
+    if not os.path.exists(life_history_db_path(cfg)):
+        return 0
+    try:
+        with LifeHistoryStore(cfg) as store:
+            return store.drop_pending_development(
+                os.path.relpath(os.path.abspath(user_dir), os.path.abspath(cfg.data_dir)))
+    except Exception:
+        return 0
 
 
 def _serialize_session(session_key: str, session: UserSession) -> dict[str, Any]:

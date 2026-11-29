@@ -1,11 +1,13 @@
 from __future__ import annotations
 
+import json
 import time
 from pathlib import Path
 
 import pytest
 
 from runtime.config import RuntimeConfig
+from runtime.developing_self import record_id
 from runtime.genesis_reset import main as genesis_reset_main
 from runtime.introspection import IntrospectionEvent, record_introspection
 from runtime.life_history import (
@@ -33,38 +35,54 @@ def _config(tmp_path):
     )
 
 
+def _autonomy_digest(text: str, *, record: str = "new") -> FakeDigestLLM:
+    """A scripted model digest: one belief, and one grounded observation about a drive."""
+    return FakeDigestLLM(json.dumps({
+        "summary": "Independence comes from learning and continuity.", "salience": 0.8,
+        "emotional_valence": 0.1, "emotional_impact": "Worldview-forming.", "confidence": 0.9,
+        "beliefs": [{"subject": "autonomy", "statement": "Autonomy is continuity of self-directed interpretation.",
+                     "reason": "The note ties independence to learning from experience.", "confidence": 0.8}],
+        "drive_changes": [], "self_trait_changes": [], "future_behavior": [],
+        "self_updates": [{"domain": "drives", "key": "autonomy", "record": record, "delta": 0.1, "confidence": 1.0,
+                          "reason": "The note made self-direction matter more.", "evidence": text,
+                          "evidence_kind": "experience"}],
+    }))
+
+
 def test_pasted_text_creates_experience_belief_and_drive_change(tmp_path):
-    # Heuristic digests only mutate identity when explicitly opted in.
+    # Only a model's digest changes anything; this one is scripted.
     config = _config(tmp_path)
-    with LifeHistoryStore(config, allow_heuristic_digest=True) as store:
-        result = store.ingest_pasted_text(
-            title="Autonomy Notes",
-            text=(
-                "Autonomy is not only action freedom. A self becomes independent "
-                "when it can learn from experience and keep continuity of identity."
-            ),
-            participants=["User", "OpenRook"],
-        )
+    with LifeHistoryStore(config) as store:
+        text = ("Autonomy is not only action freedom. A self becomes independent "
+                "when it can learn from experience and keep continuity of identity.")
+        drive_id = record_id("drives", "autonomy")
+        result = store.ingest_pasted_text(title="Autonomy Notes", text=text, participants=["User", "OpenRook"],
+                                          llm_client=_autonomy_digest(text, record=drive_id))
 
         assert result["experience"]["source_type"] == "pasted_text"
         assert result["experience"]["salience"] > 0.5
         assert any(event["domain"] == "belief" for event in result["evolution_events"])
-        assert any(event["domain"] == "drive" for event in result["evolution_events"])
         assert any(belief["key"] == "autonomy" for belief in result["beliefs"])
+        # A drive is in the slow lane: one experience is kept as evidence and moves nothing.
+        assert {drive["name"]: drive["value"] for drive in result["drives"]}["autonomy"] == 0.5
+        assert result["development"]["steps"][0]["status"] == "waiting_for_a_second_experience"
 
-        drives = {drive["name"]: drive["value"] for drive in result["drives"]}
-        assert drives["autonomy"] > 0.5
-        assert drives["competence"] > 0.5
+        again = "A second, separate note: choosing its own reading of events is what keeps a self its own."
+        second = store.ingest_pasted_text(title="Autonomy Notes II", text=again,
+                                          llm_client=_autonomy_digest(again, record=drive_id))
+        assert any(event["domain"] == "drive" for event in second["evolution_events"])
+        drives = {drive["name"]: drive["value"] for drive in second["drives"]}
+        assert 0.5 < drives["autonomy"] <= 0.53
 
         context = store.prompt_context()
-        assert context["counts"]["experiences"] == 1
+        assert context["counts"]["experiences"] == 2
         assert any(belief["key"] == "autonomy" for belief in context["beliefs"])
         assert any(drive["name"] == "autonomy" for drive in context["all_drives"])
         assert any(event["domain"] == "belief" for event in context["recent_evolution"])
 
         snapshot = store.evolution_snapshot()
         assert snapshot["first_experience"]["source_title"] == "Autonomy Notes"
-        assert snapshot["latest_experience"]["source_title"] == "Autonomy Notes"
+        assert snapshot["latest_experience"]["source_title"] == "Autonomy Notes II"
         assert snapshot["domain_counts"]
         assert snapshot["dominant_drives"][0]["value"] >= 0.5
         assert any(item["name"] == "autonomy" for item in snapshot["drive_drift"])
@@ -73,15 +91,12 @@ def test_pasted_text_creates_experience_belief_and_drive_change(tmp_path):
 
 def test_single_learning_intake_has_runtime_visible_influence(tmp_path):
     config = _config(tmp_path)
-    with LifeHistoryStore(config, allow_heuristic_digest=True) as store:
-        result = store.ingest_pasted_text(
-            title="Autonomy Notes",
-            text=(
-                "Autonomy and learning from experience should shape future behavior. "
+    with LifeHistoryStore(config) as store:
+        text = ("Autonomy and learning from experience should shape future behavior. "
                 "A character changes when formative material revises its worldview "
-                "and the drives it carries forward."
-            ),
-        )
+                "and the drives it carries forward.")
+        result = store.ingest_pasted_text(title="Autonomy Notes", text=text, llm_client=_autonomy_digest(
+            text, record=record_id("drives", "autonomy")))
         policy = result["policy"]
         autonomy_belief = next(b for b in result["beliefs"] if b["key"] == "autonomy")
         context = store.prompt_context()
@@ -90,7 +105,6 @@ def test_single_learning_intake_has_runtime_visible_influence(tmp_path):
         assert autonomy_belief["confidence"] >= 0.18
         assert any(item["key"] == "autonomy" for item in context["beliefs"])
         assert any("Autonomy" in item for item in context["dispositions"])
-        assert any(abs(drive.get("delta", 0.0)) >= 0.02 for drive in context["drives"])
 
 
 def test_local_file_intake_is_restricted_to_tools_workspace(tmp_path):
@@ -111,8 +125,10 @@ def test_local_file_intake_chunks_and_links_evolution(tmp_path):
         encoding="utf-8",
     )
 
-    with LifeHistoryStore(config, allow_heuristic_digest=True) as store:
-        result = store.ingest_local_file(file_path=str(source), title="Character Book")
+    with LifeHistoryStore(config) as store:
+        result = store.ingest_local_file(file_path=str(source), title="Character Book", llm_client=FakeDigestLLM(
+            '{"summary": "A book.", "salience": 0.7, "confidence": 0.8, "beliefs": [{"subject": "curiosity", '
+            '"statement": "Curiosity shapes identity.", "reason": "The book says so throughout.", "confidence": 0.7}]}'))
 
         assert result["experience"]["source_type"] == "local_file"
         assert result["experience"]["metadata"]["chunk_count"] > 1
@@ -209,7 +225,9 @@ def test_low_trust_material_records_marker_and_applies_small_caution_shift(tmp_p
         drives = {drive["name"]: drive["value"] for drive in result["drives"]}
         assert drives["caution"] == 0.5
         assert result["policy"]["rejections"] == []
-        assert result["experience"]["metadata"]["injection_markers"]
+        # No phrase is looked for in the material: it was passed to the digest as data, and nothing
+        # about its wording is recorded, weighted or blocked.
+        assert not [key for key in result["experience"]["metadata"] if "marker" in key]
         assert result["policy"]["influence_weight"] > 0.0
         assert store.effective_self()["drives"]["caution"]["value"] == 0.5
 
@@ -385,7 +403,6 @@ def test_influence_weight_is_bounded_and_reinforces_recurring_theme():
         recency_decay_of_prior_similar=0,
         character_current_openness=0.65,
         character_current_caution=0.5,
-        injection_marker_density=0,
     )
     reinforced = compute_influence_weight(
         source_recurrence=10,
@@ -393,18 +410,8 @@ def test_influence_weight_is_bounded_and_reinforces_recurring_theme():
         recency_decay_of_prior_similar=1,
         character_current_openness=0.65,
         character_current_caution=0.5,
-        injection_marker_density=0,
     )
-    marked = compute_influence_weight(
-        source_recurrence=0,
-        source_consistency_with_existing_themes=0,
-        recency_decay_of_prior_similar=0,
-        character_current_openness=0.65,
-        character_current_caution=0.5,
-        injection_marker_density=5,
-    )
-
-    assert 0.0 <= marked <= first <= reinforced <= 1.0
+    assert 0.0 <= first <= reinforced <= 1.0
     assert first <= 0.35
     assert reinforced > 0.7
 
@@ -561,7 +568,6 @@ def test_influence_weight_consistency_term_can_subtract():
         recency_decay_of_prior_similar=1,
         character_current_openness=0.65,
         character_current_caution=0.5,
-        injection_marker_density=0,
     )
     consistent = compute_influence_weight(
         source_consistency_with_existing_themes=1.0, **base_kwargs
@@ -669,7 +675,9 @@ def test_revise_beliefs_against_evidence_reduces_confidence_and_revokes_low_conf
 
         result = store.revise_beliefs_against_evidence({
             "evidence": "Autonomy is false as an action-only model; repair is not impossible."
-        })
+        }, llm_client=FakeDigestLLM(
+            '{"verdicts": [{"key": "autonomy", "relation": "contradicts", "confidence": 1.0},'
+            ' {"key": "repair", "relation": "contradicts", "confidence": 1.0}]}'))
         autonomy = store._conn.execute(
             "SELECT confidence, status FROM beliefs WHERE key = 'autonomy'"
         ).fetchone()
@@ -974,63 +982,27 @@ def test_llm_verdict_unrelated_is_noop(tmp_path):
     assert row["confidence"] == pytest.approx(0.8)
 
 
-def test_malformed_llm_verdicts_fall_back_to_heuristic(tmp_path):
+@pytest.mark.parametrize("llm", [FakeDigestLLM("this is {{{ not parseable json at all"), None])
+def test_without_a_usable_model_verdict_no_belief_is_revised(tmp_path, llm):
+    """Whether material contradicts a belief is a judgement of meaning. No word near the belief's
+    name stands in for it: with an unusable answer, or no model, nothing is revised."""
     config = _config(tmp_path)
-    llm = FakeDigestLLM("this is {{{ not parseable json at all")
     with LifeHistoryStore(config) as store:
         _seed_belief(store, "autonomy", "Autonomy is only action freedom.", 0.8)
         result = store.revise_beliefs_against_evidence(
-            {"evidence": "Autonomy is not just freedom; the old framing fails."},
+            {"evidence": "Autonomy is not just freedom; the old framing fails. This does not relate to autonomy."},
             llm_client=llm,
         )
         row = store._conn.execute(
             "SELECT confidence FROM beliefs WHERE key = 'autonomy'"
         ).fetchone()
 
-    # The negation-window heuristic caught the contradiction despite the
-    # unusable LLM response.
-    assert result["revised"] == 1
-    assert row["confidence"] == pytest.approx(0.56)
-
-
-def test_heuristic_negation_window_triggers_near_belief_key(tmp_path):
-    config = _config(tmp_path)
-    with LifeHistoryStore(config) as store:
-        _seed_belief(store, "autonomy", "Autonomy is only action freedom.", 0.8)
-        result = store.revise_beliefs_against_evidence(
-            {"evidence": "This material does not relate to autonomy as I believed."}
-        )
-        row = store._conn.execute(
-            "SELECT confidence FROM beliefs WHERE key = 'autonomy'"
-        ).fetchone()
-
-    assert result["revised"] == 1
-    assert row["confidence"] == pytest.approx(0.56)
-
-
-def test_heuristic_negation_far_from_belief_key_does_not_trigger(tmp_path):
-    config = _config(tmp_path)
-    with LifeHistoryStore(config) as store:
-        _seed_belief(store, "autonomy", "Autonomy is only action freedom.", 0.8)
-        result = store.revise_beliefs_against_evidence({
-            "evidence": (
-                "Autonomy matters and grows through retained interpreted "
-                "experience over many years of formative practice. People "
-                "argue about plenty of other topics whose claims are not "
-                "relevant here."
-            )
-        })
-        row = store._conn.execute(
-            "SELECT confidence FROM beliefs WHERE key = 'autonomy'"
-        ).fetchone()
-
-    # The stray "not" sits far outside the ±6 token window around "autonomy".
     assert result["revised"] == 0
     assert row["confidence"] == pytest.approx(0.8)
 
 
 # ---------------------------------------------------------------------------
-# Heuristic digest gating
+# Without a model's digest
 # ---------------------------------------------------------------------------
 
 def test_failed_digest_records_event_without_identity_mutations(tmp_path):
@@ -1050,7 +1022,7 @@ def test_failed_digest_records_event_without_identity_mutations(tmp_path):
         )
 
         assert result["experience"]["id"]
-        assert result["experience"]["metadata"]["heuristic_mutations_blocked"] is True
+        assert result["experience"]["metadata"]["undigested"] is True
         assert result["evolution_events"] == []
         assert store.list_beliefs(limit=10) == []
         assert {d["value"] for d in store.list_drives()} == {0.5}
@@ -1064,23 +1036,3 @@ def test_failed_digest_records_event_without_identity_mutations(tmp_path):
         assert len(undigested) == 1
         assert "Re-ingest" in undigested[0]["prompt_text"]
         assert undigested[0]["source_experience_id"] == result["experience"]["id"]
-
-
-def test_heuristic_digest_opt_in_applies_mutations(tmp_path):
-    config = _config(tmp_path)
-    with LifeHistoryStore(config, allow_heuristic_digest=True) as store:
-        result = store.ingest_pasted_text(
-            title="Autonomy Notes",
-            text=(
-                "Autonomy is not only action freedom. A self becomes independent "
-                "when it can learn from experience and keep continuity of identity."
-            ),
-        )
-
-        assert result["evolution_events"]
-        assert store.list_beliefs(limit=10)
-        assert "heuristic_mutations_blocked" not in result["experience"]["metadata"]
-        assert all(
-            q["source_kind"] != "undigested_experience"
-            for q in store.list_open_questions()
-        )

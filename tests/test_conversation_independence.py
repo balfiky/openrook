@@ -211,8 +211,13 @@ def test_pressure_cannot_rewrite_selected_opinion_but_consolidated_countereviden
         assert unchanged.content == initial.content
         for index in range(24):
             evidence = f"Independent source audit {index} found identical geometry with different raster thresholds."
-            ingest(store, [proposal("opinions", "scale", evidence, proposition="Rendering thresholds explain the missing tributaries.",
-                                   reason="Source audits held geometry fixed and varied raster thresholds.")], evidence)
+            # The audit counts against the view it holds and for another one. Which is which is the
+            # digest's answer by meaning; the two views share no wording.
+            reason = "Source audits held geometry fixed and varied raster thresholds."
+            ingest(store, [proposal("opinions", "scale", evidence, delta=-1, reason=reason),
+                           proposal("opinions", "raster thresholds", evidence, reason=reason,
+                                    proposition="Rendering thresholds explain the missing tributaries.")], evidence)
+        assert "scale" not in store.effective_self()["opinions"]
         revised = choose(store.effective_self()).selected_intention
         assert "Rendering thresholds explain the missing tributaries." in revised.content
         assert "Source audits held geometry fixed and varied raster thresholds." in revised.content

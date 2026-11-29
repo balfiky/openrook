@@ -534,7 +534,7 @@ identity and topic patterns) is deleted from the runtime.
 
 `tests/test_reply_guards.py` holds the exact list of runtime modules whose source still carries
 evaluation wording, with the reason for each. No module under `core/` or `pipeline/` is on it:
-what is left is the Phase 4 memory filter, the offline replay tool and the evaluation harness.
+what is left is the offline replay tool and the evaluation harness (the memory filter went in Phase 4).
 
 The two findings from the run against a hosted model:
 

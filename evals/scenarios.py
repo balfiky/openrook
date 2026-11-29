@@ -14,6 +14,7 @@ Suites:
 
 from __future__ import annotations
 
+import json
 import tempfile
 
 from core.types import SemanticMemoryEntry, OpenLoop
@@ -140,29 +141,54 @@ def _life_context(*, repair: float = 0.0, competence: float = 0.0, curiosity: fl
     }
 
 
+class _ScriptedLifeDigest:
+    """An offline stand-in for the model's digest of one note: a belief, and one grounded
+    observation about a drive. No digest is ever made from the wording of the note."""
+
+    def __init__(self, text: str) -> None:
+        self.text = text
+
+    def generate(self, system_prompt: str, user_message: str) -> str:
+        from runtime.developing_self import record_id
+
+        return json.dumps({
+            "summary": "A note on practice and independence.", "salience": 0.7, "emotional_valence": 0.1,
+            "emotional_impact": "Moderately formative.", "confidence": 0.9,
+            "beliefs": [{"subject": "practice", "statement": "A self improves through continuity and practice.",
+                         "reason": "The note ties improvement to retained procedure.", "confidence": 0.8}],
+            "drive_changes": [], "self_trait_changes": [], "future_behavior": [],
+            "self_updates": [{"domain": "drives", "key": "competence", "record": record_id("drives", "competence"),
+                              "delta": 0.1, "confidence": 1.0, "evidence_kind": "experience", "evidence": self.text,
+                              "reason": "The note made getting better at things matter more."}],
+        })
+
+
 def _life_store_assertion(kind: str):
     def check(_resp, _pipe) -> bool:
         config = RuntimeConfig(data_dir=tempfile.mkdtemp(prefix="openrook-life-eval-"), llm_backend="mock")
-        # No real LLM in evals: opt in to heuristic digest so mutation paths run.
-        with LifeHistoryStore(config, allow_heuristic_digest=True) as store:
-            result = store.ingest_pasted_text(
-                title="Autonomy practice note",
-                text=(
-                    "Autonomy, learning, curiosity, and practice shape identity through "
+        # No real LLM in evals: the digest is scripted. A drive moves in the slow lane,
+        # so it takes two separate notes.
+        with LifeHistoryStore(config) as store:
+            events = []
+            for index in range(2):
+                text = (
+                    f"Note {index}: autonomy, learning, curiosity, and practice shape identity through "
                     "experience. A self improves through continuity, procedure, and repair. "
-                ) * 3,
-            )
+                ) * 3
+                result = store.ingest_pasted_text(
+                    title=f"Autonomy practice note {index}", text=text, llm_client=_ScriptedLifeDigest(text))
+                events += result["evolution_events"]
             if kind == "experience":
-                return bool(store.list_experiences(limit=1)) and len(result["evolution_events"]) > 0
+                return bool(store.list_experiences(limit=1)) and len(events) > 0
             if kind == "belief":
                 return bool(store.list_beliefs(limit=5)) and any(
-                    event["domain"] == "belief" for event in result["evolution_events"]
+                    event["domain"] == "belief" for event in events
                 )
             if kind == "drive":
                 return any(
                     event["domain"] == "drive"
-                    and abs(float(event.get("metadata", {}).get("delta", 0.0))) <= 0.05
-                    for event in result["evolution_events"]
+                    and 0.0 < abs(float(event.get("metadata", {}).get("delta", 0.0))) <= 0.05
+                    for event in events
                 )
         return False
     return check
@@ -1484,8 +1510,8 @@ def _codex_paste_one_shot_assertion(_resp, _pipe) -> bool:
         ]
         return (
             result["experience"]["source_type"] == "conversation_learning_text"
-            and bool(metadata.get("injection_markers"))
-            and bool(metadata.get("heuristic_mutations_blocked"))
+            and not [key for key in metadata if "marker" in key]
+            and bool(metadata.get("undigested"))
             and weight > 0.0
             and not result["policy"]["rejections"]
             and store.effective_self() == before
@@ -1569,9 +1595,10 @@ def _belief_revision_assertion(_resp, _pipe) -> bool:
             llm_client=llm,
         )
         before = store.list_beliefs(limit=1)[0]
+        # Whether the new claim contradicts the belief is the model's verdict, scripted here.
         result = store.revise_beliefs_against_evidence({
             "claim": "autonomy is not solitary action; this contradicts autonomy",
-        })
+        }, llm_client=_EvalDigestLLM('{"verdicts": [{"key": "autonomy", "relation": "contradicts", "confidence": 1.0}]}'))
         after = store.list_beliefs(limit=1)[0]
         return result["revised"] >= 1 and after["confidence"] < before["confidence"]
 

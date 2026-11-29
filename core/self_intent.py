@@ -94,6 +94,10 @@ def conversation_sources(current_self: dict, context: dict, energy: float) -> di
     for domain in ("interests", "opinions", "preferences"):
         for key, record in current_self.get(domain, {}).items():
             strength = _weight(record.get("confidence" if domain == "opinions" else "weight", 0))
+            if domain != "opinions" and "confidence" in record:
+                # A record is worth no more to raise than it is sure. One formed from a single
+                # experience is tentative: it can be proposed, at its low confidence.
+                strength = min(strength, _weight(record["confidence"]))
             if not strength:
                 continue
             content = (record.get("questions") or [record.get("description") or key]) if domain == "interests" else (
@@ -257,8 +261,12 @@ def ground_conversation_allocation(personality: Personality, state: DecisionStat
     opportunity_refs = tuple(ref for ref in opportunity_refs if ref in sources or ref in refs)
     # A pursuit it took up in this conversation is carried on by raising it again, which is one of
     # the proposals. Other commitments (work outside the conversation) are not advanced by talk.
-    weighed = {ref for proposal in proposals for ref in proposal.evidence_refs if ref.startswith(_OWN_PURSUIT)}
-    state = replace(state, commitments=min(1.0, sum(r["strength"] for ref, r in commitments.items() if ref not in weighed)),
+    outside_talk = dict(commitments)
+    for proposal in proposals:
+        for pursued in proposal.evidence_refs:
+            if pursued.startswith(_OWN_PURSUIT):
+                outside_talk.pop(pursued, None)
+    state = replace(state, commitments=min(1.0, sum(r["strength"] for r in outside_talk.values())),
                     opportunity_cost=max(0.0, min(1.0, opportunity)), commitment_refs=refs,
                     opportunity_refs=opportunity_refs if opportunity > 0 else ())
     grounded = []

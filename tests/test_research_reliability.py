@@ -13,6 +13,7 @@ from runtime.config import RuntimeConfig
 from runtime.life_history import LifeHistoryStore, _theme_signature
 from tests.test_autobiographical_learning import _pipeline, _salient
 from tests.test_life_history import FakeDigestLLM, _drive_digest_payload, _seed_belief
+from tests.test_metabolism import Verdicts
 
 
 @pytest.mark.parametrize("error", [requests.Timeout(), requests.HTTPError(), RuntimeError()])
@@ -25,7 +26,7 @@ def test_appraisal_backend_failures_return_fallback(error):
 
 
 def test_first_autobiography_initializes_identity(tmp_path):
-    pipeline = _pipeline(tmp_path, enabled=True)
+    pipeline = _pipeline(tmp_path, enabled=True, digests=True)
     try:
         pipeline._maybe_ingest_autobiography(_salient(), "alice")
         with LifeHistoryStore(pipeline._runtime_config, read_only=True) as store:
@@ -133,7 +134,7 @@ def test_revision_ledger_links_the_experience(tmp_path):
     config = RuntimeConfig(data_dir=str(tmp_path))
     with LifeHistoryStore(config) as store:
         _seed_belief(store, "autonomy", "Autonomy is solitary action.", 0.8)
-        result = store.ingest_pasted_text(title="Revision", text="Autonomy is not solitary action.")
+        result = store.ingest_pasted_text(title="Revision", text="Autonomy is not solitary action.", llm_client=Verdicts())
         revision = store._conn.execute("SELECT * FROM belief_revisions").fetchone()
         assert revision["experience_id"] == result["experience"]["id"]
         assert revision["before_confidence"] == 0.8

@@ -486,11 +486,12 @@ rolls back cleanly. Revision inference is prepared before acquiring the write
 transaction, so slow inference does not lock out concurrent readers. Legacy
 theme signatures are reconciled without losing reinforcement or references.
 If the LLM digest fails, the experience event is
-still recorded but no beliefs or drives are mutated; an
+still recorded (marked `undigested`) but no beliefs or drives are mutated; an
 `undigested_experience` open question asks the operator to re-ingest
-when a model is available. The keyword-heuristic digest that previously
-filled in for a failed LLM call is now an explicit
-`LifeHistoryStore(..., allow_heuristic_digest=True)` opt-in.
+when a model is available. Nothing stands in for the digest: the keyword
+digest and its opt-in are removed. An episode of the character's own
+conversations that no model digested is kept whole (`pending_development`)
+and digested once, later ([Phase 4](development/phase4-development.md)).
 
 Core records:
 
@@ -507,6 +508,8 @@ Core records:
 | `genesis_marker` | first-creation provenance hash for the soul and birth drives |
 | `developing_self` | immutable birth payload/provenance and consolidated effective self |
 | `self_evidence` | grounded proposals, source references and evidence weights, deduplicated per facet/material/quote |
+| `self_changes` | every accepted change of the self: lane, kind, size, before/after, reason, quote and experience; and each rewrite of its own description |
+| `pending_development` | episodes of its own conversations that no model has digested yet, kept whole under their occurrence id: waiting, failed after three attempts, or dropped (entry only) past the bound |
 
 The admin console exposes this as `/admin` → **Life**: summary counts,
 an evolution snapshot, experience ledger, evolution timeline, beliefs, and
@@ -518,14 +521,29 @@ drives, and recent evolution events — so normal chat can be shaped by
 identity-level experience without sending raw source material every turn.
 
 Phase 2a adds `runtime/developing_self.py` as the consolidated self in this store.
-Digestion receives the current self and records its revision/hash. Grounded
-proposals accumulate independent, confidence-weighted evidence before bounded
-changes apply; a single assertion or generated self-description cannot rewrite
-identity. Opinions retain propositions and supporting/contrary reasons; interests
-retain ongoing questions for agenda proposals. Style develops weighted
-tendencies, and learning moves drive baselines. Source phrase detectors are
-diagnostic, not identity gates. Evidence, effective state and evolution records
-commit with the experience transaction.
+Digestion receives the current self and records its revision/hash. A single
+assertion or generated self-description cannot rewrite identity. Opinions retain
+propositions and supporting/contrary reasons; interests retain ongoing questions
+for agenda proposals; learning moves drive baselines. Evidence, effective state
+and evolution records commit with the experience transaction.
+
+Development has two speeds ([Phase 4](development/phase4-development.md)).
+Opinions, interests, tastes, attitudes and style are the fast lane: one sitting
+creates a tentative record, further sittings strengthen it, and a sitting against
+it takes less the better established the record is (an authored record starts
+well established). Values, traits, dispositions and drive baselines are the slow
+lane: at least two separate sittings and at most 0.03 a step. A sitting is one
+conversation or one document and counts once for a record and once against it.
+A quote must be whole words in a row from what was said to the character or read
+by it, never from serialized state or its own words. Digestion is shown the
+existing records with ids and says for each item which record it is about, or
+that it is new; an id it was not shown is rejected and recorded, and no wording
+is compared. No phrase list filters memories or documents, and session digestion
+finds nothing by wording. When enough has changed across more than one sitting,
+the character writes its own current description with a counted optional call;
+at most a share of its boundaries may change at once, the birth text is kept and
+the name never changes. The owner sees born-as, now and the experiences behind
+each change at `/settings#changes` (`GET /study/development`).
 
 One detached self reaches willingness and generation on every turn; review compares
 the draft with the decision made from it and is given no personality.
@@ -581,7 +599,7 @@ gaps surfaced by reflection. Three emission paths:
 
 | Source kind | Trigger |
 |---|---|
-| `contradiction` | `revise_beliefs_against_evidence` reduces a belief's confidence on contradicting evidence — classified by one batched LLM call over token-overlap-prefiltered candidate beliefs (contradicts / supports / unrelated), with a negation-window heuristic as the no-LLM fallback |
+| `contradiction` | `revise_beliefs_against_evidence` reduces a belief's confidence on contradicting evidence — classified by one batched LLM call over token-overlap-prefiltered candidate beliefs (contradicts / supports / unrelated); without a usable model answer nothing is revised |
 | `low_confidence` | `consolidate_themes` finds a recurring theme below the promotion threshold |
 | `drive_gap` | `_detect_drive_gaps` finds a drive running well below baseline |
 

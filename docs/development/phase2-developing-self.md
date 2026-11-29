@@ -37,6 +37,15 @@ questions and weights for later agenda selection.
 
 ## Development
 
+> **Changed in Phase 4** ([development that fits the goal](phase4-development.md)). The evidence
+> rule below (more than 1.0 evidence mass from two experiences, at most 0.03 a step) now applies to
+> the slow lane only: values, traits, dispositions and drive baselines. Opinions, interests, tastes,
+> attitudes and style form from one grounded experience. A repeat is matched by the id the digest
+> answers with, not by reusing wording, so the "tentative candidates" paragraph no longer applies.
+> A counter-observation weakens the record it names; a rival view is a record of its own. The
+> heuristic digest and the marker detectors are removed. Style no longer keeps a separate
+> `developments` list.
+
 Digestion receives the current self and its revision alongside source material;
 the intake records that revision and birth hash. Ordinary rewarding, boring,
 surprising and disappointing episodes are eligible without emotional intensity.
@@ -235,6 +244,9 @@ accepting a digest was not evidence of effective development. Raw digest outputs
 were not retained, so omitted versus rejected self-update proposals cannot be
 distinguished retrospectively. Ordinary uninterrupted chats also had no checkpoint
 until session end or idle teardown.
+
+(Since Phase 4 a batch that no model digested is not stored as an undigested experience: it waits,
+whole, and is tried again. See [Phase 4](phase4-development.md).)
 
 Ordinary chat now interprets disjoint batches of two completed interactions after
 delivery, using at most one remaining optional inference call. This bounds cost,
