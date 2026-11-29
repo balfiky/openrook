@@ -442,8 +442,8 @@ the typing loop or normal chat generation.
 | `/start` | Send a short greeting plus the command list. |
 | `/status` | Show the active session's emotional modulators, if one exists. |
 | `/mental` or `/mood` | Create/inspect the current session and report mental-state diagnostics. |
-| `/new` | Start a fresh hot conversation while keeping relationship memory. Clears the active hot transcript. |
-| `/reset` | Digest, save, and close the active session. Clears the active hot transcript. |
+| `/new` | Owner only (`owner_chat_id`). Start a fresh hot conversation while keeping relationship memory. Clears the active hot transcript. |
+| `/reset` | Owner only (`owner_chat_id`). Digest, save, and close the active session. Clears the active hot transcript. |
 | `/debug` | Show a compact last-turn debug summary for the active session. |
 | `/state` | Show compact current emotion, strategy, modulators, and open-loop count without processing a turn. |
 | `/why` | Show the deterministic explanation for the last response. |

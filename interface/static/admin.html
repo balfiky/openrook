@@ -7,6 +7,7 @@
 <title>OpenRook Settings</title>
 <link rel="stylesheet" href="/admin/assets/admin.css">
 <link rel="stylesheet" href="/admin/assets/study.css">
+<link rel="stylesheet" href="/admin/assets/character.css">
 </head>
 <body>
 <div class="admin-shell">
@@ -26,6 +27,7 @@
       <button class="nav-item" data-page="life">Life History</button>
       <button class="nav-item" data-page="study">Study</button>
       <button class="nav-item" data-page="changes">How it has changed</button>
+      <button class="nav-item" data-page="testing">Testing</button>
     </nav>
     <div class="sidebar-footer">
       <a href="/" class="text-link">Back to chat</a>
@@ -109,18 +111,19 @@
 
         <details class="settings-section" id="settings-identity" open>
           <summary>
-            <span>Identity</span>
-            <small>Edit the seed soul file that drives role labels, generation, self-check, and memory digestion.</small>
+            <span>Character</span>
+            <small>The living character, read-only: how it was born and what it is now. Its personality is authored once.</small>
           </summary>
-          <div class="section-actions">
-            <button class="secondary" id="reloadSoulBtn" type="button">Reload Identity</button>
-          </div>
-          <form class="form-grid" id="identityForm"></form>
-          <p class="settings-note">Role preferences, courtesy and bluntness come from the dispositions and values above, and you can edit them. A few limits stay fixed: no unsolicited sexual content in ordinary conversation, your operator tool permissions, and truthful execution receipts. Mood is modeled state.</p>
+          <div id="characterPanel" class="character-panel" aria-live="polite"><p class="empty-copy">Loading the character...</p></div>
+          <p class="settings-note">A personality cannot be edited once a character lives. Creating a new character replaces it: the current one is archived whole first (memory, life history, study log and sessions) and can be restored below. A few limits stay fixed: no unsolicited sexual content in ordinary conversation, your operator tool permissions, and truthful execution receipts.</p>
           <div class="button-row">
-            <button class="primary" id="saveSoulBtn" type="button">Save Identity</button>
+            <button class="primary" id="newCharacterBtn" type="button">Create a new character</button>
+            <button class="secondary" id="reloadCharacterBtn" type="button">Reload</button>
           </div>
-          <pre class="output" id="soulOutput" hidden></pre>
+          <div class="panel inset">
+            <div class="panel-heading"><h3>Archived characters</h3></div>
+            <div class="life-list" id="archiveList"></div>
+          </div>
         </details>
 
         <details class="settings-section" id="settings-channels" open>
@@ -513,6 +516,38 @@
       </div>
     </section>
 
+    <section class="page" id="page-testing" aria-labelledby="testing-heading">
+      <div class="section-heading">
+        <div>
+          <h2 id="testing-heading">Testing</h2>
+          <p>Controls that reach inside the character. They are for the owner's testing and are not part of the chat. A conversation that goes quiet is digested on its own; these do it on purpose. The modelled mood and energy appear only here.</p>
+        </div>
+        <button class="secondary" id="testingRefreshBtn" type="button">Refresh sessions</button>
+      </div>
+      <div class="panel">
+        <div class="panel-heading"><h3>Session</h3><span class="muted" id="testingSessionCount" role="status"></span></div>
+        <div class="testing-row">
+          <label for="testingSession">Active session</label>
+          <select id="testingSession"><option value="">No active session</option></select>
+        </div>
+        <div class="testing-row">
+          <button class="secondary" id="testingRestBtn" type="button" title="Apply one simulated hour of recovery to modelled energy and mood. It does not pause the app." disabled>Rest (1 hour)</button>
+          <button class="secondary" id="testingEndBtn" type="button" title="Digest this conversation into memory and clear short-term context." disabled>End session</button>
+          <button class="danger" id="testingResetBtn" type="button" title="Digest, save and close the session. Asks you to type a confirmation." disabled>Reset session</button>
+        </div>
+      </div>
+      <div class="panel">
+        <div class="panel-heading"><h3>Memory wipe</h3></div>
+        <p class="muted">Deletes everything stored about one person: their memory, sessions and study entries. The character's own life stays.</p>
+        <div class="testing-row">
+          <label for="testingWipePlatform">Platform</label><input id="testingWipePlatform" type="text" value="web">
+          <label for="testingWipeUser">User id</label><input id="testingWipeUser" type="text">
+          <button class="danger" id="testingWipeBtn" type="button">Wipe memory</button>
+        </div>
+      </div>
+      <pre class="output" id="testingOutput" hidden></pre>
+    </section>
+
   </main>
 </div>
 
@@ -541,5 +576,7 @@
 <script type="module" src="/admin/assets/admin.js"></script>
 <script type="module" src="/admin/assets/study.js"></script>
 <script type="module" src="/admin/assets/changes.js"></script>
+<script type="module" src="/admin/assets/character.js"></script>
+<script type="module" src="/admin/assets/testing.js"></script>
 </body>
 </html>

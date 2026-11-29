@@ -118,16 +118,17 @@ The owner area:
 - `/admin/session/end`, `/admin/rest`, `/v1/owner/sessions/end` and `/v1/owner/sessions/rest` return the
   full digest and the modelled energy figures that the chat routes no longer return.
 
-Chat routes use `api_key`: `/chat`, `/ws`, `/v1/chat`, `/session/history`, `/session/end`, `/rest`,
-`/v1/sessions/end`, `/v1/sessions/rest`. They return the reply only. `/session/end` and
-`/v1/sessions/end` return `memories_written`; `/rest` and `/v1/sessions/rest` return no energy.
+Chat routes use `api_key`: `/chat`, `/ws`, `/v1/chat`, `/session/history`, `/session/end`,
+`/v1/sessions/end`. They return the reply only. `/rest` and `/v1/sessions/rest` are owner routes since Phase 7
+(see [Phase 7](phase7-owner-controls.md)). `/session/end` and
+`/v1/sessions/end` return `memories_written`.
 The pages' HTML shells are static; their data needs a token. The Settings and Study pages keep the owner
 token in its own browser-session key, apart from the chat page's token (which falls back to the chat
 token when no owner token exists).
 
 Telegram: `/why`, `/state`, `/debug`, `/status`, `/mental`, `/mood`, `/persona`, `/memory`, `/loops`
 and `/repair` run only for the user whose id equals `owner_chat_id`; with none configured nobody can use
-them. `/help`, `/start`, `/new` and `/reset` stay open (`/new` and `/reset` are a later phase).
+them. `/new` and `/reset` are owner-only too (Phase 7). `/help` and `/start` stay open.
 
 ## How evaluation tools read records
 

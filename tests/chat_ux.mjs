@@ -102,7 +102,6 @@ function setup() {
     }
     return elements.get(id);
   };
-  const actions = [element("end"), element("rest")];
   const calls = [];
   const timers = new Map();
   let now = 0;
@@ -115,7 +114,6 @@ function setup() {
     getElementById: id => id === "chatBackendStatus" && element("emptyState").removed ? null : element(id),
     createElement: tag => new Element(tag),
     querySelectorAll: selector => {
-      if (selector.includes("end-session")) return actions;
       if (selector === ".message-row.assistant .msg-name") {
         return element("messages").children
           .filter(child => child.className === "message-row assistant")
@@ -163,7 +161,7 @@ function setup() {
   }
   vm.runInContext(`
     globalThis.subject = {
-      sendMessage, endSession, applyRest, connectionSummary, renderConnectionResult,
+      sendMessage, connectionSummary, renderConnectionResult,
       addMessage, restoreConversation, historyReady, settingsReady, applyAgentName,
       backendLabel, healthLabel,
       wizardSelectPreset, wizardSaveLLM, wizardSaveRuntimeChannels, wizardRenderSummary,
@@ -174,7 +172,7 @@ function setup() {
     };
   `, context);
   return {
-    ...context.subject, element, actions, calls, timers, root: document.documentElement,
+    ...context.subject, element, calls, timers, root: document.documentElement,
     respondWith(handler) { respond = handler; },
     promptWith(value) { context.window.prompt = () => value; },
     failSettings(error) { settingsRequest.reject(error); },
@@ -197,50 +195,7 @@ const scenario = process.argv[2];
 const app = setup();
 await app.historyReady;
 
-if (scenario.startsWith("session_")) {
-  const savedCounts = {
-    session_saved: 2,
-    session_saved_one: 1,
-    session_no_new_memory: 0,
-  };
-  const expectedNotices = {
-    session_saved: "Saved 2 things from this conversation · new conversation started",
-    session_saved_one: "Saved 1 thing from this conversation · new conversation started",
-    session_no_new_memory: "Nothing saved from this conversation · new conversation started",
-  };
-  app.seedReply();
-  app.element("msgInput").value = "Next message";
-  const pending = deferred();
-  app.respondWith(() => pending.promise);
-  const finished = app.endSession();
-  assert.match(app.notice().textContent, /Saving this conversation/);
-  assert.equal(app.element("sendBtn").disabled, true);
-  if (scenario === "session_network_failure") {
-    pending.reject(new Error("Network unavailable"));
-  } else if (scenario === "session_failure") {
-    pending.resolve(response({ detail: "Session could not be saved" }, 503));
-  } else {
-    pending.resolve(response({ memories_written: savedCounts[scenario] }));
-  }
-  await finished;
-  const notice = app.notice();
-  assert.equal(notice.attributes.role, "status");
-  if (Object.hasOwn(expectedNotices, scenario)) {
-    assert.equal(notice.textContent, expectedNotices[scenario]);
-    assert.equal(notice.classList.contains("session-divider"), true);
-    assert.match(notice.title, /Stored memories and preferences remain/);
-    assert.match(notice.title, /only the current conversation is restored/);
-    const transcript = app.element("messages").children;
-    assert.match(transcript[0].innerHTML, /Previous reply/);
-    const next = app.addMessage("Fresh conversation", "user");
-    assert.ok(transcript.indexOf(next) > transcript.indexOf(notice));
-  } else {
-    assert.match(notice.textContent, /Could not end the session/);
-    assert.doesNotMatch(notice.textContent, /fresh session has started/);
-  }
-  assert.equal(app.element("sendBtn").disabled, false);
-  assert.ok(app.actions.every(button => !button.disabled));
-} else if (scenario === "history_auth_restore") {
+if (scenario === "history_auth_restore") {
   app.respondWith(() => response({ detail: "Sign in required" }, 401));
   assert.equal(await app.restoreConversation(), false);
   app.promptWith("history-token");
@@ -280,10 +235,7 @@ if (scenario.startsWith("session_")) {
   app.respondWith(() => pending.promise);
   const restored = app.restoreConversation();
   assert.equal(app.element("sendBtn").disabled, true);
-  assert.ok(app.actions.every(button => button.disabled));
   await app.sendMessage();
-  await app.endSession();
-  await app.applyRest();
   assert.equal(app.calls.length, 1, "History must load before a new turn or session action");
   assert.match(app.calls[0].url, /^\/session\/history\?user_id=test-id&chat_id=test-id$/);
   pending.resolve(scenario === "history_restore_failure"
@@ -307,32 +259,24 @@ if (scenario.startsWith("session_")) {
   } else {
     assert.match(app.notice().textContent, /Could not restore earlier messages/);
   }
-} else if (["chat_pending", "end_pending", "rest_pending"].includes(scenario)) {
+} else if (scenario === "chat_pending") {
   app.element("msgInput").value = "First message";
   const pending = deferred();
   app.respondWith(url => url.startsWith("/debug") ? response({}) : pending.promise);
-  const operation = {
-    chat_pending: app.sendMessage, end_pending: app.endSession, rest_pending: app.applyRest,
-  }[scenario];
-  const finished = operation();
+  const finished = app.sendMessage();
   assert.equal(app.calls.length, 1);
-  assert.ok(app.actions.every(button => button.disabled));
   assert.equal(app.element("sendBtn").disabled, true);
   app.element("msgInput").value = "Keep this draft";
   await app.sendMessage();
-  await app.endSession();
-  await app.applyRest();
-  assert.equal(app.calls.length, 1, "No overlapping chat/session/rest request is allowed");
+  assert.equal(app.calls.length, 1, "No overlapping chat request is allowed");
   assert.equal(app.element("msgInput").value, "Keep this draft");
   pending.resolve(response({
     response: "Hello", memories_written: 1, energy_before: 0.4, energy_after: 0.8,
   }));
   await finished;
-  assert.ok(app.actions.every(button => !button.disabled));
   assert.equal(app.element("sendBtn").disabled, false);
   await app.sendMessage();
-  assert.equal(app.calls.filter(call => call.url === "/chat").length,
-    scenario === "chat_pending" ? 2 : 1, "A subsequent message must still work");
+  assert.equal(app.calls.filter(call => call.url === "/chat").length, 2, "A subsequent message must still work");
 } else if (["slow_reply", "fast_reply", "backend_failure", "network_failure", "plaintext_failure"].includes(scenario)) {
   app.selectBackend("Codex CLI");
   app.element("msgInput").value = "Hello";
@@ -365,7 +309,6 @@ if (scenario.startsWith("session_")) {
   app.advance(60000);
   assert.equal(app.element("typingLabel").textContent, label);
   assert.equal(app.element("msgInput").focused, true);
-  assert.ok(app.actions.every(button => !button.disabled));
   if (scenario.endsWith("failure")) {
     assert.match(app.notice().textContent, /Could not get a reply/);
     assert.match(app.notice().textContent, scenario === "backend_failure"

@@ -413,6 +413,7 @@ class SessionManager:
             self._start_idle_timer(session_key)
             return
         log.info("Inactivity timeout for %s", session_key)
+        await self._digest_idle(session)
         await self.evict_session(session_key, end_conversation=False)
 
     # ------------------------------------------------------------------
@@ -640,6 +641,15 @@ class SessionManager:
             log.exception("Failed to load enabled skill context")
             return {}
 
+    async def _digest_idle(self, session: UserSession | None) -> None:
+        """Digest what an idle conversation has not yet had digested; its transcript stays restorable."""
+        if session is None:
+            return
+        try:
+            await session.digest_idle()
+        except Exception:
+            log.exception("Idle digestion failed for %s", session.session_key)
+
     async def evict_session(self, session_key: str, *, end_conversation: bool = True) -> None:
         """Evict a session: cancel timer, drain, save state, close pipeline."""
         self._cancel_idle_timer(session_key)
@@ -666,6 +676,7 @@ class SessionManager:
                     to_evict.append(session_key)
 
         for session_key in to_evict:
+            await self._digest_idle(self._sessions.get(session_key))
             await self.evict_session(session_key, end_conversation=False)
 
         return to_evict

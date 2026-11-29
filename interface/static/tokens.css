@@ -31,11 +31,10 @@
   --parchment-200: #E0D6C5;
   --candle:        #F5EFE6;
 
-  /* Mood orb — driven at runtime via JS (--mood-hue/sat/light) */
-  --mood-hue: 28;          /* default ember */
-  --mood-sat: 70%;
-  --mood-light: 60%;
-  --mood-pulse: 4s;
+  /* Chat backdrop and avatar glow: a fixed brand colour, never driven by modelled state */
+  --glow-hue: 28;          /* default ember */
+  --glow-sat: 70%;
+  --glow-light: 60%;
 
   /* Typography */
   --font-display: 'EB Garamond','Cormorant Garamond','Iowan Old Style','Palatino Linotype',Georgia,serif;

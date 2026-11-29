@@ -10,7 +10,6 @@ const state = createSurfaceState({
     status: null,
     persona: null,
     previousPersona: null,
-    soul: null,
     tools: [],
     toolsLoaded: false,
     skills: [],
@@ -141,26 +140,6 @@ const state = createSurfaceState({
 
   const modulatorNames = ["arousal", "valence", "certainty", "bonding", "energy", "resolution"];
 
-  const soulFields = [
-    ["character_seed", "Character seed", "number"],
-    ["name", "Name", "text"],
-    ["identity", "Identity", "textarea"],
-    ["voice", "Voice", "textarea"],
-    ["relational_stance", "Relational Stance", "textarea"],
-    ["growth_policy", "Growth Policy", "textarea"],
-    ["likes", "Likes", "list"],
-    ["dislikes", "Dislikes", "list"],
-    ["boundaries", "Boundaries", "list"],
-    ["core_values", "Core Values", "map"],
-    ["initial_traits", "Initial Traits", "map"],
-    ["drives", "Birth Drives", "map"],
-    ["dispositions", "Dispositions (pride, patience, forgiveness, assertiveness)", "map"],
-    ["spontaneity", "Spontaneity (0 to 1: how much chance enters its choices. At 0.5 about one close call in ten goes the other way and clear choices never do. A character created before this setting existed uses 0.5.)", "number"],
-    ["interests", "Starting interests (JSON list: topic, why, questions, weight)", "json"],
-    ["opinions", "Starting opinions (JSON list: topic, view, reasons, confidence)", "json"],
-    ["meanings", "Your own one-line meaning of a value or trait (JSON: name to line)", "json"],
-  ];
-
   const els = {
     pageTitle: document.getElementById("pageTitle"),
     statusPill: document.getElementById("statusPill"),
@@ -241,7 +220,6 @@ const state = createSurfaceState({
     renderConfigForm("toolsForm", fieldSections.tools);
     renderConfigForm("accessForm", fieldSections.access);
     renderConfigForm("channelsForm", fieldSections.channels);
-    renderIdentityForm();
   }
 
   function renderConfigForm(formId, fields) {
@@ -341,39 +319,6 @@ const state = createSurfaceState({
     });
   }
 
-  function renderIdentityForm() {
-    const form = document.getElementById("identityForm");
-    if (!form || !state.soul) return;
-    form.innerHTML = soulFields.map(([name, label, type]) => {
-      const value = state.soul[name];
-      const wide = type !== "text";
-      return `
-        <div class="field-card ${wide ? "wide" : ""}">
-          <label for="soul-${name}">${escapeHtml(label)}</label>
-          ${renderSoulInput(name, type, value)}
-        </div>
-      `;
-    }).join("");
-  }
-
-  function renderSoulInput(name, type, value) {
-    if (type === "textarea") {
-      return `<textarea id="soul-${name}" data-soul-field="${name}">${escapeHtml(value || "")}</textarea>`;
-    }
-    if (type === "list") {
-      return `<textarea id="soul-${name}" data-soul-field="${name}">${escapeHtml(Array.isArray(value) ? value.join("\n") : "")}</textarea>`;
-    }
-    if (type === "json") {
-      // A file that does not state the field shows what it is taken to say, and saving states it.
-      return `<textarea id="soul-${name}" data-soul-field="${name}" spellcheck="false">${escapeHtml(JSON.stringify(value ?? (state.soulDefaults || {})[name] ?? null, null, 2))}</textarea>`;
-    }
-    if (type === "map") {
-      const text = Object.entries(value || {}).map(([key, val]) => `${key}=${val}`).join("\n");
-      return `<textarea id="soul-${name}" data-soul-field="${name}" spellcheck="false">${escapeHtml(text)}</textarea>`;
-    }
-    return `<input id="soul-${name}" data-soul-field="${name}" type="text" value="${escapeAttr(value ?? (state.soulDefaults || {})[name] ?? "")}">`;
-  }
-
   function secretStatusText(status) {
     if (!status) return "";
     if (!status.configured) return "Currently unset.";
@@ -441,7 +386,7 @@ const state = createSurfaceState({
       ["Sessions", String(sessions.active || 0), `Max ${sessions.max_active || 0}`],
       ["Telegram", status.telegram_configured ? "Configured" : "Not configured", "Long polling in web host"],
       ["Setup", setup.completed ? "Complete" : "Incomplete", setup.state_path || ""],
-      ["Identity", status.soul_name || "OpenRook", "Seed soul"],
+      ["Identity", status.soul_name || "OpenRook", "Setup personality"],
       ["Config", "runtime_config.yaml", status.config_path || ""],
     ];
     document.getElementById("overviewCards").innerHTML = cards.map(([label, value, foot]) => `
@@ -1365,7 +1310,6 @@ const state = createSurfaceState({
     await loadPersonaState();
     renderOverview();
     renderAllForms();
-    await loadSoul(false);
     state.toolsLoaded = false;
     state.skillsLoaded = false;
     state.lifeLoaded = false;
@@ -1400,22 +1344,6 @@ const state = createSurfaceState({
         channel_counts: {},
         sessions: [],
       };
-    }
-  }
-
-  async function loadSoul(showMessage) {
-    try {
-      const res = await authedFetch("/admin/soul");
-      const data = await readJsonResponse(res);
-      if (!res.ok) throw new Error(responseErrorMessage(data, "Soul HTTP " + res.status));
-      state.soul = data.soul || {};
-      state.soulDefaults = data.defaults || {};
-      renderIdentityForm();
-      if (showMessage) showToast("Identity reloaded.");
-    } catch (err) {
-      const out = document.getElementById("soulOutput");
-      out.hidden = false;
-      out.textContent = String(err.message || err);
     }
   }
 
@@ -1595,38 +1523,6 @@ const state = createSurfaceState({
       const data = await readJsonResponse(res);
       if (!res.ok) throw new Error(responseErrorMessage(data, "Backup delete failed"));
       showToast("Backup deleted.");
-      return data;
-    });
-  }
-
-  async function saveSoul() {
-    const payload = {};
-    for (const [name, , type] of soulFields) {
-      const el = document.querySelector(`[data-soul-field="${CSS.escape(name)}"]`);
-      if (!el) continue;
-      if (type === "list") payload[name] = splitList(el.value);
-      else if (type === "map") payload[name] = parseMap(el.value);
-      else if (type === "number") { if (el.value.trim() !== "") payload[name] = Number(el.value); }
-      else if (type === "json") {
-        let parsed;
-        try { parsed = JSON.parse(el.value); }
-        catch (err) { showToast(`${name} is not valid JSON: ${err.message}`); return; }
-        if (parsed !== null) payload[name] = parsed;
-      }
-      else payload[name] = el.value;
-    }
-    await runJsonAction("soulOutput", async () => {
-      const res = await authedFetch("/admin/soul", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(payload),
-      });
-      const data = await readJsonResponse(res);
-      if (!res.ok) throw new Error(data.detail || "HTTP " + res.status);
-      state.soul = data.soul || {};
-      state.soulDefaults = data.defaults || {};
-      renderIdentityForm();
-      showToast("Identity saved.");
       return data;
     });
   }
@@ -1841,8 +1737,6 @@ const state = createSurfaceState({
       }
       ingestLifeFile().catch((err) => showToast(err.message || String(err), "error"));
     });
-    document.getElementById("reloadSoulBtn").addEventListener("click", () => loadSoul(true));
-    document.getElementById("saveSoulBtn").addEventListener("click", saveSoul);
     document.getElementById("testStorageBtn").addEventListener("click", () => runJsonAction("maintenanceOutput", async () => {
       const payload = collectConfigPayload();
       const res = await authedFetch("/admin/test/storage", {
