@@ -21,7 +21,7 @@ from interface import api as api_mod
 from interface.errors import llm_error_payload
 from runtime.config import RuntimeConfig
 
-router = APIRouter(dependencies=[Depends(api_mod._require_bearer)])
+router = APIRouter(dependencies=[Depends(api_mod._require_owner)])
 
 
 @router.get("/admin/soul")

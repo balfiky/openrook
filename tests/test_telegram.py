@@ -106,9 +106,10 @@ def _make_channel(
     client: MockTelegramClient | None = None,
     allowlist: set[str] | None = None,
     dedupe_ttl: float = 60.0,
+    owner_chat_id: str = "100",
 ) -> tuple[TelegramChannel, SessionManager, MockTelegramClient]:
     """Create a TelegramChannel backed by mocks."""
-    config = _make_config(tmpdir)
+    config = _make_config(tmpdir, owner_chat_id=owner_chat_id)
     manager = SessionManager(config, backend_factory=_mock_factory)
     mock_client = client or MockTelegramClient()
     tg_config = TelegramConfig(

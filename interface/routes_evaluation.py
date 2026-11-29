@@ -15,7 +15,7 @@ from openrook_tools.roleplay_eval.judge import (
 )
 
 
-router = APIRouter(dependencies=[Depends(api_mod._require_bearer)])
+router = APIRouter(dependencies=[Depends(api_mod._require_owner)])
 
 
 class EvaluationJudgeRequest(BaseModel):

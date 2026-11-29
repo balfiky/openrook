@@ -19,7 +19,7 @@ from pydantic import BaseModel, Field
 
 from interface import api as api_mod
 
-router = APIRouter(dependencies=[Depends(api_mod._require_bearer)])
+router = APIRouter(dependencies=[Depends(api_mod._require_owner)])
 
 _MAX_SKILL_MARKDOWN_UPLOAD_BYTES = 1_000_000
 _MAX_SKILL_ARCHIVE_UPLOAD_BYTES = 25_000_000

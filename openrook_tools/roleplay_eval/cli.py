@@ -42,6 +42,12 @@ def parser() -> argparse.ArgumentParser:
         help="Environment variable containing the server bearer credential",
     )
     result.add_argument(
+        "--owner-key-env",
+        default="OPENROOK_OWNER_TOKEN",
+        help="Environment variable containing the owner token (settings, debug and study routes); "
+        "falls back to the server bearer credential",
+    )
+    result.add_argument(
         "--timeout", type=float, default=900, help="Per-request timeout in seconds (default: 900)"
     )
     result.add_argument(
@@ -88,7 +94,8 @@ def parser() -> argparse.ArgumentParser:
 
 
 async def execute(args, scenarios, redactor):
-    api = PublicAPI(args.base_url, key=os.environ.get(args.api_key_env, ""), timeout=args.timeout)
+    api = PublicAPI(args.base_url, key=os.environ.get(args.api_key_env, ""),
+                    owner_key=os.environ.get(args.owner_key_env, ""), timeout=args.timeout)
     external = None
     try:
         judge = None
@@ -176,6 +183,7 @@ def main(argv: list[str] | None = None) -> int:
         args.out.mkdir(parents=True, exist_ok=True)
         redactor = Redactor(args.base_url, args.judge_base_url or "", args.judge_model or "")
         redactor.add(os.environ.get(args.api_key_env, ""))
+        redactor.add(os.environ.get(args.owner_key_env, ""))
         # Separate processes must not interleave results or global runtime mutations.
         with (args.out / ".lock").open("w") as lock:
             try:

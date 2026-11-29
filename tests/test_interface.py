@@ -2,6 +2,7 @@
 
 import asyncio
 import tempfile
+from types import SimpleNamespace
 
 import pytest
 from fastapi import HTTPException
@@ -25,6 +26,7 @@ from interface.api import (
     set_session_manager,
     update_config,
 )
+from interface.routes_study import study_last_turn
 from pipeline import CognitivePipeline
 from tests._fakes import VaryingMockLLMBackend as MockLLMBackend
 from runtime.config import RuntimeConfig
@@ -60,7 +62,11 @@ async def _chat(
     user_id: str = "default",
     chat_id: str = "default",
 ):
-    return await chat(ChatRequest(message=message, user_id=user_id, chat_id=chat_id))
+    """The reply, plus the turn record as the owner reads it (a chat response carries only the reply)."""
+    reply = await chat(ChatRequest(message=message, user_id=user_id, chat_id=chat_id))
+    assert set(reply.model_dump()) == {"response"}
+    owner = study_last_turn(user_id=user_id, chat_id=chat_id)
+    return SimpleNamespace(response=reply.response, debug=owner["debug"])
 
 
 async def _debug(*, user_id: str = "default", chat_id: str = "default"):
@@ -169,9 +175,12 @@ class TestSessionEndpoint:
         await _chat("Hello")
         await _chat("Thanks!")
         data = await _end_session()
-        assert "summary" in data
-        assert "trust_delta" in data
-        assert "memories_written" in data
+        assert set(data) == {"memories_written"}
+
+    async def test_owner_end_session_keeps_the_full_digest(self):
+        await _chat("Hello")
+        data = await interface_api.owner_end_session(EndSessionRequest(user_id="default", chat_id="default"))
+        assert {"summary", "trust_delta", "energy_drain", "emotional_arc_label", "memories_written"} <= set(data)
 
     async def test_end_session_clears_short_term(self):
         await _chat("Hello")
@@ -189,7 +198,9 @@ class TestRestEndpoint:
         energy_before = debug_before["energy"]
 
         data = await _rest(hours=2.0)
-        assert data["energy_after"] > energy_before
+        assert data == {"hours": 2.0}  # the chat page is told nothing about modelled energy
+        owner = await interface_api.owner_rest(RestRequest(hours=2.0, user_id="default", chat_id="default"))
+        assert owner["energy_after"] >= owner["energy_before"] > energy_before
 
 
 class TestV2DebugFields:
@@ -267,23 +278,13 @@ class TestIndexPage:
         html = index().body.decode()
         assert "(?<!" not in html
 
-    async def test_has_v2_sections(self):
+    async def test_chat_page_shows_nothing_from_inside(self):
         html = index().body.decode()
-        js = interface_api.brand_asset("chat.js").body.decode()
-        assert "Anticipation" in html
-        assert "Inner Dialogue" in html
-        assert "Defense" in html
-        assert "Unresolved" in html
-        assert "Resolution" in html
-        assert "Relationship State" in html
-        assert "Why This Response?" in html
-        assert "What OpenRook Remembers" in html
-        assert 'id="personaPanel"' in html
-        assert "updatePersonaPanel" in js
+        for text in ("Anticipation", "Inner Dialogue", "Why This Response?", "Why this response?",
+                     "What OpenRook Remembers", 'id="personaPanel"', 'id="debugPanel"', 'id="whyBtn"',
+                     "mood-indicator", "Modeled mood"):
+            assert text not in html, text
         assert 'href="/settings" title="Settings"' in html
-        assert 'id="delta-arousal"' in html
-        assert "updateRelationshipState" in js
-        assert "updateMemoryInspector" in js
         assert "Settings" in html
         assert "Save" in html
 
@@ -343,9 +344,7 @@ class TestIndexPage:
         assert 'aria-label="Send message"' in html
         assert 'id="sendBtn" data-action="send-message" aria-label="Send message" disabled' in html
         assert "function updateSendButtonState()" in js
-        assert 'title="Modeled mood: numeric state, not a feeling"' in html
-        assert 'aria-label="Modeled mood: numeric state, not a feeling"' in html
-        assert 'class="mood-indicator" tabindex="0"' in html
+        assert "mood-indicator" not in html
 
     def test_rook_brand_assets_are_served(self):
         for name in ("openrook-icon.svg", "openrook-mark.svg"):

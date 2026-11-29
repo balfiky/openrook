@@ -29,6 +29,7 @@ class ServerConfig:
     base_url: str
     api_key: str | None = None
     timeout: float = 180.0
+    owner_key: str | None = None
 
 
 def allocate(task_count: int, per_intent: int, limit: int | None) -> list[int]:
@@ -210,9 +211,24 @@ def call_server(server: ServerConfig, message: str, *, session: Any = None) -> d
     if resp.status_code >= 400:
         return {"error": f"http_{resp.status_code}"}
     try:
-        return {"payload": resp.json()}
+        payload = resp.json()
     except ValueError:
         return {"error": "invalid_json"}
+    if isinstance(payload, dict) and "debug" not in payload:
+        # Chat replies carry only the reply; the turn's record is read as the owner.
+        owner = {"Authorization": f"Bearer {server.owner_key or server.api_key}"} \
+            if (server.owner_key or server.api_key) else {}
+        try:
+            record = http.get(server.base_url.rstrip("/") + "/study/last-turn", headers=owner,
+                              params={"user_id": body["user_id"], "chat_id": body["chat_id"]},
+                              timeout=server.timeout)
+            if record.status_code == 200 and isinstance(record.json().get("debug"), dict):
+                payload["debug"] = record.json()["debug"]
+            else:
+                payload["owner_record_unavailable"] = f"http_{record.status_code}"
+        except (requests.RequestException, ValueError, AttributeError) as exc:
+            payload["owner_record_unavailable"] = type(exc).__name__
+    return {"payload": payload}
 
 
 def evaluate_one(item: dict, server: ServerConfig, judge_cfg: WriterConfig | None,

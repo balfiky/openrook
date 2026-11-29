@@ -1,0 +1,142 @@
+"""Owner-only study log: what went on inside the character, turn by turn.
+
+Every route here needs the owner token (the configured ``api_key``) when one
+is set, and stays open when none is, like the Settings and Testing routes.
+Chat responses never carry this record; ``/study/last-turn`` is how an
+evaluation tool gets the record of the turn it just ran.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import time
+
+from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi.responses import StreamingResponse
+
+from core.memory.study_log import StudyLog, study_log_path
+from interface import api as api_mod
+
+router = APIRouter(prefix="/study", dependencies=[Depends(api_mod._require_owner)])
+
+_FILTER_NAMES = ("declined", "self_initiated", "noise_changed")
+_SUMMARY_TEXT_CHARS = 280
+_EXPORT_PAGE = 200
+
+
+def _open_log() -> tuple[StudyLog, bool]:
+    """The log to read, and whether this call opened it (and so must close it)."""
+    override = api_mod._pipeline_override
+    if override is not None:
+        return override.study_log, False
+    config = api_mod._load_runtime_config()
+    path = study_log_path(config.data_dir)
+    if not os.path.exists(path):
+        return StudyLog(":memory:"), True
+    return StudyLog(path), True
+
+
+def _read(action):
+    log, owned = _open_log()
+    try:
+        return action(log)
+    finally:
+        if owned:
+            log.close()
+
+
+def _selected(declined: bool, self_initiated: bool, noise_changed: bool) -> tuple[str, ...]:
+    return tuple(name for name, on in zip(_FILTER_NAMES, (declined, self_initiated, noise_changed)) if on)
+
+
+def _short(text: str) -> str:
+    return text if len(text) <= _SUMMARY_TEXT_CHARS else text[:_SUMMARY_TEXT_CHARS].rstrip() + "..."
+
+
+@router.get("/entries")
+def study_entries(
+    declined: bool = False, self_initiated: bool = False, noise_changed: bool = False,
+    kind: str = "", person: str = "", limit: int = Query(50, ge=1, le=500),
+    before_time: float | None = None, before_row: int | None = None,
+) -> dict:
+    """Newest first; ``before_time`` and ``before_row`` (an entry's ``cursor``) page to older ones."""
+    filters = _selected(declined, self_initiated, noise_changed)
+    cursor = (before_time, before_row) if before_time is not None and before_row is not None else None
+
+    def action(log: StudyLog) -> dict:
+        items = log.entries(filters=filters, kind=kind, person=person, limit=limit, before=cursor)
+        for item in items:
+            item["user_input"], item["reply"] = _short(item["user_input"]), _short(item["reply"])
+        return {"total": log.count(filters=filters, kind=kind, person=person), "entries": items,
+                "next_cursor": items[-1]["cursor"] if len(items) == limit else None}
+
+    return _read(action)
+
+
+@router.get("/entries/{entry_id}")
+def study_entry(entry_id: str) -> dict:
+    entry = _read(lambda log: log.get(entry_id))
+    if entry is None:
+        raise HTTPException(status_code=404, detail="No such study entry")
+    return entry
+
+
+@router.get("/export")
+def study_export(
+    declined: bool = False, self_initiated: bool = False, noise_changed: bool = False,
+    kind: str = "", person: str = "",
+) -> StreamingResponse:
+    """Every matching entry as one JSON document, written a page at a time."""
+    filters = _selected(declined, self_initiated, noise_changed)
+
+    def stream():
+        log, owned = _open_log()
+        try:
+            yield '{"exported_at": %s, "filters": %s, "entries": [' % (json.dumps(time.time()), json.dumps(list(filters)))
+            cursor, first = None, True
+            while True:
+                page = log.entries(filters=filters, kind=kind, person=person, limit=_EXPORT_PAGE,
+                                   before=cursor, full=True)
+                for entry in page:
+                    yield ("" if first else ",") + "\n" + json.dumps(entry, ensure_ascii=False)
+                    first = False
+                if len(page) < _EXPORT_PAGE:
+                    break
+                cursor = tuple(page[-1]["cursor"])
+            yield "\n]}\n"
+        finally:
+            if owned:
+                log.close()
+
+    return StreamingResponse(stream(), media_type="application/json",
+                             headers={"Content-Disposition": 'attachment; filename="study-log.json"'})
+
+
+@router.get("/last-turn")
+def study_last_turn(user_id: str = "default", chat_id: str = "default", platform: str = "") -> dict:
+    """The study entry and full turn record of one live web session's latest turn: how evaluation tools
+    read a turn. The pairing is the session's own pipeline and its own last turn id, so chats and
+    platforms never mix, and an unknown session is a 404 (no session is created)."""
+    for name, value in (("user_id", user_id), ("chat_id", chat_id)):
+        try:
+            api_mod._reject_path_traversal_ids(value)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=f"{name}: {exc}") from exc
+    if api_mod._pipeline_override is not None:
+        pipeline = api_mod._pipeline_override
+        debug, source = api_mod._override_turns.get(user_id), pipeline.study_instance
+        if debug is None:
+            raise HTTPException(status_code=404, detail="No such session")
+    else:
+        manager = api_mod.get_session_manager()
+        key = f"{platform or api_mod.WEB_PLATFORM}:{user_id}:{chat_id}"
+        session = manager.active_sessions.get(key)
+        if session is None:
+            raise HTTPException(status_code=404, detail="No such session")
+        pipeline = session.pipeline
+        debug, source = session.last_debug, pipeline.study_instance
+    decision = getattr(debug, "turn_decision", None)
+    # The session's own handle on the log, so a log that fell back to memory is still read.
+    entry = pipeline.study_log.for_turn(source, decision.turn_id) if decision is not None else None
+    return {"entry": entry, "debug": api_mod._serialize_debug(debug) if debug else {}}

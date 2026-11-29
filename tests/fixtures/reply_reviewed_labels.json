@@ -81,12 +81,6 @@
  "core/grounding.py::_refusal": [
   "execute"
  ],
- "core/grounding.py::action_decision_evidence": [
-  "component_id",
-  "fs.",
-  "granted",
-  "turn_id"
- ],
  "core/grounding.py::blocked_before_execution": [
   "shell_command_allowlist"
  ],

@@ -318,6 +318,10 @@ class TelegramChannel:
     ) -> None:
         cmd = text.split()[0].lower().split("@")[0]  # strip @botname suffix
 
+        if cmd in _OWNER_COMMANDS and not self._is_owner(user_id):
+            await self._client.send_message(chat_id, "That command is only for the owner.")
+            return
+
         if cmd in {"/help", "/commands"}:
             await self._cmd_help(chat_id)
         elif cmd == "/status":
@@ -352,6 +356,11 @@ class TelegramChannel:
                 chat_id,
                 f"Unknown command: {cmd}\n\n" + _telegram_help_text(),
             )
+
+    def _is_owner(self, user_id: str) -> bool:
+        """The owner is the configured ``owner_chat_id``; with none configured, nobody is."""
+        owner = str(getattr(self._manager.config, "owner_chat_id", "") or "").strip()
+        return bool(owner) and user_id == owner
 
     async def _cmd_help(self, chat_id: int) -> None:
         await self._client.send_message(chat_id, _telegram_help_text())
@@ -640,21 +649,26 @@ class TelegramChannel:
         return self._manager.active_sessions.get(session_key)
 
 
+# What went on inside the character is for the owner, not for whoever is chatting.
+_OWNER_COMMANDS = frozenset({"/debug", "/state", "/why", "/status", "/mental", "/mood", "/persona", "/memory",
+                             "/loops", "/repair"})
+
+
 def _telegram_help_text() -> str:
     return "\n".join([
         "Commands:",
         "/help - show this command list",
-        "/status - show active emotional modulators",
-        "/mental or /mood - create/inspect current mental state",
+        "/status - owner only: show active emotional modulators",
+        "/mental or /mood - owner only: create/inspect current mental state",
         "/new - start a fresh hot conversation",
         "/reset - digest, save, and close the active session",
-        "/debug - show last-turn debug summary",
-        "/state - show compact cognitive state",
-        "/why - explain the last response",
-        "/memory - summarize current-turn memory context",
-        "/loops - list active relationship loops",
-        "/repair - show recent rupture/repair context",
-        "/persona - unified persona state; add emotions, perception, life, memory, skills, or all",
+        "/debug - owner only: show last-turn debug summary",
+        "/state - owner only: show compact cognitive state",
+        "/why - owner only: explain the last response",
+        "/memory - owner only: summarize current-turn memory context",
+        "/loops - owner only: list active relationship loops",
+        "/repair - owner only: show recent rupture/repair context",
+        "/persona - owner only: unified persona state; add emotions, perception, life, memory, skills, or all",
     ])
 
 

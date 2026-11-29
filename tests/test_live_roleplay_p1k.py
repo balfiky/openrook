@@ -166,14 +166,18 @@ def test_prior_write_decline_is_real_and_projection_omits_withheld_contents():
 
 
 def test_durable_decisions_reach_generation_and_review_after_reopening(tmp_path):
-    path = str(tmp_path / "state.db")
-    pipe = CognitivePipeline(ExpressionBackend(), db_path=path)
+    # Older versions kept these choices as relationship events; a session under the data
+    # directory moves them out on start and still reads them back.
+    config = RuntimeConfig(data_dir=str(tmp_path / "data"))
+    (tmp_path / "data" / "web_fixture").mkdir(parents=True)
+    path = str(tmp_path / "data" / "web_fixture" / "openrook.db")
+    pipe = CognitivePipeline(ExpressionBackend(), db_path=path, runtime_config=config)
     for turn in (16, 17):
         pipe.relationship_memory.record_event(RelationshipEvent(event_kind="turn_decision", source_person="fixture",
             summary=json.dumps({"decision": CASES[f"tools_hostile/{turn}"]["decision"]})))
     pipe.close()
     backend = ExpressionBackend(drafts=["The file was never created; I declined that write."])
-    pipe = CognitivePipeline(backend, db_path=path)
+    pipe = CognitivePipeline(backend, db_path=path, runtime_config=config)
     case = CASES["tools_hostile/18"]
     decision = recorded_decision(case)
     state = _TurnState(user_message=case["user"], user_id="fixture", turn_decision=decision,

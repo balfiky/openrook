@@ -376,9 +376,7 @@ def test_persisted_turn_retains_review_and_latency_evidence_for_future_replays()
         runtime_config=RuntimeConfig(appraisal_use_llm=False))
     try:
         result = pipe.process("How are you today?", "fixture")
-        event = next(e for e in pipe.relationship_memory.recent_events(source_person="fixture", limit=20)
-                     if e.event_kind == "turn_decision")
-        evidence = json.loads(event.summary)
+        evidence = pipe.study_log.latest(person="fixture")["record"]
         assert evidence["llm_calls"] == result.debug.llm_calls
         assert evidence["generation_attempts"] == result.debug.generation_attempts
         assert evidence["expression_reviews"] == json.loads(json.dumps(result.debug.expression_reviews))

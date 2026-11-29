@@ -10,18 +10,12 @@
 <link rel="stylesheet" href="/assets/chat.css">
 <link rel="stylesheet" href="/assets/wizard.css">
 <link rel="stylesheet" href="/assets/admin-overlay.css">
-<link rel="stylesheet" href="/assets/debug.css">
-<link rel="stylesheet" href="/assets/persona-panel.css">
 </head>
 <body>
 
 <header class="header">
   <div class="header-left">
     <span class="logo"><img class="logo-mark" src="/assets/openrook-mark.svg" alt="" aria-hidden="true"><span id="headerLogo">OpenRook</span></span>
-    <div class="mood-indicator" tabindex="0" role="group" title="Modeled mood: numeric state, not a feeling" aria-label="Modeled mood: numeric state, not a feeling">
-      <div class="mood-orb" id="moodOrb" aria-hidden="true"></div>
-      <span class="mood-label" id="moodLabel">neutral</span>
-    </div>
   </div>
   <div class="header-actions">
     <a class="icon-btn" href="/settings" title="Settings" aria-label="Open settings">
@@ -313,58 +307,12 @@
         </button>
       </div>
       <div class="session-actions">
-        <button class="session-btn" id="whyBtn" data-action="show-why-response" title="Show which stored context and modeled state influenced the last reply." disabled>Why this response?</button>
         <button class="session-btn" data-action="end-session" title="Save a conversation summary to memory and clear short-term context for a fresh session.">End Session</button>
         <button class="session-btn" data-action="apply-rest" title="Apply one simulated hour of recovery to modeled energy and mood. This does not pause the app.">Rest (1hr)</button>
       </div>
     </div>
   </div>
 
-  <!-- Debug panel -->
-  <div class="debug-panel" id="debugPanel">
-    <div class="debug-section"><h3>Persona</h3><div id="personaPanel"><span class="debug-none">&mdash;</span></div></div>
-    <div class="debug-section">
-      <h3>Modulators</h3>
-      <div id="gauges">
-        <div class="gauge"><div class="gauge-header"><span class="gauge-name">Arousal</span><span><span class="gauge-val" id="val-arousal">0.50</span><span class="gauge-delta" id="delta-arousal">&mdash;</span></span></div><div class="gauge-track"><div class="gauge-fill arousal" id="bar-arousal"></div></div></div>
-        <div class="gauge"><div class="gauge-header"><span class="gauge-name">Valence</span><span><span class="gauge-val" id="val-valence">0.50</span><span class="gauge-delta" id="delta-valence">&mdash;</span></span></div><div class="gauge-track"><div class="gauge-fill valence" id="bar-valence"></div></div></div>
-        <div class="gauge"><div class="gauge-header"><span class="gauge-name">Certainty</span><span><span class="gauge-val" id="val-certainty">0.50</span><span class="gauge-delta" id="delta-certainty">&mdash;</span></span></div><div class="gauge-track"><div class="gauge-fill certainty" id="bar-certainty"></div></div></div>
-        <div class="gauge"><div class="gauge-header"><span class="gauge-name">Bonding</span><span><span class="gauge-val" id="val-bonding">0.50</span><span class="gauge-delta" id="delta-bonding">&mdash;</span></span></div><div class="gauge-track"><div class="gauge-fill bonding" id="bar-bonding"></div></div></div>
-        <div class="gauge"><div class="gauge-header"><span class="gauge-name">Energy</span><span><span class="gauge-val" id="val-energy">1.00</span><span class="gauge-delta" id="delta-energy">&mdash;</span></span></div><div class="gauge-track"><div class="gauge-fill energy" id="bar-energy"></div></div></div>
-        <div class="gauge"><div class="gauge-header"><span class="gauge-name">Resolution</span><span><span class="gauge-val" id="val-resolution">0.00</span><span class="gauge-delta" id="delta-resolution">&mdash;</span></span></div><div class="gauge-track"><div class="gauge-fill resolution" id="bar-resolution"></div></div></div>
-      </div>
-    </div>
-    <div class="debug-section"><h3>Event</h3>
-      <div class="debug-item"><span class="dl">Type</span> <span id="eventType">&mdash;</span></div>
-      <div class="debug-item"><span class="dl">Intensity</span> <span id="eventIntensity">&mdash;</span></div>
-      <div class="debug-item"><span class="dl">Spike</span> <span id="eventSpike">&mdash;</span></div>
-    </div>
-    <div class="debug-section"><h3>Why This Response?</h3><div id="turnExplanation"><span class="debug-none">&mdash;</span></div></div>
-    <div class="debug-section"><h3>Relationship State</h3><div id="relationshipState"><span class="debug-none">&mdash;</span></div></div>
-    <div class="debug-section"><h3>Person</h3>
-      <div class="debug-item"><span class="dl">Trust</span> <span id="personTrust">&mdash;</span></div>
-      <div class="debug-item"><span class="dl">Interactions</span> <span id="personInteractions">&mdash;</span></div>
-    </div>
-    <div class="debug-section"><h3>Self</h3>
-      <div class="debug-item"><span class="dl">Strengths</span> <span id="selfStrengths">&mdash;</span></div>
-      <div class="debug-item"><span class="dl">Flaws</span> <span id="selfFlaws">&mdash;</span></div>
-      <div class="debug-item"><span class="dl">Dissonance</span> <span id="selfDissonance">&mdash;</span></div>
-    </div>
-    <div class="debug-section"><h3>Contradictions</h3><div id="contradictions"><span class="debug-none">None</span></div></div>
-    <div class="debug-section"><h3>What OpenRook Remembers</h3><div id="memoryInspector"><span class="debug-none">None</span></div></div>
-    <div class="debug-section"><h3>Retrieved Memories</h3><div id="memories"><span class="debug-none">None</span></div></div>
-    <div class="debug-section"><h3>Self-Check</h3>
-      <div class="debug-item"><span class="dl">Passed</span> <span id="selfCheckPassed">&mdash;</span></div>
-      <div class="debug-item"><span class="dl">Issues</span> <span id="selfCheckIssues">&mdash;</span></div>
-    </div>
-    <div class="debug-section"><h3>Anticipation <span class="v2-badge">v2</span></h3><div id="anticipation"><span class="debug-none">&mdash;</span></div></div>
-    <div class="debug-section"><h3>Inner Dialogue <span class="v2-badge">v2</span></h3><div id="dialogueTrace"><span class="debug-none">&mdash;</span></div></div>
-    <div class="debug-section"><h3>Defense <span class="v2-badge">v2</span></h3><div id="defense"><span class="debug-none">None</span></div></div>
-    <div class="debug-section"><h3>Unresolved <span class="v2-badge">v2</span></h3>
-      <div class="debug-item"><span class="dl">Count</span> <span id="unresolvedCount">0</span></div>
-      <div id="unresolvedItems"></div>
-    </div>
-  </div>
 </main>
 
 <script type="module" src="/assets/chat.js"></script>

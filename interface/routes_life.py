@@ -15,7 +15,7 @@ from pydantic import BaseModel, Field
 
 from interface import api as api_mod
 
-router = APIRouter(dependencies=[Depends(api_mod._require_bearer)])
+router = APIRouter(dependencies=[Depends(api_mod._require_owner)])
 
 _MAX_LIFE_UPLOAD_BYTES = 10_000_000
 _LIFE_UPLOAD_SUFFIXES = {".txt", ".md", ".markdown", ".rst", ".text"}

@@ -1146,8 +1146,8 @@ def test_the_outcome_of_tool_selection_is_kept_with_the_turn_and_a_study_is_not_
         pipe._research_mode = research
         try:
             result = pipe.process("look around", "reader")
-            stored = pipe.relationship_memory.recent_events("reader", event_kind="turn_decision", limit=1)[0]
-            return result, json.loads(stored.summary)["tool_selection"], pipe._tool_selection_pause
+            stored = pipe.study_log.latest(person="reader")["record"]
+            return result, stored["tool_selection"], pipe._tool_selection_pause
         finally:
             pipe.close()
 
@@ -1911,7 +1911,7 @@ def test_every_rejected_reading_attempt_records_the_rule_the_component_and_the_f
     pipe = CognitivePipeline(backend, tool_executor=executor_at(tmp_path), expression_reviewer=ScriptedReviewer(passed()))
     try:
         result = pipe.process(message, "reader")
-        stored = pipe.relationship_memory.recent_events("reader", event_kind="turn_decision", limit=1)[0]
+        stored = pipe.study_log.latest(person="reader")["record"]
     finally:
         pipe.close()
     first, second = result.debug.reading["attempts"]
@@ -1924,7 +1924,7 @@ def test_every_rejected_reading_attempt_records_the_rule_the_component_and_the_f
         {"rule": "argument_unknown", "component": "c1", "field": "speed"}]
     # Nothing the person wrote is in the record, and the turn's stored record has it too.
     assert "draft" not in json.dumps(first)
-    assert json.loads(stored.summary)["reading"]["attempts"][0]["rejected"] == first["rejected"]
+    assert stored["reading"]["attempts"][0]["rejected"] == first["rejected"]
     # An answer that could not be read at all says why as well.
     unreadable = ReadingBackend({message: ["not json", right]})
     attempts = read_message(message, backend=unreadable).reading_attempts

@@ -4,8 +4,9 @@ Every lookup is defensive. Anything absent becomes ``None`` plus an explicit
 entry in ``availability``; nothing is silently zero. When the layout changes
 (for example an owner-only endpoint), only this file should change.
 
-Layout as of this version (``interface/api.py`` ``ChatResponse``):
-``{"response": str, "debug": <runtime/debug/api.py _debug_to_dict>}`` with
+Layout as of this version: ``/chat`` returns only ``{"response": str}``. The runner
+reads the turn's record from the owner endpoint ``/study/last-turn`` and merges it as
+``{"response": str, "debug": <runtime/debug/api.py _debug_to_dict>}``, with
 ``debug.appraisal_frame`` (core/types.py AppraisalFrame.to_dict),
 ``debug.turn_decision`` (core/willingness.py TurnDecision.to_dict) and
 ``debug.llm_calls`` (core/inference.py call telemetry).

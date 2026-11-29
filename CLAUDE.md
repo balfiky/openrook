@@ -225,6 +225,11 @@ The current conversational policy is `willingness-1.3`. See
   Count actual intention selections separately from retained substantive topics.
   A bad independence schema cannot erase a valid floor judgment. Confirmed
   unavailable turns cannot establish trajectory/contrast verdicts or aggregates.
+- Each turn's record and its no-noise counterfactual go to the owner-only study
+  log (`<data_dir>/shared/study_log.db`), never to relationship memory and never
+  into any prompt. Chat responses carry the reply only; the owner area takes
+  `owner_token` (else `api_key`), and Telegram `/why`, `/state`, `/debug` and the other inside-state commands need `owner_chat_id`. See
+  [study log](docs/development/study-log.md).
 - Commit the immutable `TurnDecision` before executing work. Every task,
   artifact, inspection, continuation and learning intake needs its component's
   grant. Independent activity requires a separate decision and execution scope.

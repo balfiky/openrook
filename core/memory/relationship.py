@@ -9,10 +9,15 @@ from __future__ import annotations
 import sqlite3
 import json
 from core.clock import clock as time
+from core.clock import identifiers as uuid
 
 from core.schema import ensure_schema_version
 from core.types import OpenLoop, RelationshipContext, RelationshipEvent
 from core.willingness import RelationshipDynamics
+
+# Per-turn decision records older versions stored as events. They now live in the
+# owner's study log (core/memory/study_log.py) and are never part of the relationship.
+LEGACY_DECISION_KINDS = ("decision_committed", "turn_decision")
 
 
 class NullRelationshipMemory:
@@ -55,6 +60,24 @@ class NullRelationshipMemory:
     def recent_events(self, *_args, **_kwargs) -> list[RelationshipEvent]:
         return []
 
+    def legacy_turn_rows(self, *_args) -> list:
+        return []
+
+    def legacy_partner(self, *_args):
+        return None
+
+    def legacy_committed_rows(self, *_args) -> list:
+        return []
+
+    def retire_decision_events(self, *_args, **_kwargs) -> None:
+        return None
+
+    def record_action_decision(self, *_args, **_kwargs) -> None:
+        return None
+
+    def recent_action_decisions(self, *_args, **_kwargs) -> list[dict]:
+        return []
+
     def build_context(self, *_args, **_kwargs) -> RelationshipContext:
         return RelationshipContext()
 
@@ -68,6 +91,18 @@ class NullRelationshipMemory:
         return None
 
 
+def action_decision_record(decision: dict) -> dict:
+    """The part of a frozen decision a later turn may read back: which work was granted or declined.
+
+    Kept apart from the study log, which no prompt may read.
+    """
+    return {"turn_id": decision.get("turn_id", ""), "components": [
+        {"component": {key: (choice.get("component") or {}).get(key) or default
+                       for key, default in (("id", ""), ("requested_tool", ""), ("requested_arguments", ()))},
+         "granted": bool(choice.get("granted"))}
+        for choice in decision.get("components", [])]}
+
+
 class RelationshipMemory:
     """Persistent relationship memory for a single user-assistant arc."""
 
@@ -75,6 +110,13 @@ class RelationshipMemory:
         self._conn = sqlite3.connect(db_path, check_same_thread=False)
         self._conn.row_factory = sqlite3.Row
         ensure_schema_version(self._conn)
+        # What the character itself may read back about which work it granted or
+        # declined. The owner's study log is a different store and is never read here.
+        self._conn.execute("""CREATE TABLE IF NOT EXISTS action_decisions (
+            id INTEGER PRIMARY KEY AUTOINCREMENT, source_person TEXT NOT NULL,
+            origin_key TEXT NOT NULL, payload TEXT NOT NULL, created_at REAL NOT NULL,
+            UNIQUE (source_person, origin_key))""")
+        self._conn.commit()
         # Count saved events; their associated open loops are not extra memories.
         self.write_count = 0
 
@@ -113,6 +155,58 @@ class RelationshipMemory:
         self._conn.commit()
         self.write_count += 1
         return int(cursor.lastrowid)
+
+    def record_action_decision(self, source_person: str, turn_id: str, decision: dict) -> None:
+        self._conn.execute(
+            "INSERT OR IGNORE INTO action_decisions (source_person, origin_key, payload, created_at)"
+            " VALUES (?, ?, ?, ?)",
+            (source_person, f"turn:{turn_id}:{uuid.uuid4().hex}",
+             json.dumps(action_decision_record(decision), ensure_ascii=False),
+             time.time()))
+        self._conn.commit()
+
+    def recent_action_decisions(self, source_person: str, limit: int = 8) -> list[dict]:
+        rows = self._conn.execute(
+            "SELECT payload FROM action_decisions WHERE source_person = ? ORDER BY id DESC LIMIT ?",
+            (source_person, limit)).fetchall()
+        return [json.loads(row["payload"]) for row in reversed(rows)]
+
+    def legacy_turn_rows(self, limit: int) -> list[sqlite3.Row]:
+        """The oldest completed decision records older versions stored here."""
+        return self._conn.execute(
+            "SELECT * FROM relationship_events WHERE event_kind = 'turn_decision' ORDER BY id LIMIT ?",
+            (limit,)).fetchall()
+
+    def legacy_partner(self, row: sqlite3.Row, exclude: list[int]) -> sqlite3.Row | None:
+        """The latest earlier committed record of the same turn key that is not already taken."""
+        marks = ",".join("?" * len(exclude)) or "-1"
+        return self._conn.execute(
+            "SELECT * FROM relationship_events WHERE event_kind = 'decision_committed'"
+            f" AND related_key = ? AND id < ? AND id NOT IN ({marks}) ORDER BY id DESC LIMIT 1",
+            (row["related_key"], row["id"], *exclude)).fetchone()
+
+    def legacy_committed_rows(self, limit: int) -> list[sqlite3.Row]:
+        """Committed records left without a completed one."""
+        return self._conn.execute(
+            "SELECT * FROM relationship_events WHERE event_kind = 'decision_committed' ORDER BY id LIMIT ?",
+            (limit,)).fetchall()
+
+    def retire_decision_events(self, rows: list, consumed: list[int]) -> None:
+        """Keep what later turns read back, then drop the moved rows, in one transaction."""
+        with self._conn:
+            for row in rows:
+                if row["event_kind"] != "turn_decision":
+                    continue
+                try:
+                    decision = json.loads(row["summary"])["decision"]
+                except (ValueError, KeyError, TypeError):
+                    continue
+                self._conn.execute(
+                    "INSERT OR IGNORE INTO action_decisions (source_person, origin_key, payload, created_at)"
+                    " VALUES (?, ?, ?, ?)",
+                    (row["source_person"], f"event:{row['id']}",
+                     json.dumps(action_decision_record(decision), ensure_ascii=False), row["created_at"]))
+            self._conn.executemany("DELETE FROM relationship_events WHERE id = ?", [(i,) for i in consumed])
 
     def load_dynamics(self, source_person: str) -> tuple[RelationshipDynamics, int]:
         row = self._conn.execute(
@@ -267,8 +361,9 @@ class RelationshipMemory:
         rows = self._conn.execute(
             """SELECT * FROM relationship_events
                WHERE source_person = ? AND (? = '' OR event_kind = ?)
+               AND (? != '' OR event_kind NOT IN (?, ?))
                ORDER BY created_at DESC""",
-            (source_person, event_kind, event_kind),
+            (source_person, event_kind, event_kind, event_kind, *LEGACY_DECISION_KINDS),
         ).fetchall()
         events = [self._row_to_event(row) for row in rows]
         if topic:

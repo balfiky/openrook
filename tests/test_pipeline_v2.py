@@ -215,7 +215,8 @@ class TestV1BehaviorPreserved:
         result = pipe.process("You are useless", "alice")
         assert not result.debug.is_spike
         assert pipe.long_term.count() == 0
-        assert pipe.relationship_memory.count_events("alice") == 2
+        assert pipe.relationship_memory.count_events("alice") == 0
+        assert pipe.study_log.count() == 1
         assert result.debug.turn_decision.relationship.h > 0
 
     def test_session_management_preserved(self):

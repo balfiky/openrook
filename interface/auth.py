@@ -47,6 +47,26 @@ def verify_bearer(token: str | None, expected: str | None) -> None:
         )
 
 
+def owner_secret(config) -> str:
+    """The token that opens the owner area: ``owner_token`` when set, else the chat ``api_key``."""
+    return str(getattr(config, "owner_token", "") or getattr(config, "api_key", "") or "")
+
+
+def build_require_owner(config_getter):
+    """FastAPI dependency for the owner area (study log, settings, debug, evaluation).
+
+    With ``owner_token`` set the chat token alone is refused; without it the
+    area follows ``api_key`` (and is open when that is empty too).
+    """
+
+    async def require_owner(
+        authorization: str | None = Header(default=None),
+    ) -> None:
+        verify_bearer(extract_bearer_token(authorization), owner_secret(config_getter()))
+
+    return require_owner
+
+
 def build_require_bearer(config_getter):
     """FastAPI dependency factory enforcing the currently-configured api_key.
 

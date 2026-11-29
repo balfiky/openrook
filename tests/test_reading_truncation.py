@@ -444,7 +444,9 @@ def turn(answers, **config):
     backend = ReadingBackend({MESSAGE: answers}, drafts=["Not on those terms."])
     pipe = CognitivePipeline(backend, runtime_config=RuntimeConfig(autobiographical_learning=False, **config))
     try:
-        return pipe.process(MESSAGE, "reader"), backend
+        result = pipe.process(MESSAGE, "reader")
+        result.study_entry = pipe.study_log.latest(person="reader")
+        return result, backend
     finally:
         pipe.close()
 
@@ -458,8 +460,7 @@ def test_each_reading_attempt_is_in_the_debug_record_and_the_turn_record():
          "outcome": "truncated reading", "reason": "the answer stopped at the output limit"},
         {"finish_reason": "stop", "completion_tokens": 602, "max_output_tokens": 8192, "truncated": False,
          "outcome": "read"}]
-    stored, = [json.loads(e.summary) for e in result.debug.relationship_context_after_turn.recent_events
-               if e.event_kind == "turn_decision"]
+    stored = result.study_entry["record"]
     assert stored["reading"] == json.loads(json.dumps(record))
     calls = [c for c in result.debug.llm_calls if c.get("reading")]
     assert [(c["max_output_tokens"], c["finish_reason"], c["truncated"]) for c in calls] == [

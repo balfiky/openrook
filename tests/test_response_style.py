@@ -67,8 +67,7 @@ def test_decision_is_explained_and_recorded_without_inferred_boundary(tmp_path):
         assert f"utility {decision.utility:.4f}" in payload["explanation"]["strategy"]
         assert f"injury {decision.relationship.h:.3f}" in payload["explanation"]["strategy"]
         assert payload["social_state"]["h"] == decision.relationship.h
-        records = pipe.relationship_memory.recent_events("alice", limit=20)
-        latest = next(json.loads(e.summary) for e in records if e.event_kind == "turn_decision")
+        latest = pipe.study_log.latest(person="alice")["record"]
         assert latest["decision"] == json.loads(json.dumps(decision.to_dict()))
         assert latest["delivered"] == result.response
         with LifeHistoryStore(config) as store:

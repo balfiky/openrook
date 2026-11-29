@@ -71,10 +71,27 @@
   "continuity",
   "curiosity"
  ],
+ "core/memory/relationship.py::RelationshipMemory.recent_events": [
+  "decision_committed",
+  "turn_decision"
+ ],
+ "core/memory/relationship.py::action_decision_record": [
+  "component",
+  "components",
+  "granted",
+  "turn_id"
+ ],
  "core/memory/semantic.py::derive_semantic_entries": [
   "Decision: ",
   "User preference: ",
   "response_style"
+ ],
+ "core/memory/study_log.py::StudyLog._write": [
+  "busy",
+  "locked"
+ ],
+ "core/memory/study_log.py::StudyLog.begin": [
+  "input"
  ],
  "core/request_routing.py": [
   "goal",
@@ -117,6 +134,38 @@
  "core/self_intent.py::ground_conversation_allocation": [
   "goals",
   "self:"
+ ],
+ "core/study_record.py::_outcome": [
+  "chosen_silence",
+  "declined",
+  "grants",
+  "selected_intention",
+  "stance",
+  "utility"
+ ],
+ "core/study_record.py::counterfactual": [
+  "available",
+  "changes",
+  "component",
+  "components",
+  "grant",
+  "granted",
+  "intention",
+  "intention_leading_terms",
+  "leading_terms",
+  "margin",
+  "margin_without_noise",
+  "noise",
+  "noise_bound",
+  "noise_changed_outcome",
+  "noise_changed_stance",
+  "relational_leading_terms",
+  "stance_shift",
+  "stance_shift_max",
+  "what",
+  "willingness",
+  "with_noise",
+  "without_noise"
  ],
  "core/task_planning.py": [
   "[BLOCK]",
@@ -287,6 +336,10 @@
   "content",
   "delivered",
   "response_delivered"
+ ],
+ "pipeline/core.py::CognitivePipeline._study_begin": [
+  "available",
+  "counterfactual failed"
  ],
  "pipeline/core.py::CognitivePipeline._write_generated_artifact": [
   "<generated artifact>",

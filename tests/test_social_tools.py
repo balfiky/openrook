@@ -121,8 +121,7 @@ def test_runtime_component_write_has_a_grant_and_receipt_before_expression():
     receipts = []
     pipe = None
     def handler(component, user_id, backend):
-        committed = pipe.relationship_memory.recent_events(user_id)
-        assert any(event.event_kind == "decision_committed" for event in committed)
+        assert pipe.study_log.latest(person=user_id)["status"] == "committed"
         receipts.append(component.id)
         return ToolResult("learning.intake", True, "experience_id=7")
     backend = ExpressionBackend()

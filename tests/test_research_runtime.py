@@ -129,9 +129,8 @@ async def test_expression_service_cannot_choose_silence_instead_of_the_runtime(t
         with pytest.raises(RuntimeError, match="no deliverable text"):
             await runtime.handle_message("web", "alice", "chat", "Anything else?")
         session = runtime._sessions["web:alice:chat"]
-        events = session.pipeline.relationship_memory.build_context("alice").recent_events
-        failed_turn = next(json.loads(e.summary) for e in events
-                           if e.event_kind == "turn_decision" and json.loads(e.summary)["input"] == "Anything else?")
+        failed_turn = next(e["record"] for e in session.pipeline.study_log.entries(person="alice", full=True)
+                           if e["user_input"] == "Anything else?")
         assert failed_turn["delivery_outcome"] == "expression_failure"
         session.pipeline.engine.state.energy = 0
         session.pipeline._dynamics = RelationshipDynamics(h=1, r=1)

@@ -20,7 +20,7 @@ from interface import api as api_mod
 from interface import routes_admin as admin_mod
 from runtime.config import RuntimeConfig
 
-router = APIRouter(dependencies=[Depends(api_mod._require_bearer)])
+router = APIRouter(dependencies=[Depends(api_mod._require_owner)])
 
 
 class AdminBackupRequest(BaseModel):

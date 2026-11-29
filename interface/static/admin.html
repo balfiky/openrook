@@ -6,6 +6,7 @@
 <meta name="description" content="OpenRook settings workspace for runtime, tools, memory, channels, and observability.">
 <title>OpenRook Settings</title>
 <link rel="stylesheet" href="/admin/assets/admin.css">
+<link rel="stylesheet" href="/admin/assets/study.css">
 </head>
 <body>
 <div class="admin-shell">
@@ -23,6 +24,7 @@
       <button class="nav-item" data-page="skills">Skills</button>
       <button class="nav-item" data-page="observability">Observability</button>
       <button class="nav-item" data-page="life">Life History</button>
+      <button class="nav-item" data-page="study">Study</button>
     </nav>
     <div class="sidebar-footer">
       <a href="/" class="text-link">Back to chat</a>
@@ -38,7 +40,7 @@
       </div>
       <div class="topbar-actions">
         <span class="status-pill" id="statusPill">Loading</span>
-        <button class="secondary" id="tokenBtn">API Token</button>
+        <button class="secondary" id="tokenBtn">Owner Token</button>
         <button class="primary" id="saveBtn">Save Config</button>
       </div>
     </header>
@@ -446,18 +448,46 @@
       </div>
     </section>
 
+    <section class="page" id="page-study" aria-labelledby="study-heading">
+      <div class="section-heading">
+        <div>
+          <h2 id="study-heading">Study</h2>
+          <p>What went on inside, turn by turn: what it read, what it decided and why, what was left to chance, and what it said. For the owner only; the character never sees this.</p>
+        </div>
+        <div class="button-row">
+          <button class="secondary" id="studyRefreshBtn" type="button">Refresh</button>
+          <button class="secondary" id="studyExportBtn" type="button">Export JSON</button>
+        </div>
+      </div>
+      <div class="panel study-filters" role="group" aria-label="Filter entries">
+        <label class="checkbox-row"><input type="checkbox" id="studyFilterDeclined"> <span>Declined something</span></label>
+        <label class="checkbox-row"><input type="checkbox" id="studyFilterSelf"> <span>Self-initiated</span></label>
+        <label class="checkbox-row"><input type="checkbox" id="studyFilterNoise"> <span>Random element changed the outcome</span></label>
+        <span class="muted" id="studyCount" role="status"></span>
+      </div>
+      <div class="study-layout">
+        <div class="panel study-timeline">
+          <div class="life-list" id="studyTimeline"></div>
+          <div class="button-row"><button class="secondary" id="studyMoreBtn" type="button" hidden>Older entries</button></div>
+        </div>
+        <div class="panel study-detail" id="studyDetail" aria-live="polite">
+          <p class="empty-copy">Choose an entry to see what it said beside what was going on inside.</p>
+        </div>
+      </div>
+    </section>
+
   </main>
 </div>
 
 <dialog id="tokenDialog" class="dialog">
   <form method="dialog">
-    <h2>API Token</h2>
+    <h2>Owner Token</h2>
     <p>
-      This OpenRook server has <code>api_key</code> set in
-      <code>runtime_config.yaml</code>, so admin and chat endpoints
-      require a bearer token. Paste it below to use this browser
-      session. Tokens are stored in <code>sessionStorage</code> and
-      cleared when you close the tab.
+      Settings, Study and the other owner pages need the
+      <code>owner_token</code> set in <code>runtime_config.yaml</code>
+      (or the <code>api_key</code> when no owner token is set). Paste it
+      below to use this browser session. It is stored in
+      <code>sessionStorage</code> and cleared when you close the tab.
     </p>
     <label class="field">
       <span>Token</span>
@@ -472,5 +502,6 @@
 
 <div class="toast" id="toast" role="status" aria-live="polite" hidden></div>
 <script type="module" src="/admin/assets/admin.js"></script>
+<script type="module" src="/admin/assets/study.js"></script>
 </body>
 </html>

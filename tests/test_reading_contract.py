@@ -295,7 +295,9 @@ def unread_turn(message, answers):
     backend = ReadingBackend({message: answers})
     pipe = CognitivePipeline(backend)
     try:
-        return pipe.process(message, "reader"), backend, pipe.person_profiles.get_or_create("reader").trust
+        result = pipe.process(message, "reader")
+        result.study_entry = pipe.study_log.latest(person="reader")
+        return result, backend, pipe.person_profiles.get_or_create("reader").trust
     finally:
         pipe.close()
 
@@ -376,9 +378,7 @@ def test_the_debug_record_and_explanation_say_the_reading_was_unavailable():
 
 def test_the_turn_record_states_the_reading_provenance():
     result, _, _ = unread_turn(BLAND, ["nope", "nope"])
-    events = [e for e in result.debug.relationship_context_after_turn.recent_events
-              if e.event_kind == "turn_decision"]
-    record = json.loads(events[0].summary)
+    record = result.study_entry["record"]
     assert record["reading"]["provenance"] == "unavailable"
     assert record["reading"]["reason"].startswith("reading unavailable")
 

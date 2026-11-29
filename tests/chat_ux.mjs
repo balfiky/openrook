@@ -164,19 +164,13 @@ function setup() {
   vm.runInContext(`
     globalThis.subject = {
       sendMessage, endSession, applyRest, connectionSummary, renderConnectionResult,
-      addMessage, showWhyResponse, restoreConversation, historyReady, settingsReady, applyAgentName,
-      updatePersonaPanel, updateRelationshipState,
-      backendLabel, healthLabel, refreshMoodContrast,
+      addMessage, restoreConversation, historyReady, settingsReady, applyAgentName,
+      backendLabel, healthLabel,
       wizardSelectPreset, wizardSaveLLM, wizardSaveRuntimeChannels, wizardRenderSummary,
       modelPickerFor,
       stubSettingsHydration() { applySettings = () => {}; },
       selectBackend(name) { currentBackend = name; },
-      seedExplanation() {
-        lastExplanation = { summary: "Previous reply" };
-        addMessage("Previous reply", "assistant", "neutral", lastExplanation);
-        document.getElementById('whyBtn').disabled = false;
-      },
-      explanation() { return lastExplanation; },
+      seedReply() { addMessage("Previous reply", "assistant"); },
     };
   `, context);
   return {
@@ -214,7 +208,7 @@ if (scenario.startsWith("session_")) {
     session_saved_one: "Saved 1 thing from this conversation · new conversation started",
     session_no_new_memory: "Nothing saved from this conversation · new conversation started",
   };
-  app.seedExplanation();
+  app.seedReply();
   app.element("msgInput").value = "Next message";
   const pending = deferred();
   app.respondWith(() => pending.promise);
@@ -240,73 +234,12 @@ if (scenario.startsWith("session_")) {
     assert.match(transcript[0].innerHTML, /Previous reply/);
     const next = app.addMessage("Fresh conversation", "user");
     assert.ok(transcript.indexOf(next) > transcript.indexOf(notice));
-    assert.equal(app.explanation(), null);
-    assert.equal(app.element("whyBtn").disabled, true);
   } else {
     assert.match(notice.textContent, /Could not end the session/);
     assert.doesNotMatch(notice.textContent, /fresh session has started/);
-    assert.ok(app.explanation());
-    assert.equal(app.element("whyBtn").disabled, false);
   }
   assert.equal(app.element("sendBtn").disabled, false);
   assert.ok(app.actions.every(button => !button.disabled));
-} else if (scenario === "explanation_card") {
-  const first = app.addMessage("First reply", "assistant", "neutral", {
-    memory: "Recalled 2 things from saved memory: You prefer concise replies; You work in Python.",
-    life_history: "Life History contributed 1 belief, 1 saved priority.",
-    strategy: "Offer practical help.",
-  });
-  const second = app.addMessage("Second reply", "assistant", "neutral", {
-    memory: "No saved details about you were used.",
-    life_history: "Only the starting character settings applied.",
-  });
-  const before = app.element("messages").children.length;
-  first.explanationButton.dispatchEvent({ type: "click" });
-  const card = first.explanationCard;
-  assert.equal(card.tagName, "aside");
-  assert.equal(card.attributes.role, "note");
-  assert.equal(card.attributes["aria-label"], "Explanation of this reply");
-  assert.equal(card.id, first.explanationButton.attributes["aria-controls"]);
-  assert.ok(first.querySelector(".msg-content").children.includes(card));
-  const firstBody = card.children[1].innerHTML;
-  assert.match(firstBody, /<strong>Memory<\/strong><div class="markdown-copy">Recalled 2 things from saved memory: You prefer concise replies; You work in Python\.<\/div><\/div>/);
-  assert.match(firstBody, /<strong>Life History<\/strong><div class="markdown-copy">Life History contributed 1 belief, 1 saved priority\.<\/div><\/div>/);
-  assert.equal(firstBody.match(/Life History contributed/g).length, 1);
-  assert.doesNotMatch(firstBody, /No saved details about you/);
-  assert.equal(first.explanationButton.attributes["aria-expanded"], "true");
-  const dismiss = card.children[0].children[1];
-  dismiss.dispatchEvent({ type: "click" });
-  assert.equal(card.hidden, true);
-  assert.equal(first.explanationButton.attributes["aria-expanded"], "false");
-  assert.equal(first.explanationButton.focused, true);
-  app.showWhyResponse(first);
-  assert.equal(card.hidden, false);
-  assert.equal(first.querySelector(".msg-content").children.filter(child => child === card).length, 1);
-  app.showWhyResponse();
-  const secondBody = second.explanationCard.children[1].innerHTML;
-  assert.match(secondBody, /<strong>Memory<\/strong><div class="markdown-copy">No saved details about you were used\.<\/div><\/div>/);
-  assert.match(secondBody, /<strong>Life History<\/strong><div class="markdown-copy">Only the starting character settings applied\.<\/div><\/div>/);
-  assert.doesNotMatch(secondBody, /Life History contributed|saved priorities|Recalled/);
-  assert.equal(app.element("messages").children.length, before, "Explanations are not chat messages");
-  assert.equal(app.calls.length, 0, "Explaining a reply never sends or stores a conversation turn");
-} else if (scenario === "plain_strategy_labels") {
-  const relationship = {
-    strategy: "practical_help", strategy_reason: "actionable_request_practical_help",
-    strategy_label: "Practical help",
-    strategy_reason_label: "You asked for help with an actionable task.",
-  };
-  app.updatePersonaPanel({ relationship });
-  app.updateRelationshipState({
-    response_strategy: relationship.strategy,
-    strategy_trace: { matched_rule: relationship.strategy_reason },
-    persona_view: { relationship },
-  }, relationship);
-  for (const id of ["personaPanel", "relationshipState"]) {
-    const html = app.element(id).innerHTML;
-    assert.match(html, /Practical help/);
-    assert.match(html, /You asked for help with an actionable task/);
-    assert.doesNotMatch(html, /practical_help|actionable_request/);
-  }
 } else if (scenario === "history_auth_restore") {
   app.respondWith(() => response({ detail: "Sign in required" }, 401));
   assert.equal(await app.restoreConversation(), false);
@@ -370,8 +303,6 @@ if (scenario.startsWith("session_")) {
     assert.match(rows[0].innerHTML, /bullet points &lt;script&gt;/);
     assert.equal(rows[1].className, "message-row assistant");
     assert.match(rows[1].innerHTML, /I will remember/);
-    assert.equal(rows[1].explanation, null);
-    assert.equal(app.element("whyBtn").disabled, true);
     assert.equal(app.element("emptyState").removed, true);
   } else {
     assert.match(app.notice().textContent, /Could not restore earlier messages/);
@@ -530,18 +461,6 @@ if (scenario.startsWith("session_")) {
     app.wizardSelectPreset(preset);
     assert.equal(app.element("wiz-llm_model").value, "", preset);
     assert.ok(!app.element("wiz-llm_model").placeholder.includes("previously-chosen"));
-  }
-} else if (scenario === "theme_tokens") {
-  // With no explicit theme, CSS follows the OS. Mood updates must not override
-  // those theme-aware text/surface tokens with inline white on a light page.
-  for (const theme of [undefined, "light", "dark"]) {
-    if (theme) app.root.dataset.theme = theme;
-    else delete app.root.dataset.theme;
-    app.refreshMoodContrast();
-    for (const name of ["--text-primary", "--text-muted", "--surface-bg"]) {
-      assert.equal(app.root.style.getPropertyValue(name), "", `${name} must remain controlled by the theme`);
-    }
-    assert.ok(app.root.style.getPropertyValue("--mood-hue"), "Mood colors should still update");
   }
 } else {
   throw new Error(`Unknown scenario: ${scenario}`);

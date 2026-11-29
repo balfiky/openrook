@@ -1,0 +1,133 @@
+# Study log
+
+The study log is the owner's record of what truly went on inside the character each turn: what it
+read, what it decided and why, what was left to chance, and what it said. It exists so the owner can
+study the character later. The character and ordinary chat users never see it, and nothing that
+builds a prompt reads it.
+
+## The store
+
+`<data_dir>/shared/study_log.db` (`core/memory/study_log.py`, class `StudyLog`). It sits beside the
+other shared stores. Every session writes to the same file (WAL mode, one-second busy timeout). A
+pipeline persists its log only when its own database lives under the runtime's data directory (a
+session). Direct library use and tests keep the log in memory and never write under `data/`.
+
+The log never breaks, blocks or delays a turn or a session start. A file that cannot be opened or
+written is replaced by an in-memory log for that session (the reason is logged), a busy file skips the
+write, a record that cannot be serialised is stored as text, and a failing counterfactual is recorded as
+unavailable. Deleting a user (`DELETE /v1/users/{platform}/{user_id}`) also deletes that user's entries
+(`relationship` column) and reports `study_entries_deleted`.
+
+One table, `entries`, one row per turn:
+
+| Field | Meaning |
+|---|---|
+| `entry_id` | Opaque id of the entry. |
+| `kind` | `chat_turn` (a reply to a person) or `own_activity` (an independent decision). New kinds can be added without a schema change. |
+| `person`, `turn_id` | Whose turn, and the pipeline's turn id (`self:N` for own activity). |
+| `created_at`, `updated_at` | Written when the decision is committed; updated when the turn is delivered. |
+| `status` | `committed` (decision made, turn not finished) or `complete`. |
+| `user_input`, `reply` | The message and what was delivered (empty until complete). |
+| `declined`, `self_initiated`, `noise_changed` | Filter columns, derived when the entry is written. `noise_changed` is null when no counterfactual exists. |
+| `record` | The full turn record (JSON), the same content the old relationship events held: input, perception, reading, frozen decision, delivery outcome, attempts, reviews, model-call telemetry, timings, state after. |
+| `counterfactual` | See below (JSON, null for migrated entries). |
+| `source_key` | Unique key of entries moved from relationship memory; null for live entries. |
+
+An entry is written when the decision is committed, before any work runs, so a turn that fails midway
+still leaves what was decided. It is completed after delivery.
+
+## The counterfactual
+
+`core/study_record.py::counterfactual` re-runs the pure `decide` of `core/willingness.py` on the
+decision's own recorded inputs with the noise bound at zero. No model is called and no behaviour
+changes. The entry records:
+
+- the outcome with and without the random element (grants, declines, silence, selected intention,
+  utility, stance) and the stance shift;
+- `noise_changed_outcome` and `changes`: which grants, silence or intention the random element flipped;
+- per request: willingness, margin with and without noise, the random amount, and the three terms
+  that weighed most (by absolute value, noise excluded);
+- `noise_changed_stance` and `stance_shift_max`, apart from the grant/silence/intention flag: the
+  random amount moves the stance a little on almost every turn, so this says by how much, not whether;
+- the leading terms of the stance (`relational_leading_terms`) and of the character's own choice, taken
+  from the noise-free run, so the random amounts are not among what "weighed most".
+
+`self_initiated` is true for an independent activity or a selected intention other than closing the
+conversation.
+
+## Moved out of relationship memory
+
+Older versions saved each turn's record as two `relationship_events` rows (`decision_committed`,
+`turn_decision`), which then appeared in the prompt's recent relationship events. A pipeline now moves
+them on start, per relationship database:
+
+1. rows are paired by `related_key` and inserted into the study log under
+   `migrated:<database>:<old row id>` (`INSERT OR IGNORE`, committed);
+2. in one transaction the compact record of which work was granted or declined (what a later turn may
+   read back about files) is kept in `relationship_memory`'s `action_decisions` table, and the old rows
+   are deleted.
+
+Repeating it, or restarting between the steps, inserts nothing twice and finishes the removal. A
+migrated entry has no counterfactual (its decision cannot be re-run from the stored form). Live turns
+write to the study log only; `recent_events` no longer returns decision records even from an unmigrated
+database.
+
+## Who can read it
+
+There are two tokens. `api_key` is the chat token. `owner_token` (optional) opens the owner area.
+Where `owner_token` is set, the owner area requires it and the chat token alone is refused there (and
+the owner token is not accepted for chat). Where it is not set, the owner area follows `api_key`, and is
+open when that is empty too, as before.
+
+The owner area:
+
+- `/study/*`: `entries` (filters `declined`, `self_initiated`, `noise_changed`, `kind`, `person`, a
+  `before_time`/`before_row` cursor), `entries/{id}`, `export` (streamed JSON download) and
+  `last-turn`. The Study page is part of Settings (`/settings#study`; `/study` redirects there).
+- `/admin/*`, `/debug`, `/config`, and the evaluation, backup, skills, life and research routes.
+- `/v1` routes that expose internal state: sessions list, snapshot and reset, persona, profiles, memory,
+  soul, tools, config and user deletion; and `include_debug` on `/v1/chat`.
+- `/admin/session/end`, `/admin/rest`, `/v1/owner/sessions/end` and `/v1/owner/sessions/rest` return the
+  full digest and the modelled energy figures that the chat routes no longer return.
+
+Chat routes use `api_key`: `/chat`, `/ws`, `/v1/chat`, `/session/history`, `/session/end`, `/rest`,
+`/v1/sessions/end`, `/v1/sessions/rest`. They return the reply only. `/session/end` and
+`/v1/sessions/end` return `memories_written`; `/rest` and `/v1/sessions/rest` return no energy.
+The pages' HTML shells are static; their data needs a token. The Settings and Study pages keep the owner
+token in its own browser-session key, apart from the chat page's token (which falls back to the chat
+token when no owner token exists).
+
+Telegram: `/why`, `/state`, `/debug`, `/status`, `/mental`, `/mood`, `/persona`, `/memory`, `/loops`
+and `/repair` run only for the user whose id equals `owner_chat_id`; with none configured nobody can use
+them. `/help`, `/start`, `/new` and `/reset` stay open (`/new` and `/reset` are a later phase).
+
+## How evaluation tools read records
+
+`GET /study/last-turn?user_id=&chat_id=&platform=` returns `{"entry": <study entry or null>, "debug":
+<the full turn record the chat response used to carry>}` for one live session. Each entry carries the id of
+the pipeline that wrote it (`source`) and its own turn id, and the route pairs the session's pipeline with
+the turn id of its last record, so chats and platforms never mix. An unknown session is a 404 and no
+session is created. (The pipeline does not know the session manager's key, so the pipeline's instance id
+stands in for the session key.) Tools pass the owner token with `--owner-key-env` (default
+`OPENROOK_OWNER_TOKEN`; it falls back to the chat token). When the record cannot be fetched the payload
+says so in `owner_record_unavailable`. `openrook_tools/roleplay_eval/api.py` and
+`openrook_tools/heldout_eval/runner.py` call it after a `/chat` whose reply has no `debug` and merge the
+record into the payload, so their analysis code is unchanged. A server that still returns `debug` in
+chat is used as it is.
+
+## Never a prompt input
+
+`tests/test_study_log.py` writes a marked entry, runs a turn with a backend that captures every
+prompt, and checks the marker never appears. It also checks that only `pipeline/core.py` imports the
+store and only to write.
+
+## Known side effects on behaviour
+
+- The reply prompt's recent relationship events no longer include decision-record lines. That is
+  intended: they showed raw record JSON in place of real events.
+- Digestion looks at the same number of recent relationship events, but now all of them are real, so
+  ruptures and repairs stay in its window longer and recurring tension can be detected more often.
+- The end-of-session "memories written" count is lower by two per turn (the two decision events were
+  counted as memories).
+- What a later turn reads back about earlier file grants and declines comes from the small
+  `action_decisions` table of relationship memory (no user text), not from the study log.

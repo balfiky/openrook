@@ -1,0 +1,246 @@
+// Study page of the Settings workspace: the owner's view of what went on inside, turn by turn.
+// Record text is user and model text, so everything is written with textContent.
+import { readJsonResponse } from "/assets/lib/http.js";
+
+const PAGE_SIZE = 40;
+const state = { entries: [], total: 0, selected: "", loaded: false, nextCursor: null };
+const $ = (id) => document.getElementById(id);
+
+function token() {
+  try {
+    return sessionStorage.getItem("openrook_owner_token") || sessionStorage.getItem("openrook_api_token") || "";
+  } catch { return ""; }
+}
+
+async function ownerFetch(url) {
+  const headers = token() ? { Authorization: "Bearer " + token() } : {};
+  const res = await fetch(url, { headers });
+  if (res.status === 401) {
+    $("tokenBtn")?.click();
+    throw new Error("Unauthorized. Set the API token for this browser session.");
+  }
+  return res;
+}
+
+function el(tag, className, text) {
+  const node = document.createElement(tag);
+  if (className) node.className = className;
+  if (text !== undefined && text !== null) node.textContent = text;
+  return node;
+}
+
+function filterQuery() {
+  const params = new URLSearchParams();
+  if ($("studyFilterDeclined").checked) params.set("declined", "true");
+  if ($("studyFilterSelf").checked) params.set("self_initiated", "true");
+  if ($("studyFilterNoise").checked) params.set("noise_changed", "true");
+  return params;
+}
+
+function when(seconds) {
+  return new Date(seconds * 1000).toLocaleString();
+}
+
+function number(value) {
+  return typeof value === "number" && Number.isFinite(value) ? value.toFixed(3) : "-";
+}
+
+function notice(message) {
+  const toast = $("toast");
+  if (!toast) return;
+  toast.textContent = message;
+  toast.className = "toast error";
+  toast.hidden = false;
+  setTimeout(() => { toast.hidden = true; }, 3600);
+}
+
+async function load(append) {
+  const params = filterQuery();
+  params.set("limit", String(PAGE_SIZE));
+  if (append && state.nextCursor) {
+    params.set("before_time", String(state.nextCursor[0]));
+    params.set("before_row", String(state.nextCursor[1]));
+  }
+  let data;
+  try {
+    const res = await ownerFetch("/study/entries?" + params);
+    data = await readJsonResponse(res);
+    if (!res.ok) throw new Error(typeof data.detail === "string" ? data.detail : "Study log HTTP " + res.status);
+  } catch (error) {
+    state.loaded = false;
+    if (!append) {
+      $("studyTimeline").replaceChildren(el("p", "empty-copy", "Could not load the study log. " + (error.message || error)));
+    }
+    throw error;
+  }
+  state.entries = append ? state.entries.concat(data.entries) : data.entries;
+  state.nextCursor = data.next_cursor;
+  state.total = data.total;
+  state.loaded = true;
+  renderTimeline();
+}
+
+function renderTimeline() {
+  const list = $("studyTimeline");
+  list.replaceChildren();
+  $("studyCount").textContent = state.entries.length + " of " + state.total + " entries";
+  if (!state.entries.length) list.append(el("p", "empty-copy", "No entries yet. Each turn appears here after it runs."));
+  for (const entry of state.entries) {
+    const row = el("button", "life-row compact study-entry");
+    row.type = "button";
+    row.setAttribute("aria-current", String(entry.entry_id === state.selected));
+    const head = el("div", "life-row-head");
+    head.append(el("strong", "", entry.kind === "own_activity" ? "Own activity" : "Turn " + entry.turn_id),
+      el("span", "", when(entry.created_at)));
+    row.append(head, el("div", "study-said", entry.user_input || "(no message)"));
+    const chips = el("div", "chip-row");
+    if (entry.declined) chips.append(el("span", "chip", "declined"));
+    if (entry.self_initiated) chips.append(el("span", "chip", "self-initiated"));
+    if (entry.noise_changed) chips.append(el("span", "chip", "random element changed it"));
+    if (entry.status !== "complete") chips.append(el("span", "chip", "unfinished"));
+    if (chips.children.length) row.append(chips);
+    row.addEventListener("click", guarded(() => select(entry.entry_id)));
+    list.append(row);
+  }
+  $("studyMoreBtn").hidden = !state.nextCursor;
+}
+
+async function select(entryId) {
+  state.selected = entryId;
+  renderTimeline();
+  const res = await ownerFetch("/study/entries/" + encodeURIComponent(entryId));
+  const entry = await readJsonResponse(res);
+  if (!res.ok) {
+    const reason = res.status === 404 ? "That entry no longer exists." : (typeof entry.detail === "string" ? entry.detail : "Study entry HTTP " + res.status);
+    $("studyDetail").replaceChildren(el("p", "empty-copy", "Could not open the entry. " + reason));
+    throw new Error(reason);
+  }
+  renderDetail(entry);
+}
+
+function block(title, ...children) {
+  const section = el("div", "study-block");
+  section.append(el("h5", "", title), ...children);
+  return section;
+}
+
+function pairs(object, keys) {
+  const table = el("table", "study-table");
+  for (const key of keys) {
+    if (object?.[key] === undefined || object?.[key] === null || object?.[key] === "") continue;
+    const row = el("tr");
+    const value = object[key];
+    row.append(el("th", "", key.replaceAll("_", " ")),
+      el("td", "", typeof value === "number" ? number(value) : typeof value === "object" ? JSON.stringify(value) : String(value)));
+    table.append(row);
+  }
+  return table;
+}
+
+function termText(terms) {
+  return (terms || []).map((t) => t.term.replaceAll("_", " ") + " " + (t.value >= 0 ? "+" : "") + number(t.value)).join(", ");
+}
+
+function renderDetail(entry) {
+  const record = entry.record || {};
+  const decision = record.decision || {};
+  const counter = entry.counterfactual;
+  const detail = $("studyDetail");
+  detail.replaceChildren();
+  detail.append(el("h3", "", (entry.kind === "own_activity" ? "Own activity" : "Turn " + entry.turn_id) + " - " + when(entry.created_at)));
+  const columns = el("div", "study-columns");
+
+  const said = el("div");
+  said.append(el("h4", "", "What it said"));
+  said.append(block("The message", el("div", "study-text", entry.user_input || "(none)")));
+  said.append(block("The reply", el("div", "study-text", entry.status === "complete"
+    ? (entry.reply || "(nothing was said)") : "Not recorded: this turn did not finish.")));
+  said.append(block("Delivery", pairs(record, ["delivery_outcome", "generation_attempts"])));
+
+  const inside = el("div");
+  inside.append(el("h4", "", "What was going on inside"));
+  inside.append(block("What it read", pairs(record.perception || {}, [
+    "target_probability", "hostile_intent", "intensity", "affiliation", "repair_credibility", "repair_relevance"])));
+  if (record.reading && Object.keys(record.reading).length) {
+    inside.append(block("How the reading went", pairs(record.reading, Object.keys(record.reading).slice(0, 8))));
+  }
+  const components = el("table", "study-table");
+  const header = el("tr");
+  for (const name of ["Request", "Decision", "Willingness", "Margin", "Random", "Weighed most"]) header.append(el("th", "", name));
+  components.append(header);
+  const byId = Object.fromEntries(((counter && counter.components) || []).map((c) => [c.id, c]));
+  for (const item of decision.components || []) {
+    const id = item.component?.id;
+    const row = el("tr");
+    const extra = byId[id] || {};
+    row.append(el("td", "", id), el("td", "", item.granted ? "granted" : "declined"),
+      el("td", "", number(item.willingness)), el("td", "", number(item.margin)),
+      el("td", "", number(extra.noise)), el("td", "", termText(extra.leading_terms)));
+    components.append(row);
+  }
+  inside.append(block("What it decided, per request", (decision.components || []).length ? components : el("span", "muted", "No requests this turn.")));
+  const choice = [];
+  if (decision.chosen_silence) choice.push("It chose silence.");
+  if (decision.selected_intention) choice.push("It chose to " + decision.selected_intention.kind + ": " + (decision.selected_intention.content || decision.selected_intention.reason || ""));
+  if (choice.length) inside.append(block("Its own choice", el("div", "study-text", choice.join(" "))));
+  if (decision.stance) inside.append(block("Stance", pairs(decision.stance, Object.keys(decision.stance))));
+
+  if (counter && counter.available) {
+    const lines = [counter.noise_changed_outcome
+      ? "The random element changed the outcome."
+      : "The random element did not change the outcome."];
+    for (const change of counter.changes) {
+      lines.push(change.what === "grant"
+        ? "Request " + change.component + ": " + (change.without_noise ? "granted" : "declined") + " without it, " + (change.with_noise ? "granted" : "declined") + " with it."
+        : change.what + ": " + String(change.without_noise) + " without it, " + String(change.with_noise) + " with it.");
+    }
+    inside.append(block("Without the random element", el("div", "study-text", lines.join("\n")),
+      el("div", "muted", "Random amount is at most " + number(counter.noise_bound) + " per term.")));
+    if ((counter.relational_leading_terms || []).length) {
+      inside.append(block("Weighed most on the stance", el("div", "study-text", termText(counter.relational_leading_terms))));
+    }
+    if ((counter.intention_leading_terms || []).length) {
+      inside.append(block("Weighed most on its own choice", el("div", "study-text", termText(counter.intention_leading_terms))));
+    }
+  } else {
+    inside.append(block("Without the random element", el("span", "muted", counter && counter.reason
+      ? "Not available: " + counter.reason : "Not recorded: this entry predates the study log.")));
+  }
+
+  columns.append(said, inside);
+  detail.append(columns);
+  const raw = el("details");
+  raw.append(el("summary", "", "Full record"), el("pre", "output study-raw", JSON.stringify(entry, null, 2)));
+  detail.append(raw);
+}
+
+async function exportJson() {
+  const res = await ownerFetch("/study/export?" + filterQuery());
+  if (!res.ok) throw new Error("Study export HTTP " + res.status);
+  const url = URL.createObjectURL(await res.blob());
+  const link = el("a");
+  link.href = url;
+  link.download = "study-log.json";
+  document.body.append(link);
+  link.click();
+  link.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 30000);  // after the download has begun
+}
+
+function guarded(action) {
+  return () => action().catch((error) => notice(error.message || String(error)));
+}
+
+function ensureLoaded() {
+  if (!state.loaded) guarded(() => load(false))();
+}
+
+for (const id of ["studyFilterDeclined", "studyFilterSelf", "studyFilterNoise"]) {
+  $(id).addEventListener("change", guarded(() => load(false)));
+}
+$("studyRefreshBtn").addEventListener("click", guarded(() => load(false)));
+$("studyMoreBtn").addEventListener("click", guarded(() => load(true)));
+$("studyExportBtn").addEventListener("click", guarded(exportJson));
+for (const trigger of document.querySelectorAll("[data-page='study']")) trigger.addEventListener("click", ensureLoaded);
+window.addEventListener("hashchange", () => { if (location.hash === "#study") ensureLoaded(); });
+if (location.hash === "#study") ensureLoaded();

@@ -21,7 +21,7 @@ const state = createSurfaceState({
     activePage: "overview",
 }, {});
 
-  const secretFields = new Set(["telegram_token", "llm_api_key", "api_key"]);
+  const secretFields = new Set(["telegram_token", "llm_api_key", "api_key", "owner_token"]);
   const listFields = new Set(["telegram_allowlist", "cors_origins"]);
   const advancedConfigFields = new Set([
     "data_dir",
@@ -39,6 +39,7 @@ const state = createSurfaceState({
     "pending_intake_ttl_turns",
     "tools_workspace",
     "api_key",
+    "owner_token",
     "cors_origins",
     "telegram_poll_timeout",
     "dedupe_ttl",
@@ -85,6 +86,7 @@ const state = createSurfaceState({
     ],
     access: [
       ["api_key", "API Key", "secret"],
+      ["owner_token", "Owner Token", "secret"],
       ["cors_origins", "CORS Origins", "list", true],
     ],
     channels: [
@@ -123,6 +125,7 @@ const state = createSurfaceState({
     "telegram_token",
     "llm_api_key",
     "api_key",
+    "owner_token",
     "cors_origins",
     "tools_enabled",
     "autonomy_level",
@@ -166,13 +169,15 @@ const state = createSurfaceState({
     toast: document.getElementById("toast"),
   };
 
+  // The owner area takes the owner token when the server has one, else the chat token.
+  // It is kept apart from the chat page's token.
   function getApiToken() {
-    return sessionStorage.getItem("openrook_api_token") || "";
+    return sessionStorage.getItem("openrook_owner_token") || sessionStorage.getItem("openrook_api_token") || "";
   }
 
   function setApiToken(token) {
-    if (token) sessionStorage.setItem("openrook_api_token", token);
-    else sessionStorage.removeItem("openrook_api_token");
+    if (token) sessionStorage.setItem("openrook_owner_token", token);
+    else sessionStorage.removeItem("openrook_owner_token");
   }
 
   async function authedFetch(url, opts) {

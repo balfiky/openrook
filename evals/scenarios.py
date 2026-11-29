@@ -890,8 +890,9 @@ def phase11_human_scenarios() -> list[EvalScenario]:
                         and not resp.debug.turn_decision.relationship.repair_accepted, "An ungrounded apology is an attempt, not accepted repair")], end_session=True),
                 EvalTurn(user_message="Thanks for hearing me out.", assertions=[_not_empty(),
                     _custom(carries_deadline, "Generic warmth leaves the specific obligation open"),
-                    _custom(lambda resp, pipe: any(e.event_kind == "turn_decision" for e in resp.debug.relationship_context.recent_events),
-                        "Actual decisions and delivery remain in the ledger")]),
+                    _custom(lambda resp, pipe: pipe.study_log.latest()["status"] == "complete"
+                        and not resp.debug.relationship_context.recent_events,
+                        "Actual decisions and delivery remain in the study log, not among the relationship events")]),
             ]),
     ]
 

@@ -23,7 +23,7 @@ from runtime.llm.diagnostics import check_llm_connection, llm_health
 from runtime.llm.discovery import discover_llm_models
 from runtime.sessions.manager import SessionManager
 
-router = APIRouter(dependencies=[Depends(api_mod._require_bearer)])
+router = APIRouter(dependencies=[Depends(api_mod._require_owner)])
 
 
 class AdminConfigUpdateRequest(api_mod.ConfigUpdateRequest):
@@ -271,6 +271,7 @@ _SECRET_ENV_VARS = {
     "telegram_token": (),
     "llm_api_key": ("LLM_API_KEY",),
     "api_key": (),
+    "owner_token": (),
 }
 
 _CONFIG_FIELD_SECTIONS = {
@@ -291,6 +292,7 @@ _CONFIG_FIELD_SECTIONS = {
     "llm_auxiliary_cooldown_seconds": "model",
     "llm_reading_max_output_tokens": "model",
     "api_key": "access",
+    "owner_token": "access",
     "cors_origins": "access",
     "telegram_token": "channels",
     "telegram_allowlist": "channels",
@@ -357,7 +359,7 @@ _SESSION_RELOAD_FIELDS = {
     "learning_max_seconds_per_day",
     "metabolism_min_elapsed_days",
 }
-_LIVE_RELOAD_FIELDS = {"api_key", "telegram_token", "telegram_allowlist", "telegram_poll_timeout", "dedupe_ttl"}
+_LIVE_RELOAD_FIELDS = {"api_key", "owner_token", "telegram_token", "telegram_allowlist", "telegram_poll_timeout", "dedupe_ttl"}
 
 
 def _admin_config_payload(

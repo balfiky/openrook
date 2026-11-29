@@ -164,7 +164,7 @@ def test_console_reports_model_diagnostic_and_keeps_running(tmp_path, monkeypatc
 
 
 def test_telegram_introspection_and_generation_without_model(tmp_path):
-    config = _config(tmp_path)
+    config = _config(tmp_path, owner_chat_id="100")
     factory = Mock(side_effect=lambda: create_llm_backend(config))
     manager = SessionManager(config, backend_factory=factory)
     client = AsyncMock()

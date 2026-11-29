@@ -7,8 +7,10 @@ see the package docstring (``pipeline/__init__.py``) for the full
 
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
+import os
 import re
 from core.clock import clock as time
 from core.clock import identifiers as uuid
@@ -30,7 +32,6 @@ from core.types import (
     LongTermEntry,
     ModulatorState,
     PipelineContext,
-    RelationshipEvent,
     SelfIntent,
     TaskPlan,
     TaskStep,
@@ -74,6 +75,8 @@ from core.memory.short_term import ShortTermMemory
 from core.memory.long_term import LongTermMemory
 from core.memory.digestion import digest_session, DigestedSession
 from core.memory.relationship import NullRelationshipMemory, RelationshipMemory
+from core.memory.study_log import StudyLog, study_log_path
+from core.study_record import counterfactual
 from core.memory.semantic import (
     BRIEF_REPLIES_TAG,
     NullSemanticMemory,
@@ -265,6 +268,9 @@ class CognitivePipeline:
             self.relationship_memory = RelationshipMemory(db_path=db_path)
         else:
             self.relationship_memory = NullRelationshipMemory()
+        # The owner's study log: written here, never read by anything that builds a prompt.
+        self.study_instance = uuid.uuid4().hex
+        self.study_log, self._study_relationship = self._open_study_log(db_path, runtime_config)
         if self._features.semantic_memory:
             self.semantic_memory = create_semantic_memory(
                 db_path=db_path,
@@ -1449,6 +1455,7 @@ class CognitivePipeline:
         self.relationship_memory.save_dynamics(user_id, self._dynamics, self._turn_index)
         debug.delivery_outcome = "self_directed_activity"
         debug.modulator_snapshot = self.engine.snapshot()
+        self._study_complete(st, self._own_activity_record(st, "", "self_directed_activity"))
         if self._research_owner is not None:
             self._research_owner.store.observe("self_directed_outcome", asdict(debug))
             if (
@@ -1527,14 +1534,8 @@ class CognitivePipeline:
         start = time.perf_counter()
         st.ctx = self._build_context(st, tool_context_summary=st.tool_context_summary)
         from core.grounding import action_decision_evidence
-        prior = []
-        for event in reversed(self.relationship_memory.recent_events(
-                st.user_id, event_kind="turn_decision", limit=8)):
-            try:
-                prior.append(json.loads(event.summary)["decision"])
-            except (ValueError, KeyError, TypeError):
-                continue
-        st.ctx.prior_action_decisions = action_decision_evidence(prior)
+        st.ctx.prior_action_decisions = action_decision_evidence(
+            self.relationship_memory.recent_action_decisions(st.user_id, limit=8))
         st.debug.retrieved_memories, st.debug.semantic_memories, st.debug.relationship_context = prompt_memory_context(st.ctx)
         st.character_vector = assemble_character_vector(st.ctx)
         st.debug.character_vector = st.character_vector
@@ -1824,11 +1825,8 @@ class CognitivePipeline:
                   "self_development": st.debug.self_development,
                   "stage_timings_ms": {**st.timings, "elapsed": (time.perf_counter() - st.t_total) * 1000},
                   "state_after": self.engine.snapshot()}
-        self.relationship_memory.record_event(RelationshipEvent(
-            event_kind="turn_decision", source_person=st.user_id,
-            summary=json.dumps(record, ensure_ascii=False), intensity=st.dynamics.h,
-            confidence=1.0, related_key=f"decision:{st.turn_id}",
-        ))
+        self._study_complete(st, record)
+        self.relationship_memory.record_action_decision(st.user_id, st.turn_id, record["decision"])
         st.debug.relationship_context_after_turn = self.relationship_memory.build_context(st.user_id)
 
     def _commit_turn_decision(self, st: _TurnState, *, scope: str = "user") -> None:
@@ -1872,11 +1870,65 @@ class CognitivePipeline:
         st.debug.agency_decision = st.agency_decision
         st.debug.decision_snapshots.append({"stage": "committed_before_execution", **decision.to_dict()})
         self.relationship_memory.save_dynamics(st.user_id, commit_relationship(decision), self._turn_index)
-        self.relationship_memory.record_event(RelationshipEvent(
-            event_kind="decision_committed", source_person=st.user_id,
-            summary=json.dumps({"input": st.user_message, "decision": decision.to_dict()}, ensure_ascii=False),
-            related_key=f"decision:{st.turn_id}", confidence=1.0,
-        ))
+        self._study_begin(st, decision)
+
+    def _open_study_log(self, db_path: str, runtime_config) -> tuple[StudyLog, str]:
+        """The owner's study log. Persistent only when this pipeline's own stores live under the
+        runtime's data directory (a session); otherwise in memory, so nothing is written elsewhere.
+        Nothing here may stop a session from starting."""
+        data_dir = getattr(runtime_config, "data_dir", "") or ""
+        relationship = ""
+        try:
+            root = os.path.abspath(data_dir) if data_dir else ""
+            home = os.path.dirname(os.path.abspath(db_path)) if db_path != ":memory:" else ""
+            if not (root and home and (home == root or home.startswith(root + os.sep))):
+                return StudyLog(":memory:"), ""
+            relationship = os.path.relpath(home, root)
+            os.makedirs(os.path.dirname(study_log_path(data_dir)), exist_ok=True)
+            study = StudyLog(study_log_path(data_dir))
+            if not study.degraded:
+                study.migrate_relationship_records(
+                    self.relationship_memory, hashlib.sha256(os.path.abspath(db_path).encode()).hexdigest()[:16],
+                    relationship)
+            return study, relationship
+        except Exception:
+            logging.getLogger("openrook.study_log").exception("Study log setup failed; using memory only")
+            return StudyLog(":memory:"), relationship
+
+    def _study_begin(self, st: _TurnState, decision) -> None:
+        try:
+            cf = counterfactual(decision)
+        except Exception:
+            logging.getLogger("openrook.study_log").exception("Counterfactual failed")
+            cf = {"available": False, "reason": "counterfactual failed"}
+        try:
+            st.study_entry = self.study_log.begin(
+                person=st.user_id, turn_id=st.turn_id, user_input=st.user_message,
+                decision=decision.to_dict(), counterfactual=cf,
+                source=self.study_instance, relationship=self._study_relationship)
+        except Exception:
+            logging.getLogger("openrook.study_log").exception("Study entry failed")
+            st.study_entry = ""
+
+    def _study_complete(self, st: _TurnState, record: dict) -> None:
+        try:
+            self.study_log.complete(st.study_entry, record)
+        except Exception:
+            logging.getLogger("openrook.study_log").exception("Study entry completion failed")
+
+    def _own_activity_record(self, st: _TurnState, delivered: str, outcome: str) -> dict:
+        """What an independent activity decided and did, for the owner's log."""
+        record = {"input": st.user_message, "decision": st.turn_decision.to_dict(), "delivered": delivered,
+                  "delivery_outcome": outcome, "generation_attempts": st.debug.generation_attempts}
+        try:
+            trace = st.debug.tool_trace
+            record["tool_results"] = [{"tool": r.tool_name, "success": r.success}
+                                      for r in (trace.executed_results if trace else ())]
+            record["llm_calls"] = call_telemetry()
+            record["state_after"] = self.engine.snapshot()
+        except Exception:
+            logging.getLogger("openrook.study_log").exception("Own-activity detail unavailable")
+        return record
 
     def _refresh_relationship_state(self, user_id: str) -> None:
         """Other serialized chats may have advanced this relationship's ledger."""
@@ -2058,6 +2110,7 @@ class CognitivePipeline:
         ),)
         self._commit_turn_decision(st, scope="self")
         if not st.turn_decision.permits("activity"):
+            self._study_complete(st, self._own_activity_record(st, "", "declined"))
             return None
 
         # 2. For task continuation, run tool loop
@@ -2128,6 +2181,8 @@ class CognitivePipeline:
         self.relationship_memory.save_dynamics(user_id, self._dynamics, self._turn_index)
         debug.response = gen_result.response
         debug.modulator_snapshot = self.engine.snapshot()
+        self._study_complete(st, self._own_activity_record(
+            st, gen_result.response, debug.delivery_outcome or "proactive"))
 
         # 5. Update proactive tracking
         self._proactive_count += 1
@@ -2572,6 +2627,7 @@ class CognitivePipeline:
             self._research_owner.detach(self)
         self.long_term.close()
         self.relationship_memory.close()
+        self.study_log.close()
         self.semantic_memory.close()
         self._person_profile_store.close()
         self._self_profile_store.close()

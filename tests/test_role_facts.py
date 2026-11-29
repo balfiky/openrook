@@ -52,10 +52,10 @@ def turn(script, message=MESSAGE):
                              expression_reviewer=ScriptedReviewer(passed()), message_reader=ScriptedReader(script))
     try:
         result = pipe.process(message, "reader")
-        stored = pipe.relationship_memory.recent_events("reader", event_kind="turn_decision", limit=1)[0]
+        stored = pipe.study_log.latest(person="reader")["record"]
     finally:
         pipe.close()
-    return result, json.loads(stored.summary)
+    return result, stored
 
 
 def held(script, message=MESSAGE):

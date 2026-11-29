@@ -608,12 +608,21 @@ plain-language emotion labels, adds perception/appraisal, relationship,
 Life History, memory, skills, tools, and deterministic explanation summaries,
 and keeps the same presentation-only boundary.
 
-The bundled web debug panel consumes the serialized debug payload to show
-persona state, relationship state, deterministic "Why this response?"
-explanations, state deltas when a previous turn is available, and a compact
-"What OpenRook remembers" view. These surfaces are observability/UI only; the
-pipeline remains the owner of appraisal, memory retrieval, strategy selection,
-and LifeInfluence.
+Chat responses (`/chat`, `/ws`, `/v1/chat`) and the chat page carry the reply
+only: no debug record, no "Why this response?", no mood. The owner reads the
+turn record from the study log (below) and from the Settings observability
+page. These surfaces are observability/UI only; the pipeline remains the owner
+of appraisal, memory retrieval, strategy selection, and LifeInfluence.
+
+### Study log
+
+Each turn's record (input, perception, reading, frozen `TurnDecision`, delivery,
+reviews, telemetry) is written to `<data_dir>/shared/study_log.db`
+(`core/memory/study_log.py`), not to relationship memory, together with a
+no-noise counterfactual of the decision (`core/study_record.py`). The pipeline
+only writes it; nothing that builds a prompt reads it. The owner reads it on
+the Study page (`/settings#study`) through `/study/*`, behind `owner_token` (or `api_key`) when
+one is set. See [study log](development/study-log.md).
 
 The `/settings#observability` page uses the same `persona_view` shape through
 `/admin/persona/state`, but it reads the shared runtime session manager instead
@@ -653,7 +662,8 @@ Independent authentication and tool controls:
 
 | Setting | Controls |
 |---|---|
-| `api_key` | HTTP bearer auth for admin/chat surfaces when configured |
+| `api_key` | HTTP bearer auth for chat (and, with no `owner_token`, for the owner area) when configured |
+| `owner_token` | optional separate bearer token for the Study, Settings, debug and evaluation routes |
 | `tools_enabled` | external tool registration; internal skill-registry tools remain available when false |
 | `tools_workspace` | filesystem sandbox root for file tools |
 | `shell_tool_enabled` | second explicit opt-in for shell execution |

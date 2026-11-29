@@ -15,6 +15,9 @@ import httpx
 
 
 REDACTED = "[redacted]"
+# Routes behind the owner token; everything else (chat) uses the chat key.
+_OWNER_AREAS = {"/admin", "/study", "/debug", "/config"}
+_OWNER_V1 = {"profiles", "memory", "persona", "tools", "config", "soul", "users"}
 _SECRET_FIELD = re.compile(
     r"authorization|api[_-]?key|password|secret|credentials|cookie|(?:^|_)token$", re.I
 )
@@ -103,10 +106,12 @@ class PublicAPI:
         base_url: str,
         *,
         key: str = "",
+        owner_key: str = "",
         timeout: float = 900,
         transport: httpx.AsyncBaseTransport | None = None,
     ):
         self.base_url = validate_destination(base_url)
+        self._owner_headers = {"Authorization": f"Bearer {owner_key or key}"} if (owner_key or key) else {}
         self.client = httpx.AsyncClient(
             base_url=self.base_url + "/",
             timeout=httpx.Timeout(timeout),
@@ -116,8 +121,18 @@ class PublicAPI:
             trust_env=False,
         )
 
+    @staticmethod
+    def _is_owner_path(path: str) -> bool:
+        parts = path.strip("/").split("?", 1)[0].split("/")
+        if parts[0] == "v1":
+            return len(parts) > 1 and (parts[1] in _OWNER_V1 or (
+                parts[1] == "sessions" and (len(parts) < 3 or parts[2] not in {"end", "rest"})))
+        return "/" + parts[0] in _OWNER_AREAS
+
     async def request(self, method: str, path: str, **kwargs) -> Response:
         started = time.monotonic()
+        if self._is_owner_path(path) and self._owner_headers:
+            kwargs["headers"] = {**self._owner_headers, **kwargs.get("headers", {})}
         try:
             response = await self.client.request(method, path.lstrip("/"), **kwargs)
             try:
@@ -125,10 +140,32 @@ class PublicAPI:
             except ValueError:
                 # HTML error bodies can include proxy settings and credentials.
                 return Response(response.status_code, None, elapsed(started), "non_json_response")
-            return Response(response.status_code, data, elapsed(started))
+            latency = elapsed(started)  # the chat itself, before the owner record is fetched
+            if method == "POST" and path.rstrip("/") == "/chat" and 200 <= response.status_code < 300:
+                await self._attach_owner_record(data, kwargs.get("json"))
+            return Response(response.status_code, data, latency)
         except (httpx.HTTPError, OSError) as exc:
             # Exception messages can include URLs, credentials and request headers.
             return Response(None, None, elapsed(started), type(exc).__name__)
+
+    async def _attach_owner_record(self, data: Any, body: Any) -> None:
+        """Chat replies carry only the reply; the turn's record comes from the owner endpoint.
+
+        When it cannot be had, say so in the payload instead of silently leaving it out.
+        """
+        if not isinstance(data, dict) or "debug" in data or not isinstance(body, dict):
+            return
+        ids = {key: body[key] for key in ("user_id", "chat_id") if key in body}
+        try:
+            record = await self.client.get("study/last-turn", params=ids, headers=self._owner_headers)
+            payload = record.json()
+        except (httpx.HTTPError, OSError, ValueError) as exc:
+            data["owner_record_unavailable"] = type(exc).__name__
+            return
+        if record.status_code == 200 and isinstance(payload, dict) and isinstance(payload.get("debug"), dict):
+            data["debug"] = payload["debug"]
+        else:
+            data["owner_record_unavailable"] = f"http_{record.status_code}"
 
     async def close(self) -> None:
         await self.client.aclose()

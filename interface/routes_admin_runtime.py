@@ -31,7 +31,7 @@ from runtime.config import RuntimeConfig
 from runtime.debug.persona_view import build_persona_view
 from runtime.sessions.manager import SessionManager
 
-router = APIRouter(dependencies=[Depends(api_mod._require_bearer)])
+router = APIRouter(dependencies=[Depends(api_mod._require_owner)])
 
 
 class AdminSessionResetRequest(BaseModel):

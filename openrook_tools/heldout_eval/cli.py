@@ -18,6 +18,8 @@ def build_parser() -> argparse.ArgumentParser:
         description="Evaluate OpenRook with phrasings written fresh by a model at run time.")
     p.add_argument("--base-url", required=True, help="running OpenRook web server")
     p.add_argument("--api-key-env", help="env var holding the server bearer token")
+    p.add_argument("--owner-key-env", help="env var holding the owner token (turn records); "
+                   "defaults to the server bearer token")
     p.add_argument("--writer-base-url", help="OpenAI-compatible endpoint (needed unless "
                    "--phrasings-from)")
     p.add_argument("--writer-model")
@@ -100,7 +102,8 @@ def main(argv: list[str] | None = None) -> int:
             _key(args.judge_key_env, parser) if args.judge_key_env
             else (writer.api_key if writer and not args.judge_base_url else None),
             timeout=args.writer_timeout, retries=1, seed=None)
-    server = ServerConfig(args.base_url, _key(args.api_key_env, parser), args.request_timeout)
+    server = ServerConfig(args.base_url, _key(args.api_key_env, parser), args.request_timeout,
+                          _key(args.owner_key_env, parser))
 
     code = run(out_dir=Path(args.out), intents=intents, languages=languages,
                per_intent=args.per_intent or 4, limit=args.limit, writer=writer, server=server,

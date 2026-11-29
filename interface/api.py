@@ -36,7 +36,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import HTMLResponse, RedirectResponse, JSONResponse
 from pydantic import BaseModel, Field, field_validator, model_validator
 
-from interface.auth import build_require_bearer, verify_bearer
+from interface.auth import build_require_bearer, build_require_owner, verify_bearer
 from interface.errors import llm_error_payload, redact_error
 from interface.v1 import build_v1_router
 from pipeline import CognitivePipeline
@@ -266,6 +266,9 @@ def _verify_bearer(token: str | None) -> None:
 # set. Shared with the /v1 router via interface.auth; the config is re-read
 # per request so key rotation takes effect immediately.
 _require_bearer = build_require_bearer(_current_config_for_middleware)
+# The owner area (study log, settings, debug, evaluation) takes ``owner_token`` when
+# one is configured, so the chat token alone never opens it.
+_require_owner = build_require_owner(_current_config_for_middleware)
 
 
 # CORS — origins are read from runtime_config.yaml at startup. Empty list
@@ -316,8 +319,11 @@ class ChatRequest(BaseModel):
 
 
 class ChatResponse(BaseModel):
+    """What a chat user receives: the reply, nothing about what went on inside.
+
+    The owner reads the inside through the study log (``interface/routes_study.py``).
+    """
     response: str
-    debug: dict
 
 
 class EndSessionRequest(BaseModel):
@@ -394,6 +400,7 @@ class ConfigUpdateRequest(BaseModel):
     telegram_token: str = ""
     llm_api_key: str = ""
     api_key: str = ""
+    owner_token: str = ""
     cors_origins: list[str] | None = None
     tools_enabled: bool | None = None
     autonomy_level: str | None = None
@@ -410,6 +417,7 @@ class ConfigUpdateRequest(BaseModel):
     clear_telegram_token: bool = False
     clear_llm_api_key: bool = False
     clear_api_key: bool = False
+    clear_owner_token: bool = False
 
 
 class AdminRuntimeRestartRequest(BaseModel):
@@ -546,6 +554,16 @@ def set_pipeline(pipeline: CognitivePipeline | None) -> None:
     global _pipeline_override, _session_manager
     _pipeline_override = pipeline
     _session_manager = None
+    _override_turns.clear()
+
+
+# The last turn's full record per user for the owner endpoint, when a single
+# pipeline is wired in directly (there is no session to hold it).
+_override_turns: dict[str, object] = {}
+
+
+def _remember_override_turn(user_id: str, debug) -> None:
+    _override_turns[user_id] = debug
 
 
 @app.get("/favicon.ico", include_in_schema=False)
@@ -559,7 +577,8 @@ async def chat(req: ChatRequest):
         if _pipeline_override is not None:
             result = _pipeline_override.process(req.message, user_id=req.user_id)
             result.raise_for_backend_failure()
-            return ChatResponse(response=result.response, debug=_serialize_debug(result.debug))
+            _remember_override_turn(req.user_id, result.debug)
+            return ChatResponse(response=result.response)
 
         manager = get_session_manager()
         response = await manager.handle_message(
@@ -568,9 +587,7 @@ async def chat(req: ChatRequest):
             req.chat_id,
             req.message,
         )
-        session = await manager.ensure_session(WEB_PLATFORM, req.user_id, req.chat_id)
-        debug = _serialize_debug(session.last_debug) if session.last_debug else {}
-        return ChatResponse(response=response, debug=debug)
+        return ChatResponse(response=response)
     except HTTPException:
         raise
     except Exception as exc:
@@ -596,7 +613,7 @@ async def chat(req: ChatRequest):
         )
 
 
-@app.get("/debug", dependencies=[Depends(_require_bearer)])
+@app.get("/debug", dependencies=[Depends(_require_owner)])
 async def debug(user_id: str = "default", chat_id: str = "default") -> dict:
     for _name, _val in (("user_id", user_id), ("chat_id", chat_id)):
         try:
@@ -620,13 +637,13 @@ async def debug(user_id: str = "default", chat_id: str = "default") -> dict:
     return _session_debug(_session_key(user_id, chat_id), session)
 
 
-@app.get("/config", dependencies=[Depends(_require_bearer)])
+@app.get("/config", dependencies=[Depends(_require_owner)])
 async def get_config() -> dict:
     config = _load_runtime_config()
     return _config_payload(config, saved=True)
 
 
-@app.post("/config", dependencies=[Depends(_require_bearer)])
+@app.post("/config", dependencies=[Depends(_require_owner)])
 async def update_config(req: ConfigUpdateRequest) -> dict:
     existing = _load_runtime_config()
 
@@ -713,6 +730,7 @@ async def update_config(req: ConfigUpdateRequest) -> dict:
         coherence_max_regenerations=_keep(req.coherence_max_regenerations, existing.coherence_max_regenerations),
         pending_intake_ttl_turns=_keep(req.pending_intake_ttl_turns, existing.pending_intake_ttl_turns),
         api_key=existing.api_key,
+        owner_token=existing.owner_token,
         cors_origins=(
             existing.cors_origins if req.cors_origins is None
             else [o.strip() for o in req.cors_origins if o.strip()]
@@ -773,6 +791,10 @@ async def update_config(req: ConfigUpdateRequest) -> dict:
         config.api_key = ""
     elif req.api_key.strip():
         config.api_key = req.api_key.strip()
+    if req.clear_owner_token:
+        config.owner_token = ""
+    elif req.owner_token.strip():
+        config.owner_token = req.owner_token.strip()
 
     changed_fields = _changed_config_fields(existing, config)
     restart_required_fields = sorted(
@@ -809,39 +831,49 @@ async def session_history(user_id: str = "default", chat_id: str = "default") ->
     return {"history": history}
 
 
-@app.post("/session/end", dependencies=[Depends(_require_bearer)])
-async def end_session(req: EndSessionRequest) -> dict:
-    """End the conversation and report its total saved memory records."""
+async def _end_session_result(req: EndSessionRequest):
     if _pipeline_override is not None:
-        result = _pipeline_override.end_session(user_id=req.user_id)
-        return _digested_to_dict(result)
-
+        return _pipeline_override.end_session(user_id=req.user_id)
     manager = get_session_manager()
     session = await manager.ensure_session(WEB_PLATFORM, req.user_id, req.chat_id)
-    result = await session.end_session()
-    return _digested_to_dict(result)
+    return await session.end_session()
+
+
+async def _rest_result(req: RestRequest) -> dict:
+    if _pipeline_override is not None:
+        pipeline = _pipeline_override
+        energy_before = pipeline.engine.state.energy
+        pipeline.apply_rest(req.hours)
+    else:
+        manager = get_session_manager()
+        session = await manager.ensure_session(WEB_PLATFORM, req.user_id, req.chat_id)
+        pipeline = session.pipeline
+        energy_before = pipeline.engine.state.energy
+        await session.apply_rest(req.hours)
+    return {"hours": req.hours, "energy_before": energy_before, "energy_after": pipeline.engine.state.energy}
+
+
+@app.post("/session/end", dependencies=[Depends(_require_bearer)])
+async def end_session(req: EndSessionRequest) -> dict:
+    """End the conversation and report its total saved memory records, nothing about the inside."""
+    return _digested_for_chat(await _end_session_result(req))
+
+
+@app.post("/admin/session/end", dependencies=[Depends(_require_owner)])
+async def owner_end_session(req: EndSessionRequest) -> dict:
+    """The owner's view of the same operation, with the full digest."""
+    return _digested_to_dict(await _end_session_result(req))
 
 
 @app.post("/rest", dependencies=[Depends(_require_bearer)])
 async def rest(req: RestRequest) -> dict:
-    if _pipeline_override is not None:
-        energy_before = _pipeline_override.engine.state.energy
-        _pipeline_override.apply_rest(req.hours)
-        return {
-            "hours": req.hours,
-            "energy_before": energy_before,
-            "energy_after": _pipeline_override.engine.state.energy,
-        }
+    """Apply rest. The modelled energy figures are the owner's (``/admin/rest``), not the chat page's."""
+    return {"hours": (await _rest_result(req))["hours"]}
 
-    manager = get_session_manager()
-    session = await manager.ensure_session(WEB_PLATFORM, req.user_id, req.chat_id)
-    energy_before = session.pipeline.engine.state.energy
-    await session.apply_rest(req.hours)
-    return {
-        "hours": req.hours,
-        "energy_before": energy_before,
-        "energy_after": session.pipeline.engine.state.energy,
-    }
+
+@app.post("/admin/rest", dependencies=[Depends(_require_owner)])
+async def owner_rest(req: RestRequest) -> dict:
+    return await _rest_result(req)
 
 
 @app.websocket("/ws")
@@ -921,10 +953,8 @@ async def websocket_chat(ws: WebSocket) -> None:
                 if _pipeline_override is not None:
                     result = _pipeline_override.process(user_message, user_id=user_id)
                     result.raise_for_backend_failure()
-                    payload = {
-                        "response": result.response,
-                        "debug": _serialize_debug(result.debug),
-                    }
+                    _remember_override_turn(user_id, result.debug)
+                    payload = {"response": result.response}
                 else:
                     manager = get_session_manager()
                     response = await manager.handle_message(
@@ -933,15 +963,7 @@ async def websocket_chat(ws: WebSocket) -> None:
                         chat_id,
                         user_message,
                     )
-                    session = await manager.ensure_session(WEB_PLATFORM, user_id, chat_id)
-                    payload = {
-                        "response": response,
-                        "debug": (
-                            _serialize_debug(session.last_debug)
-                            if session.last_debug
-                            else {}
-                        ),
-                    }
+                    payload = {"response": response}
             except Exception as exc:
                 backend_error = llm_error_payload(exc, _load_runtime_config())
                 if backend_error is None:
@@ -961,6 +983,11 @@ def index() -> HTMLResponse:
 @app.get("/settings")
 def settings_index() -> HTMLResponse:
     return _admin_response()
+
+
+@app.get("/study")
+def study_index() -> RedirectResponse:
+    return RedirectResponse(url="/settings#study", status_code=307)
 
 
 @app.get("/admin")
@@ -1102,6 +1129,11 @@ def _session_debug(session_key_value: str, session: UserSession) -> dict:
         "relationship_turn_index": turn_index,
         "last_turn": _serialize_debug(session.last_debug) if session.last_debug else None,
     }
+
+
+def _digested_for_chat(result) -> dict:
+    """What the chat page needs after ending a session."""
+    return {"memories_written": result.memories_written}
 
 
 def _digested_to_dict(result) -> dict:
@@ -1567,6 +1599,10 @@ app.include_router(_routes_admin.router)
 app.include_router(_routes_backup.router)
 app.include_router(_routes_skills.router)
 app.include_router(_routes_life.router)
+
+from interface import routes_study as _routes_study  # noqa: E402
+
+app.include_router(_routes_study.router)
 
 from interface import routes_research as _routes_research  # noqa: E402
 

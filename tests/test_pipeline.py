@@ -231,7 +231,8 @@ class TestCognitivePipeline:
         context = result.debug.relationship_context
         assert context.open_loop_count == 1
         assert context.active_loops[0].related_key == "deadline:1"
-        assert any(e.event_kind == "turn_decision" for e in context.recent_events)
+        assert not any(e.event_kind in {"turn_decision", "decision_committed"} for e in context.recent_events)
+        assert [d["turn_id"] for d in pipe.relationship_memory.recent_action_decisions("alice")] == ["1", "2"]
         assert "A real pending deadline" in pipe._llm_backend.last_system_prompt
         pipe.close()
 
@@ -306,9 +307,8 @@ class TestCognitivePipeline:
         result = pipe.process("You are a useless idiot!", "alice")
         assert result.debug.turn_decision.relationship.h > 0
         assert not result.debug.is_spike and pipe.long_term.count() == 0
-        events = pipe.relationship_memory.recent_events("alice", limit=10)
-        assert {e.event_kind for e in events} == {"decision_committed", "turn_decision"}
-        record = json.loads(next(e.summary for e in events if e.event_kind == "turn_decision"))
+        assert pipe.relationship_memory.recent_events("alice", limit=10) == []
+        record = pipe.study_log.latest(person="alice")["record"]
         assert record["delivered"] == result.response
         assert record["decision"] == result.debug.turn_decision.to_dict()
 
@@ -494,8 +494,8 @@ class TestCognitivePipeline:
         last = pipe.process("You are useless again", "alice").debug.turn_decision
         assert last.relationship.h > first.relationship.h
         assert last.relationship.r > first.relationship.r
-        records = pipe.relationship_memory.recent_events("alice", limit=20)
-        completed = [json.loads(e.summary) for e in records if e.event_kind == "turn_decision"]
+        assert pipe.relationship_memory.recent_events("alice", limit=20) == []
+        completed = [e["record"] for e in pipe.study_log.entries(full=True)]
         assert len(completed) == 3
         assert all("decision" in e and "delivered" in e and "perception" in e for e in completed)
         pipe.close()

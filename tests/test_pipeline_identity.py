@@ -68,8 +68,8 @@ def test_user_memory_question_generates_with_saved_context_after_restart(tmp_pat
         assert "unfinished" in explanation["memory"]
         assert result.debug.relationship_context is not None
         assert result.debug.relationship_context.open_loop_count >= 1
-        assert any(
-            event.event_kind == "turn_decision"
+        assert not any(
+            event.event_kind in {"turn_decision", "decision_committed"}
             for event in result.debug.relationship_context.recent_events
         )
     finally:

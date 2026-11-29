@@ -188,6 +188,7 @@ class _TurnState:
     dynamics: RelationshipDynamics = field(default_factory=RelationshipDynamics)
     turn_decision: TurnDecision | None = None
     turn_id: str = ""
+    study_entry: str = ""
     elapsed: float = 0.0
     trust_delta: float = 0.0
     short_replies: bool = False

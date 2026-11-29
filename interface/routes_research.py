@@ -8,7 +8,7 @@ from interface import api as api_mod
 from runtime.research_store import ResearchStore
 
 
-router = APIRouter(prefix="/v1/research", dependencies=[Depends(api_mod._require_bearer)])
+router = APIRouter(prefix="/v1/research", dependencies=[Depends(api_mod._require_owner)])
 
 
 def _store() -> ResearchStore:

@@ -11,6 +11,7 @@ _SECRET_FIELDS = {
     "telegram_token",
     "llm_api_key",
     "api_key",
+    "owner_token",
 }
 _LEGACY_FIELD_ALIASES = {
     "proactive_max_per_session": "proactive_density_reference",
@@ -138,6 +139,9 @@ class RuntimeConfig:
 
     # Public integration API (standalone web server)
     api_key: str = ""                          # bearer token; empty = auth disabled
+    # Owner area (study log, settings, debug): when set, only this token opens it and
+    # the chat token (api_key) does not. When empty the owner area follows api_key.
+    owner_token: str = ""
     cors_origins: list[str] = field(default_factory=list)  # CORS allowlist; empty = same-origin only
 
     # Agentic tool runtime

@@ -205,7 +205,7 @@ class TestChatEndpoint:
                 assert payload["type"] == "error"
                 assert "ollama serve" in payload["detail"]
 
-    def test_chat_returns_response_and_emotion(self, client):
+    def test_chat_returns_the_reply_without_mood(self, client):
         resp = client.post(
             "/v1/chat",
             json={"message": "hello", "user_id": "alice"},
@@ -213,8 +213,7 @@ class TestChatEndpoint:
         assert resp.status_code == 200
         data = resp.json()
         assert "response" in data
-        assert "emotion_label" in data
-        assert "energy" in data
+        assert "emotion_label" not in data and "energy" not in data and "debug" not in data
         assert data["session_key"].endswith(":alice:default")
 
     def test_chat_include_debug_adds_debug_payload(self, client):
@@ -371,9 +370,9 @@ class TestSessionsEndpoints:
         )
         assert resp.status_code == 200
         data = resp.json()
-        assert "summary" in data
-        assert "trust_delta" in data
-        assert "energy_drain" in data
+        assert set(data) == {"memories_written"}
+        owner = client.post("/v1/owner/sessions/end", json={"user_id": "frank"}).json()
+        assert {"summary", "trust_delta", "energy_drain", "emotional_arc_label"} <= set(owner)
 
     def test_rest_recovers_energy(self, client):
         client.post("/v1/chat", json={"message": "hi", "user_id": "gina"})
@@ -383,8 +382,9 @@ class TestSessionsEndpoints:
         )
         assert resp.status_code == 200
         data = resp.json()
-        assert data["hours"] == 2.0
-        assert data["energy_after"] >= data["energy_before"]
+        assert set(data) == {"hours", "session_key"} and data["hours"] == 2.0
+        owner = client.post("/v1/owner/sessions/rest", json={"hours": 2.0, "user_id": "gina"}).json()
+        assert owner["energy_after"] >= owner["energy_before"]
 
 
 class TestProfileEndpoints:

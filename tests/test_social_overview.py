@@ -53,9 +53,8 @@ def test_overview_and_debug_preserve_actual_grants_and_grounded_records():
         assert "pressure" not in serialized["social_state"]
         assert serialized["delivery_outcome"]
         assert result.debug.relationship_context is None
-        events = result.debug.relationship_context_after_turn.recent_events
-        assert {e.event_kind for e in events} == {"decision_committed", "turn_decision"}
-        assert all("decision" in e.summary for e in events)
+        assert result.debug.relationship_context_after_turn.recent_events == []
+        assert pipe.study_log.latest(person="alice")["record"]["decision"] == result.debug.turn_decision.to_dict()
         view = _overview(result.debug, pipe.engine)
         assert view["relationship"]["trust"]["value"] == round(result.debug.person_profile.trust, 6)
         assert str(result.debug.turn_decision.seed) in view["explanation"]["strategy"]

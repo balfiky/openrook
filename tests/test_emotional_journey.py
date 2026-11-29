@@ -202,8 +202,8 @@ class TestSessionPersistence:
             )
 
             # Long-term memories should be retrievable
-            records = pipe2.relationship_memory.recent_events("alice", limit=20)
-            assert len([e for e in records if e.event_kind == "turn_decision"]) == 3
+            assert pipe2.relationship_memory.recent_events("alice", limit=20) == []
+            assert len(pipe2.relationship_memory.recent_action_decisions("alice")) == 3
             pipe2.close()
         finally:
             os.unlink(db_path)
@@ -217,14 +217,15 @@ class TestSessionPersistence:
             message = "You are useless."
             result = pipe1.process(message, user_id="alice")
             dynamics, _ = pipe1.relationship_memory.load_dynamics("alice")
+            record1 = pipe1.study_log.latest(person="alice")["record"]
             pipe1.end_session(user_id="alice")
             pipe1.close()
 
             pipe2 = _pipe_persistent(db_path)
             restored, _ = pipe2.relationship_memory.load_dynamics("alice")
             assert restored == dynamics
-            events = pipe2.relationship_memory.recent_events("alice", limit=20)
-            record = json.loads(next(e.summary for e in events if e.event_kind == "turn_decision"))
+            assert pipe2.relationship_memory.recent_events("alice", limit=20) == []
+            record = record1
             assert record["input"] == message
             assert record["decision"]["seed"] == result.debug.turn_decision.seed
             assert record["delivered"] == result.response
@@ -378,12 +379,11 @@ class TestSpikeDetection:
         assert decision.relationship.h > 0 and decision.relationship.r > 0
         assert not result.debug.is_spike
         assert not pipe.long_term.all()
-        records = pipe.relationship_memory.recent_events("alice", limit=20)
-        committed = [e for e in records if e.event_kind == "decision_committed"]
-        completed = [e for e in records if e.event_kind == "turn_decision"]
-        assert len(committed) == len(completed) == 1
-        assert json.loads(committed[0].summary)["decision"] == json.loads(json.dumps(decision.to_dict()))
-        assert json.loads(completed[0].summary)["input"] == message
+        assert pipe.relationship_memory.recent_events("alice", limit=20) == []
+        entry, = pipe.study_log.entries(full=True)
+        assert entry["status"] == "complete"
+        assert entry["record"]["decision"] == json.loads(json.dumps(decision.to_dict()))
+        assert entry["record"]["input"] == message
 
 
 # ---------------------------------------------------------------------------

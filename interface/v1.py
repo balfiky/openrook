@@ -26,12 +26,12 @@ import sqlite3
 import time
 from typing import Any
 
-from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi import APIRouter, Depends, Header, HTTPException, Query, status
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
 from config.loader import get_config
-from interface.auth import build_require_bearer
+from interface.auth import build_require_bearer, build_require_owner, extract_bearer_token, owner_secret, verify_bearer
 from interface.errors import llm_error_payload, redact_error
 from runtime.debug.api import _debug_to_dict
 from runtime.debug.persona_view import build_persona_view
@@ -94,7 +94,7 @@ class V1ChatRequest(BaseModel):
         max_length=_MAX_ID_CHARS,
         description="Channel tag used for session keying",
     )
-    include_debug: bool = Field(False, description="Include full turn debug payload in the response")
+    include_debug: bool = Field(False, description="Owner use: include the full turn record. Needs the owner token when one is configured")
 
 
 class V1RestRequest(BaseModel):
@@ -138,6 +138,7 @@ def build_v1_router(
     # ------------------------------------------------------------------
 
     require_auth = build_require_bearer(config_getter)
+    require_owner = build_require_owner(config_getter)
 
     def get_manager() -> SessionManager:
         return session_manager_getter()
@@ -179,7 +180,7 @@ def build_v1_router(
     @router.get(
         "/persona/state",
         summary="Presentation-only persona state for an active session",
-        dependencies=[Depends(require_auth)],
+        dependencies=[Depends(require_owner)],
     )
     async def persona_state(
         platform: str = Query("web", min_length=1, max_length=_MAX_ID_CHARS),
@@ -208,7 +209,10 @@ def build_v1_router(
         summary="Process one turn through the cognitive pipeline",
         dependencies=[Depends(require_auth)],
     )
-    async def chat(req: V1ChatRequest) -> dict[str, Any]:
+    async def chat(req: V1ChatRequest, authorization: str | None = Header(default=None)) -> dict[str, Any]:
+        if req.include_debug:
+            # The full turn record is the owner's: the chat token alone does not open it.
+            verify_bearer(extract_bearer_token(authorization), owner_secret(config_getter()))
         _validate_path_token("platform", req.platform)
         _validate_path_token("user_id", req.user_id)
         _validate_path_token("chat_id", req.chat_id)
@@ -233,8 +237,6 @@ def build_v1_router(
             "response": response,
             "session_key": _session_key(req.platform, req.user_id, req.chat_id),
             "user_id": req.user_id,
-            "emotion_label": session.pipeline.engine.to_emotion_label(),
-            "energy": session.pipeline.engine.state.energy,
         }
         if req.include_debug and session.last_debug is not None:
             payload["debug"] = _debug_to_dict(session.last_debug)
@@ -247,7 +249,7 @@ def build_v1_router(
     @router.get(
         "/sessions",
         summary="List active sessions",
-        dependencies=[Depends(require_auth)],
+        dependencies=[Depends(require_owner)],
     )
     async def list_sessions() -> dict[str, Any]:
         mgr = get_manager()
@@ -270,7 +272,7 @@ def build_v1_router(
     @router.get(
         "/sessions/{session_key:path}",
         summary="Per-session snapshot (modulators, memory counts, last turn debug)",
-        dependencies=[Depends(require_auth)],
+        dependencies=[Depends(require_owner)],
     )
     async def session_snapshot(session_key: str) -> dict[str, Any]:
         mgr = get_manager()
@@ -282,7 +284,7 @@ def build_v1_router(
     @router.post(
         "/sessions/{session_key:path}/reset",
         summary="Evict a session (digest, persist, close)",
-        dependencies=[Depends(require_auth)],
+        dependencies=[Depends(require_owner)],
     )
     async def reset_session(session_key: str) -> dict[str, Any]:
         mgr = get_manager()
@@ -298,7 +300,7 @@ def build_v1_router(
     @router.delete(
         "/users/{platform}/{user_id}",
         summary="Wipe all persisted data for a user on a given platform",
-        dependencies=[Depends(require_auth)],
+        dependencies=[Depends(require_owner)],
     )
     async def delete_user(platform: str, user_id: str) -> dict[str, Any]:
         """Evict live sessions for this user and delete their on-disk data.
@@ -357,10 +359,11 @@ def build_v1_router(
                 1 for name in os.listdir(sessions_dir) if name.endswith(".json")
             )
 
+        study_entries_deleted = _delete_study_entries(cfg, user_dir)
         existed = os.path.isdir(user_dir)
         had_rows = any(isinstance(v, int) and v > 0 for v in rows_deleted.values())
 
-        if not existed and not had_rows and not evict_keys:
+        if not existed and not had_rows and not evict_keys and not study_entries_deleted:
             raise HTTPException(
                 status_code=404,
                 detail=f"No data found for {rel_key}",
@@ -375,6 +378,7 @@ def build_v1_router(
             "platform": platform,
             "user_id": user_id,
             "rows_deleted": rows_deleted,
+            "study_entries_deleted": study_entries_deleted,
             "session_files_removed": session_files_removed,
             "sessions_evicted": evict_keys,
             "path_removed": user_dir if existed else None,
@@ -390,6 +394,17 @@ def build_v1_router(
         mgr = get_manager()
         session = await mgr.ensure_session(req.platform, req.user_id, req.chat_id)
         result = await session.end_session()
+        return {"memories_written": result.memories_written}
+
+    @router.post(
+        "/owner/sessions/end",
+        summary="Owner: end a session and return the full digest",
+        dependencies=[Depends(require_owner)],
+    )
+    async def owner_end_session(req: V1EndSessionRequest) -> dict[str, Any]:
+        mgr = get_manager()
+        session = await mgr.ensure_session(req.platform, req.user_id, req.chat_id)
+        result = await session.end_session()
         return {
             "summary": result.summary,
             "emotional_arc_label": result.emotional_arc_label,
@@ -399,16 +414,29 @@ def build_v1_router(
             "unresolved_flags": result.unresolved_flags,
         }
 
+    async def _rest(req: V1RestRequest) -> tuple[Any, float]:
+        mgr = get_manager()
+        session = await mgr.ensure_session(req.platform, req.user_id, req.chat_id)
+        energy_before = session.pipeline.engine.state.energy
+        await session.apply_rest(req.hours)
+        return session, energy_before
+
     @router.post(
         "/sessions/rest",
         summary="Apply simulated rest (recover energy, decay modulators)",
         dependencies=[Depends(require_auth)],
     )
     async def session_rest(req: V1RestRequest) -> dict[str, Any]:
-        mgr = get_manager()
-        session = await mgr.ensure_session(req.platform, req.user_id, req.chat_id)
-        energy_before = session.pipeline.engine.state.energy
-        await session.apply_rest(req.hours)
+        await _rest(req)
+        return {"hours": req.hours, "session_key": _session_key(req.platform, req.user_id, req.chat_id)}
+
+    @router.post(
+        "/owner/sessions/rest",
+        summary="Owner: apply rest and return the modelled energy figures",
+        dependencies=[Depends(require_owner)],
+    )
+    async def owner_session_rest(req: V1RestRequest) -> dict[str, Any]:
+        session, energy_before = await _rest(req)
         return {
             "hours": req.hours,
             "energy_before": energy_before,
@@ -423,7 +451,7 @@ def build_v1_router(
     @router.get(
         "/soul",
         summary="Seeded soul / authored identity for OpenRook",
-        dependencies=[Depends(require_auth)],
+        dependencies=[Depends(require_owner)],
     )
     async def get_soul() -> dict[str, Any]:
         soul = get_config().soul
@@ -443,7 +471,7 @@ def build_v1_router(
     @router.get(
         "/profiles/self",
         summary="Current self-model (strengths, flaws, triggers, maturity)",
-        dependencies=[Depends(require_auth)],
+        dependencies=[Depends(require_owner)],
     )
     async def get_self_profile(
         user_id: str = Query("default"),
@@ -467,7 +495,7 @@ def build_v1_router(
     @router.get(
         "/profiles/person",
         summary="Person profile (trust, reliability, volatility, baseline shift)",
-        dependencies=[Depends(require_auth)],
+        dependencies=[Depends(require_owner)],
     )
     async def get_person_profile(
         user_id: str = Query(..., description="User to load"),
@@ -501,7 +529,7 @@ def build_v1_router(
     @router.get(
         "/memory/long_term",
         summary="Recent long-term memories for a user (highest-activation first)",
-        dependencies=[Depends(require_auth)],
+        dependencies=[Depends(require_owner)],
     )
     async def get_long_term(
         user_id: str = Query(..., description="User whose memories to load"),
@@ -534,7 +562,7 @@ def build_v1_router(
     @router.get(
         "/memory/relationship",
         summary="Relationship events and open loops for a user",
-        dependencies=[Depends(require_auth)],
+        dependencies=[Depends(require_owner)],
     )
     async def get_relationship_memory(
         user_id: str = Query(..., description="User whose relationship to load"),
@@ -559,7 +587,7 @@ def build_v1_router(
     @router.get(
         "/memory/semantic",
         summary="Semantic memory records for a user",
-        dependencies=[Depends(require_auth)],
+        dependencies=[Depends(require_owner)],
     )
     async def get_semantic_memory(
         user_id: str = Query(..., description="User whose semantic memory to load"),
@@ -597,7 +625,7 @@ def build_v1_router(
     @router.get(
         "/tools",
         summary="List registered tool capabilities",
-        dependencies=[Depends(require_auth)],
+        dependencies=[Depends(require_owner)],
     )
     async def list_tools(
         user_id: str = Query("default"),
@@ -634,7 +662,7 @@ def build_v1_router(
     @router.get(
         "/config",
         summary="Current runtime config (secrets redacted)",
-        dependencies=[Depends(require_auth)],
+        dependencies=[Depends(require_owner)],
     )
     async def get_config_v1() -> dict[str, Any]:
         cfg = config_getter()
@@ -699,6 +727,20 @@ def _count_user_rows(db_path: str, user_id: str) -> dict[str, int | None]:
     finally:
         conn.close()
     return counts
+
+
+def _delete_study_entries(cfg, user_dir: str) -> int:
+    """Remove the owner's study entries for this user's relationship; 0 when there is no log."""
+    from core.memory.study_log import StudyLog, study_log_path
+
+    path = study_log_path(cfg.data_dir)
+    if not os.path.exists(path):
+        return 0
+    log = StudyLog(path)
+    try:
+        return log.delete_relationship(os.path.relpath(os.path.abspath(user_dir), os.path.abspath(cfg.data_dir)))
+    finally:
+        log.close()
 
 
 def _serialize_session(session_key: str, session: UserSession) -> dict[str, Any]:

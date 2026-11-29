@@ -1,8 +1,6 @@
 import { readJsonResponse } from "/assets/lib/http.js";
 import { createSurfaceState, renderMarkdown } from "/assets/lib/shared.js";
 import { AdminOverlayState } from "/assets/admin-overlay.js";
-import { DebugState } from "/assets/debug.js";
-import { PersonaPanelState } from "/assets/persona-panel.js";
 import { WizardState } from "/assets/wizard.js";
 import { backendLabel, healthLabel, connectionSummary, renderConnectionResult } from "/assets/lib/llm-status.js";
 import { attachModelPicker } from "/assets/lib/llm-model-picker.js";
@@ -12,8 +10,6 @@ const inputEl = document.getElementById('msgInput');
 const sendBtn = document.getElementById('sendBtn');
 const typingRow = document.getElementById('typingRow');
 const emptyState = document.getElementById('emptyState');
-const debugPanel = document.getElementById('debugPanel');
-const debugToggle = document.getElementById('debugToggle');
 const settingsOverlay = document.getElementById('settingsOverlay');
 
 const userId = getOrCreateId('openrook_user_id', localStorage);
@@ -24,12 +20,7 @@ let restoringHistory = true;
 let historyNeedsAuth = false;
 let historyNotice = null;
 let currentBackend = 'The model';
-let lastEmotion = 'neutral';
 let agentName = 'OpenRook';
-let lastExplanation = null;
-let lastDebugPayload = null;
-let lastReply = null;
-let explanationCount = 0;
 const ChatState = createSurfaceState({ sending: false, messageCount: 0 }, {
   sending(value) {
     sending = value;
@@ -66,16 +57,38 @@ function setApiToken(tok) {
   if (tok) sessionStorage.setItem('openrook_api_token', tok);
   else sessionStorage.removeItem('openrook_api_token');
 }
-function authHeaders(extra) {
+// The owner area (settings, setup, debug, study) takes its own token when the server has an
+// `owner_token`; without one it takes the chat token. Chat routes never get the owner token.
+const OWNER_PREFIXES = ['/admin', '/config', '/debug', '/study', '/v1/'];
+function isOwnerUrl(url) {
+  const path = String(url).split('?')[0];
+  return OWNER_PREFIXES.some(prefix => path.startsWith(prefix));
+}
+function getOwnerToken() { return sessionStorage.getItem('openrook_owner_token') || ''; }
+function setOwnerToken(tok) {
+  if (tok) sessionStorage.setItem('openrook_owner_token', tok);
+  else sessionStorage.removeItem('openrook_owner_token');
+}
+function authHeaders(extra, url = '') {
   const h = extra ? Object.assign({}, extra) : {};
-  const t = getApiToken();
+  const t = isOwnerUrl(url) ? (getOwnerToken() || getApiToken()) : getApiToken();
   if (t) h['Authorization'] = 'Bearer ' + t;
   return h;
 }
 async function authedFetch(url, opts) {
   const o = Object.assign({}, opts || {});
-  o.headers = authHeaders(o.headers || {});
-  return fetch(url, o);
+  o.headers = authHeaders(o.headers || {}, url);
+  let res = await fetch(url, o);
+  if (res.status === 401 && isOwnerUrl(url)) {
+    const tok = window.prompt('This area needs the owner token (owner_token in runtime_config.yaml; ' +
+      'the chat token if no owner token is set).', '');
+    if (tok && tok.trim()) {
+      setOwnerToken(tok.trim());
+      o.headers = authHeaders(opts && opts.headers || {}, url);
+      res = await fetch(url, o);
+    }
+  }
+  return res;
 }
 
 // Prompt the operator for a bearer token when /chat or another endpoint
@@ -128,9 +141,6 @@ document.addEventListener('change', e => {
   }
 });
 settingsOverlay.addEventListener('click', closeSettingsIfBackdrop);
-new MutationObserver(refreshMoodContrast)
-  .observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] });
-refreshMoodContrast();
 const settingsReady = loadSettings().catch(() => {
   const status = document.getElementById('chatBackendStatus');
   if (status) status.textContent = 'Model status unavailable — check Settings';
@@ -150,7 +160,6 @@ function handleModuleAction(event) {
   const action = target.dataset.action;
   const step = target.dataset.step ? Number(target.dataset.step) : null;
   const actions = {
-    'toggle-debug': () => { window.location.href = '/settings#observability'; },
     'open-settings': () => { window.location.href = '/settings'; },
     'close-settings': closeSettings,
     'open-wizard': openWizard,
@@ -181,7 +190,6 @@ function handleModuleAction(event) {
       updateSendButtonState();
       inputEl.focus();
     },
-    'show-why-response': showWhyResponse,
     'end-session': endSession,
     'apply-rest': applyRest,
   };
@@ -229,9 +237,8 @@ async function sendMessage() {
     const data = await readJsonResponse(res);
     if (!res.ok) throw new Error(connectionSummary(data));
     typingRow.classList.remove('visible');
-    lastEmotion = (data.debug && data.debug.emotion_label) || 'neutral';
-    addMessage(data.response, 'assistant', lastEmotion, data.debug?.explanation);
-    if (data.debug) updateDebug(data.debug);
+    // A chat reply is only the reply. What went on inside is the owner's Study page.
+    addMessage(data.response, 'assistant');
   } catch (err) {
     typingRow.classList.remove('visible');
     addNotice('Could not get a reply. ' + err.message, true);
@@ -278,40 +285,19 @@ async function restoreConversation({ authenticate = false } = {}) {
   }
 }
 
-function addMessage(text, role, emotion, explanation = null) {
+function addMessage(text, role) {
   const row = document.createElement('div');
   row.className = 'message-row ' + role;
   const isUser = role === 'user';
-  let headerExtra = '';
-  if (!isUser && emotion) {
-    headerExtra = '<span class="msg-mood-tag">' + esc(emotion) + '</span>';
-  }
   row.innerHTML =
     '<div class="message-inner">' +
       '<div class="msg-avatar ' + (isUser ? 'user-av' : 'agent-av') + '">' + (isUser ? 'Y' : esc(agentName.charAt(0).toUpperCase())) + '</div>' +
       '<div class="msg-content">' +
-        '<div class="msg-header"><span class="msg-name">' + (isUser ? 'You' : esc(agentName)) + '</span>' + headerExtra + '</div>' +
+        '<div class="msg-header"><span class="msg-name">' + (isUser ? 'You' : esc(agentName)) + '</span></div>' +
         '<div class="msg-body">' + (isUser ? esc(text) : renderMarkdown(text)) + '</div>' +
       '</div>' +
     '</div>';
   row.addEventListener('animationend', () => row.classList.add('is-settled'), { once: true });
-  if (!isUser) {
-    lastReply = row;
-    row.explanation = explanation;
-    if (explanation) {
-      const button = document.createElement('button');
-      button.className = 'message-why-btn';
-      button.type = 'button';
-      button.textContent = 'Why this response?';
-      button.setAttribute('aria-expanded', 'false');
-      row.explanationId = 'reply-explanation-' + ++explanationCount;
-      button.setAttribute('aria-controls', row.explanationId);
-      button.addEventListener('click', () => showWhyResponse(row));
-      row.explanationButton = button;
-      row.querySelector('.msg-content').appendChild(button);
-    }
-    document.getElementById('whyBtn').disabled = !explanation;
-  }
   messagesEl.appendChild(row);
   scrollToBottom();
   return row;
@@ -338,484 +324,6 @@ function addNotice(text, settingsLink = false) {
   return row;
 }
 
-// Mood color mapping
-function updateMood(d) {
-  const label = d.emotion_label || 'neutral';
-  const valence = d.modulator_snapshot?.valence ?? 0.5;
-  const arousal = d.modulator_snapshot?.arousal ?? 0.5;
-  const energy = d.modulator_snapshot?.energy ?? 1.0;
-
-  // Map to hue: low valence=blue(220), neutral=purple(260), high valence=gold(45)
-  let hue;
-  if (valence < 0.4) hue = 200 + (0.4 - valence) * 100; // 200-240 blue range
-  else if (valence > 0.6) hue = 260 - (valence - 0.6) * 500; // 260 down to ~60 warm
-  else hue = 260; // neutral purple
-  hue = ((hue % 360) + 360) % 360;
-
-  const sat = 40 + arousal * 30 + energy * 10;
-  const light = 45 + energy * 20;
-  const pulse = 4 - arousal * 2.5; // higher arousal = faster pulse
-  const contrast = resolveMoodContrast(hue, sat, light);
-
-  document.documentElement.style.setProperty('--mood-hue', hue.toFixed(0));
-  document.documentElement.style.setProperty('--mood-sat', sat.toFixed(0) + '%');
-  document.documentElement.style.setProperty('--mood-light', contrast.light.toFixed(0) + '%');
-  if (!sending) document.documentElement.style.setProperty('--mood-pulse', pulse.toFixed(1) + 's');
-
-  document.getElementById('moodLabel').textContent = label;
-}
-
-function refreshMoodContrast() {
-  updateMood(lastDebugPayload || {
-    emotion_label: lastEmotion || 'neutral',
-    modulator_snapshot: { valence: 0.5, arousal: 0.5, energy: 1 },
-  });
-}
-
-function hslToRgb(h, s, l) {
-  s /= 100; l /= 100;
-  const k = n => (n + h / 30) % 12;
-  const a = s * Math.min(l, 1 - l);
-  const f = n => l - a * Math.max(-1, Math.min(k(n) - 3, 9 - k(n), 1));
-  return [f(0), f(8), f(4)];
-}
-
-function relativeLuminance([r, g, b]) {
-  const lin = c => c <= 0.03928 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4);
-  return 0.2126 * lin(r) + 0.7152 * lin(g) + 0.0722 * lin(b);
-}
-
-function contrastRatio(L1, L2) {
-  const [hi, lo] = L1 > L2 ? [L1, L2] : [L2, L1];
-  return (hi + 0.05) / (lo + 0.05);
-}
-
-function resolveMoodContrast(hue, sat, light) {
-  const whiteLum = 1;
-  const darkLum = relativeLuminance([15 / 255, 11 / 255, 26 / 255]);
-  let nextLight = light;
-  let best = null;
-  for (let i = 0; i < 40; i++) {
-    const bgLum = relativeLuminance(hslToRgb(hue, sat, nextLight));
-    const whiteContrast = contrastRatio(bgLum, whiteLum);
-    const darkContrast = contrastRatio(bgLum, darkLum);
-    best = { light: nextLight, useDarkText: darkContrast >= whiteContrast, score: Math.max(whiteContrast, darkContrast) };
-    if (whiteContrast >= 4.5 || darkContrast >= 4.5) return best;
-    const target = darkContrast >= whiteContrast ? 65 : 35;
-    if (Math.abs(nextLight - target) < 0.5) break;
-    nextLight += nextLight < target ? 1 : -1;
-  }
-  return best || { light, useDarkText: false };
-}
-
-function updateDebug(d) {
-  DebugState.payload = d;
-  updateMood(d);
-  lastExplanation = d.explanation || null;
-  const whyBtn = document.getElementById('whyBtn');
-  if (whyBtn) whyBtn.disabled = !lastReply?.explanation;
-  updateExplanation(lastExplanation);
-  updatePersonaPanel(d.persona_view || null, d, lastDebugPayload);
-
-  const mods = ['arousal', 'valence', 'certainty', 'bonding', 'energy', 'resolution'];
-  const relationshipView = d.relationship_view || {};
-  const modView = relationshipView.modulators || {};
-  const clientDeltas = computeClientModulatorDeltas(d, lastDebugPayload);
-  for (const m of mods) {
-    const v = (d.modulator_snapshot && d.modulator_snapshot[m]) || 0;
-    document.getElementById('val-' + m).textContent = v.toFixed(2);
-    document.documentElement.style.setProperty('--gauge-' + m, (v * 100) + '%');
-    const viewDelta = modView[m] ? modView[m].delta : null;
-    updateDelta('delta-' + m, viewDelta ?? clientDeltas[m]);
-  }
-
-  document.getElementById('eventType').textContent = d.event_classified || '\u2014';
-  document.getElementById('eventIntensity').textContent = d.event_intensity ? d.event_intensity.toFixed(2) : '\u2014';
-  document.getElementById('eventSpike').textContent = d.is_spike ? 'YES' : 'no';
-
-  if (d.person_profile) {
-    document.getElementById('personTrust').textContent = d.person_profile.trust.toFixed(2);
-    document.getElementById('personInteractions').textContent = d.person_profile.interaction_count;
-  }
-  if (d.self_profile) {
-    document.getElementById('selfStrengths').textContent = d.self_profile.strengths.join(', ') || '\u2014';
-    document.getElementById('selfFlaws').textContent = d.self_profile.flaws.join(', ') || '\u2014';
-    document.getElementById('selfDissonance').textContent = d.self_profile.dissonance.toFixed(2);
-  }
-
-  const cEl = document.getElementById('contradictions');
-  cEl.innerHTML = (d.contradiction_flags && d.contradiction_flags.length > 0)
-    ? d.contradiction_flags.map(f => '<span class="debug-flag">' + esc(f) + '</span>').join('')
-    : '<span class="debug-none">None</span>';
-
-  const mEl = document.getElementById('memories');
-  mEl.innerHTML = (d.retrieved_memories && d.retrieved_memories.length > 0)
-    ? d.retrieved_memories.map(m => '<div class="debug-mem markdown-copy">' + renderMarkdown(m.summary) + ' <span class="dl">(v=' + m.valence.toFixed(2) + ')</span>' + (m.spike ? ' \u26a1' : '') + '</div>').join('')
-    : '<span class="debug-none">None</span>';
-
-  document.getElementById('selfCheckPassed').textContent = d.self_check_passed ? 'yes' : 'NO';
-  document.getElementById('selfCheckIssues').textContent = (d.self_check_issues && d.self_check_issues.length) ? d.self_check_issues.join('; ') : '\u2014';
-
-  updateAnticipation(d.anticipation);
-  updateDialogueTrace(d.dialogue_trace);
-  updateDefense(d.defense_activation);
-  updateRelationshipState(d, relationshipView);
-  updateMemoryInspector(d, relationshipView);
-  document.getElementById('unresolvedCount').textContent = d.unresolved_count || 0;
-  updateUnresolvedItems(d.unresolved_items);
-  lastDebugPayload = d;
-}
-
-function updatePersonaPanel(view, currentDebug, previousDebug) {
-  PersonaPanelState.view = view;
-  const el = document.getElementById('personaPanel');
-  if (!el) return;
-  if (!view || view.active === false) {
-    el.innerHTML = '<span class="debug-none">No persona state yet.</span>';
-    return;
-  }
-  const emotions = view.emotions || {};
-  const relationship = view.relationship || {};
-  const perception = view.perception || {};
-  const life = view.life || {};
-  const memory = view.memory || {};
-  const skillsTools = view.skills_tools || {};
-  const drivers = (emotions.drivers || []).slice(0, 4);
-  const mods = emotions.modulators || {};
-  const pressures = Object.entries(life.active_pressures || {});
-  const clientDeltas = computeClientModulatorDeltas(currentDebug || {}, previousDebug || null);
-
-  let html = '<div class="persona-hero">' +
-    '<div class="persona-emotion">' + esc(emotions.simple_label || emotions.primary || 'neutral') + '</div>' +
-    '<div class="persona-sub">best-fit state: ' + esc(emotions.primary || 'neutral') +
-    ' · intensity ' + formatNumber(emotions.intensity) +
-    ' · confidence ' + formatNumber(emotions.confidence) + '</div>' +
-    '<div class="persona-drivers">' +
-    (drivers.length ? drivers.map(d => '<span class="debug-chip">' + esc(d) + '</span>').join('') : '<span class="debug-chip">balanced state</span>') +
-    '</div></div>';
-
-  html += personaRow('Perception', perception.summary || 'No perception recorded.');
-  html += personaRow('Approach', (relationship.strategy_label || 'No approach selected') + (relationship.strategy_reason_label ? ' · ' + relationship.strategy_reason_label : ''));
-  html += personaRow('Open loops', String(relationship.open_loop_count || 0));
-  html += personaRow('Memory used', 'relationship ' + yesNo(memory.relationship_context_used) + ' · long-term ' + (memory.long_term_count || 0) + ' · semantic ' + (memory.semantic_count || 0));
-  html += personaRow('Skills/tools', (skillsTools.enabled_skill_count || 0) + ' skill(s) · ' + (skillsTools.tools_used || 0) + ' tool(s) used');
-
-  html += '<div class="debug-item debug-stack-title"><span class="dl">Emotion drivers</span></div>';
-  for (const key of ['arousal', 'valence', 'certainty', 'bonding', 'energy', 'resolution']) {
-    const item = mods[key] || {};
-    html += personaBar(key, item.value, item.level, item.delta ?? clientDeltas[key]);
-  }
-  if (pressures.length) {
-    html += '<div class="debug-item debug-stack-title"><span class="dl">Life pressures</span></div>';
-    for (const [key, value] of pressures.slice(0, 5)) {
-      html += personaBar(key.replace(/_pressure$/, ''), Math.abs(Number(value) || 0) * 20, signed(Number(value) || 0), null, true);
-    }
-  }
-  el.innerHTML = html;
-}
-
-function personaRow(label, value) {
-  return '<div class="persona-row"><span>' + esc(label) + '</span><span class="markdown-copy">' + renderMarkdown(value || '\u2014') + '</span></div>';
-}
-
-function personaBar(label, value, detail, delta, pressure) {
-  const v = Math.max(0, Math.min(1, Number(value) || 0));
-  const deltaText = typeof delta === 'number' ? ' ' + signed(delta) : '';
-  return '<div class="debug-card ' + (pressure ? 'persona-pressure' : '') + '">' +
-    '<strong>' + esc(label) + '</strong> <span class="dl">' + esc(detail || '') + esc(deltaText) + '</span>' +
-    '<div class="persona-bar"><progress value="' + (v * 100).toFixed(0) + '" max="100"></progress></div>' +
-    '</div>';
-}
-
-function yesNo(value) {
-  return value ? 'yes' : 'no';
-}
-
-function updateExplanation(explanation) {
-  const el = document.getElementById('turnExplanation');
-  if (!el) return;
-  if (!explanation) {
-    el.innerHTML = '<span class="debug-none">\u2014</span>';
-    return;
-  }
-  el.innerHTML = '<div class="explain-box">' +
-    explanationLine('Interpretation', explanation.interpretation) +
-    explanationLine('Strategy', explanation.strategy) +
-    explanationLine('State', explanation.state) +
-    explanationLine('Memory', explanation.memory) +
-    explanationLine('Life History', explanation.life_history) +
-    explanationLine('Tools', explanation.tools) +
-    explanationLine('Limits', explanation.limits) +
-    '</div>';
-}
-
-function explanationLine(label, value) {
-  return '<div><strong>' + esc(label) + '</strong><div class="markdown-copy">' + renderMarkdown(value || '') + '</div></div>';
-}
-
-function computeClientModulatorDeltas(current, previous) {
-  const deltas = {};
-  if (!previous || previous.timestamp === current.timestamp) return deltas;
-  const cur = current.modulator_snapshot || {};
-  const prev = previous.modulator_snapshot || {};
-  for (const key of ['arousal', 'valence', 'certainty', 'bonding', 'energy', 'resolution']) {
-    if (typeof cur[key] === 'number' && typeof prev[key] === 'number') {
-      deltas[key] = Number((cur[key] - prev[key]).toFixed(6));
-    }
-  }
-  return deltas;
-}
-
-function updateDelta(id, value) {
-  const el = document.getElementById(id);
-  if (!el) return;
-  el.classList.remove('pos', 'neg');
-  if (typeof value !== 'number' || !Number.isFinite(value)) {
-    el.textContent = '\u2014';
-    return;
-  }
-  if (Math.abs(value) < 0.0005) {
-    el.textContent = '0.00';
-    return;
-  }
-  el.textContent = (value > 0 ? '+' : '') + value.toFixed(2);
-  el.classList.add(value > 0 ? 'pos' : 'neg');
-}
-
-function updateRelationshipState(debug, view) {
-  const el = document.getElementById('relationshipState');
-  if (!el) return;
-  view = view || {};
-  const mods = view.modulators || {};
-  const loops = view.open_loops || [];
-  const events = view.recent_relationship_events || [];
-  const influence = nonNeutralInfluence(view.life_influence || {});
-  const effects = view.life_influence_effects || {};
-  const effectEntries = Object.entries(effects);
-
-  const relationship = debug.persona_view?.relationship || {};
-  let html = '<div class="debug-item"><span class="dl">Approach</span> ' + esc(relationship.strategy_label || 'No approach selected') + '</div>';
-  html += '<div class="debug-item"><span class="dl">Reason</span> ' + esc(relationship.strategy_reason_label || 'No reason recorded') + '</div>';
-  html += '<div class="debug-grid">' +
-    relationshipMetric('Trust', view.trust?.value, view.trust?.delta) +
-    relationshipMetric('Bonding', mods.bonding?.value, mods.bonding?.delta) +
-    relationshipMetric('Resolution', mods.resolution?.value, mods.resolution?.delta) +
-    '<div class="debug-chip">Open loops ' + esc(String(loops.length || debug.relationship_context?.open_loop_count || 0)) + '</div>' +
-    '</div>';
-
-  html += '<div class="debug-item debug-stack-title"><span class="dl">Active loops</span></div>';
-  html += loops.length ? '<div class="debug-list">' + loops.map(renderLoopCard).join('') + '</div>' : '<span class="debug-none">None</span>';
-  html += '<div class="debug-item debug-stack-title"><span class="dl">Recent events</span></div>';
-  html += events.length ? '<div class="debug-list">' + events.map(renderRelationshipEvent).join('') + '</div>' : '<span class="debug-none">None</span>';
-
-  if (influence.length) {
-    html += '<div class="debug-item debug-stack-title"><span class="dl">LifeInfluence</span></div>';
-    html += '<div class="debug-list">' + influence.map(([k, v]) => '<span class="debug-chip">' + esc(k.replace(/_pressure$/, '')) + ' ' + signed(v) + '</span>').join('') + '</div>';
-  }
-  if (effectEntries.length) {
-    html += '<div class="debug-item debug-stack-title"><span class="dl">Influence effects</span></div>';
-    html += '<div class="debug-list">' + effectEntries.map(([k, v]) => '<span class="debug-chip">' + esc(k) + ' ' + esc(String(v)) + '</span>').join('') + '</div>';
-  }
-  el.innerHTML = html;
-}
-
-function relationshipMetric(label, value, delta) {
-  const valueText = typeof value === 'number' ? value.toFixed(2) : '\u2014';
-  const deltaText = typeof delta === 'number' ? ' ' + signed(delta) : '';
-  return '<div class="debug-chip">' + esc(label) + ' ' + valueText + esc(deltaText) + '</div>';
-}
-
-function renderLoopCard(loop) {
-  const status = loop.status || 'open';
-  const cls = status === 'resolved' ? 'resolved' : 'open';
-  return '<div class="debug-card ' + cls + '">' +
-    '<strong>' + esc(loop.topic || loop.loop_kind || 'loop') + '</strong><br>' +
-    esc(loop.description || '') +
-    '<div class="dl">intensity ' + formatNumber(loop.intensity) + ' · ' + esc(status) + '</div>' +
-    '</div>';
-}
-
-function renderRelationshipEvent(event) {
-  return '<div class="debug-card">' +
-    '<strong>' + esc((event.event_kind || 'event').replace(/_/g, ' ')) + '</strong> ' +
-    esc(event.topic || '') +
-    '<div>' + esc(event.summary || '') + '</div>' +
-    '<div class="dl">intensity ' + formatNumber(event.intensity) + formatTime(event.created_at) + '</div>' +
-    '</div>';
-}
-
-function updateMemoryInspector(debug, view) {
-  const el = document.getElementById('memoryInspector');
-  if (!el) return;
-  view = view || {};
-  const rel = debug.relationship_context || {};
-  const loops = view.open_loops || rel.active_loops || [];
-  const events = view.recent_relationship_events || rel.recent_events || [];
-  const longTerm = (debug.retrieved_memories || []).slice(0, 3);
-  const semantic = (debug.semantic_memories || []).slice(0, 3);
-  const life = debug.life_history_context || {};
-  const beliefs = (life.beliefs || []).slice(0, 3);
-  const drives = (life.drives || []).slice(0, 3);
-
-  let html = '';
-  html += memoryBlock('Relationship', compactRelationshipMemory(loops, events));
-  html += memoryBlock('Long-term', longTerm.map(m => esc(m.summary || '')).filter(Boolean));
-  html += memoryBlock('Semantic', semantic.map(m => esc(m.summary || m.topic || '')).filter(Boolean));
-  html += memoryBlock('Life History', compactLifeMemory(beliefs, drives));
-  el.innerHTML = html || '<span class="debug-none">None</span>';
-}
-
-function memoryBlock(label, items) {
-  if (!items || !items.length) return '<div class="debug-item"><span class="dl">' + esc(label) + '</span> <span class="debug-none">None</span></div>';
-  return '<div class="debug-item"><span class="dl">' + esc(label) + '</span></div><div class="debug-list">' +
-    items.slice(0, 3).map(item => '<div class="debug-card">' + item + '</div>').join('') +
-    '</div>';
-}
-
-function compactRelationshipMemory(loops, events) {
-  const parts = [];
-  for (const loop of loops.slice(0, 2)) {
-    parts.push(esc('Open: ' + (loop.topic || loop.description || 'relationship loop')));
-  }
-  for (const event of events.slice(0, 2)) {
-    parts.push(esc((event.event_kind || 'event').replace(/_/g, ' ') + ': ' + (event.topic || event.summary || 'relationship event')));
-  }
-  return parts;
-}
-
-function compactLifeMemory(beliefs, drives) {
-  const parts = [];
-  for (const belief of beliefs) {
-    parts.push(esc('Belief: ' + (belief.subject || belief.summary || belief.content || 'life belief')));
-  }
-  for (const drive of drives) {
-    const name = drive.name || 'drive';
-    const delta = typeof drive.delta === 'number' ? ' ' + signed(drive.delta) : '';
-    parts.push(esc('Drive: ' + name + delta));
-  }
-  return parts;
-}
-
-function nonNeutralInfluence(influence) {
-  return Object.entries(influence).filter(([, v]) => typeof v === 'number' && Math.abs(v) >= 0.0005);
-}
-
-function signed(value) {
-  if (typeof value !== 'number' || !Number.isFinite(value)) return '';
-  if (Math.abs(value) < 0.0005) return '0.00';
-  return (value > 0 ? '+' : '') + value.toFixed(2);
-}
-
-function formatNumber(value) {
-  return typeof value === 'number' ? value.toFixed(2) : '\u2014';
-}
-
-function formatTime(timestamp) {
-  if (!timestamp) return '';
-  const date = new Date(timestamp * 1000);
-  if (Number.isNaN(date.getTime())) return '';
-  return ' · ' + date.toLocaleString();
-}
-
-function showWhyResponse(reply = lastReply) {
-  if (!reply?.explanation) return;
-  if (!reply.explanationCard) {
-    const card = document.createElement('aside');
-    card.className = 'response-explanation';
-    card.id = reply.explanationId;
-    card.setAttribute('role', 'note');
-    card.setAttribute('aria-label', 'Explanation of this reply');
-    const heading = document.createElement('div');
-    heading.className = 'response-explanation-heading';
-    const title = document.createElement('strong');
-    title.textContent = 'Why this response?';
-    const dismiss = document.createElement('button');
-    dismiss.className = 'message-why-btn';
-    dismiss.type = 'button';
-    dismiss.textContent = 'Dismiss';
-    dismiss.setAttribute('aria-label', 'Dismiss explanation');
-    dismiss.addEventListener('click', () => {
-      card.hidden = true;
-      reply.explanationButton.setAttribute('aria-expanded', 'false');
-      reply.explanationButton.focus();
-    });
-    heading.append(title, dismiss);
-    const body = document.createElement('div');
-    body.className = 'response-explanation-body';
-    body.innerHTML = [
-      ['Interpretation', 'interpretation'], ['Approach', 'strategy'],
-      ['Modeled state', 'state'], ['Memory', 'memory'],
-      ['Life History', 'life_history'], ['Tools', 'tools'], ['Limits', 'limits'],
-    ].filter(([, key]) => reply.explanation[key])
-      .map(([label, key]) => explanationLine(label, reply.explanation[key])).join('');
-    card.append(heading, body);
-    reply.querySelector('.msg-content').appendChild(card);
-    reply.explanationCard = card;
-  }
-  reply.explanationCard.hidden = false;
-  reply.explanationButton.setAttribute('aria-expanded', 'true');
-}
-
-function updateAnticipation(ant) {
-  const el = document.getElementById('anticipation');
-  if (!ant || ant.confidence === 0) { el.innerHTML = '<span class="debug-none">No prediction</span>'; return; }
-  const topics = ant.predicted_topics.length > 0
-    ? ant.predicted_topics.map(t => '<span class="topic-tag">' + esc(t) + '</span>').join('')
-    : '<span class="dl">none</span>';
-  const shifts = Object.entries(ant.modulator_pre_shifts || {}).map(([k,v]) => k + ': ' + (v>0?'+':'') + v.toFixed(2)).join(', ') || 'none';
-  el.innerHTML = '<div class="anticipation-box">' +
-    '<div><span class="dl">Topics</span> ' + topics + '</div>' +
-    '<div><span class="dl">Tone</span> ' + esc(ant.predicted_emotional_tone) + '</div>' +
-    '<div><span class="dl">Confidence</span> ' + ant.confidence.toFixed(2) + '</div>' +
-    '<div><span class="dl">Pre-shifts</span> ' + shifts + '</div>' +
-    '<div class="debug-note debug-note-tight">' + esc(ant.basis) + '</div></div>';
-}
-
-function updateDialogueTrace(trace) {
-  const el = document.getElementById('dialogueTrace');
-  if (!trace) { el.innerHTML = '<span class="debug-none">\u2014</span>'; return; }
-  let h = '';
-  for (const r of trace.rounds) {
-    const st = r.slow_path_approved ? '<span class="approved">APPROVED</span>' : '<span class="objection">OBJECTION</span>';
-    h += '<div class="dialogue-round"><div class="rh">Round ' + r.round_number + ' ' + st + '</div>' +
-      '<div><span class="fast">Fast:</span></div><div class="ct">' + esc(trunc(r.fast_path_candidate, 200)) + '</div>' +
-      '<div><span class="slow">Slow:</span></div><div class="ct">' + esc(trunc(r.slow_path_evaluation, 200)) + '</div>';
-    if (r.objection_reason) h += '<div class="debug-note debug-note-danger">Objection: ' + esc(r.objection_reason) + '</div>';
-    h += '</div>';
-  }
-  const dl = trace.reached_deadlock ? '<span class="debug-flag">DEADLOCK' + (trace.deadlock_resolution ? ' \u2192 ' + trace.deadlock_resolution : '') + '</span> ' : '';
-  h += '<div class="tension-meter"><span>Tension</span><progress class="tension-progress" value="' + (trace.tension_level * 100).toFixed(0) + '" max="100"></progress><span>' + trace.tension_level.toFixed(2) + '</span></div>';
-  h += '<div class="debug-note debug-note-tight">' + dl + 'Path: ' + trace.dominant_path + ' &middot; LLM: ' + trace.total_llm_calls + '</div>';
-  el.innerHTML = h;
-}
-
-function updateDefense(defense) {
-  const el = document.getElementById('defense');
-  if (!defense) { el.innerHTML = '<span class="debug-none">None</span>'; return; }
-  const rp = (defense.raw_intensity * 100).toFixed(0), ep = (defense.expressed_intensity * 100).toFixed(0);
-  el.innerHTML = '<div class="defense-box">' +
-    '<div class="dt">' + defense.defense_type + '</div>' +
-    '<div class="ib"><span class="debug-bar-label">Raw</span><div class="bt"><progress class="defense-progress raw" value="' + rp + '" max="100"></progress></div><span class="debug-bar-value">' + defense.raw_intensity.toFixed(2) + '</span></div>' +
-    '<div class="ib"><span class="debug-bar-label">Expr</span><div class="bt"><progress class="defense-progress expressed" value="' + ep + '" max="100"></progress></div><span class="debug-bar-value">' + defense.expressed_intensity.toFixed(2) + '</span></div>' +
-    '<div class="debug-note debug-note-warning">Suppressed: ' + defense.suppression_delta.toFixed(2) + '</div>' +
-    '<div class="debug-note debug-note-tight">' + esc(defense.reason) + '</div></div>';
-}
-
-function updateUnresolvedItems(items) {
-  const el = document.getElementById('unresolvedItems');
-  if (!items || !items.length) { el.innerHTML = ''; return; }
-  el.innerHTML = items.map(i => {
-    const dr = i.decay_rate === 0 ? 'no decay' : i.decay_rate.toFixed(2) + '/hr';
-    return '<div class="unresolved-item"><span class="source-tag">' + esc(i.source) + '</span> ' +
-      '<span class="debug-muted-inline">' + esc(trunc(i.description, 100)) + '</span>' +
-      '<div class="debug-note">intensity: ' + i.intensity.toFixed(2) + ' &middot; ' + dr + '</div></div>';
-  }).join('');
-}
-
-function toggleDebug() {
-  DebugState.open = !DebugState.open;
-}
-
 // Session actions
 async function endSession() {
   if (sending || sessionActionPending || restoringHistory) return;
@@ -832,9 +340,6 @@ async function endSession() {
       ? `Saved ${savedCount} ${savedCount === 1 ? 'thing' : 'things'} from this conversation · new conversation started`
       : 'Nothing saved from this conversation · new conversation started';
     notice.title = 'Stored memories and preferences remain. Earlier messages stay visible until you reload; only the current conversation is restored after reload.';
-    lastExplanation = null;
-    lastReply = null;
-    document.getElementById('whyBtn').disabled = true;
   } catch (err) {
     notice.textContent = 'Could not end the session. ' + err.message;
   } finally {
@@ -851,10 +356,7 @@ async function applyRest() {
     const res = await authedFetch('/rest', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({hours: 1.0, user_id: userId, chat_id: chatId}) });
     const data = await readJsonResponse(res);
     if (!res.ok) throw new Error(connectionSummary(data));
-    addNotice('Applied one simulated hour of recovery. Modeled energy: ' + data.energy_before.toFixed(2) + ' \u2192 ' + data.energy_after.toFixed(2) + '. You can keep chatting.');
-    const dr = await authedFetch('/debug?' + new URLSearchParams({user_id: userId, chat_id: chatId}));
-    const dd = await readJsonResponse(dr);
-    if (dd.modulator_snapshot) updateDebug(dd);
+    addNotice('Applied one simulated hour of recovery. You can keep chatting.');
   } catch (err) { addNotice('Could not apply rest. ' + err.message); }
   finally {
     sessionActionPending = false;
