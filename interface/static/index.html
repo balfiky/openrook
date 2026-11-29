@@ -45,8 +45,8 @@
 
     <div class="wizard-panel" id="wizPanel-1">
       <h2 class="wizard-title">Welcome</h2>
-      <p class="wizard-sub">An agent with persistent memory and a modeled mood that changes with conversation.</p>
-      <p class="wizard-body">Connect a model, choose a character, and start chatting. You can also add background material to shape its outlook. Mood and relationship state are software models, not feelings.</p>
+      <p class="wizard-sub">An agent with persistent memory and a history of its own.</p>
+      <p class="wizard-body">Connect a model, choose a character, and start chatting. You can also add background material to shape its outlook. What it remembers and how it relates to people are software models, not feelings.</p>
       <div class="wizard-consent">
         <p class="wizard-consent-text">OpenRook stores memory and relationship state locally across conversations. Your chosen model receives prompts and relevant stored context: hosted, Codex, and OpenRouter backends send these to their providers. Use a local model to keep model calls local. See <a href="/PRIVACY.md" target="_blank" rel="noopener">PRIVACY.md</a> for storage and deletion details.</p>
         <label class="wizard-consent-label"><input type="checkbox" id="wiz-consent-checkbox"> I understand that OpenRook persists memory and relationship state.</label>
@@ -112,6 +112,7 @@
     <div class="wizard-panel" id="wizPanel-4" hidden>
       <h2 class="wizard-title">Identity</h2>
       <p class="wizard-sub">Choose the base character. These are starting weights, not a permanent cage.</p>
+      <div class="wizard-warning" id="wizNewCharacterWarning" role="alert" hidden>This replaces the current character. Its memory, life history, study log and sessions are archived first and can be restored, but the new character starts with none of them.</div>
       <div class="wizard-fields">
         <div class="wizard-grid">
           <div><label for="wiz-soul-name">Name</label><input id="wiz-soul-name" type="text" value="OpenRook" placeholder="Jarvis"></div>
@@ -188,18 +189,6 @@
       <div class="settings-section"><h3>Setup <button class="secondary" data-action="open-wizard">Launch Setup Wizard</button></h3><div class="settings-mini" id="setupSummary">Setup state not loaded.</div>
         <label class="settings-inline"><input id="cfg-setup_completed" type="checkbox"> Mark first-run setup complete</label>
       </div>
-      <div class="settings-section"><h3>Identity</h3>
-        <div class="settings-mini">Who your agent is. One text box is enough; OpenRook parses it into the internal soul fields when you save.</div>
-        <div class="settings-grid">
-          <div class="settings-field full"><label for="soul-text">Identity Text</label><textarea id="soul-text" rows="14" placeholder="Name: Jarvis&#10;&#10;You are Jarvis. Sharp, opinionated, concise.&#10;&#10;Core tone: Sarcastic, warm underneath the bite.&#10;&#10;Boundaries: Never say as an AI. Never use the word delve."></textarea></div>
-        </div>
-
-        <div class="settings-actions">
-          <button data-action="save-soul">Save Identity</button>
-          <button class="secondary" data-action="load-soul">Reload</button>
-        </div>
-        <div class="admin-test-result" id="test-soul" hidden></div>
-      </div>
       <div class="settings-section"><h3>Runtime</h3><div class="settings-grid">
         <div class="settings-field full"><label for="cfg-data_dir">Data Directory</label><input id="cfg-data_dir" type="text"></div>
         <div class="settings-field"><label for="cfg-max_queue_per_user">Max Queue/User</label><input id="cfg-max_queue_per_user" type="number" min="1"></div>
@@ -240,27 +229,6 @@
         </div>
         <div class="admin-test-result" id="test-maintenance" hidden></div>
       </div>
-      <div class="settings-section danger"><h3>Danger Zone</h3><div class="settings-mini">Destructive operator actions. Each requires an exact typed confirmation string — see hints below every input.</div>
-        <div class="settings-danger-banner">
-          Reset Session drains and clears one active session. Delete User Data removes all persisted memory and sessions for a <span class="code">platform:user_id</span>; the shared self-model DB is preserved by design.
-        </div>
-        <div class="settings-grid">
-          <div class="settings-field full"><label for="admin-reset-session_key">Reset Session Key</label><input id="admin-reset-session_key" type="text" placeholder="web:alice:default"><div class="settings-note">Format: <span class="secret-hint">platform:user_id:chat_id</span></div></div>
-          <div class="settings-field full"><label for="admin-reset-confirmation">Reset Confirmation</label><input id="admin-reset-confirmation" type="text" placeholder="RESET web:alice:default"><div class="settings-note">Must be exactly: <span class="secret-hint">RESET &lt;session_key&gt;</span></div></div>
-        </div>
-        <div class="settings-actions">
-          <button class="danger" data-action="reset-admin-session">Reset Session</button>
-        </div>
-        <div class="settings-grid">
-          <div class="settings-field"><label for="admin-delete-platform">Delete Platform</label><input id="admin-delete-platform" type="text" placeholder="web"></div>
-          <div class="settings-field"><label for="admin-delete-user_id">Delete User ID</label><input id="admin-delete-user_id" type="text" placeholder="alice"></div>
-          <div class="settings-field full"><label for="admin-delete-confirmation">Delete Confirmation</label><input id="admin-delete-confirmation" type="text" placeholder="DELETE web:alice"><div class="settings-note">Must be exactly: <span class="secret-hint">DELETE &lt;platform&gt;:&lt;user_id&gt;</span></div></div>
-        </div>
-        <div class="settings-actions">
-          <button class="danger" data-action="delete-admin-user">Delete User Data</button>
-        </div>
-        <div class="admin-test-result" id="test-danger" hidden></div>
-      </div>
       <div class="settings-section"><h3>Proactive</h3><div class="settings-grid">
         <div class="settings-field"><label for="cfg-proactive_enabled">Enabled</label><select id="cfg-proactive_enabled"><option value="false">No</option><option value="true">Yes</option></select></div>
         <div class="settings-field"><label for="cfg-proactive_idle_threshold">Idle Threshold (s)</label><input id="cfg-proactive_idle_threshold" type="number" min="0"></div>
@@ -290,7 +258,7 @@
         <img class="empty-mark" src="/assets/openrook-mark.svg" alt="" aria-hidden="true">
         <h1 class="empty-title" id="emptyTitle">OpenRook</h1>
         <div class="empty-sub">An agent with a history of its own.</div>
-        <p class="empty-detail">Preferences, relationship history, and a modeled mood can carry into later conversations. Share something to remember, then come back to it.</p>
+        <p class="empty-detail">Preferences and relationship history can carry into later conversations. Share something to remember, then come back to it.</p>
         <div class="starter-prompts" aria-label="Conversation starters">
           <button class="starter-prompt" data-action="starter-prompt" data-prompt="I prefer short answers. Please remember that.">Remember a preference</button>
           <button class="starter-prompt" data-action="starter-prompt" data-prompt="Help me think through a project.">Think through a project</button>
@@ -312,10 +280,6 @@
         <button class="send-btn" id="sendBtn" data-action="send-message" aria-label="Send message" disabled>
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><line x1="22" y1="2" x2="11" y2="13"/><polygon points="22 2 15 22 11 13 2 9 22 2"/></svg>
         </button>
-      </div>
-      <div class="session-actions">
-        <button class="session-btn" data-action="end-session" title="Save a conversation summary to memory and clear short-term context for a fresh session.">End Session</button>
-        <button class="session-btn" data-action="apply-rest" title="Apply one simulated hour of recovery to modeled energy and mood. This does not pause the app.">Rest (1hr)</button>
       </div>
     </div>
   </div>

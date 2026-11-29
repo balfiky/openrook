@@ -84,6 +84,8 @@ def _create_admin_backup(config: RuntimeConfig, *, include_data: bool) -> dict:
     file_count = 0
     data_root = os.path.realpath(config.data_dir)
     backup_root = os.path.realpath(backup_dir)
+    # Archived characters are already whole copies; zipping them would make every backup grow without limit.
+    archives_root = os.path.realpath(os.path.join(config.data_dir, "archives"))
     archive_realpath = os.path.realpath(archive_path)
     export_payload = _admin_redacted_config_export(config)
 
@@ -101,6 +103,9 @@ def _create_admin_backup(config: RuntimeConfig, *, include_data: bool) -> dict:
                     if not _is_relative_to(
                         os.path.realpath(os.path.join(root, dirname)),
                         backup_root,
+                    ) and not _is_relative_to(
+                        os.path.realpath(os.path.join(root, dirname)),
+                        archives_root,
                     )
                 ]
                 for filename in files:

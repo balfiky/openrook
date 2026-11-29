@@ -420,7 +420,7 @@ Persistence is deliberately split:
 |---|---|
 | `data/<platform>_<user_id>/openrook.db` | per-user long-term emotional, semantic, relationship, and profile data |
 | `data/<platform>_<user_id>/sessions/<chat_id>.json` | per-chat session engine state |
-| `data/<platform>_<user_id>/sessions/<chat_id>.history.json` | active hot transcript restored until session end, `/reset`, or `/new` |
+| `data/<platform>_<user_id>/sessions/<chat_id>.history.json` | active hot transcript restored until session end (a quiet conversation ends by itself), the owner's `/reset` or `/new`, or Settings > Testing |
 | `data/shared/self_model.db` | assistant self-model shared across users |
 | `data/shared/life_history.db` | birth/provenance, consolidated self, grounded evidence and experience/evolution ledger |
 | `data/shared/agent_runtime.db` | research birth manifest, global affect, intentions, outcomes, commitments and event history |
@@ -873,3 +873,12 @@ update the marked pieces in the same PR:
 Diagrams regenerate with `python3 openrook_tools/render_diagram_pngs.py` after
 editing `openrook_tools/build_diagrams.py`. See
 [CONTRIBUTING.md](../CONTRIBUTING.md) for rendering dependencies and fonts.
+
+## Owner controls (Phase 7)
+
+The personality is authored once. `runtime/character_archive.py` archives a whole character (everything in the
+data directory except `archives`, `backups`, `workspace`, `skills` and `admin_state.json`) under
+`<data_dir>/archives/<id>/` and restores one by copying. `interface/routes_character.py` serves the owner-only
+`/admin/character` routes; Settings shows the character read-only, Settings > Testing holds Rest, End session,
+reset and memory wipe, and mood and energy appear only there. See
+[Phase 7](development/phase7-owner-controls.md).

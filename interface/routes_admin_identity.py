@@ -8,6 +8,7 @@ monkeypatching on ``interface.api`` keeps working.
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import copy
 import hashlib
@@ -124,7 +125,44 @@ async def admin_import_soul(req: api_mod.AdminSoulImportRequest) -> dict:
 
 @router.post("/admin/soul")
 async def admin_update_soul(req: api_mod.AdminSoulUpdateRequest) -> dict:
-    """Save setup personality. Existing subjects retain their stored birth/self."""
+    """Save the setup personality of a character that has not been born yet.
+
+    A living character's personality is authored once. Saving a different one is a new
+    character, made through ``POST /admin/character/replace`` so the old one is archived.
+    """
+    from interface import character_state
+    from runtime import character_archive
+
+    data_dir = api_mod._load_runtime_config().data_dir
+    if character_state.has_lived(data_dir):
+        raise HTTPException(
+            status_code=409,
+            detail=(
+                "A character already lives here, and its personality is authored once. "
+                "Use Create a new character in Settings to replace it; the current one is archived first."
+            ),
+        )
+    if character_archive.is_living(data_dir):
+        # Born (Settings alone does that) but never lived: its frozen birth would ignore this save, so it is
+        # archived first, with the gate held until the new personality file is in place.
+        from interface.routes_character import exclusive_window
+
+        in_use = Path(_soul_path_in_use(api_mod._soul_yaml_path()))
+        async with exclusive_window(own_requests=1):
+            archived = await asyncio.to_thread(
+                character_archive.archive_current, data_dir, soul_file=in_use if in_use.is_file() else None,
+                reason="born but never lived, replaced by saving a personality",
+            )
+            try:
+                return await _save_soul(req)
+            except Exception:
+                if archived is not None:
+                    await asyncio.to_thread(character_archive.undo_archive, data_dir, archived)
+                raise
+    return await _save_soul(req)
+
+
+async def _save_soul(req: api_mod.AdminSoulUpdateRequest) -> dict:
     from config.loader import reset_config
 
     path = api_mod._soul_yaml_path()

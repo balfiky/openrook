@@ -2860,6 +2860,24 @@ class CognitivePipeline:
         self._memory_write_baseline = self._memory_write_count()
         return result
 
+    def digest_idle(self, user_id: str = "default") -> DigestedSession | None:
+        """Digest what has not been digested yet when a conversation goes idle, keeping its transcript.
+
+        It is End Session's own digestion, and short-term memory is cleared by it, so a later End Session or a
+        second idle eviction digests only turns made since. The visible transcript and the reply ledger are put
+        back, so the person who returns still finds the conversation. Research has its own episode lifecycle.
+        """
+        if self._research_mode or self._research_owner is not None or not self.short_term.all():
+            return None
+        history = list(self._conversation_history)
+        replies = dict(self._assistant_replies)
+        try:
+            return self.end_session(user_id=user_id)
+        finally:
+            self._conversation_history[:] = history
+            self._assistant_replies.clear()
+            self._assistant_replies.update(replies)
+
     # Research retains its existing episode salience gates. Ordinary episodes
     # need material, rather than an emotional-intensity or trust threshold.
     _AUTOBIO_PEAK_INTENSITY = 0.6

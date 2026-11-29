@@ -37,6 +37,7 @@ from fastapi.responses import HTMLResponse, RedirectResponse, JSONResponse
 from pydantic import BaseModel, Field, field_validator, model_validator
 
 from interface.auth import build_require_bearer, build_require_owner, verify_bearer
+from interface import character_gate
 from interface.errors import llm_error_payload, redact_error
 from interface.v1 import build_v1_router
 from pipeline import CognitivePipeline
@@ -63,15 +64,20 @@ _serve_started_at: float = time.time()
 _background_shutdown_tasks: set[asyncio.Task] = set()
 
 
+def start_background_work(config: RuntimeConfig) -> None:
+    """Start the runtime's background loops when they are due: at startup and after a character is restored."""
+    from pathlib import Path
+
+    if config.proactive_enabled or (Path(config.data_dir) / "shared" / "agent_runtime.db").is_file():
+        get_session_manager().start_background()
+
+
 @asynccontextmanager
 async def _lifespan(app: FastAPI):
     # Start Telegram channel if configured
     config = _load_runtime_config()
     await _restart_telegram_channel(config)
-    from pathlib import Path
-
-    if config.proactive_enabled or (Path(config.data_dir) / "shared" / "agent_runtime.db").is_file():
-        get_session_manager().start_background()
+    start_background_work(config)
     yield
     # Shutdown
     global _session_manager, _pipeline_override
@@ -201,6 +207,19 @@ async def backend_error_responses(request, call_next):
         if payload is None:
             raise
         return JSONResponse(status_code=503, content=payload)
+
+
+@app.middleware("http")
+async def character_gate_guard(request, call_next):
+    """While a character is archived, replaced or restored nothing may open its data (see character_gate)."""
+    method, path = request.method, request.url.path
+    if not character_gate.enter(method, path):
+        return JSONResponse(status_code=503, content={"detail": character_gate.BUSY_MESSAGE},
+                            headers={"Retry-After": "5"})
+    try:
+        return await call_next(request)
+    finally:
+        character_gate.leave(method, path)
 
 
 @app.middleware("http")
@@ -546,6 +565,7 @@ class AdminSoulUpdateRequest(BaseModel):
 def get_session_manager() -> SessionManager:
     """Create the shared web SessionManager lazily."""
     global _session_manager
+    character_gate.check()
     if _session_manager is None:
         config = _load_runtime_config()
         _session_manager = SessionManager(
@@ -879,9 +899,9 @@ async def owner_end_session(req: EndSessionRequest) -> dict:
     return _digested_to_dict(await _end_session_result(req))
 
 
-@app.post("/rest", dependencies=[Depends(_require_bearer)])
+@app.post("/rest", dependencies=[Depends(_require_owner)])
 async def rest(req: RestRequest) -> dict:
-    """Apply rest. The modelled energy figures are the owner's (``/admin/rest``), not the chat page's."""
+    """Apply rest. It changes modelled state, so it is the owner's (Settings > Testing), not a chat user's."""
     return {"hours": (await _rest_result(req))["hours"]}
 
 
@@ -978,6 +998,8 @@ async def websocket_chat(ws: WebSocket) -> None:
                         user_message,
                     )
                     payload = {"response": response}
+            except character_gate.CharacterBusy as exc:
+                payload = {"type": "error", "detail": str(exc)}
             except Exception as exc:
                 backend_error = llm_error_payload(exc, _load_runtime_config())
                 if backend_error is None:
@@ -1617,6 +1639,10 @@ app.include_router(_routes_life.router)
 from interface import routes_study as _routes_study  # noqa: E402
 
 app.include_router(_routes_study.router)
+
+from interface import routes_character as _routes_character  # noqa: E402
+
+app.include_router(_routes_character.router)
 
 from interface import routes_research as _routes_research  # noqa: E402
 

@@ -651,7 +651,7 @@ class TelegramChannel:
 
 # What went on inside the character is for the owner, not for whoever is chatting.
 _OWNER_COMMANDS = frozenset({"/debug", "/state", "/why", "/status", "/mental", "/mood", "/persona", "/memory",
-                             "/loops", "/repair"})
+                             "/loops", "/repair", "/new", "/reset"})
 
 
 def _telegram_help_text() -> str:
@@ -660,8 +660,8 @@ def _telegram_help_text() -> str:
         "/help - show this command list",
         "/status - owner only: show active emotional modulators",
         "/mental or /mood - owner only: create/inspect current mental state",
-        "/new - start a fresh hot conversation",
-        "/reset - digest, save, and close the active session",
+        "/new - owner only: start a fresh hot conversation",
+        "/reset - owner only: digest, save, and close the active session",
         "/debug - owner only: show last-turn debug summary",
         "/state - owner only: show compact cognitive state",
         "/why - owner only: explain the last response",

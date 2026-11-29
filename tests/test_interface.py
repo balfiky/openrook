@@ -1,6 +1,7 @@
 """Tests for the web interface — Phase 7."""
 
 import asyncio
+from pathlib import Path
 import tempfile
 from types import SimpleNamespace
 
@@ -300,8 +301,10 @@ class TestIndexPage:
         assert "/admin/diagnostics" in js
         assert "/admin/export/config" in js
         assert "/admin/backup" in js
-        assert "/admin/sessions/reset" in js
-        assert "/admin/users/delete" in js
+        # Reset and memory wipe moved out of the chat into Settings > Testing (Phase 7).
+        testing = (Path(__file__).resolve().parents[1] / "interface/static/testing.js").read_text(encoding="utf-8")
+        assert "/admin/sessions/reset" in testing and "/admin/users/delete" in testing
+        assert "/admin/sessions/reset" not in js and "/admin/users/delete" not in js
         assert "Agentic Tools" in html
         assert "cfg-autonomy_level" in html
         assert "cfg-character_independence" in html
@@ -309,7 +312,7 @@ class TestIndexPage:
         assert "wiz-character_independence" not in js
         assert "High-risk local" in html
         assert "Maintenance" in html
-        assert "Delete User Data" in html
+        assert "Delete User Data" not in html  # moved to Settings > Testing
         assert "Mark first-run setup complete" in html
         assert '<link rel="icon" type="image/svg+xml" href="/assets/openrook-icon.svg">' in html
         assert "clearGenericKey" in js
@@ -321,7 +324,7 @@ class TestIndexPage:
         assert "return attachModelPicker(" in js
         assert "/admin/codex/models" in picker
         assert "/admin/llm/models" in picker
-        assert "loadSettings({ loadSoul: false })" in js
+        assert "options.loadSoul !== false" in js
         assert "wiz-soul-archetype" in html and "Show identity file" in html
         assert 'id="wiz-soul-name" type="text" value="OpenRook"' in html
         assert "First Experience" in html

@@ -15,8 +15,8 @@ const settingsOverlay = document.getElementById('settingsOverlay');
 const userId = getOrCreateId('openrook_user_id', localStorage);
 const chatId = getOrCreateId('openrook_chat_id', sessionStorage);
 let sending = false;
-let sessionActionPending = false;
 let restoringHistory = true;
+let wizardReplacing = false; // set by Settings > Create a new character; saving then archives the living one
 let historyNeedsAuth = false;
 let historyNotice = null;
 let currentBackend = 'The model';
@@ -29,10 +29,7 @@ const ChatState = createSurfaceState({ sending: false, messageCount: 0 }, {
 });
 
 function updateSendButtonState() {
-  sendBtn.disabled = sending || sessionActionPending || restoringHistory || !inputEl.value.trim();
-  document.querySelectorAll('[data-action="end-session"], [data-action="apply-rest"]').forEach(button => {
-    button.disabled = sending || sessionActionPending || restoringHistory;
-  });
+  sendBtn.disabled = sending || restoringHistory || !inputEl.value.trim();
 }
 
 function applyAgentName(name) {
@@ -175,16 +172,12 @@ function handleModuleAction(event) {
     'wizard-skip-life': wizardSkipLife,
     'wizard-save-life': wizardSaveLife,
     'wizard-finish': wizardFinish,
-    'save-soul': saveSoul,
-    'load-soul': () => loadSoul(),
     'test-storage': testStorage,
     'test-llm': testLLM,
     'test-telegram': testTelegram,
     'load-diagnostics': loadDiagnostics,
     'export-config': exportConfig,
     'create-backup': createBackup,
-    'reset-admin-session': resetAdminSession,
-    'delete-admin-user': deleteAdminUser,
     'save-settings': saveSettings,
     'load-settings': () => loadSettings(),
     'send-message': sendMessage,
@@ -193,15 +186,13 @@ function handleModuleAction(event) {
       updateSendButtonState();
       inputEl.focus();
     },
-    'end-session': endSession,
-    'apply-rest': applyRest,
   };
   const fn = actions[action];
   if (fn) Promise.resolve(fn()).catch(err => setStatus('Error: ' + err.message, true));
 }
 
 async function sendMessage() {
-  if (!inputEl.value.trim() || sending || sessionActionPending || restoringHistory) return;
+  if (!inputEl.value.trim() || sending || restoringHistory) return;
   if (historyNeedsAuth && !await restoreConversation({ authenticate: true })) return;
   const text = inputEl.value.trim();
   if (!text) return;
@@ -216,7 +207,6 @@ async function sendMessage() {
   const slowReplyTimer = setTimeout(() => {
     typingLabel.textContent = 'Still thinking — ' + currentBackend + ' can take a minute or more.';
   }, 8000);
-  document.documentElement.style.setProperty('--mood-pulse', '1.2s');
   scrollToBottom();
 
   try {
@@ -249,7 +239,6 @@ async function sendMessage() {
     clearTimeout(slowReplyTimer);
     typingRow.classList.remove('visible');
     ChatState.sending = false;
-    document.documentElement.style.setProperty('--mood-pulse', '3s');
     inputEl.focus();
   }
 }
@@ -327,45 +316,7 @@ function addNotice(text, settingsLink = false) {
   return row;
 }
 
-// Session actions
-async function endSession() {
-  if (sending || sessionActionPending || restoringHistory) return;
-  sessionActionPending = true;
-  updateSendButtonState();
-  const notice = addNotice('Saving this conversation to memory…');
-  try {
-    const res = await authedFetch('/session/end', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({user_id: userId, chat_id: chatId}) });
-    const data = await readJsonResponse(res);
-    if (!res.ok) throw new Error(connectionSummary(data));
-    notice.classList.add('session-divider');
-    const savedCount = Number(data.memories_written);
-    notice.textContent = savedCount > 0
-      ? `Saved ${savedCount} ${savedCount === 1 ? 'thing' : 'things'} from this conversation · new conversation started`
-      : 'Nothing saved from this conversation · new conversation started';
-    notice.title = 'Stored memories and preferences remain. Earlier messages stay visible until you reload; only the current conversation is restored after reload.';
-  } catch (err) {
-    notice.textContent = 'Could not end the session. ' + err.message;
-  } finally {
-    sessionActionPending = false;
-    updateSendButtonState();
-  }
-}
-
-async function applyRest() {
-  if (sending || sessionActionPending || restoringHistory) return;
-  sessionActionPending = true;
-  updateSendButtonState();
-  try {
-    const res = await authedFetch('/rest', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({hours: 1.0, user_id: userId, chat_id: chatId}) });
-    const data = await readJsonResponse(res);
-    if (!res.ok) throw new Error(connectionSummary(data));
-    addNotice('Applied one simulated hour of recovery. You can keep chatting.');
-  } catch (err) { addNotice('Could not apply rest. ' + err.message); }
-  finally {
-    sessionActionPending = false;
-    updateSendButtonState();
-  }
-}
+// Ending a session and resting are the owner's, in Settings > Testing. A quiet conversation is digested on its own.
 
 function modelPickerFor(prefix) {
   return attachModelPicker(document.getElementById(prefix + '-llm_model'), {
@@ -547,42 +498,6 @@ async function createBackup() {
   await runAdminTest('maintenance', '/admin/backup', { include_data: true });
 }
 
-async function resetAdminSession() {
-  const key = gv('admin-reset-session_key');
-  const confirmation = gv('admin-reset-confirmation');
-  const expected = key ? 'RESET ' + key : '';
-  if (!key || confirmation !== expected) {
-    const el = document.getElementById('test-danger');
-    el.hidden = false;
-    el.className = 'admin-test-result error';
-    el.textContent = 'Confirmation must be exactly: ' + (expected || 'RESET <session_key>');
-    return;
-  }
-  await runAdminTest('danger', '/admin/sessions/reset', {
-    session_key: key,
-    confirmation,
-  });
-}
-
-async function deleteAdminUser() {
-  const platform = gv('admin-delete-platform');
-  const userId = gv('admin-delete-user_id');
-  const confirmation = gv('admin-delete-confirmation');
-  const expected = (platform && userId) ? 'DELETE ' + platform + ':' + userId : '';
-  if (!platform || !userId || confirmation !== expected) {
-    const el = document.getElementById('test-danger');
-    el.hidden = false;
-    el.className = 'admin-test-result error';
-    el.textContent = 'Confirmation must be exactly: ' + (expected || 'DELETE <platform>:<user_id>');
-    return;
-  }
-  await runAdminTest('danger', '/admin/users/delete', {
-    platform,
-    user_id: userId,
-    confirmation,
-  });
-}
-
 function parseLines(text) {
   return (text || '').split(/\r?\n/).map(s => s.trim()).filter(Boolean);
 }
@@ -678,39 +593,6 @@ async function importSoulText(raw) {
     throw new Error(typeof (data && data.detail) === 'string' ? data.detail : JSON.stringify(data && data.detail) || 'HTTP ' + res.status);
   }
   return data.draft || {};
-}
-
-async function saveSoul() {
-  const el = document.getElementById('test-soul');
-  el.hidden = false;
-  el.className = 'admin-test-result';
-  el.textContent = 'Parsing identity...';
-  const raw = (document.getElementById('soul-text')?.value || '').trim();
-  if (raw.length < 8) {
-    el.className = 'admin-test-result error';
-    el.textContent = 'Paste or write the identity text first.';
-    return;
-  }
-  try {
-    const payload = await importSoulText(raw);
-    el.textContent = 'Saving identity...';
-    const res = await authedFetch('/admin/soul', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(payload),
-    });
-    const data = await readJsonResponse(res);
-    if (!res.ok) throw new Error((data && data.detail) || 'HTTP ' + res.status);
-    el.className = 'admin-test-result ok';
-    const lines = ['Identity saved to ' + data.path + (data.is_default_name ? ' (still the default name — pick something for your deployment)' : '')];
-    (data.notes || []).forEach(n => lines.push(n));
-    el.textContent = lines.join('\n');
-    applyAgentName(payload.name);
-    loadSettings({ loadSoul: false }).catch(() => {});
-  } catch (err) {
-    el.className = 'admin-test-result error';
-    el.textContent = 'Save failed: ' + err.message;
-  }
 }
 
 function updateSoulDraftAvailability() {
@@ -1254,15 +1136,21 @@ function wizardBuildSoulPayload() {
 async function wizardSaveSoul() {
   try {
     const payload = wizardBuildSoulPayload();
-    wizardShowResult('wiz-soul-result', '', 'Saving identity...');
-    const res = await authedFetch('/admin/soul', {
-      method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify(payload),
+    if (wizardReplacing && !window.confirm(newCharacterWarning())) return;
+    wizardShowResult('wiz-soul-result', '', wizardReplacing ? 'Archiving the current character and saving the new one...' : 'Saving identity...');
+    const res = await authedFetch(wizardReplacing ? '/admin/character/replace' : '/admin/soul', {
+      method: 'POST', headers: {'Content-Type':'application/json'},
+      body: JSON.stringify(wizardReplacing ? { ...payload, confirmation: 'REPLACE' } : payload),
     });
     const data = await readJsonResponse(res);
     if (!res.ok) throw new Error((data && data.detail) || 'HTTP ' + res.status);
     wizardSoulDraft = payload;
     applyAgentName(payload.name);
-    wizardShowResult('wiz-soul-result', 'ok', 'Identity saved.');
+    const archivedId = data && data.archived_previous && data.archived_previous.id;
+    wizardShowResult('wiz-soul-result', 'ok', archivedId
+      ? 'New character saved. The previous one is archived as ' + archivedId + ' and can be restored in Settings.'
+      : 'Identity saved.');
+    wizardReplacing = false;
     setTimeout(() => wizardGoto(5), 250);
   } catch (err) {
     wizardShowResult('wiz-soul-result', 'error', 'Save failed: ' + err.message);
@@ -1410,3 +1298,28 @@ function downloadJson(filename, data) {
   URL.revokeObjectURL(url);
 }
 function getOrCreateId(key, store) { let v = store.getItem(key); if (!v) { v = crypto.randomUUID ? crypto.randomUUID() : 'id-' + Math.random().toString(36).slice(2); store.setItem(key, v); } return v; }
+
+// Settings > Create a new character opens setup at the identity step with the replacement warning.
+function newCharacterWarning() {
+  const box = document.getElementById('wizNewCharacterWarning');
+  return (box && box.textContent.trim()) || 'This replaces the current character. It is archived first and can be restored.';
+}
+
+async function startNewCharacter() {
+  wizardReplacing = true;
+  window.history.replaceState(null, '', window.location.pathname);
+  openWizard();
+  wizardGoto(4);
+  const box = document.getElementById('wizNewCharacterWarning');
+  if (!box) return;
+  box.hidden = false;
+  try {
+    const res = await authedFetch('/admin/character');
+    const data = await readJsonResponse(res);
+    if (res.ok && data && data.warning) box.textContent = data.warning;
+  } catch (_) { /* the written warning stays */ }
+}
+
+if (new URLSearchParams((window.location || {}).search || '').get('new_character') === '1') {
+  startNewCharacter().catch(err => setStatus('Error: ' + err.message, true));
+}

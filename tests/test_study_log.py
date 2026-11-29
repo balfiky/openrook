@@ -699,10 +699,10 @@ CHAT_ROUTES = [("post", "/chat", {"message": "hi", "user_id": "u", "chat_id": "c
                ("post", "/v1/chat", {"message": "hi", "user_id": "u"}),
                ("get", "/session/history?user_id=u&chat_id=c", None),
                ("post", "/session/end", {"user_id": "u", "chat_id": "c"}),
-               ("post", "/rest", {"hours": 1.0, "user_id": "u", "chat_id": "c"}),
-               ("post", "/v1/sessions/end", {"user_id": "u"}),
-               ("post", "/v1/sessions/rest", {"hours": 1.0, "user_id": "u"})]
-OWNER_ROUTES = [("get", "/study/entries", None), ("get", "/study/export", None),
+               ("post", "/v1/sessions/end", {"user_id": "u"})]
+OWNER_ROUTES = [("post", "/rest", {"hours": 1.0, "user_id": "u", "chat_id": "c"}),
+                ("post", "/v1/sessions/rest", {"hours": 1.0, "user_id": "u"}),
+                ("get", "/study/entries", None), ("get", "/study/export", None),
                 ("get", "/study/last-turn?user_id=u&chat_id=c", None), ("get", "/study/entries/x", None),
                 ("get", "/admin/status", None), ("get", "/admin/config", None), ("get", "/admin/persona/state", None),
                 ("get", "/debug", None), ("get", "/config", None),

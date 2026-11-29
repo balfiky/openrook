@@ -423,8 +423,8 @@ def build_v1_router(
 
     @router.post(
         "/sessions/rest",
-        summary="Apply simulated rest (recover energy, decay modulators)",
-        dependencies=[Depends(require_auth)],
+        summary="Apply simulated rest (recover energy, decay modulators); owner only",
+        dependencies=[Depends(require_owner)],
     )
     async def session_rest(req: V1RestRequest) -> dict[str, Any]:
         await _rest(req)

@@ -390,3 +390,10 @@ IDs or recommendations. Verification is offline by default. Do not change
 `data/`, `reports/` or the repository's local `runtime_config.yaml` during tests.
 Run `python3 -m pytest -q --ignore=tests/uat -p no:cacheprovider`, Ruff on changed
 Python paths, and `git diff --check`. Keep scratch evidence outside those stores.
+
+Owner controls ([Phase 7](docs/development/phase7-owner-controls.md)): a living character's personality is
+authored once; `POST /admin/soul` is refused for one that has lived, and a new character goes through
+`/admin/character/replace`, which archives the old one whole first (nothing is deleted; archives can be
+restored). Rest, End Session, reset and memory wipe are in Settings > Testing, not the chat; `/rest`,
+`/v1/sessions/rest` and Telegram `/new` and `/reset` are owner-only; mood and energy are shown only in the owner
+area. Idle eviction digests what is not yet digested and keeps the transcript restorable. A one-gate window (`interface/character_gate.py`) holds off every request that would open character data while a character is replaced or restored. Do not put owner buttons or modelled state in the chat.

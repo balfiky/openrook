@@ -1,0 +1,13 @@
+/* Settings > Character and Testing. Uses the shared panel, button and muted styles. */
+.character-head { margin-bottom: 0.75rem; }
+.character-pair { display: grid; gap: 1rem; grid-template-columns: repeat(auto-fit, minmax(18rem, 1fr)); }
+.character-card h4 { margin: 0 0 0.25rem; }
+.character-card h5 { margin: 0.75rem 0 0.25rem; font-size: 0.8125rem; }
+.character-name { font-size: 1.125rem; font-weight: 600; margin: 0.25rem 0 0.5rem; }
+.character-archive { display: flex; justify-content: space-between; gap: 1rem; align-items: center; }
+.character-archive-text { min-width: 0; overflow-wrap: anywhere; }
+.testing-grid { display: grid; gap: 0.75rem; grid-template-columns: repeat(auto-fit, minmax(14rem, 1fr)); }
+.testing-row { display: flex; flex-wrap: wrap; gap: 0.5rem; align-items: center; margin: 0.5rem 0; }
+.testing-row select { min-width: 16rem; max-width: 100%; }
+#settings-identity > :not(summary) { margin-left: 1rem; margin-right: 1rem; }
+#settings-identity > .character-panel { margin-top: 0.75rem; }

@@ -108,7 +108,7 @@ def test_wizard_has_no_hard_coded_character_tables():
 def test_admin_copy_describes_dispositions_and_remaining_limits():
     html = (ROOT / "interface/static/admin.html").read_text(encoding="utf-8")
     assert "dignity floor" not in html and "degrading roles" not in html
-    assert "come from the dispositions and values above" in html
+    assert "authored once" in html
     assert "truthful execution receipts" in html
 
 
@@ -283,8 +283,9 @@ def test_the_wizard_edits_interests_opinions_and_spontaneity_and_shows_each_sett
     for needle in ('id="wiz-soul-interests"', 'id="wiz-soul-opinions"', 'data-action="wizard-add-interest"',
                    'data-action="wizard-add-opinion"'):
         assert needle in page, needle
+    # Settings no longer edits a living character's personality: it shows it, and a new one is made in the wizard.
     settings = (ROOT / "interface/static/admin.js").read_text(encoding="utf-8")
-    assert '["interests", "Starting interests' in settings and '["spontaneity", "Spontaneity' in settings
+    assert "saveSoul" not in settings and '["spontaneity", "Spontaneity' not in settings
 
 
 def test_a_first_save_starts_from_the_file_in_use_and_settings_read_the_active_path(tmp_path, monkeypatch):

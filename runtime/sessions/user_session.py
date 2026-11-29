@@ -9,7 +9,7 @@ from functools import partial
 import logging
 from core.clock import clock as time
 from dataclasses import dataclass
-from typing import Any, Awaitable, TypeVar
+from typing import Any, Awaitable, Callable, TypeVar
 
 from pipeline import CognitivePipeline, DebugState
 from runtime.learning_intake import PendingLearningIntake
@@ -280,6 +280,17 @@ class UserSession:
             name="session-end",
         )
 
+    async def digest_idle(self) -> Any:
+        """Digest what is not yet digested, keeping the transcript restorable (idle eviction)."""
+        return await self._run_reliably(
+            self._end_session_async(self._digest_idle_and_save), name="session-digest-idle",
+        )
+
+    def _digest_idle_and_save(self) -> Any:
+        result = self.pipeline.digest_idle(self.user_id)
+        self.save_state()
+        return result
+
     async def record_runtime_turn(self) -> None:
         """Persist a non-generated runtime turn such as deterministic intake."""
         await self._run_reliably(
@@ -358,18 +369,19 @@ class UserSession:
         delete_conversation_history(self.history_path)
         return result
 
-    async def _end_session_async(self) -> Any:
+    async def _end_session_async(self, work: Callable[[], Any] | None = None) -> Any:
         """Worker-thread wrapper for session digestion without closing."""
+        work = work or self._end_session_and_save
         self.mark_work_started()
         try:
             if self._user_lock is not None:
                 async with self._user_lock:
                     result = await self._run_blocking(
-                        self._end_session_and_save,
+                        work,
                     )
             else:
                 result = await self._run_blocking(
-                    self._end_session_and_save,
+                    work,
                 )
             self.last_activity = time.time()
             return result

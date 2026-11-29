@@ -16,6 +16,8 @@ from pathlib import Path
 from typing import Callable
 
 from config import loader as config_loader
+from interface import character_state
+from runtime import character_archive
 from runtime.config import RuntimeConfig
 from runtime.llm.backend import list_codex_models
 from runtime.llm.diagnostics import check_llm_connection
@@ -122,15 +124,35 @@ def _run_terminal_setup(
         default=config.data_dir or str(_resolve_data_dir(config_path, data_dir)),
         input_fn=input_fn,
     )
+    replacing = character_archive.is_living(config.data_dir)
+    if character_state.has_lived(config.data_dir):
+        # The personality is authored once. Setting up again makes a new character.
+        output_fn("")
+        output_fn("A character already lives in this data directory.")
+        output_fn(character_archive.NEW_CHARACTER_WARNING)
+        if not _prompt_yes_no(
+            "Create a new character and archive the current one?", default=False, input_fn=input_fn,
+        ):
+            output_fn("Nothing was changed. The current character stays as it is.")
+            return RuntimeConfig.from_yaml(str(config_path)) if config_path.exists() else config
     _configure_llm(config, input_fn=input_fn, output_fn=output_fn)
     _check_llm(config, input_fn=input_fn, output_fn=output_fn)
     _configure_telegram(config, input_fn=input_fn)
     _configure_tools(config, input_fn=input_fn, output_fn=output_fn)
     soul = _configure_identity(input_fn=input_fn, output_fn=output_fn, show_identity=show_identity)
 
+    soul_path = _soul_yaml_path(env, runtime_config_path=config_path)
+    archived = None
+    if replacing:
+        # Only now, with every answer given: archive moves the old character aside whole.
+        archived = character_archive.archive_current(
+            config.data_dir,
+            soul_file=soul_path if soul_path.is_file() else None,
+            reason="replaced by a new character (terminal setup)"
+            if character_state.has_lived(config.data_dir) else "born but never lived, replaced by terminal setup",
+        )
     config.write_yaml(str(config_path))
     _create_runtime_dirs(config)
-    soul_path = _soul_yaml_path(env, runtime_config_path=config_path)
     _write_soul_yaml(soul, soul_path)
     _mark_setup_complete(config)
 
@@ -138,6 +160,8 @@ def _run_terminal_setup(
     output_fn(f"Saved config: {config_path}")
     output_fn(f"Data directory: {Path(config.data_dir).expanduser().resolve()}")
     output_fn(f"Identity file: {soul_path}")
+    if archived:
+        output_fn(f"The previous character is archived as {archived['id']} under {character_archive.archive_root(config.data_dir)}")
     output_fn("")
     output_fn("Start the terminal chat:")
     output_fn(f"  openrook --config {config_path}")
