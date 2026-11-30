@@ -142,18 +142,32 @@ def inference_turn(calls, *, research=False, max_calls=None, request_timeout_sec
         _calls.reset(call_token)
 
 
-class CallCapReached(TimeoutError):
-    """A caller's cap on model calls is used up; no request was made."""
+class CallCapReached(Exception):
+    """A caller's cap on model calls is used up; no request was made.
+
+    It is its own condition: not a timeout (nothing waited on a model) and not a
+    backend failure (no backend was asked). Work stopped by it is stopped, not failed.
+    """
 
 
 @contextmanager
 def call_gate(gate):
-    """Hold every model call made inside to ``gate``: called before each request, it raises to refuse it."""
-    token = _call_gate.set(gate)
+    """Hold every model call made inside to ``gate``: called before each request, it raises to refuse it.
+
+    Every refusal is counted (:func:`call_cap_refusals`), so work that swallowed the
+    exception somewhere below can still be told it was stopped by the cap.
+    """
+    token = _call_gate.set((gate, {"refused": 0}))
     try:
         yield
     finally:
         _call_gate.reset(token)
+
+
+def call_cap_refusals() -> int:
+    """How many requests the caller's gate has refused so far inside the current :func:`call_gate`."""
+    held = _call_gate.get()
+    return held[1]["refused"] if held is not None else 0
 
 
 def remaining_calls() -> int:
@@ -528,9 +542,13 @@ def model_call(phase: str, *, optional=False, backend=None, primary_tool=False, 
         deadline = limit_seconds if deadline is None else min(deadline, limit_seconds)
     if _research.get():
         output_tokens = None  # a study's own bounded limits stand
-    gate = _call_gate.get()
-    if gate is not None:
-        gate(phase)   # counts the request, or raises before it is made
+    held = _call_gate.get()
+    if held is not None:
+        try:
+            held[0](phase)   # counts the request, or raises before it is made
+        except CallCapReached:
+            held[1]["refused"] += 1
+            raise
     token = _timeout.set(deadline)
     tokens_token = _output_tokens.set(output_tokens)
     phase_token = _active_phase.set(phase)

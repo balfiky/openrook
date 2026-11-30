@@ -616,6 +616,13 @@ class DevelopingSelf:
         self._save(state)
         return True
 
+    def release_description(self) -> None:
+        """Give the attempt back: the model was never asked (a cap on its own model calls stopped it first)."""
+        state = self.read()
+        if state.get("description_tried_at") == state.get("revision"):
+            state["description_tried_at"] = None
+            self._save(state)
+
     @staticmethod
     def boundaries_allowed(state: dict) -> int:
         """How many boundaries one rewrite may change now: a share of them in proportion to

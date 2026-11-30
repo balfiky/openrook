@@ -52,10 +52,12 @@ proactive_density_reference: 3
 proactive_recovery_seconds: 300.0
 proactive_check_interval: 60.0
 # Its own life: between conversations the character wakes now and then and decides for itself
-# what to do. How often it may wake, and a hard cap on the model calls that may cost per hour.
+# what to do. How often it may wake, a hard cap on the model calls that may cost per hour, and the
+# most tool actions one wake may take.
 life_enabled: true
 life_wake_interval_seconds: 900.0
 life_calls_per_hour: 30
+life_actions_per_wake: 3
 
 # Character independence sandbox controls.
 character_independence: false

@@ -21,7 +21,7 @@ from types import SimpleNamespace
 from config.loader import get_config, research_configuration
 from runtime.developing_self import birth_state, project_self, soul_from_self
 from core.inference_errors import ResearchBudgetExceeded, ResearchStudyLimit
-from core.inference import call_telemetry, expression_retry, final_expression_attempt, generate, inference_phase, inference_turn, primary_tool_inference, remaining_calls, reserve_expression_calls
+from core.inference import CallCapReached, call_telemetry, expression_retry, final_expression_attempt, generate, inference_phase, inference_turn, primary_tool_inference, remaining_calls, reserve_expression_calls
 from core.types import (
     AppraisalFrame,
     DetectedEmotion,
@@ -402,6 +402,7 @@ class CognitivePipeline(OwnLifeMixin):
         self._life_observer: Callable[..., Any] | None = None
         self.last_own_moment = None
         self._last_own_message_debug = None
+        self._pending_own_message = None   # an approved message of its own, until its delivery is known
         self._capability_gaps: dict[str, dict[str, Any]] = {}
 
         # Time tracking for auto-decay between turns
@@ -1339,6 +1340,14 @@ class CognitivePipeline(OwnLifeMixin):
         debug = st.debug
         _ts = time.perf_counter()
         tool_catalog = self._build_tool_catalog_for_intent()
+        if st.own_life:
+            # A moment of its own is offered only the tools it may use (pipeline/own_life.py::own_tools):
+            # what the owner has not enabled, or its level does not allow, is not there to be chosen.
+            allowed = set(self.own_tools())
+            tool_catalog = [item for item in tool_catalog if item["name"] in allowed]
+            if not tool_catalog:
+                debug.self_intents = []
+                return
         task_only = (
             self._research_owner is not None
             and self._research_owner.config.research_context_mode == "task_only"
@@ -1379,7 +1388,16 @@ class CognitivePipeline(OwnLifeMixin):
             if debug.tool_trace is None:
                 debug.tool_trace = ToolTrace()
             for intent in self_intents:
-                blocked = self._self_intent_blocked_reason(intent.tool_name, intent.arguments)
+                if st.own_life:
+                    stopped = self._own_action_stop(st)
+                    if stopped:
+                        # Stopped before it ran: not attempted, and no receipt claims otherwise.
+                        st.own_budget.setdefault("not_attempted", []).append(
+                            {"tool": intent.tool_name, "reason": stopped})
+                        continue
+                    blocked = self._own_tool_refusal(intent.tool_name, intent.arguments)
+                else:
+                    blocked = self._self_intent_blocked_reason(intent.tool_name, intent.arguments)
                 if max_actions is not None and blocked is None:
                     capability = self._tool_executor.registry.get(intent.tool_name)
                     uncertain = any(
@@ -1432,15 +1450,18 @@ class CognitivePipeline(OwnLifeMixin):
                     summary = (
                         f"self-action: {intent.tool_name}: {intent.rationale}"
                     )
+                    if st.own_life:
+                        self._spend_own_action(st)
                 intent.result = result
                 if result.metadata.get("resource_stop"):
                     raise ResearchStudyLimit(result.error)
                 if self._research_mode and not task_only and (self._research_owner is None or self._research_owner.config.research_appraisal_mode == "legacy"):
                     capability = self._tool_executor.registry.get(intent.tool_name)
                     observation = appraise_tool_result(result, capability.category if capability else ToolCategory.EXTERNAL_ACTION)
-                    for name, delta in observation.emotional_delta.items():
-                        current = getattr(self.engine.state, name)
-                        setattr(self.engine.state, name, max(0.0, min(1.0, current + delta)))
+                    with self.engine.lock:
+                        for name, delta in observation.emotional_delta.items():
+                            current = getattr(self.engine.state, name)
+                            setattr(self.engine.state, name, max(0.0, min(1.0, current + delta)))
                     self.short_term.record(EmotionalEvent(
                         event_type=EventType.USER_MESSAGE, intensity=0.3, source="self_action",
                         metadata={"tool_name": intent.tool_name, "success": result.success},
@@ -1687,7 +1708,7 @@ class CognitivePipeline(OwnLifeMixin):
                     revised = self.generator.generate(replace(st.ctx, response_strategy=correction),
                                                       st.user_message, self._conversation_history)
                 gate.add(revised, path="rewrite")
-            except (ResearchBudgetExceeded, ResearchStudyLimit):
+            except (ResearchBudgetExceeded, ResearchStudyLimit, CallCapReached):
                 raise
             except Exception as error:
                 debug.self_check_issues.append(f"rewrite: {type(error).__name__}")
@@ -1713,7 +1734,7 @@ class CognitivePipeline(OwnLifeMixin):
                     final = self.generator.generate(replace(st.ctx, response_strategy=correction),
                                                     st.user_message, self._conversation_history)
                 gate.add(final, path="delivery_recovery")
-            except (ResearchBudgetExceeded, ResearchStudyLimit):
+            except (ResearchBudgetExceeded, ResearchStudyLimit, CallCapReached):
                 raise
             except Exception as error:
                 st.backend_error = error
@@ -1927,7 +1948,9 @@ class CognitivePipeline(OwnLifeMixin):
             if self._features.self_intent:
                 proposals = conversation_proposals(st.developing_self, st.life_history_context, components,
                     state.energy, st.appraisal.self_proposals, delivered=self._delivered_subjects,
-                    turn_away=turning_away(personality, state, st.dynamics))
+                    turn_away=turning_away(personality, state, st.dynamics),
+                    # Only the life runtime ends a conversation (runtime/own_life.py::_observe_turn).
+                    can_leave=self._life_observer is not None)
             state, components = ground_conversation_allocation(personality, state, st.life_history_context, components, proposals)
         else:
             # Independent execution retains its already grounded component,
@@ -2746,9 +2769,10 @@ class CognitivePipeline(OwnLifeMixin):
         # The digested trust_delta is informational only.
 
         # Apply energy drain
-        self.engine.state.energy = max(
-            0.0, self.engine.state.energy - result.energy_drain
-        )
+        with self.engine.lock:
+            self.engine.state.energy = max(
+                0.0, self.engine.state.energy - result.energy_drain
+            )
 
         # Close the experience→self loop at consolidation, including ordinary
         # episodes. Assertions and self-expression are not independent evidence.

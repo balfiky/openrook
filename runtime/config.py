@@ -113,6 +113,7 @@ class RuntimeConfig:
     life_enabled: bool = True
     life_wake_interval_seconds: float = 900.0   # how often it may wake
     life_calls_per_hour: int = 30               # hard cap on the model calls its own life may make
+    life_actions_per_wake: int = 3              # the most tool actions one wake may take (a permission)
 
     # Character independence runtime
     character_independence: bool = False
@@ -280,6 +281,9 @@ class RuntimeConfig:
         if (isinstance(self.life_calls_per_hour, bool) or not isinstance(self.life_calls_per_hour, int)
                 or self.life_calls_per_hour < 0):
             raise ValueError("The hourly cap on model calls is a whole number, zero or more")
+        if (isinstance(self.life_actions_per_wake, bool) or not isinstance(self.life_actions_per_wake, int)
+                or self.life_actions_per_wake < 0):
+            raise ValueError("The most tool actions per wake is a whole number, zero or more")
 
     def learning_budget(self):
         """Build a LearningBudget instance from the configured settings."""

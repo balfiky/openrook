@@ -51,6 +51,7 @@ const state = createSurfaceState({
       ["life_enabled", "Has Its Own Life", "boolean"],
       ["life_wake_interval_seconds", "May Wake Every (Seconds)", "number"],
       ["life_calls_per_hour", "Own Model Calls Per Hour, At Most", "number"],
+      ["life_actions_per_wake", "Own Tool Actions Per Wake, At Most", "number"],
     ],
     character: [
       ["character_independence", "Character Independence", "boolean"],
@@ -109,6 +110,7 @@ const state = createSurfaceState({
     "life_enabled",
     "life_wake_interval_seconds",
     "life_calls_per_hour",
+    "life_actions_per_wake",
     "character_independence",
     "coherence_min_score",
     "coherence_max_regenerations",

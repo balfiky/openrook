@@ -9,7 +9,9 @@ No LLM calls. Pure math.
 
 from __future__ import annotations
 
+import functools
 import math
+import threading
 from core.clock import clock as time
 from dataclasses import dataclass
 from core.clock import datetime
@@ -102,8 +104,29 @@ RESOLUTION_DECAY_RATES = _CONSTANTS.resolution_decay_rates
 _MAX_RESOLVED_RETAINED = 20
 
 
+def _locked(method):
+    """Run an engine method under the engine's lock: one engine can be shared by every conversation."""
+    @functools.wraps(method)
+    def run(self, *args, **kwargs):
+        with self.lock:
+            return method(self, *args, **kwargs)
+    return run
+
+
 class EmotionalEngine:
-    """Maintains and updates the six-modulator emotional state."""
+    """Maintains and updates the six-modulator emotional state.
+
+    One engine can be every conversation's at once (the character's one mood,
+    ``runtime/own_life.py::SharedMood``), used from several worker threads. Each
+    method that reads or changes the state runs under :attr:`lock`, and code
+    that changes ``state`` directly holds the lock for the whole read-modify-write.
+    The lock is never held across a model call.
+    """
+
+    @property
+    def lock(self) -> threading.RLock:
+        held = self.__dict__.get("_lock")
+        return held if held is not None else self.__dict__.setdefault("_lock", threading.RLock())
 
     def __init__(
         self,
@@ -130,6 +153,7 @@ class EmotionalEngine:
     # State restore (Phase 0 — runtime support)
     # ------------------------------------------------------------------
 
+    @_locked
     def restore(
         self,
         snapshot: dict[str, float],
@@ -181,6 +205,7 @@ class EmotionalEngine:
     # Core operations
     # ------------------------------------------------------------------
 
+    @_locked
     def update(self, event: EmotionalEvent) -> bool:
         """Apply an event to the modulator state. Returns True if spike."""
         impacts = self._constants.event_impacts.get(event.event_type, {})
@@ -212,6 +237,7 @@ class EmotionalEngine:
             return delta
         return max(-cap, min(cap, delta))
 
+    @_locked
     def decay(self, elapsed_seconds: float) -> None:
         """Apply time-based exponential decay toward baseline."""
         for mod in ModulatorName:
@@ -237,6 +263,7 @@ class EmotionalEngine:
 
         self._last_update_time = time.time()
 
+    @_locked
     def set_context_shift(self, shift: BaselineShift) -> None:
         """Set the context shift for the current relationship.
 
@@ -253,6 +280,7 @@ class EmotionalEngine:
             base += shift_val
         return max(0.0, min(1.0, base))
 
+    @_locked
     def apply_contagion(
         self, user_arousal: float, user_valence: float, bonding_score: float
     ) -> None:
@@ -273,15 +301,18 @@ class EmotionalEngine:
         valence_delta = max(-cap, min(cap, valence_delta))
         self.state.valence = max(0.0, min(1.0, self.state.valence + valence_delta))
 
+    @_locked
     def drain_energy(self, intensity: float = 0.0) -> None:
         """Drain energy after processing a message."""
         drain = self._constants.drain_per_message + (intensity * 0.03)
         self.state.energy = max(0.0, self.state.energy - drain)
 
+    @_locked
     def snapshot(self) -> dict[str, float]:
         """Current state as a dict for injection into LLM context."""
         return self.state.to_dict()
 
+    @_locked
     def export_state(self) -> dict[str, object]:
         """Serializable engine state for runtime persistence."""
         return {
@@ -291,6 +322,7 @@ class EmotionalEngine:
             "legacy_unresolved_evidence": getattr(self, "legacy_unresolved_evidence", []),
         }
 
+    @_locked
     def to_emotion_label(self) -> str:
         """Best-fit modeled mood from modulators and their known social cause."""
         s = self.state
@@ -329,11 +361,13 @@ class EmotionalEngine:
     # Resolution modulator (v2)
     # ------------------------------------------------------------------
 
+    @_locked
     def add_unresolved(self, item: UnresolvedItem) -> None:
         """Add an unresolved tension item and recalculate resolution."""
         self.unresolved_items.append(item)
         self._recalculate_resolution()
 
+    @_locked
     def resolve_item(self, item_id: str) -> bool:
         """Mark an item as resolved. Returns True if found."""
         for item in self.unresolved_items:
@@ -344,6 +378,7 @@ class EmotionalEngine:
                 return True
         return False
 
+    @_locked
     def active_unresolved(self) -> list[UnresolvedItem]:
         """Return all active (unresolved) items."""
         return [
@@ -399,6 +434,7 @@ class EmotionalEngine:
     # Internal helpers
     # ------------------------------------------------------------------
 
+    @_locked
     def _recover_energy(self, elapsed_seconds: float) -> None:
         """Recover energy based on elapsed rest time."""
         hours = elapsed_seconds / 3600.0

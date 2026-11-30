@@ -25,6 +25,7 @@ how many calls it may spend. Its store is ``<data_dir>/shared/own_life.db``.
 from __future__ import annotations
 
 import asyncio
+from dataclasses import dataclass
 from functools import partial
 import json
 import logging
@@ -37,9 +38,10 @@ from core.clock import clock as time
 from core.clock import identifiers as uuid
 from core.emotional_engine import EmotionalEngine
 from core.inference import CallCapReached, call_gate, inference_turn
-from core.own_life import BACKLOG, REST_RECOVERY, Matter, Person, matter_of, sated, settle
+from core.own_life import BACKLOG, ENERGY_USE, REST_RECOVERY, Matter, Person, matter_of, sated, settle
 from core.types import UnresolvedItem
 from core.willingness import DecisionState, Personality, RelationshipDynamics
+from pipeline.own_life import CAP_STOPPED
 from runtime.llm.lazy import LazyLLMBackend
 
 log = logging.getLogger(__name__)
@@ -48,6 +50,29 @@ LIFE_SESSION = ("life:self:own", "life:self", "self")   # session key, relations
 HOUR = 3600.0
 OWN_CALLS = 5          # generation calls one wake may spend, like a turn; the hourly cap counts every call
 WAITING_SHOWN = 8      # how many waiting experiences are put on the agenda (a bound on its size)
+# The fewest calls a message of its own needs to go all the way: its private thought, the writing
+# and one review. A message is not started with fewer left under the hourly cap.
+MESSAGE_CALLS = 3
+# Delivered inbox rows are kept a while and then let go: at most this many per person, and none
+# older than this.
+INBOX_KEEP = 50
+INBOX_KEEP_SECONDS = 30 * 24 * HOUR
+
+
+class NotDelivered(Exception):
+    """A channel did not take a message: it is not running, or there is no channel for it."""
+
+    def __init__(self, reason: str) -> None:
+        super().__init__(reason)
+        self.reason = reason
+
+
+@dataclass(frozen=True)
+class Channel:
+    """A way to reach people on one platform. ``send`` is async (chat_id, user_id, text) and raises
+    when the message did not go out; ``running`` says whether it can take a message now."""
+    send: Callable[..., Any]
+    running: Callable[[], bool] = lambda: True
 
 
 def own_life_path(data_dir: str) -> str:
@@ -128,16 +153,31 @@ class LifeStore:
         return identifier
 
     def waiting(self, rel_key: str) -> list[dict]:
+        """Messages for this person that their page has not acknowledged yet, oldest first."""
         if not self.exists():
             return []
         return [dict(row) for row in self._run(
             "SELECT id, session_key, message, created_at FROM inbox WHERE rel_key = ? AND delivered_at IS NULL"
             " ORDER BY created_at", (rel_key,), fetch=True)]
 
-    def delivered(self, identifiers: list[str]) -> None:
+    def delivered(self, rel_key: str, identifiers: list[str]) -> int:
+        """The page acknowledged these: they reached this person. Only the person's own messages are marked."""
+        marked = 0
         for identifier in identifiers:
-            self._run("UPDATE inbox SET delivered_at = ? WHERE id = ? AND delivered_at IS NULL",
-                      (time.time(), identifier))
+            rows = self._run("UPDATE inbox SET delivered_at = ? WHERE id = ? AND rel_key = ? AND delivered_at IS NULL"
+                             " RETURNING id", (time.time(), str(identifier), rel_key), fetch=True)
+            marked += len(rows)
+        if marked:
+            self.prune(rel_key)
+        return marked
+
+    def prune(self, rel_key: str) -> None:
+        """Let delivered messages go: none older than ``INBOX_KEEP_SECONDS``, at most ``INBOX_KEEP`` per person."""
+        self._run("DELETE FROM inbox WHERE rel_key = ? AND delivered_at IS NOT NULL AND delivered_at < ?",
+                  (rel_key, time.time() - INBOX_KEEP_SECONDS))
+        self._run("DELETE FROM inbox WHERE rel_key = ? AND delivered_at IS NOT NULL AND id NOT IN ("
+                  " SELECT id FROM inbox WHERE rel_key = ? AND delivered_at IS NOT NULL"
+                  " ORDER BY delivered_at DESC LIMIT ?)", (rel_key, rel_key, INBOX_KEEP))
 
     # the cap --------------------------------------------------------------
     def calls_since(self, since: float) -> int:
@@ -205,9 +245,10 @@ class SharedMood:
                 return 0.0
             elapsed = max(0.0, now - self.updated_at) if self.updated_at is not None else 0.0
             if elapsed > 0:
-                self.engine.decay(elapsed)
-                if self.resting:
-                    self.engine._recover_energy(elapsed * (REST_RECOVERY - 1))
+                with self.engine.lock:   # every conversation's turns change the same engine
+                    self.engine.decay(elapsed)
+                    if self.resting:
+                        self.engine._recover_energy(elapsed * (REST_RECOVERY - 1))
             self.updated_at = now
             if talking:
                 self.resting = False   # a conversation ends the rest
@@ -232,9 +273,11 @@ class OwnLife:
         self.config = manager.config
         self.store = LifeStore(own_life_path(self.config.data_dir))
         self.mood = SharedMood(self.store)
-        # A channel's own sender: platform -> async (chat_id, user_id, text). The web needs none:
-        # its messages wait in the inbox, which the page reads live and when it returns.
-        self.senders: dict[str, Callable[..., Any]] = {}
+        # A channel per platform (:class:`Channel`, or a bare async sender that raises when it
+        # cannot send). The web needs none: its messages wait in the inbox, which the page reads
+        # live and when it returns, and acknowledges.
+        self.senders: dict[str, Any] = {}
+        self._refused = 0   # requests the hourly cap refused, since the runtime started
         # Set by the web server: True while the character is being archived, replaced or restored.
         self.paused: Callable[[], bool] = lambda: False
         self._session = None
@@ -275,16 +318,17 @@ class OwnLife:
             log.exception("A person could not be remembered")
 
     async def _end_left(self, session_key: str) -> None:
-        """The character chose to end this conversation: end it once the turn has been saved."""
+        """The character chose to end this conversation: end it once the turn that left is over and saved.
+
+        The turn holds the session's send lock until it has been saved, so
+        taking that lock waits for exactly that turn, however long it takes.
+        """
         session = self.manager._sessions.get(session_key)
         if session is None:
             return
-        for _ in range(2000):
-            if not session.has_active_work:
-                break
-            await asyncio.sleep(0.005)
         try:
-            await session.end_session()
+            async with session._send_lock:
+                await session.end_session()
         except Exception:
             log.exception("A conversation the character left could not be ended")
 
@@ -297,6 +341,7 @@ class OwnLife:
 
     def _gate(self, phase: str) -> None:
         if self.calls_left() <= 0:
+            self._refused += 1
             raise CallCapReached("The hourly cap on the character's own model calls is reached")
         self.store.count_call()
 
@@ -316,8 +361,17 @@ class OwnLife:
     # ------------------------------------------------------------------
 
     def _reachable(self, session_key: str) -> bool:
+        """Whether a message can reach this conversation now: the web inbox, or a channel that is running."""
         platform = session_key.split(":", 1)[0]
-        return platform == "web" or platform in self.senders or self.manager._proactive_callback is not None
+        if platform == "web":
+            return True
+        channel = self.senders.get(platform)
+        if channel is None:
+            return False
+        try:
+            return bool(channel.running()) if isinstance(channel, Channel) else True
+        except Exception:
+            return False
 
     def people(self, now: float) -> tuple[tuple[Person, ...], tuple[Matter, ...], dict[str, dict]]:
         """Everyone it knows, how things stand with each now, and the matters open with them."""
@@ -365,6 +419,10 @@ class OwnLife:
                         if not (item.get("metadata") or {}).get("held_by_session"):
                             matters.append(Matter(f"backlog:store:{item['occurrence_id']}", BACKLOG,
                                                   str(item.get("title") or item["occurrence_id"]), 1.0))
+                    # A document or letter it decided to read that no model has read yet.
+                    for item in history.pending_reads():
+                        matters.append(Matter(f"backlog:read:{item['id']}", BACKLOG,
+                                              str(item.get("title") or f"offer {item['id']}"), 1.0))
         except Exception:
             log.exception("Waiting experience could not be listed")
         for session_key, session in self.manager.active_sessions.items():
@@ -400,6 +458,7 @@ class OwnLife:
         if any(session.has_active_work for session in manager.active_sessions.values()):
             return {"skipped": "in_conversation"}   # the moment belongs to whoever is talking to it
         now = time.time()
+        refused = self._refused
         pipeline = self._life_pipeline()
         backend = pipeline._llm_backend
         if isinstance(backend, LazyLLMBackend):
@@ -424,6 +483,8 @@ class OwnLife:
             if action == "reflect":
                 moment.record["reflection"] = await self._reflect(moment, calls)
                 self.store.take_up(matter_of(chosen))
+                if moment.record["reflection"].get("status") in {"digested", "described"}:
+                    pipeline.charge(moment, ENERGY_USE * chosen.effort)
             elif action == "pursue" and moment.target:
                 delivered = await self._with_person(moment, calls, records, plan=True)
             elif action == "pursue":
@@ -440,6 +501,10 @@ class OwnLife:
             log.exception("A wake could not be carried out")
             moment.record["failed"] = type(error).__name__
         finally:
+            if self._refused > refused:
+                # A request on the way was refused by the cap, even where the work below went on
+                # without it: what the wake did was cut short by the cap, not by a failure.
+                moment.record["stopped"] = "call_cap"
             self.mood.resting = action == "rest"
             moment.record["llm_calls"] = list(calls)
             moment.record["calls_left_this_hour"] = self.calls_left()
@@ -477,6 +542,8 @@ class OwnLife:
             return ""
         target = session.pipeline
 
+        stopped = {}
+
         def work():
             context, trace = "", None
             if plan:
@@ -485,26 +552,43 @@ class OwnLife:
                 if carried.get("status") != "carried_on":
                     return None
                 context, trace = carried.get("summary", ""), moment.st.debug.tool_trace
-            return target.own_message(record["user_id"], chosen, tool_context=context, tool_trace=trace)
+            if self.calls_left() < MESSAGE_CALLS:
+                # Not enough calls are left this hour for the whole path: it is not started.
+                stopped["reason"] = "call_cap"
+                return None
+            response = target.own_message(record["user_id"], chosen, tool_context=context, tool_trace=trace,
+                                          deliver_later=True)
+            if response is None and getattr(target._last_own_message_debug, "delivery_outcome", "") == CAP_STOPPED:
+                stopped["reason"] = "call_cap"
+            return response
 
         session.mark_work_started()
+        delivery: dict = {}
+        sent = False
         try:
             async with session._user_lock or asyncio.Lock():
                 response = await manager._run_blocking(self._in_turn, calls, work)
             if response is not None:
-                session.last_debug = response.debug
-                session.last_activity = time.time()
-                await manager._run_blocking(session._save_hot_state)
+                delivery = await self.deliver(key, record["rel_key"], record["user_id"], response.response)
+                async with session._user_lock or asyncio.Lock():
+                    sent = await manager._run_blocking(target.settle_own_message, delivery)
+                    session.last_debug = response.debug
+                    session.last_activity = time.time()
+                    await manager._run_blocking(session._save_hot_state)
         finally:
             session.mark_work_finished()
         await manager._run_blocking(self.remember, key, record["rel_key"], target)
-        sent = response is not None
         moment.record["message"] = {"to": key, "sent": sent}
+        if stopped:
+            moment.record["message"]["reason"] = stopped["reason"]
+            moment.record["stopped"] = stopped["reason"]
+        if delivery:
+            moment.record["message"]["delivery"] = delivery
         if not sent:
             return ""
         self.store.take_up(matter_of(chosen))
-        moment.record["message"]["delivery"] = await self.deliver(key, record["rel_key"], record["user_id"],
-                                                                   response.response)
+        if chosen.kind == "contact":
+            self._life_pipeline().charge(moment, ENERGY_USE * chosen.effort)
         return response.response
 
     # ------------------------------------------------------------------
@@ -516,20 +600,21 @@ class OwnLife:
         platform, _, rest = session_key.partition(":")
         chat_id = rest.partition(":")[2]
         if platform == "web":
+            # It is in the person's inbox (and their conversation); the page acknowledges its arrival.
             identifier = self.store.post(rel_key, session_key, message, via="inbox")
             self.announce()
-            return {"via": "inbox", "id": identifier}
-        sender = self.senders.get(platform)
+            return {"via": "inbox", "id": identifier, "status": "posted"}
+        channel = self.senders.get(platform)
+        if channel is None or not self._reachable(session_key):
+            return {"via": platform, "status": "not_delivered", "reason": "no running channel"}
+        send = channel.send if isinstance(channel, Channel) else channel
         try:
-            if sender is not None:
-                result = sender(chat_id, user_id, message)
-            elif self.manager._proactive_callback is not None:
-                result = self.manager._proactive_callback(session_key, user_id, message)
-            else:
-                return {"via": platform, "status": "no_channel"}
+            result = send(chat_id, user_id, message)
             if asyncio.iscoroutine(result):
                 await result
             return {"via": platform, "status": "sent"}
+        except NotDelivered as error:
+            return {"via": platform, "status": "not_delivered", "reason": error.reason}
         except Exception as error:
             log.exception("A message of its own could not be delivered")
             return {"via": platform, "status": "failed", "error": type(error).__name__}
@@ -543,7 +628,9 @@ class OwnLife:
     async def inbox(self, rel_key: str, *, wait: float = 0.0) -> list[dict]:
         """Messages that wait for this person; with ``wait`` it stays open until one arrives (the live channel).
 
-        Returning a message marks it delivered: it has reached the page.
+        Returning a message does not mark it delivered: a page can be closed or
+        reloaded before it shows it. It counts as delivered when the page
+        acknowledges it (:meth:`acknowledge`); until then it is returned again.
         """
         deadline = time.monotonic() + max(0.0, wait)
         while True:
@@ -557,9 +644,11 @@ class OwnLife:
                 await asyncio.wait_for(self._arrival.wait(), timeout=min(left, 1.0))
             except asyncio.TimeoutError:
                 pass
-        if messages:
-            await asyncio.to_thread(self.store.delivered, [item["id"] for item in messages])
         return messages
+
+    async def acknowledge(self, rel_key: str, identifiers: list[str]) -> int:
+        """The person's page showed these messages: they are delivered. Returns how many were theirs and new."""
+        return await asyncio.to_thread(self.store.delivered, rel_key, list(identifiers))
 
     # ------------------------------------------------------------------
     # The loop

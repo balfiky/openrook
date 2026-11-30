@@ -34,7 +34,7 @@ from core.clock import clock as time
 from core.dual_process.generator import prompt_memory_context
 from core.dual_process.tool_loop import continue_plan
 from core.grants import execution_scope
-from core.inference import call_telemetry, generate, inference_turn
+from core.inference import CallCapReached, call_cap_refusals, call_telemetry, generate, inference_turn
 from core.inference_errors import ResearchBudgetExceeded, ResearchStudyLimit
 from core.own_life import (
     ENERGY_USE, FOLLOW_UP, GOAL, GRIEVANCE, PLAN, QUESTION, Matter, Person, action_of, contact_target,
@@ -42,7 +42,7 @@ from core.own_life import (
 )
 from core.proactive import trace_of
 from core.strategy import agency_summary
-from core.types import AppraisalFrame, InnerDialogueTrace, PipelineContext, TaskStatus
+from core.types import AppraisalFrame, InnerDialogueTrace, PipelineContext, TaskStatus, ToolCategory
 from core.willingness import (
     DecisionState, Personality, RelationshipDynamics, RequestComponent, SelfProposal, TurnDecision,
     commit_relationship, draw_size, resentment, unit,
@@ -54,6 +54,18 @@ log = logging.getLogger(__name__)
 OWN_FOLDER = "own"          # the character's own folder, inside the tools workspace
 MESSAGE = "message"         # the one component of a message of its own
 OWN_CALLS = 5               # generation calls one own moment may spend, like a turn
+OWN_ACTIONS = 3             # the most tool actions one wake may take, when no owner setting says (life_actions_per_wake)
+# Which tools a moment of its own may never use, whatever the owner's level. Skills are the
+# owner's settings, and no level lets its own activity change them. A person, the owner
+# included, is reached only through a message of its own, which is decided, written, reviewed
+# and gated (own_message): never through a tool.
+OWNER_SETTINGS = "skills."
+REACHES_A_PERSON = frozenset({"self.alert_owner"})
+WIDE_LEVELS = frozenset({"autonomous", "high_risk"})
+# What a message of its own came to, besides the delivery gate's own outcomes.
+CAP_STOPPED = "stopped_by_call_cap"     # the hourly cap on its own calls stopped it: nothing was sent
+NOT_DELIVERED = "not_delivered"         # approved, but the channel did not take it
+DELIVERED = frozenset({"posted", "sent", "returned"})   # a delivery report's status when the message arrived
 
 
 @dataclass
@@ -207,11 +219,90 @@ class OwnLifeMixin:
         return resolved == folder or resolved.startswith(folder + os.sep)
 
     def own_tools(self) -> list[str]:
-        """The tools its own activity may use at the owner's permission level (argument rules aside)."""
+        """The tools a moment of its own is offered: those it may use at the owner's level.
+
+        Nothing else is offered, so nothing else can be chosen. With tools off
+        it is offered none, and ``pursue`` is not an option.
+        """
         if self._tool_executor is None:
             return []
         return [cap.name for cap in self._tool_executor.registry.list_tools()
-                if self._self_intent_blocked_reason(cap.name, {"path": OWN_FOLDER}) is None]
+                if self._own_tool_refusal(cap.name) is None]
+
+    def _own_tool_refusal(self, name: str, arguments: dict | None = None) -> str | None:
+        """Why a moment of its own may not use this tool, or None when it may.
+
+        With ``arguments`` None it is asked only whether the tool can be offered.
+
+        * Tools off: none at all.
+        * Never, at any level: the owner's skills, and a tool that reaches a person.
+        * ``off``: only its own inner tools (``self.*`` that reach no network and nobody).
+        * ``assisted`` (the default): those, local reading, and writing inside its own folder.
+          Nothing that reaches the network.
+        * ``autonomous``, ``high_risk``: whatever else the owner enabled.
+        """
+        config = self._runtime_config
+        if self._tool_executor is None or (config is not None and not getattr(config, "tools_enabled", False)):
+            return "The owner has not enabled tools."
+        capability = self._tool_executor.registry.get(name)
+        if capability is None:
+            return "Not a tool the owner enabled."
+        if name.startswith(OWNER_SETTINGS):
+            return "Skills are the owner's settings; no permission level lets its own activity change them."
+        if name in REACHES_A_PERSON:
+            return "A person is reached only through a message of its own, never through a tool."
+        level = (self._autonomy_level or "assisted").strip().lower()
+        network = bool(getattr(capability, "requires_network", False))
+        if name.startswith("self.") and not network and capability.category != ToolCategory.EXTERNAL_ACTION:
+            return None   # its own inner tools: notes and logs of its own, which reach nobody
+        if level in WIDE_LEVELS:
+            return None
+        if level == "off":
+            return "Tool autonomy is off: its own activity uses only its own inner tools."
+        if network:
+            return f"{name!r} reaches the network, which the owner's level ({level}) does not allow its own activity."
+        if capability.category in (ToolCategory.READ_ONLY, ToolCategory.COGNITIVE):
+            return None
+        if capability.category == ToolCategory.WRITE and _takes_path(capability):
+            if arguments is None or self._inside_own_folder(arguments):
+                return None
+            return f"At the {level} level its own activity writes only inside its own folder."
+        return f"{capability.category.value} tool {name!r} needs a wider level than {level}."
+
+    def _own_action_limit(self) -> int:
+        try:
+            return max(0, int(getattr(self._runtime_config, "life_actions_per_wake", OWN_ACTIONS)))
+        except (TypeError, ValueError):
+            return OWN_ACTIONS
+
+    def _own_action_stop(self, st: _TurnState) -> str:
+        """Why a pursuit takes no further tool action: the owner's limit is reached, or its energy is spent."""
+        budget = st.own_budget
+        if budget is None:
+            return ""
+        if budget["taken"] >= budget["limit"]:
+            return "the most tool actions the owner allows one wake were taken"
+        if self.engine.state.energy < budget["per_action"]:
+            return "its energy is spent"
+        return ""
+
+    def _spend_own_action(self, st: _TurnState) -> None:
+        budget = st.own_budget
+        if budget is not None:
+            budget["taken"] += 1
+            budget["energy_used"] += self.use_energy(budget["per_action"])
+
+    def use_energy(self, amount: float) -> float:
+        """Take what carried-out activity used from the one reserve. Returns what was taken."""
+        engine = self.engine
+        with engine.lock:
+            before = engine.state.energy
+            engine.state.energy = max(0.0, before - max(0.0, amount))
+            return before - engine.state.energy
+
+    def charge(self, moment: OwnMoment, amount: float) -> None:
+        """Charge a moment for what it carried out, once, and keep the amount in its record."""
+        moment.record["energy_used"] = round(moment.record.get("energy_used", 0.0) + self.use_energy(amount), 6)
 
     # ------------------------------------------------------------------
     # A wake
@@ -265,10 +356,9 @@ class OwnLifeMixin:
         return OwnMoment(st, decision, options, matters, tuple(people))
 
     def end_wake(self, moment: OwnMoment, *, delivered: str = "", outcome: str = "") -> dict:
-        """Charge the energy the activity used and complete the study entry."""
-        st, chosen = moment.st, moment.intention
-        if chosen is not None and moment.record.get("carried_out", True):
-            self.engine.state.energy = max(0.0, self.engine.state.energy - ENERGY_USE * chosen.effort)
+        """Complete the study entry. Energy was charged as the activity was carried out (:meth:`charge`)."""
+        st = moment.st
+        moment.record.setdefault("energy_used", 0.0)
         st.debug.modulator_snapshot = self.engine.snapshot()
         st.debug.delivery_outcome = outcome or f"own_{moment.action}"
         record = self._own_activity_record(st, delivered, st.debug.delivery_outcome)
@@ -303,10 +393,17 @@ class OwnLifeMixin:
                 digested = store.digest_pending_development(backend, limit=1, exclude=held)
                 if digested:
                     result = {"status": "digested", "backlog": digested}
+                elif store.pending_reads():
+                    # A document or letter it decided to read that no model has read yet is
+                    # undigested experience too, tried within the same bounded attempts.
+                    reads = store.retry_pending_read(backend)
+                    if reads:
+                        digested = [item for item in reads if item.get("read")]
+                        result = {"status": "digested" if digested else "not_digested", "reads": reads}
                 if DevelopingSelf.description_open(store.effective_self()):
                     result["description"] = store.describe_self(backend)
                     result["status"] = "digested" if digested else "described"
-        except (ResearchBudgetExceeded, ResearchStudyLimit):
+        except (ResearchBudgetExceeded, ResearchStudyLimit, CallCapReached):
             raise
         except Exception as error:
             log.exception("Reflection failed")
@@ -321,8 +418,9 @@ class OwnLifeMixin:
         backend = SimpleNamespace(generate=lambda system, user: generate(
             self._llm_backend, "self_development", system, user, optional=True))
         try:
-            return {"status": "digested", "held": self._ingest_live_development(user_id, backend)}
-        except (ResearchBudgetExceeded, ResearchStudyLimit):
+            held = self._ingest_live_development(user_id, backend)
+            return {"status": "not_digested" if held.get("pending") else "digested", "held": held}
+        except (ResearchBudgetExceeded, ResearchStudyLimit, CallCapReached):
             raise
         except Exception as error:
             return {"status": "unavailable", "error": type(error).__name__}
@@ -336,7 +434,7 @@ class OwnLifeMixin:
         matter returned, so that work can go on across wakes.
         """
         st, chosen = moment.st, moment.intention
-        if chosen is None or self._tool_executor is None:
+        if chosen is None or not self.own_tools():
             return {"status": "unavailable", "reason": "no tools"}
         folder = self.own_folder()
         if folder:
@@ -350,13 +448,24 @@ class OwnLifeMixin:
                                                   "own_folder": OWN_FOLDER if folder else "",
                                                   "permitted_tools": self.own_tools()}, ensure_ascii=False))
         st.action_context = {"selected_intention": asdict(chosen), "recent_tool_receipts": list(earlier or [])[-8:]}
-        with execution_scope(moment.decision, chosen.id, purpose="self"):
-            self._run_self_intent_step(st)
+        # Each tool action it carries out uses energy; it stops when its energy is spent or the
+        # owner's limit on actions per wake is reached.
+        st.own_budget = {"per_action": ENERGY_USE * chosen.effort, "limit": self._own_action_limit(),
+                         "taken": 0, "energy_used": 0.0}
+        try:
+            with execution_scope(moment.decision, chosen.id, purpose="self"):
+                self._run_self_intent_step(st)
+        finally:
+            moment.record["energy_used"] = round(moment.record.get("energy_used", 0.0)
+                                                 + st.own_budget["energy_used"], 6)
         trace = st.debug.tool_trace
         results = list(trace.executed_results) if trace is not None else []
-        return {"status": "acted" if results else "no_action",
-                "steps": [{"tool": r.tool_name, "success": r.success, "output": str(r.output)[:1000],
-                           "error": r.error} for r in results]}
+        outcome = {"status": "acted" if results else "no_action", "actions_taken": st.own_budget["taken"],
+                   "steps": [{"tool": r.tool_name, "success": r.success, "output": str(r.output)[:1000],
+                              "error": r.error} for r in results]}
+        if st.own_budget.get("not_attempted"):
+            outcome["not_attempted"] = st.own_budget["not_attempted"]
+        return outcome
 
     def carry_plan(self, moment: OwnMoment) -> dict:
         """Carry the running plan on because the character chose to, under that decision's scope."""
@@ -365,10 +474,21 @@ class OwnLifeMixin:
         if plan is None or chosen is None or self._tool_executor is None:
             return {"status": "unavailable", "reason": "no running plan"}
         person = self.person_profiles.get_or_create(self._bound_user_id or moment.st.user_id)
+        # Each step it carries out uses energy, within the owner's limit on actions per wake.
+        per_step = ENERGY_USE * chosen.effort
+        steps = self._own_action_limit()
+        if per_step > 0:
+            steps = min(steps, int(self.engine.state.energy // per_step))
+        if steps <= 0:
+            return {"status": "not_carried_on", "reason": "its energy is spent or no action is allowed"}
         with execution_scope(moment.decision, chosen.id, purpose="self"):
             result = continue_plan(plan, state=self.engine.state, person=person, defense_active=False,
                                    executor=self._tool_executor, engine=self.engine,
-                                   agency_decision=moment.st.agency_decision, autonomy_level=self._autonomy_level)
+                                   agency_decision=moment.st.agency_decision, autonomy_level=self._autonomy_level,
+                                   max_steps=steps,
+                                   step_allowed=lambda step: self._own_tool_refusal(step.tool_name, step.arguments) is None)
+        ran = result.trace.task_trace.steps_executed if result.trace.task_trace is not None else 0
+        self.charge(moment, per_step * ran)
         moment.st.debug.tool_trace = result.trace
         self._record_capability_gaps(result.capability_gaps)
         self._receipt_history = (self._receipt_history + result.trace.executed_results)[-32:]
@@ -384,13 +504,23 @@ class OwnLifeMixin:
     # ------------------------------------------------------------------
 
     def own_message(self, user_id: str, intention: SelfProposal, *, tool_context: str = "",
-                    tool_trace=None) -> PipelineResponse | None:
+                    tool_trace=None, deliver_later: bool = False) -> PipelineResponse | None:
         """Write to this person first. Decided, written, thought about, reviewed and gated like a reply.
 
         The decision is made with this person's relationship, so the stance,
         the openness and whether the message is sent at all follow from how
-        things stand with them. Returns None when it decided against sending.
+        things stand with them. Returns None when it decided against sending,
+        when nothing could be delivered, or when the cap on its own model calls
+        stopped it on the way (``stopped_by_call_cap``: nothing is sent and the
+        draft is not kept as said).
+
+        With ``deliver_later`` the approved message is returned and nothing is
+        kept as said yet: the caller hands it to the channel and then calls
+        :meth:`settle_own_message` with the delivery report. Only a message that
+        arrived enters the conversation and counts as unanswered.
         """
+        refused = call_cap_refusals()
+        self._pending_own_message = None
         self._ensure_bound_user(user_id)
         debug = DebugState(user_message="[own message]", user_id=user_id)
         self._last_own_message_debug = debug
@@ -420,6 +550,8 @@ class OwnLifeMixin:
             debug.delivery_outcome = "own_message_not_sent"
             self._record_own_message(st, "", debug.delivery_outcome)
             return None
+        if call_cap_refusals() > refused:
+            return self._own_message_stopped(st)   # the cap refused its thought: the path cannot be completed
         semantic = self.semantic_memory.retrieve(intention.content, source_person=user_id,
                                                  limit=self._semantic_cfg.retrieval_limit)
         debug.semantic_memories = semantic
@@ -437,40 +569,80 @@ class OwnLifeMixin:
         debug.retrieved_memories, debug.semantic_memories, debug.relationship_context = prompt_memory_context(ctx)
         st.ctx = ctx
         try:
-            result = self.generator.generate(ctx, "", self._conversation_history)
-        except (ResearchBudgetExceeded, ResearchStudyLimit):
-            raise
-        except Exception as error:
-            from core.dual_process.generator import GenerationResult
-            st.backend_error = error
-            result = GenerationResult(response="", failure_kind="backend_failure")
-            debug.self_check_issues.append(f"generation: {type(error).__name__}")
-        debug.generation_attempts = 1
-        result = self._check_dignity(st, result)
+            try:
+                result = self.generator.generate(ctx, "", self._conversation_history)
+            except (ResearchBudgetExceeded, ResearchStudyLimit, CallCapReached):
+                raise
+            except Exception as error:
+                from core.dual_process.generator import GenerationResult
+                st.backend_error = error
+                result = GenerationResult(response="", failure_kind="backend_failure")
+                debug.self_check_issues.append(f"generation: {type(error).__name__}")
+            debug.generation_attempts = 1
+            result = self._check_dignity(st, result)
+        except CallCapReached:
+            return self._own_message_stopped(st)
+        if call_cap_refusals() > refused:
+            return self._own_message_stopped(st)   # a call on the way was refused: the path was not completed
         st.gen_result = result
         debug.response = result.response
-        delivered = bool(result.response) and debug.delivery_outcome.startswith("delivered")
-        if delivered:
+        approved = bool(result.response) and debug.delivery_outcome.startswith("delivered")
+        if not approved:
+            debug.modulator_snapshot = self.engine.snapshot()
+            self._record_own_message(st, "", debug.delivery_outcome)
+            return None
+        response = PipelineResponse(response=result.response, debug=debug)
+        self._pending_own_message = (st, intention, response)
+        if not deliver_later:
+            # Returned to a caller that sends it (research): what a written message uses is charged here.
             self.engine.drain_energy()
-            self._append_conversation_history({"role": "assistant", "content": result.response})
+            self.settle_own_message({"status": "returned"})
+        return response
+
+    def settle_own_message(self, delivery: dict) -> bool:
+        """What came of handing the approved message to its channel. Returns whether it arrived.
+
+        A message that arrived enters the conversation, counts as unanswered and
+        settles what it was about. One that did not is recorded as not
+        delivered, with the reason, and is not kept as said.
+        """
+        pending, self._pending_own_message = self._pending_own_message, None
+        if pending is None:
+            return False
+        st, intention, response = pending
+        arrived = delivery.get("status") in DELIVERED
+        if arrived:
+            self._append_conversation_history({"role": "assistant", "content": response.response})
             self._own_unanswered += 1
             for ref in intention.evidence_refs:
                 self._follow_ups.pop(ref, None)
                 if ref.startswith(("self:", "question:")):
                     self._delivered_subjects[ref] = self._delivered_subjects.get(ref, 0) + 1
-        debug.modulator_snapshot = self.engine.snapshot()
-        self._record_own_message(st, result.response if delivered else "", debug.delivery_outcome)
-        if not delivered:
-            return None
-        return PipelineResponse(response=result.response, debug=debug)
+        else:
+            st.debug.delivery_outcome = NOT_DELIVERED
+        st.debug.modulator_snapshot = self.engine.snapshot()
+        self._record_own_message(st, response.response if arrived else "", st.debug.delivery_outcome,
+                                 delivery=delivery)
+        return arrived
 
-    def _record_own_message(self, st: _TurnState, delivered: str, outcome: str) -> None:
+    def _own_message_stopped(self, st: _TurnState) -> None:
+        """The cap on its own model calls stopped the message on the way: nothing is sent, nothing kept as said."""
+        st.debug.delivery_outcome = CAP_STOPPED
+        st.debug.response = ""
+        st.debug.modulator_snapshot = self.engine.snapshot()
+        self._record_own_message(st, "", CAP_STOPPED)
+        return None
+
+    def _record_own_message(self, st: _TurnState, delivered: str, outcome: str, *,
+                            delivery: dict | None = None) -> None:
         self._dynamics = commit_relationship(st.turn_decision)
         self.relationship_memory.save_dynamics(st.user_id, self._dynamics, self._turn_index)
         self._last_decision = st.turn_decision
         record = self._own_activity_record(st, delivered, outcome)
         record.update({"action": "message", "expression_reviews": st.debug.expression_reviews,
                        "expression_delivery": st.debug.expression_delivery})
+        if delivery is not None:
+            record["delivery"] = delivery
         self._study_complete(st, record)
 
     # ------------------------------------------------------------------
@@ -490,20 +662,33 @@ class OwnLifeMixin:
         moment = self.begin_wake(matters, people, taken_up=taken_up)
         response = None
         chosen = moment.intention
+
+        def write(**context) -> PipelineResponse | None:
+            # The caller of a single pipeline sends what is returned: handing it back is its arrival.
+            written = self.own_message(user_id, chosen, deliver_later=True, **context)
+            if written is not None and self.settle_own_message({"status": "returned"}):
+                return written
+            return None
+
         try:
             if moment.action == "reflect":
                 moment.record["reflection"] = (reflect or self.own_reflection)()
+                if moment.record["reflection"].get("status") in {"digested", "described"}:
+                    self.charge(moment, ENERGY_USE * chosen.effort)
             elif moment.action == "pursue" and moment.matter is not None and moment.matter.kind == PLAN:
                 carried = self.carry_plan(moment)
                 moment.record["plan"] = carried
                 if carried.get("status") == "carried_on":
-                    response = self.own_message(user_id, chosen, tool_context=carried.get("summary", ""),
-                                                tool_trace=moment.st.debug.tool_trace)
+                    response = write(tool_context=carried.get("summary", ""), tool_trace=moment.st.debug.tool_trace)
             elif moment.action == "pursue":
                 moment.record["pursuit"] = self.own_pursuit(moment)
             elif moment.action == "contact":
-                response = self.own_message(user_id, chosen)
+                response = write()
                 moment.record["message"] = {"to": moment.target, "sent": response is not None}
+                if response is not None:
+                    self.charge(moment, ENERGY_USE * chosen.effort)
+        except CallCapReached:
+            moment.record["stopped"] = "call_cap"
         finally:
             self.end_wake(moment, delivered=response.response if response else "")
         if response is not None:
@@ -531,4 +716,10 @@ class OwnLifeMixin:
             return response
 
 
-__all__ = ["OwnLifeMixin", "OwnMoment", "OWN_FOLDER", "MESSAGE"]
+def _takes_path(capability) -> bool:
+    """Whether a tool names the file it writes by a ``path`` argument (so its own folder can bound it)."""
+    schema = capability.arg_schema or {}
+    return "path" in schema or "path" in (schema.get("properties") or {})
+
+
+__all__ = ["OwnLifeMixin", "OwnMoment", "OWN_FOLDER", "MESSAGE", "CAP_STOPPED", "NOT_DELIVERED", "DELIVERED"]

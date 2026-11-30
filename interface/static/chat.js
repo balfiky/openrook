@@ -144,7 +144,7 @@ const settingsReady = loadSettings().catch(() => {
 });
 const historyReady = restoreConversation();
 // What arrivals.js needs to show a message the character wrote of its own accord.
-window.OpenRookChat = { userId, historyReady, authedFetch, addMessage, addNotice };
+window.OpenRookChat = { userId, chatId, historyReady, authedFetch, addMessage, addNotice };
 
 function handleModuleAction(event) {
   const preset = event.target.closest('.wizard-preset[data-preset]');
@@ -366,7 +366,7 @@ async function saveSettings() {
     cors_origins: lines('cfg-cors_origins'),
     tools_enabled: gb('cfg-tools_enabled'), autonomy_level: gv('cfg-autonomy_level'), tools_workspace: gv('cfg-tools_workspace'), shell_tool_enabled: gb('cfg-shell_tool_enabled'),
     life_enabled: gb('cfg-life_enabled'), life_wake_interval_seconds: gf('cfg-life_wake_minutes') * 60,
-    life_calls_per_hour: gi('cfg-life_calls_per_hour'),
+    life_calls_per_hour: gi('cfg-life_calls_per_hour'), life_actions_per_wake: gi('cfg-life_actions_per_wake'),
     character_independence: gb('cfg-character_independence'), coherence_min_score: gf('cfg-coherence_min_score'),
     coherence_max_regenerations: gi('cfg-coherence_max_regenerations'), pending_intake_ttl_turns: gi('cfg-pending_intake_ttl_turns'),
     telegram_token: gv('cfg-telegram_token'), llm_api_key: gv('cfg-llm_api_key'),
@@ -409,6 +409,7 @@ function applySettings(payload) {
   sv('cfg-tools_enabled', String(!!c.tools_enabled)); sv('cfg-autonomy_level', c.autonomy_level||'assisted'); sv('cfg-tools_workspace', c.tools_workspace||''); sv('cfg-shell_tool_enabled', String(!!c.shell_tool_enabled));
   sv('cfg-life_enabled', String(c.life_enabled !== false)); sv('cfg-life_wake_minutes', Math.round((c.life_wake_interval_seconds ?? 900) / 6) / 10);
   sv('cfg-life_calls_per_hour', c.life_calls_per_hour ?? 30);
+  sv('cfg-life_actions_per_wake', c.life_actions_per_wake ?? 3);
   sv('cfg-character_independence', String(!!c.character_independence));
   sv('cfg-coherence_min_score', c.coherence_min_score??0.6);
   sv('cfg-coherence_max_regenerations', c.coherence_max_regenerations??2);

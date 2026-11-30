@@ -236,4 +236,7 @@ class _TurnState:
     self_directed: bool = False
     # A moment or a message of the character's own life (pipeline/own_life.py).
     own_life: bool = False
+    # What a pursuit of its own may still spend: the energy each tool action uses, the most
+    # actions the owner allows a wake, and what it spent (pipeline/own_life.py::own_pursuit).
+    own_budget: dict[str, Any] | None = None
     action_context: dict[str, Any] | None = None

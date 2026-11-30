@@ -22,6 +22,7 @@ from dataclasses import asdict
 from typing import Any, Protocol
 
 from config.loader import get_config, research_configuration
+from core.inference import CallCapReached
 from core.inference_errors import ResearchBudgetExceeded, ResearchStudyLimit
 from core.perception import retrieval_words, telling
 from runtime.config import RuntimeConfig
@@ -1620,6 +1621,16 @@ class LifeHistoryStore:
             answer = _extract_json(llm_client.generate(SELF_DESCRIPTION_PROMPT, json.dumps(data, ensure_ascii=False)))
         except (ResearchBudgetExceeded, ResearchStudyLimit):
             raise
+        except CallCapReached:
+            # No model was asked: the cap on its own calls is no attempt, so the attempt is given back.
+            try:
+                self._conn.execute("BEGIN IMMEDIATE")
+                self.developing.release_description()
+                self._conn.commit()
+            except Exception:
+                self._conn.rollback()
+                raise
+            raise
         except Exception as error:
             outcome["error"] = type(error).__name__
             return outcome
@@ -3045,7 +3056,8 @@ def _try_llm_digest(
         if development_only and (not isinstance(parsed, dict) or not isinstance(parsed.get("self_updates"), list)):
             return None
         return parsed
-    except (ResearchBudgetExceeded, ResearchStudyLimit):
+    except (ResearchBudgetExceeded, ResearchStudyLimit, CallCapReached):
+        # A cap on its own model calls asked no model: the episode was not tried and keeps its attempts.
         raise
     except Exception:
         return None

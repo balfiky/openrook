@@ -409,24 +409,47 @@ The current conversational policy is `willingness-1.6`. See
   and that fades over real time. The wake's selected `pursue` intention is the
   separate decision independent activity needs and opens an execution scope of
   purpose `self` (`core/grants.py`); an intention chosen in a person's turn
-  still grants no tool. Its own tool calls are held to the owner's level: at
-  the default, reading, its own notes and writes inside `own/` in the workspace
-  (`_self_intent_blocked_reason`). A message of its own is a second decision
-  made with that person's relationship (`pipeline/own_life.py::own_message`),
-  and is written, thought about, reviewed and gated like a reply; it may decide
-  not to send. Research contact messages go the same way for runs with
+  still grants no tool. A wake is offered only the tools its own activity may
+  use (`pipeline/own_life.py::own_tools`, `_own_tool_refusal`, checked again
+  when a call runs): none with tools off (then `pursue` is no option); never the
+  owner's skills (`skills.*`) or a tool that reaches a person
+  (`self.alert_owner`); at `off` only its inner `self.*` tools; at the default
+  also local reading and writes inside `own/` (no network); at `autonomous` and
+  `high_risk` whatever else the owner enabled. The phase doc's table is tested
+  against the code. Each tool action or plan step it carries out uses energy;
+  a pursuit stops when its energy cannot pay for another or at
+  `life_actions_per_wake` (default 3); what it proposed beyond that is not
+  attempted. A person is reached only through a message of its own: a second
+  decision made with that person's relationship
+  (`pipeline/own_life.py::own_message`), written, thought about, reviewed and
+  gated like a reply; it may decide not to send. A message starts only with
+  calls left for its thought, writing and review; `CallCapReached` is its own
+  condition (no timeout, no backend failure): a cap reached on the way sends
+  nothing, keeps nothing as said and records `stopped_by_call_cap`. A cap stop
+  is no digestion attempt. The approved message enters the conversation and
+  counts as unanswered only once its channel took it (`settle_own_message`);
+  otherwise it is `not_delivered` with the reason. Channels report delivery
+  truthfully (`runtime/own_life.py::Channel`, `NotDelivered`); only a running
+  channel makes a person reachable. Energy is charged once, for what was
+  carried out. Research contact messages go the same way for runs with
   `contact_contract_version` 2. Every wake and every own message is a study-log
   entry of kind `own_activity` with the decision, the thought and the receipts.
   One mood per character: every conversation shares one engine
-  (`runtime/own_life.py::SharedMood`); activity uses energy and only elapsed
-  time restores it, faster while it rests. In a person's turn `withhold` (say
-  nothing) and `leave` (end the conversation) exist only where something is
-  held against that person (`turning_away`); they are priced like any intention
-  and wear off only through injury and grievance recovery and repair. What a
-  turn leaves open with a person (`_note_open_matters`) comes from the decision
-  and the receipts, never from wording. Web delivery is the inbox
-  (`GET /chat/inbox`, also the page's live channel); nothing of its own runs
-  while the character gate is closed.
+  (`runtime/own_life.py::SharedMood`); its methods run under `engine.lock`, and
+  code that changes `engine.state` directly holds that lock, never across a
+  model call. Activity uses energy and only elapsed time restores it, faster
+  while it rests. In a person's turn `withhold` (say nothing) and `leave` (end
+  the conversation) exist only where something is held against that person
+  (`turning_away`); `leave` only where the life runtime can end the
+  conversation (not in research or the single-pipeline API). They are priced
+  like any intention and wear off only through injury and grievance recovery
+  and repair. Reflection between chats also retries readings it granted that
+  no model has done (`retry_pending_read`). What a turn leaves open with a
+  person (`_note_open_matters`) comes from the decision and the receipts, never
+  from wording. Web delivery is the inbox (`GET /chat/inbox`, also the page's
+  live channel); a message is delivered when the page acknowledges it
+  (`POST /chat/inbox/ack`), and only a person's own messages can be. Nothing
+  of its own runs while the character gate is closed.
 - Personality determines role preferences, courtesy and bluntness. The shipped
   default is tested for non-submission; owners can edit the dispositions and
   values. Do not restore insult-to-refusal scripts or a pressure/stage ladder.

@@ -19,7 +19,7 @@ from typing import Any, NamedTuple, Protocol
 
 from core.grounding import blocked_before_execution, component_receipt_indices, measurements
 from core.inference import (
-    REVIEW_ATTEMPTS, accepts_response_schema, generate, is_timeout, monotonic, primary_deadline,
+    REVIEW_ATTEMPTS, CallCapReached, accepts_response_schema, generate, is_timeout, monotonic, primary_deadline,
     remaining_review_calls, response_facts, review_closed, review_output_tokens, review_time_left,
 )
 from core.inference_errors import ResearchBudgetExceeded, ResearchStudyLimit
@@ -580,7 +580,8 @@ def _review_once(draft: str, backend: object, evidence: dict[str, Any], *, requi
                        optional=not required, review=required, review_retry=required and retry,
                        review_confirmation=required and confirmation,
                        limit_seconds=limit, output_tokens=output_tokens, **options)
-    except (ResearchBudgetExceeded, ResearchStudyLimit):
+    except (ResearchBudgetExceeded, ResearchStudyLimit, CallCapReached):
+        # A cap on the caller's model calls stops the work; it is not a review that failed.
         raise
     except Exception as error:
         # Drafts and messages can carry URLs, prompts or credentials; keep the class only.

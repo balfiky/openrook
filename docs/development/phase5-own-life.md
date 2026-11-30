@@ -44,7 +44,7 @@ character already has:
 | Unresolved tension; work it was asked for and had no means to do | The emotional engine; the capability gaps the reading reports | `pursue` |
 | A plan it started and did not finish | The plan state machine (section 6) | `pursue`, with some urgency |
 | A matter it left open with a person | The decision and the receipts of that turn (section 7) | `contact` |
-| Experience not yet digested | Life History's waiting episodes; turns an idle chat still holds | `reflect` |
+| Experience not yet digested | Life History's waiting episodes; documents and letters it decided to read that no model has read yet; turns an idle chat still holds | `reflect` |
 | Its energy | The one mood (section 4) | `rest`, only when the reserve is depleted, as in conversation |
 | How it feels about each person | Injury, grievance, trust, its developed attitude, how long since they last talked, messages of its own they have not answered | `contact`, and what it costs |
 
@@ -179,18 +179,49 @@ activity needs. Its selected intention is what it may carry out, in an execution
 components opens that scope. An intention chosen in a person's turn still grants no tool, and a
 `contact` is a message, never a tool.
 
-**Its own tools.** The model proposes the calls (`config/prompts/autonomous_intent.md`). Each call
-is held to the owner's permission level:
+**Its own tools.** The model proposes the calls (`config/prompts/autonomous_intent.md`). It is
+offered only the tools its own activity may use (`pipeline/own_life.py::own_tools`), and each call
+is held to the same rule again when it runs (`_own_tool_refusal`):
 
 | Level | Its own activity may |
 |---|---|
-| `off` | use only its own inner tools that reach nobody (`self.note` and the like) |
-| `assisted` (the default) | read, use its own notes, and write files inside its own folder |
-| `autonomous`, `high_risk` | use whatever the owner enabled |
+| `off` | use only its own inner tools, which reach no network and nobody (`self.note` and the like) |
+| `assisted` (the default) | those; read locally; write files inside its own folder. Nothing that reaches the network. |
+| `autonomous`, `high_risk` | use whatever else the owner enabled, the network included |
+
+At no level, and with tools on or off:
+
+- **Tools off** (`tools_enabled: false`): it is offered no tool at all, and `pursue` is not an
+  option. Thinking and reflection remain.
+- **The owner's skills** (`skills.*`) are the owner's settings. No permission level lets its own
+  activity list, create, import, audit, enable, disable or delete them.
+- **A person is reached only through a message of its own** (section 2, below), never through a
+  tool: `self.alert_owner` is never offered to a wake.
+
+What a wake is offered with tools on, with the built-in tools and the shell not enabled
+(`tests/test_own_life_wiring.py` reads this table and compares it with the code):
+
+| Level | Offered |
+|---|---|
+| `off` | `self.log_event`, `self.note`, `self.snapshot_state` |
+| `assisted` | `fs.glob_paths`, `fs.list_dir`, `fs.read_file`, `fs.search_text`, `fs.write_file`, `self.log_event`, `self.note`, `self.snapshot_state`, `system.cpu_usage`, `system.disk_usage`, `system.hostname`, `system.installed_packages`, `system.memory_usage`, `system.uname` |
+| `autonomous` | `browser.click`, `browser.fill`, `browser.get_page_text`, `browser.open_url`, `browser.screenshot`, `calendar.create_event`, `calendar.delete_event`, `calendar.list_events`, `fs.delete_path`, `fs.glob_paths`, `fs.list_dir`, `fs.read_file`, `fs.search_text`, `fs.write_file`, `self.log_event`, `self.note`, `self.snapshot_state`, `self.verify`, `system.cpu_usage`, `system.disk_usage`, `system.hostname`, `system.installed_packages`, `system.memory_usage`, `system.uname`, `web.extract_text`, `web.fetch`, `web.search` |
+| `high_risk` | the same as `autonomous` |
+
+With the shell enabled as well, `shell.run_command` is offered at `autonomous` and `high_risk`.
+At `assisted`, `fs.write_file` is offered because it names its file by a `path`, which can be held
+inside its own folder; a write that names no path (`browser.fill`, `calendar.create_event`) could
+never run there and is not offered.
 
 Its own folder is `own/` inside the tools workspace. A path that resolves outside it is refused at
-the default level. Tools the owner has not enabled are not there to be chosen. With no tool it may
-use, `pursue` is not an option at all.
+the default level. Tools the owner has not enabled, or that its level does not allow, are not there
+to be chosen. With no tool it may use, `pursue` is not an option at all.
+
+**How much one pursuit does.** Each tool action it carries out uses energy (0.25 of the pursuit's
+effort, section 4). It stops when its energy cannot pay for another action, or when it has taken
+the most actions the owner allows one wake (`life_actions_per_wake`, default 3). What it proposed
+beyond that is recorded as not attempted, never as failed. A plan it carries on is bound the same
+way: each step it runs uses that energy, and no more steps run than the limit allows.
 
 **A message of its own** is a second decision, made in that person's own conversation
 (`own_message`). It is made with that person's relationship, so the stance, the openness and
@@ -198,6 +229,18 @@ whether the message is sent at all follow from how things stand with them. It ca
 sending. Then the message is written by the same writer, gets its private thought, is reviewed by
 the same reviewer and passes the same delivery gate as a reply. The writer is told that nobody wrote
 first; it is given no opening and no wording. A message that a fixed limit rules out is not sent.
+
+**The cap stops a message; it never lets one through.** A message is started only when the hourly
+cap leaves enough calls for the whole path: its thought, the writing and one review. If the cap is
+reached on the way all the same (a rewrite, a second review), nothing is sent and nothing is kept
+as said; the message's entry says `stopped_by_call_cap` and the wake's says `stopped: call_cap`.
+The cap is its own condition (`core.inference.CallCapReached`): it is not a timeout, so a review it
+refused is not an unavailable review that lets a draft out, and it is not a backend failure.
+
+**Only a message that arrived is said.** The approved message is handed to the person's channel
+first. Only when the channel took it does it enter the conversation, count as a message they have
+not answered and settle what it was about; one the channel did not take is recorded as
+`not_delivered` with the reason, and is not kept as said.
 
 **Research mode** had the same gap: a message the subject chose to send went out as the model wrote
 it. A new run (`contact_contract_version: 2` in the manifest) decides, writes and reviews it in the
@@ -222,7 +265,10 @@ reviews and what was delivered.
 Mood and energy are the character's, not a chat's (`SharedMood`). Every conversation uses the same
 emotional engine. A new chat does not start fresh. Time passes for it once, whichever chat it is in.
 
-- **Activity uses energy**: 0.25 of an activity's effort, on top of what a turn already uses.
+- **Activity uses energy**: 0.25 of an activity's effort, on top of what a turn already uses, and
+  only for what was carried out: a reflection that digested something, each tool action or plan
+  step that ran, a message that arrived. Nothing is charged for a cap stop, a failure or a message
+  that was not sent, and a message is charged once.
 - **Time restores it**, at the engine's rate. While it rests, at twice that rate.
 - **Nothing recharges at once.** Choosing rest changes nothing by itself.
 
@@ -238,7 +284,11 @@ person, and only then (`core.willingness.turning_away`, `core/self_intent.py`):
 | Intention | What it is | What happens |
 |---|---|---|
 | `withhold` | It says nothing to this person now. | The reply is empty by choice. The page says that it did not reply. |
-| `leave` | It ends the conversation. | It says so in its own words, and the runtime then ends the session. |
+| `leave` | It ends the conversation. | It says so in its own words, and the runtime then ends the session once that turn is over and saved. |
+
+`leave` exists only where the life runtime is attached, because only it ends a conversation. In
+research mode and on the single-pipeline API path it is not an option, so the record never says a
+conversation was left that went on.
 
 Both are worth what it holds against the person. Both cost a fixed part, more for a patient
 character, and the closeness it would be turning from. Ending a conversation is said to the
@@ -373,12 +423,16 @@ it. It is saved with the session.
 
 | Channel | How a message of its own arrives |
 |---|---|
-| Web chat | It is put in an inbox in the life store. The page keeps one request open on `GET /chat/inbox?wait=25` (the live channel) and shows it at once. If the page was closed, it is shown when the page is opened, with a note that it arrived while the person was away. It is also in the conversation's transcript. |
-| Telegram | The existing client sends it. |
-| Console | The existing callback prints it. |
+| Web chat | It is put in an inbox in the life store. The page keeps one request open on `GET /chat/inbox?wait=25` (the live channel) and shows it at once. If the page was closed, it is shown when the page is opened, with a note that it arrived while the person was away. It is also in the conversation's transcript. A message written into another of the person's chats is marked as such. |
+| Telegram | The running Telegram client sends it. |
+| Console | The running console prints it. |
 
-A person on a channel that is not running cannot be reached and is not an option. The inbox belongs
-to the person, not to one tab, so a new tab finds it too.
+A person on a channel that is not running cannot be reached and is not an option; a channel that
+fails to send reports it, and the message is recorded as not delivered. The inbox belongs to the
+person, not to one tab, so a new tab finds it too. A web message counts as delivered only when the
+page has shown it and acknowledged it (`POST /chat/inbox/ack`); until then it is returned again, so
+a page closed or reloaded in between loses nothing. A person can acknowledge only their own
+messages. Delivered rows are kept for 30 days, at most 50 per person.
 
 ## 9. Settings
 
@@ -387,10 +441,13 @@ to the person, not to one tab, so a new tab finds it too.
 | `life_enabled` | on | Whether it wakes at all. The one mood and the inbox work either way. |
 | `life_wake_interval_seconds` | 900 | How often it may wake. The first wake is one interval after start. |
 | `life_calls_per_hour` | 30 | A hard cap on the model calls its own life makes. |
+| `life_actions_per_wake` | 3 | The most tool actions one wake may take, a permission like the cap. Energy can stop a pursuit sooner. |
 
 Every model call a wake makes counts: the thought, the choice of tools, digestion, writing, each
 review. The cap is checked before each request. When it is reached no request is made and no wake
-starts until the hour has rolled. Chat turns have their own budgets and are not capped by it.
+starts until the hour has rolled. Chat turns have their own budgets and are not capped by it. Work
+the cap stops is stopped, not failed: an episode or a reading it stopped keeps all its tries, and a
+description of itself the cap stopped is still owed.
 
 It does not wake while someone is talking to it, while the character is being archived, replaced or
 restored, or without a model. A restored character goes on with its own life.
@@ -412,6 +469,4 @@ field for field, with its own label (`tests/fixtures/decisions_willingness_1_4.j
   request: that needs the reading to report steps, which is a change to the reading contract.
 - **A matter left open is settled only by the character getting back to it**, or by fading. A later
   turn in which the person gets what was put off does not settle it.
-- **The unreachable old sweep** in `runtime/sessions/manager.py` (`_run_proactive` and the loop
-  under it) is left in place. That file has other uncommitted work; the life loop returns before it.
 - **No live run.** The day-long run on the owner's backend is the owner's to start.

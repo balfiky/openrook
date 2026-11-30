@@ -797,7 +797,8 @@ async def test_mood_and_energy_are_the_characters_across_chats_and_restarts(tmp_
 
 @pytest.mark.asyncio
 async def test_activity_uses_energy_and_rest_restores_it_over_real_time_only(tmp_path):
-    manager, _ = manager_for(tmp_path, Model(actions=[]), tools_enabled=True)
+    look = {"tool_name": "fs.list_dir", "arguments": {"path": "."}, "rationale": "look"}
+    manager, _ = manager_for(tmp_path, Model(actions=[look]), tools_enabled=True)
     life = manager._life
     try:
         pipeline = life._life_pipeline()
@@ -805,6 +806,7 @@ async def test_activity_uses_energy_and_rest_restores_it_over_real_time_only(tmp
         mood.engine.state.energy = 1.0
         outcome = await life.wake()
         effort = 0.3
+        # One tool action carried out: what it used, once.
         assert outcome["action"] == "pursue" and mood.engine.state.energy == pytest.approx(1 - ENERGY_USE * effort, abs=0.01)
         mood.engine.state.energy = 0.2
         resting = await life.wake()
@@ -936,7 +938,8 @@ def test_the_inbox_keeps_a_message_until_it_reaches_the_person(tmp_path):
     store.post("web:bo", "web:bo:c1", "for someone else", via="inbox")
     store.post("web:ann", "web:ann:c2", "two", via="inbox")
     assert [item["message"] for item in store.waiting("web:ann")] == ["one", "two"]
-    store.delivered([first])
+    assert store.delivered("web:bo", [first]) == 0                  # nobody acknowledges another's message
+    assert store.delivered("web:ann", [first]) == 1
     assert [item["message"] for item in store.waiting("web:ann")] == ["two"]
     store.forget_person("web:ann")
     assert store.waiting("web:ann") == [] and len(store.waiting("web:bo")) == 1
@@ -955,7 +958,10 @@ async def test_the_live_channel_stays_open_until_a_message_arrives(tmp_path):
         assert report["via"] == "inbox"
         arrived = await asyncio.wait_for(listening, timeout=2)
         assert [item["message"] for item in arrived] == ["Are you there?"]
-        assert await life.inbox("web:ann") == []                 # it arrived once
+        # Returned is not delivered: a page closed before it showed it gets it again.
+        assert [item["id"] for item in await life.inbox("web:ann")] == [report["id"]]
+        assert await life.acknowledge("web:ann", [report["id"]]) == 1
+        assert await life.inbox("web:ann") == []                 # acknowledged: it arrived once
         started = asyncio.get_running_loop().time()
         assert await life.inbox("web:ann", wait=0.2) == []
         assert asyncio.get_running_loop().time() - started >= 0.15
@@ -965,37 +971,59 @@ async def test_the_live_channel_stays_open_until_a_message_arrives(tmp_path):
 
 @pytest.mark.asyncio
 async def test_telegram_and_console_use_their_own_paths(tmp_path):
-    sent, called = [], []
+    from runtime.own_life import Channel, NotDelivered
 
-    async def callback(session_key, user_id, message):
-        called.append((session_key, user_id, message))
+    sent, printed = [], []
+    running = {"console": True, "telegram": True}
 
-    manager, _ = manager_for(tmp_path, callback=callback)
+    async def console(chat_id, user_id, text):
+        printed.append((chat_id, user_id, text))
+
+    manager, _ = manager_for(tmp_path)
     life = manager._life
     try:
+        life.senders["console"] = Channel(console, lambda: running["console"])
         assert life._reachable("console:me:direct") and life._reachable("web:ann:c1")
         assert (await life.deliver("console:me:direct", "console:me", "me", "hello"))["status"] == "sent"
-        assert called == [("console:me:direct", "me", "hello")]
+        assert printed == [("direct", "me", "hello")]
+        running["console"] = False                                # a channel that is not running reaches nobody
+        assert not life._reachable("console:me:direct")
+        assert (await life.deliver("console:me:direct", "console:me", "me", "x"))["status"] == "not_delivered"
+        assert len(printed) == 1
 
         async def telegram(chat_id, user_id, text):
             sent.append((chat_id, user_id, text))
 
-        life.senders["telegram"] = telegram
+        life.senders["telegram"] = Channel(telegram, lambda: running["telegram"])
         assert (await life.deliver("telegram:42:9000", "telegram:42", "42", "hello"))["status"] == "sent"
-        assert sent == [("9000", "42", "hello")] and len(called) == 1
+        assert sent == [("9000", "42", "hello")]
 
         async def broken(chat_id, user_id, text):
             raise RuntimeError("down")
 
         life.senders["telegram"] = broken
-        assert (await life.deliver("telegram:42:9000", "telegram:42", "42", "hello"))["status"] == "failed"
+        report = await life.deliver("telegram:42:9000", "telegram:42", "42", "hello")
+        assert report["status"] == "failed" and report["error"] == "RuntimeError"
+
+        async def stopped(chat_id, user_id, text):
+            raise NotDelivered("Telegram is not running")
+
+        life.senders["telegram"] = stopped
+        assert await life.deliver("telegram:42:9000", "telegram:42", "42", "hello") == {
+            "via": "telegram", "status": "not_delivered", "reason": "Telegram is not running"}
         assert not life.store.exists() or life.store.waiting("telegram:42") == []
     finally:
         await manager.shutdown()
-    bare, _ = manager_for(tmp_path / "bare")
+
+    async def callback(session_key, user_id, message):
+        raise AssertionError("a bare callback is not a channel")
+
+    bare, _ = manager_for(tmp_path / "bare", callback=callback)
     try:
-        assert not bare._life._reachable("telegram:42:9000")       # no channel: that person is no option
-        assert (await bare._life.deliver("telegram:42:9000", "telegram:42", "42", "x"))["status"] == "no_channel"
+        # A callback alone does not make every platform reachable: without a channel that person is no option.
+        assert not bare._life._reachable("telegram:42:9000") and not bare._life._reachable("console:me:direct")
+        report = await bare._life.deliver("telegram:42:9000", "telegram:42", "42", "x")
+        assert report["status"] == "not_delivered"
     finally:
         await bare.shutdown()
 
@@ -1013,16 +1041,26 @@ def test_the_web_chat_reads_its_inbox_and_the_page_listens(tmp_path):
             manager._life.store.post("web:ann", "web:ann:c1", "I kept thinking about the tides.", via="inbox")
             body = client.get("/chat/inbox", params={"user_id": "ann"}).json()
             assert [(m["message"], m["chat_id"]) for m in body["messages"]] == [("I kept thinking about the tides.", "c1")]
+            # Not delivered until the page says it showed it: a reload gets it again.
+            again = client.get("/chat/inbox", params={"user_id": "ann"}).json()
+            assert [m["id"] for m in again["messages"]] == [m["id"] for m in body["messages"]]
+            ids = [m["id"] for m in body["messages"]]
+            assert client.post("/chat/inbox/ack", json={"user_id": "bo", "ids": ids}).json() == {"acknowledged": 0}
+            assert len(client.get("/chat/inbox", params={"user_id": "ann"}).json()["messages"]) == 1
+            assert client.post("/chat/inbox/ack", json={"user_id": "ann", "ids": ids}).json() == {"acknowledged": 1}
             assert client.get("/chat/inbox", params={"user_id": "ann"}).json() == {"messages": []}
+            assert client.post("/chat/inbox/ack", json={"user_id": "../x", "ids": ids}).status_code == 422
             assert client.get("/chat/inbox", params={"user_id": "../x"}).status_code == 400
             page = client.get("/").text
             assert '/assets/arrivals.js' in page and 'cfg-life_calls_per_hour' in page
             script = client.get("/assets/arrivals.js").text
             assert "/chat/inbox" in script and "window.OpenRookChat" in script
+            assert "/chat/inbox/ack" in script and "chat_id" in script and "chat.chatId" in script
     finally:
         api.set_session_manager(None)
     chat = (ROOT / "interface/static/chat.js").read_text(encoding="utf-8")
     assert "window.OpenRookChat" in chat and "life_calls_per_hour" in chat and "proactive_" not in chat
+    assert "life_actions_per_wake" in chat and "chatId, historyReady" in chat
 
 
 def test_the_owner_sets_how_often_it_wakes_and_the_cap(tmp_path):

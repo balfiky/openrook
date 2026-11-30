@@ -357,6 +357,14 @@ class EndSessionRequest(BaseModel):
     _check_ids = field_validator("user_id", "chat_id")(_reject_path_traversal_ids)
 
 
+class InboxAcknowledgement(BaseModel):
+    """The page showed these messages of the character's own: they reached the person."""
+    user_id: str = Field("default", min_length=1, max_length=_MAX_ID_CHARS)
+    ids: list[str] = Field(default_factory=list, max_length=200)
+
+    _check_ids = field_validator("user_id")(_reject_path_traversal_ids)
+
+
 class RestRequest(BaseModel):
     hours: float = 1.0
     user_id: str = Field("default", min_length=1, max_length=_MAX_ID_CHARS)
@@ -401,6 +409,7 @@ class ConfigUpdateRequest(BaseModel):
     life_enabled: bool | None = None
     life_wake_interval_seconds: float | None = Field(default=None, ge=10)
     life_calls_per_hour: int | None = Field(default=None, ge=0, le=100000)
+    life_actions_per_wake: int | None = Field(default=None, ge=0, le=1000)
     character_independence: bool | None = None
     research_mode: bool | None = None
     research_birth_policy: str | None = Field(default=None, pattern="^(uncommitted|configured)$")
@@ -593,13 +602,15 @@ def _wire_own_life(manager: SessionManager) -> None:
         return
     life.paused = character_gate.is_closed   # nothing of its own while it is archived, replaced or restored
 
+    from runtime.own_life import Channel, NotDelivered
+
     async def to_telegram(chat_id: str, user_id: str, text: str) -> None:
         channel = _telegram_channel
         if channel is None:
-            raise RuntimeError("Telegram is not running")
+            raise NotDelivered("Telegram is not running")
         await channel._client.send_message(int(chat_id), text)
 
-    life.senders["telegram"] = to_telegram
+    life.senders["telegram"] = Channel(to_telegram, lambda: _telegram_channel is not None)
     try:
         asyncio.get_running_loop()
     except RuntimeError:
@@ -773,6 +784,7 @@ async def update_config(req: ConfigUpdateRequest) -> dict:
         life_enabled=_keep(req.life_enabled, existing.life_enabled),
         life_wake_interval_seconds=_keep(req.life_wake_interval_seconds, existing.life_wake_interval_seconds),
         life_calls_per_hour=_keep(req.life_calls_per_hour, existing.life_calls_per_hour),
+        life_actions_per_wake=_keep(req.life_actions_per_wake, existing.life_actions_per_wake),
         character_independence=_keep(req.character_independence, existing.character_independence),
         research_mode=_keep(req.research_mode, existing.research_mode),
         research_birth_policy=_keep_str(req.research_birth_policy, existing.research_birth_policy, fallback="configured"),
@@ -907,7 +919,9 @@ async def chat_inbox(user_id: str = "default", wait: float = 0.0) -> dict:
 
     With ``wait`` the request stays open until one arrives or the time is up:
     that is the page's live channel. Without it, it is the inbox the page
-    reads when it is opened. A message returned here counts as arrived.
+    reads when it is opened. A message returned here has not arrived yet: it
+    counts as delivered when the page acknowledges it (``POST /chat/inbox/ack``)
+    and is returned again until then. Each person gets only their own.
     """
     try:
         _reject_path_traversal_ids(user_id)
@@ -921,6 +935,17 @@ async def chat_inbox(user_id: str = "default", wait: float = 0.0) -> dict:
     messages = await life.inbox(f"{WEB_PLATFORM}:{user_id}", wait=max(0.0, min(float(wait), 30.0)))
     return {"messages": [{"id": item["id"], "message": item["message"], "created_at": item["created_at"],
                           "chat_id": item["session_key"].split(":", 2)[-1]} for item in messages]}
+
+
+@app.post("/chat/inbox/ack", dependencies=[Depends(_require_bearer)])
+async def chat_inbox_ack(req: InboxAcknowledgement) -> dict:
+    """The page showed these messages: they are delivered. Only this person's own messages are marked."""
+    if _pipeline_override is not None:
+        return {"acknowledged": 0}
+    life = getattr(get_session_manager(), "_life", None)
+    if life is None:
+        return {"acknowledged": 0}
+    return {"acknowledged": await life.acknowledge(f"{WEB_PLATFORM}:{req.user_id}", req.ids)}
 
 
 async def _end_session_result(req: EndSessionRequest):

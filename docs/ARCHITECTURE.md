@@ -183,7 +183,8 @@ pursue and contact (scope `self`). `pipeline/own_life.py` carries that out: its
 own tools inside the owner's permission level and its own folder, reflection on
 experience not yet digested, a plan carried on, or a message that is decided,
 written, reviewed and gated like a reply and delivered to the web inbox
-(`GET /chat/inbox`, the page's live channel), Telegram or the console. Mood and
+(`GET /chat/inbox`, the page's live channel, delivered once the page acknowledges
+it), Telegram or the console, and is kept as said only once it arrived. Mood and
 energy are one per character, shared by every chat. A hard hourly cap counts
 every model call its own life makes. Research mode keeps its own loop and uses
 `process_autonomous`; a message its subject sends is now decided, written and

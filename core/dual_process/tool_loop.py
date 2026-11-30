@@ -437,22 +437,28 @@ def continue_plan(
     engine: Any,
     agency_decision: AgencyDecision | None = None,
     autonomy_level: str = "autonomous",
+    max_steps: int | None = None,
+    step_allowed: Callable[[Any], bool] | None = None,
 ) -> ToolLoopResult:
     """Carry out the next steps of a running plan.
 
     Called for a granted task that the reading tied to the plan as its
     continuation, or for the character's own decision to go on with it. Every
     step is gated against its own risk category, so plan continuation cannot
-    launder a WRITE/DESTRUCTIVE step past the autonomy arbiter.
+    launder a WRITE/DESTRUCTIVE step past the autonomy arbiter. The character's
+    own continuation also bounds how many steps run (``max_steps``) and holds
+    each step to what its own activity may use (``step_allowed``).
     """
     trust = person.trust if person else 0.5
     action_vars = derive_action_variables(state, trust=trust, defense_active=defense_active)
-    task_trace = execute_plan(
-        plan, executor, action_vars, engine=engine,
-        step_gate=_build_step_gate(
-            action_vars, trust, agency_decision, autonomy_level,
-        ),
-    )
+    gate = _build_step_gate(action_vars, trust, agency_decision, autonomy_level)
+    if step_allowed is not None:
+        arbiter = gate
+
+        def gate(step: Any, category: ToolCategory) -> bool:
+            return step_allowed(step) and arbiter(step, category)
+    bound = {} if max_steps is None else {"max_steps_per_turn": max(0, int(max_steps))}
+    task_trace = execute_plan(plan, executor, action_vars, engine=engine, step_gate=gate, **bound)
     executed_results, observations = _collect_plan_results(plan)
     return ToolLoopResult(
         trace=ToolTrace(

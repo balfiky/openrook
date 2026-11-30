@@ -41,6 +41,13 @@ class OpenRookApp:
         self._console: ConsoleChannel | None = None
         self._telegram = None  # TelegramChannel | None
         self._debug_server = None  # uvicorn.Server | None
+        life = getattr(self.session_manager, "_life", None)
+        if life is not None:
+            # The character's own messages reach a person only on a channel that is running.
+            from runtime.own_life import Channel
+
+            life.senders["console"] = Channel(self._send_console, lambda: self._console is not None)
+            life.senders["telegram"] = Channel(self._send_telegram, lambda: self._telegram is not None)
 
     async def run(self) -> None:
         """Start channels and block until shutdown."""
@@ -205,32 +212,49 @@ class OpenRookApp:
         log.info("Runtime shutdown complete")
         self._shutdown_event.set()
 
+    async def _send_console(self, chat_id: str, user_id: str, message: str) -> None:
+        from runtime.own_life import NotDelivered
+
+        if self._console is None:
+            raise NotDelivered("the console is not running")
+        print(f"OpenRook: {message}", flush=True)
+
+    async def _send_telegram(self, chat_id: str, user_id: str, message: str) -> None:
+        from runtime.own_life import NotDelivered
+
+        if self._telegram is None:
+            raise NotDelivered("Telegram is not running")
+        await self._telegram._client.send_message(int(chat_id), message)
+
     async def _deliver_proactive(
         self, session_key: str, user_id: str, message: str,
     ) -> None:
-        """Route a proactive message to the appropriate channel.
+        """Route a message nobody asked for to its channel; return only when it went out.
 
-        Extracts platform and chat_id from session_key (platform:user_id:chat_id)
-        and delivers through the matching channel.
+        Extracts platform and chat_id from session_key (platform:user_id:chat_id).
+        A bad key or a channel that is not running raises ``NotDelivered``; a
+        channel's own error is raised as it is. The caller records what came of it.
         """
+        from runtime.own_life import NotDelivered
+
         parts = session_key.split(":", 2)
         if len(parts) < 3:
-            log.warning("Cannot deliver proactive — bad session_key: %s", session_key)
-            return
+            log.warning("Cannot deliver a message of its own: bad session_key %s", session_key)
+            raise NotDelivered("bad session key")
         platform, _, chat_id = parts
-
-        if platform == "console" and self._console is not None:
-            print(f"OpenRook: {message}", flush=True)
-        elif platform == "telegram" and self._telegram is not None:
+        if platform == "console":
+            await self._send_console(chat_id, user_id, message)
+        elif platform == "telegram":
             try:
-                await self._telegram._client.send_message(int(chat_id), message)
+                await self._send_telegram(chat_id, user_id, message)
+            except NotDelivered:
+                raise
             except Exception:
-                log.exception("Failed to deliver proactive to Telegram %s", chat_id)
+                log.exception("Failed to deliver a message of its own to Telegram %s", chat_id)
+                raise
         else:
-            log.warning(
-                "No channel for proactive delivery: platform=%s session=%s",
-                platform, session_key,
-            )
+            log.warning("No channel for a message of its own: platform=%s session=%s", platform, session_key)
+            raise NotDelivered(f"no channel for {platform}")
 
     def _signal_shutdown(self) -> None:
         """Signal handler — triggers graceful shutdown.

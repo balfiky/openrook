@@ -144,7 +144,8 @@ def conversation_sources(current_self: dict, context: dict, energy: float) -> di
 
 def conversation_proposals(current_self: dict, context: dict, components: tuple, energy: float,
                            estimates=(), delivered: dict | None = None,
-                           turn_away: tuple[float, float, float] | None = None) -> tuple[SelfProposal, ...]:
+                           turn_away: tuple[float, float, float] | None = None,
+                           can_leave: bool = True) -> tuple[SelfProposal, ...]:
     """Generate grounded alternatives; content survives selection verbatim as data.
 
     Deterministic sources keep the path useful without optional inference. The
@@ -162,6 +163,8 @@ def conversation_proposals(current_self: dict, context: dict, components: tuple,
     nothing to them now (``withhold``) and ending the conversation (``leave``).
     Both stand in for everything asked. They are options the decision prices
     like any other; with nothing held against the person neither exists.
+    ``can_leave`` is False where nothing would end the conversation (no life
+    runtime is attached): ``leave`` is then not an option at all.
     """
     delivered = delivered or {}
     sources = conversation_sources(current_self, context, energy)
@@ -245,12 +248,15 @@ def conversation_proposals(current_self: dict, context: dict, components: tuple,
         worth, cost, facing = turn_away
         # Ending the conversation is said to the person's face; saying nothing is not.
         for kind, effort, said in (("withhold", 0.0, 0.0), ("leave", 0.1, facing)):
+            if kind == "leave" and not can_leave:
+                continue
             proposals[f"self:{kind}:{TURNED_FROM}"] = SelfProposal(
                 f"self:{kind}:{TURNED_FROM}", kind, f"Held against this person: {worth:.4f}",
                 "What it holds against this person.", (TURNED_FROM,), worth, effort=effort,
                 character_cost=min(1.0, cost + said), instead_of=tuple(sorted(ids)))
-    # A computational bound on alternatives, never a behavioral quota.
-    feasible = (p for p in proposals.values() if p.effort <= energy)
+    # Ending the conversation is an option only where something can end it: an intention nobody
+    # can carry out is not on offer (``can_leave``), whoever estimated it.
+    feasible = (p for p in proposals.values() if p.effort <= energy and (can_leave or p.kind != "leave"))
     return tuple(sorted(feasible, key=lambda p: (-p.character_value, p.id))[:MAX_PROPOSALS])
 
 
