@@ -581,5 +581,15 @@
   "risk_flags",
   "root",
   "skills"
+ ],
+ "core/willingness.py::openness_terms": [
+  "closeness",
+  "concealment",
+  "hold_back",
+  "honesty",
+  "mislead",
+  "pride",
+  "resentment",
+  "stake"
  ]
 }
