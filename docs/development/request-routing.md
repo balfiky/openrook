@@ -156,7 +156,8 @@ turn matches the user's text against wording. All of that code is deleted from t
      honestly instead of inventing output.
    - It is kept as a **capability gap** (`_note_unavailable_work`). How much the gap matters is
      how much the person wanted the work (`user_value`). Repeated gaps are what the
-     character's wish for a new skill starts from (`core/proactive.py`).
+     character's wish for a new skill starts from: a gap is on its agenda as something it may pursue
+     of its own accord ([its own life](phase5-own-life.md)).
    - **Two reports are the same gap only when they say the same words in the same order**
      (`same_gap`), however they are cased, spaced or punctuated. Sharing words is not enough:
      "no PDF reader" and "no audio reader", "send email" and "send SMS" are different gaps,
@@ -280,10 +281,12 @@ turn matches the user's text against wording. All of that code is deleted from t
     A granted continuation carries the plan on and covers the plan's own tools; a granted
     status question gives the writer how the plan stands. Neither replaces another component.
 
-    **Plans are not created in a user turn.** Multi-step work across turns returns in Phase 5
-    of the fix plan, as the character's own intention. Until then a multi-step request runs as
-    separately granted components within the turn, each with the receipts of the ones before
-    it, and `continue` / `status` apply only to a plan restored from a saved session.
+    **Plans are not created in a user turn.** A multi-step request runs as separately granted
+    components within the turn, each with the receipts of the ones before it, and `continue` /
+    `status` apply to a plan that is already running. Between turns a running plan is on the
+    character's agenda: it may carry it on by its own choice, priced and picked with its other
+    intentions, and then tells the person ([its own life](phase5-own-life.md), section 6).
+    Nothing yet turns a new request into a plan.
 
     **What is checked when a restored plan is carried on**, and what is not:
     - The plan must have been started by a committed decision (`origin_decision_id`), the rule
@@ -439,8 +442,10 @@ remove it when the file is free:
 `_stage_post_process` through a tool turn, an open request that goes to model tool selection, a
 generated file, a plan turn of each kind and a learning turn. A planted self-test puts a keyword
 rule behind `_stage_post_process` and shows that the trace finds it tested against the person's
-text. `process_autonomous` and `process_proactive` take no message from a person and are not
-traced. The pending list holds no code that reads a message, decides, routes a request or keeps
+text. `process_autonomous` and the character's own moments (`pipeline/own_life.py`) take no
+message from a person and are not traced, except for what a delivered turn leaves open with the
+person (`_note_open_matters`), which the trace reaches and which reads the decision and the
+receipts only. The pending list holds no code that reads a message, decides, routes a request or keeps
 a turn's memory, and since Phase 4 it is empty: the memory phrase filters and the keyword digest
 are removed ([Phase 4](phase4-development.md)), and so are the phrase and stop-word rules of
 session digestion. The trace now also follows the text through the digest of an episode, both lanes

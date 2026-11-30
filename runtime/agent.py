@@ -1265,6 +1265,9 @@ class AgentRuntime:
                     self.state["last_reflection_at"] = now
                 elif action == "contact" and message:
                     target = str(decision.get("session_key") or "")
+                    if target and self.manifest.get("contact_contract_version", 1) >= 2:
+                        message = self._written_contact(target, message, decision)
+                if action == "contact" and message:
                     delivery_id = uuid.uuid4().hex
                     self.store.put(
                         "delivery",
@@ -1315,6 +1318,38 @@ class AgentRuntime:
             finally:
                 self.state["origin"] = "external"
             return [item for item in self.store.list("delivery") if item["status"] == "pending"]
+
+    def _written_contact(self, target: str, chosen: str, decision: dict[str, Any]) -> str:
+        """The message the subject chose to send, as it is actually written.
+
+        What the deliberation returned is what it wants to say. Like any reply
+        it then goes through the decision function (with that person's
+        relationship), the writer, the review and the delivery gate. Empty when
+        it was decided against or nothing could be delivered; nothing is sent
+        then, and the record says so.
+        """
+        from core.willingness import SelfProposal
+
+        parts = target.split(":", 2)
+        user_id = parts[1] if len(parts) > 1 else target
+        pipeline = self._pipelines.get(target)
+        if pipeline is None:
+            if self._session_factory is None:
+                raise RuntimeError("Research runtime has no pipeline factory")
+            pipeline = self._session_factory(target, ":".join(parts[:2]), user_id).pipeline
+            self._contact_pipelines = [*getattr(self, "_contact_pipelines", []), pipeline]
+        intention = SelfProposal(f"own:contact:{target}", "contact", chosen,
+                                 str(decision.get("reason") or chosen), (f"person:{target}",), 0.6)
+        response = pipeline.own_message(user_id, intention)
+        debug = pipeline._last_own_message_debug
+        self.store.observe("contact_written", {
+            "session_key": target, "sent": response is not None,
+            "delivery_outcome": debug.delivery_outcome if debug is not None else "",
+            "reviews": len(debug.expression_reviews) if debug is not None else 0,
+            "decision": pipeline._last_decision.to_dict() if pipeline._last_decision is not None else None})
+        if response is not None:
+            self.store.put("session", target, self._session_record(pipeline))
+        return response.response if response is not None else ""
 
     def _update_goal(self, decision: dict[str, Any], *, executor: Any = None) -> str | None:
         if self.config.research_execution_mode == "closed_loop":
@@ -1393,5 +1428,7 @@ class AgentRuntime:
             self.store.checkpoint(self._snapshot(), {"origin": "owner_stopped"})
             if self._background is not None:
                 self._background.close()
+            for pipeline in getattr(self, "_contact_pipelines", []):
+                pipeline.close()
             fcntl.flock(self._owner_file, fcntl.LOCK_UN)
             self._owner_file.close()

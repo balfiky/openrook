@@ -106,6 +106,14 @@ def execution_denial(tool_name: str, *, arguments: dict | None = None, decision:
         decision, component_id, message, earlier = scope.decision, scope.component_id, scope.message, scope.earlier
     if decision is None:
         return "No execution scope inside a turn" if _in_turn.get() else ""
+    # A moment of the character's own (a wake of its life loop) has no request component. The
+    # intention that decision selected is the activity it decided on, and the scope names it.
+    # Only a decision of scope ``self`` can carry one: an intention chosen in a person's turn
+    # grants no tool.
+    chosen = decision.selected_intention
+    if (decision.scope == "self" and not decision.components and scope is not None and scope.purpose == "self"
+            and chosen is not None and component_id == chosen.id and chosen.kind == "pursue"):
+        return ""
     if not component_id and len(decision.grants) == 1:
         component_id = decision.grants[0]
     if not decision.permits(component_id):

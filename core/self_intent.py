@@ -69,6 +69,7 @@ Component ids are c0, c1, and so on, in the order of request_components.
 
 
 _OWN_PURSUIT = "goal:conversation:"   # the commitment a delivered pursuit of its own becomes
+TURNED_FROM = "relationship:held_against"   # the ground of saying nothing to a person or leaving
 HEARD_BEFORE = 0.25   # what is left of a subject's worth to raise, each time this person has heard it
 
 
@@ -142,7 +143,8 @@ def conversation_sources(current_self: dict, context: dict, energy: float) -> di
 
 
 def conversation_proposals(current_self: dict, context: dict, components: tuple, energy: float,
-                           estimates=(), delivered: dict | None = None) -> tuple[SelfProposal, ...]:
+                           estimates=(), delivered: dict | None = None,
+                           turn_away: tuple[float, float, float] | None = None) -> tuple[SelfProposal, ...]:
     """Generate grounded alternatives; content survives selection verbatim as data.
 
     Deterministic sources keep the path useful without optional inference. The
@@ -153,6 +155,13 @@ def conversation_proposals(current_self: dict, context: dict, components: tuple,
     this person in this session. A subject they have heard carries little that
     is new for them: each delivery leaves ``HEARD_BEFORE`` of its worth to raise
     again. It counts deliveries, not turns or time.
+
+    ``turn_away`` is what turning from this person is worth and costs
+    (``core.willingness.turning_away``), from what the character holds against
+    them. Where that is more than nothing, two more alternatives exist: saying
+    nothing to them now (``withhold``) and ending the conversation (``leave``).
+    Both stand in for everything asked. They are options the decision prices
+    like any other; with nothing held against the person neither exists.
     """
     delivered = delivered or {}
     sources = conversation_sources(current_self, context, energy)
@@ -232,6 +241,14 @@ def conversation_proposals(current_self: dict, context: dict, components: tuple,
         if isinstance(reason, str) and reason.strip():
             add(kind, refs, reason, effort=estimate.get("effort", 0.2),
                 uncertainty=estimate.get("uncertainty", 0.3), cost=estimate.get("character_cost", 0.0), instead=instead)
+    if turn_away is not None and turn_away[0] > 0:
+        worth, cost, facing = turn_away
+        # Ending the conversation is said to the person's face; saying nothing is not.
+        for kind, effort, said in (("withhold", 0.0, 0.0), ("leave", 0.1, facing)):
+            proposals[f"self:{kind}:{TURNED_FROM}"] = SelfProposal(
+                f"self:{kind}:{TURNED_FROM}", kind, f"Held against this person: {worth:.4f}",
+                "What it holds against this person.", (TURNED_FROM,), worth, effort=effort,
+                character_cost=min(1.0, cost + said), instead_of=tuple(sorted(ids)))
     # A computational bound on alternatives, never a behavioral quota.
     feasible = (p for p in proposals.values() if p.effort <= energy)
     return tuple(sorted(feasible, key=lambda p: (-p.character_value, p.id))[:MAX_PROPOSALS])

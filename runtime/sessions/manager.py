@@ -118,6 +118,7 @@ class SessionManager:
         # Phase 8: proactive callback — async (session_key, user_id, message) -> None
         self._proactive_callback = proactive_callback
         self._agent = None
+        self._life = None
         self._proactive_task = None
         if config.research_mode:
             from runtime.agent import AgentRuntime
@@ -125,6 +126,10 @@ class SessionManager:
             self._agent = AgentRuntime(config)
             self._agent._session_factory = self._create_session
             self._features = PipelineFeatures(**config._research_features)
+        else:
+            from runtime.own_life import OwnLife
+
+            self._life = OwnLife(self)   # one mood and the character's own life (runtime/own_life.py)
 
     # ------------------------------------------------------------------
     # Public API
@@ -553,6 +558,8 @@ class SessionManager:
             session.restore_session_extra_state(saved)
         if self._agent is not None:
             self._agent.attach(pipeline, session_key, rel_key, user_id)
+        if self._life is not None:
+            self._life.attach(pipeline, session_key, rel_key, user_id)
         return session
 
     def _create_backend(self) -> LLMBackend:
@@ -702,6 +709,8 @@ class SessionManager:
             await self.evict_session(session_key, end_conversation=False)
         if self._agent is not None:
             await self._run_blocking(self._agent.close)
+        if self._life is not None:
+            await self._life.close()
         if not self._executor_shutdown:
             self._executor.shutdown(wait=True, cancel_futures=False)
             self._executor_shutdown = True
@@ -746,6 +755,9 @@ class SessionManager:
             log.exception("Background activation failed; retrying at the next interval")
 
     def start_background(self) -> None:
+        if self._life is not None:
+            self._life.start()   # the normal app: its own life, at the owner's wake interval
+            return
         if self.config.proactive_enabled and (self._proactive_task is None or self._proactive_task.done()):
             self._proactive_task = asyncio.create_task(self.run_proactive_loop(), name="openrook-agent-background")
 
@@ -768,6 +780,12 @@ class SessionManager:
                         delivery.update(status="unknown", error=str(error))
                     self._agent.store.put("delivery", delivery["id"], delivery)
                     self._agent.store.observe("delivery_completed", delivery)
+            return
+        if self._life is not None:
+            try:
+                await self._life.wake()   # what it does, if anything, is its own decision
+            except Exception as exc:
+                self._log_background_error(exc)
             return
         async with self._lock:
             snapshot = list(self._sessions.items())

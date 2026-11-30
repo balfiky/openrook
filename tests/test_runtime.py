@@ -924,8 +924,8 @@ class TestSessionIdentitySeparation:
         asyncio.run(run())
 
     @pytest.mark.keyword_reader
-    def test_dm_and_group_hold_different_emotional_states(self):
-        """Different chat contexts can diverge in emotional state."""
+    def test_dm_and_group_share_the_characters_one_mood(self):
+        """Different chat contexts are different conversations of one character with one mood."""
         async def run():
             with tempfile.TemporaryDirectory() as tmpdir:
                 config = _make_config(tmpdir)
@@ -941,8 +941,9 @@ class TestSessionIdentitySeparation:
                     grp = manager.active_sessions["telegram:42:group"]
                     # Pipelines are distinct objects
                     assert dm.pipeline is not grp.pipeline
-                    # Emotional states should differ
-                    assert dm.pipeline.engine.snapshot() != grp.pipeline.engine.snapshot()
+                    # One mood and one energy for the character, whichever chat it is in.
+                    assert dm.pipeline.engine is grp.pipeline.engine
+                    assert dm.pipeline.export_conversation_history() != grp.pipeline.export_conversation_history()
                 finally:
                     await manager.shutdown()
 
@@ -992,8 +993,8 @@ class TestSessionIdentitySeparation:
         asyncio.run(run())
 
     @pytest.mark.keyword_reader
-    def test_chat_contexts_persist_independent_hot_state(self):
-        """Different chat contexts restore their own engine state snapshots."""
+    def test_chat_contexts_persist_their_own_transcript_and_the_shared_mood(self):
+        """Different chat contexts keep their own hot state files; the mood in them is the character's."""
         async def run():
             with tempfile.TemporaryDirectory() as tmpdir:
                 config = _make_config(tmpdir)
@@ -1007,7 +1008,7 @@ class TestSessionIdentitySeparation:
                 group_saved = load_engine_state(config.session_state_path("telegram:42:group"))
                 assert dm_saved is not None
                 assert group_saved is not None
-                assert dm_saved["modulator_snapshot"] != group_saved["modulator_snapshot"]
+                assert dm_saved["modulator_snapshot"].keys() == group_saved["modulator_snapshot"].keys()
 
                 manager2 = SessionManager(config, backend_factory=_mock_factory)
                 await manager2.handle_message("telegram", "42", "dm", "hi again")
@@ -1015,7 +1016,9 @@ class TestSessionIdentitySeparation:
                 dm_after = manager2.active_sessions["telegram:42:dm"].pipeline.engine.snapshot()
                 group_after = manager2.active_sessions["telegram:42:group"].pipeline.engine.snapshot()
                 try:
-                    assert dm_after != group_after
+                    # After a restart both chats are again the one character, with the mood it had.
+                    assert dm_after == group_after
+                    assert manager2.active_sessions["telegram:42:dm"].pipeline.engine is manager2._life.mood.engine
                 finally:
                     await manager2.shutdown()
 

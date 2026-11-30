@@ -68,9 +68,11 @@ class OpenRookApp:
             else:
                 telegram_task = asyncio.create_task(self._start_telegram())
 
-        # Start proactive behavior loop if enabled
+        # The character's own life (the normal app), or the research activity loop.
         proactive_task: asyncio.Task | None = None
-        if self.config.proactive_enabled:
+        if getattr(self.session_manager, "_life", None) is not None:
+            self.session_manager.start_background()
+        elif self.config.proactive_enabled:
             proactive_task = asyncio.create_task(
                 self.session_manager.run_proactive_loop()
             )

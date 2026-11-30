@@ -26,7 +26,7 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         prog="openrook",
         description=(
             "Start the OpenRook console runtime. Chat in the terminal, with "
-            "Telegram and proactive behavior when configured. Set console_enabled "
+            "Telegram and the character's own life when configured. Set console_enabled "
             "to false in the config for a background runtime. Use `openrook-web` "
             "for the HTTP API and bundled browser UI."
         ),

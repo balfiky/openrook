@@ -71,8 +71,10 @@ def decide_from_record(stored: dict, **random_element) -> TurnDecision:
     # The seed names the turn; it is not an input once the draw is given. A record of the
     # policy just before this one was decided by the same arithmetic, without openness, and
     # keeps its own label, so that it is reproduced field for field.
+    # A record of 1.5 holds nothing that 1.6 decides differently, and keeps its label too.
     kept = {"policy_version": stored["policy_version"]} if (
-        not again.openness_utilities and stored.get("policy_version") == "willingness-1.4") else {}
+        (not again.openness_utilities and stored.get("policy_version") == "willingness-1.4")
+        or stored.get("policy_version") == "willingness-1.5") else {}
     return replace(again, seed=stored.get("seed", again.seed), **kept)
 
 

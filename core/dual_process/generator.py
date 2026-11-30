@@ -743,7 +743,13 @@ class ResponseGenerator:
         current.update(message_language(ctx))
         if ctx.response_strategy:
             current["expression_guidance"] = ctx.response_strategy
-        full_message = "Current turn (respond to this):\n" + json.dumps(current, ensure_ascii=False)
+        heading = "Current turn (respond to this):\n"
+        if ctx.turn_decision and ctx.turn_decision.scope == "self":
+            # Nobody wrote. The character is writing first, about what its decision holds.
+            current.pop("user_message", None)
+            current["nobody_wrote_first"] = True
+            heading = "Current moment (the character writes first; no message was received):\n"
+        full_message = heading + json.dumps(current, ensure_ascii=False)
         if conversation_history:
             history_text = json.dumps(conversation_history[-10:], ensure_ascii=False)
             full_message = f"Past dialogue (context only):\n{history_text}\n\n{full_message}"

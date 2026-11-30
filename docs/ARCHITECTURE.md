@@ -171,8 +171,20 @@ stale drafts; a rewrite costs one base call, and its review comes out of the
 review allowance. There is no mandatory social deliberation.
 Conversational self-intent estimates share the reading call; retained
 sources supply candidates even when the reading is unavailable. Independent
-external activity uses `process_autonomous` and its own
-scope; a declined user request cannot be relabeled as self-directed work.
+activity has its own decision and its own scope; a declined user request cannot
+be relabeled as self-directed work. In the normal app that is the character's
+own life ([Phase 5](development/phase5-own-life.md)): at the owner's interval
+`runtime/own_life.py` wakes it, `core/own_life.py` turns its agenda into
+options, and the same decision function picks one of nothing, rest, reflect,
+pursue and contact (scope `self`). `pipeline/own_life.py` carries that out: its
+own tools inside the owner's permission level and its own folder, reflection on
+experience not yet digested, a plan carried on, or a message that is decided,
+written, reviewed and gated like a reply and delivered to the web inbox
+(`GET /chat/inbox`, the page's live channel), Telegram or the console. Mood and
+energy are one per character, shared by every chat. A hard hourly cap counts
+every model call its own life makes. Research mode keeps its own loop and uses
+`process_autonomous`; a message its subject sends is now decided, written and
+reviewed too.
 Ineligible/empty drafts spend the remaining base budget on fresh generation, up
 to five generation attempts, with the findings as data and varied seed/temperature.
 Required retries bypass optional cooldown and retain the primary deadline.

@@ -363,6 +363,14 @@ def build_v1_router(
 
         study_entries_deleted = _delete_study_entries(cfg, user_dir)
         pending_episodes_removed = _delete_pending_episodes(cfg, user_dir)
+        try:
+            from runtime.own_life import LifeStore, own_life_path
+
+            LifeStore(own_life_path(cfg.data_dir)).forget_person(rel_key)   # and what its own life kept of them
+        except Exception:
+            import logging
+
+            logging.getLogger(__name__).exception("Own-life records of %s could not be removed", rel_key)
         existed = os.path.isdir(user_dir)
         had_rows = any(isinstance(v, int) and v > 0 for v in rows_deleted.values())
 

@@ -96,6 +96,10 @@
  "core/memory/study_log.py::StudyLog.begin": [
   "input"
  ],
+ "core/memory/study_log.py::_flags": [
+  "leave",
+  "withhold"
+ ],
  "core/request_routing.py": [
   "goal",
   "optional_arguments",
@@ -112,10 +116,12 @@
  "core/self_intent.py::conversation_proposals": [
   "goals",
   "interests",
+  "leave",
   "opinions",
   "preferences",
   "questions",
-  "resources"
+  "resources",
+  "withhold"
  ],
  "core/self_intent.py::conversation_sources": [
   "Conserve remaining resources.",
@@ -180,7 +186,8 @@
  "core/study_record.py::decide_from_record": [
   "openness",
   "openness_utilities",
-  "willingness-1.4"
+  "willingness-1.4",
+  "willingness-1.5"
  ],
  "core/task_planning.py": [
   "[BLOCK]",
@@ -285,7 +292,18 @@
   "open",
   "patience",
   "pride",
-  "taking_the_floor"
+  "taking_the_floor",
+  "withhold"
+ ],
+ "core/willingness.py::openness_terms": [
+  "closeness",
+  "concealment",
+  "hold_back",
+  "honesty",
+  "mislead",
+  "pride",
+  "resentment",
+  "stake"
  ],
  "core/willingness.py::proposal_terms": [
   "character_benefit"
@@ -400,6 +418,7 @@
   "expression_reviews",
   "generation_attempts",
   "input",
+  "leave",
   "llm_calls",
   "priority",
   "question:",
@@ -437,6 +456,13 @@
   "relationship",
   "spike",
   "topic"
+ ],
+ "pipeline/own_life.py::OwnLifeMixin._note_open_matters": [
+  "component",
+  "created_at",
+  "delivered",
+  "strength",
+  "turn_id"
  ],
  "runtime/developing_self.py::DevelopingSelf._fast_step": [
   "attitudes",
@@ -562,6 +588,14 @@
   "summary",
   "title"
  ],
+ "runtime/own_life.py::OwnLife.remember": [
+  "dynamics",
+  "held_turns",
+  "last_exchange_at",
+  "matters",
+  "trust",
+  "unanswered"
+ ],
  "runtime/sessions/manager.py::SessionManager._execute_learning_component": [
   "URL or a longer pasted text",
   "learning:explicit",
@@ -581,15 +615,5 @@
   "risk_flags",
   "root",
   "skills"
- ],
- "core/willingness.py::openness_terms": [
-  "closeness",
-  "concealment",
-  "hold_back",
-  "honesty",
-  "mislead",
-  "pride",
-  "resentment",
-  "stake"
  ]
 }

@@ -1,0 +1,265 @@
+"""What the character may do with a moment of its own, as options for its one decision function.
+
+Between conversations the runtime wakes the character now and then
+(``runtime/own_life.py``). On a wake it may do nothing, rest, reflect on
+experience it has not digested, pursue something of its own with tools, or
+contact someone. This module turns its agenda into those options. It chooses
+nothing: ``core.willingness.decide`` prices the options and picks one, or none,
+as a decision of scope ``self`` (:func:`decide_wake`).
+
+The agenda is what the character already has: its interests, open questions and
+goals, plans it has not finished, matters it left open with a person,
+experience that waits to be digested, its energy, and how it feels about each
+person it knows. Nothing here reads wording, counts turns, applies a threshold
+or holds a timer: every number is a continuous estimate from modelled state,
+and how much something has already been done only makes it worth less
+(:data:`SATED`, :data:`UNANSWERED`).
+
+All coefficients are a versioned, inspectable preference model, like those of
+``core/willingness.py``. No IO, no model calls.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+import math
+from typing import Any
+
+from core.self_intent import conversation_sources
+from core.willingness import (
+    COMPANY, MAX_PROPOSALS, DecisionState, Perception, Personality, RelationshipDynamics, SelfProposal,
+    TurnDecision, closeness, decide, resentment, unit, update_relationship,
+)
+
+# The five things a wake can come to. ``nothing`` is the decision that selects no intention.
+ACTIONS = ("nothing", "rest", "reflect", "pursue", "contact")
+
+# Kinds of matter on the agenda.
+INTEREST, QUESTION, GOAL, PLAN, FOLLOW_UP, BACKLOG, GRIEVANCE = (
+    "interest", "question", "goal", "plan", "follow_up", "backlog", "grievance")
+
+# What each activity asks of the character, as the effort the decision prices against its
+# energy, and what carrying it out then takes from that energy (the same number).
+EFFORT = {"rest": 0.0, "reflect": 0.15, "pursue": 0.3, "contact": 0.2}
+ENERGY_USE = 0.25   # energy an activity uses, per unit of its effort
+# Company is missed gradually: the share of it felt after an absence is 1 - exp(-hours / this).
+ABSENCE_HOURS = 24.0
+# What is left of a reason to write to someone, for each message of its own they have not answered.
+UNANSWERED = 0.35
+# What is left of a matter's pull for each recent time it was already taken up. "Recent" fades
+# over real time (:func:`sated`), so this is satiation that wears off, never a waiting period.
+SATED = 0.5
+SATED_HOURS = 12.0
+# An open matter with a person fades over real time unless it is taken up.
+FOLLOW_UP_HOURS = 72.0
+# How much each waiting experience adds to the pull of reflecting: 1 - REFLECT ** count.
+REFLECT = 0.6
+# While the character rests, time restores this much more energy than while it is merely idle.
+REST_RECOVERY = 2.0
+
+
+@dataclass(frozen=True)
+class Matter:
+    """One thing on the agenda. ``person`` is the key of whom it concerns, when it concerns someone."""
+    id: str
+    kind: str
+    content: str
+    strength: float
+    reason: str = ""
+    person: str = ""
+    refs: tuple[str, ...] = ()
+    substantive: bool = True   # it has content of its own to share, not only a name
+
+    def __post_init__(self):
+        object.__setattr__(self, "refs", tuple(self.refs))
+        if not self.id or not self.content.strip():
+            raise ValueError("A matter needs an id and content")
+        if not math.isfinite(self.strength) or not 0 <= self.strength <= 1:
+            raise ValueError("A matter's strength is in [0, 1]")
+
+
+@dataclass(frozen=True)
+class Person:
+    """Someone the character knows and how things stand with them. All of it is modelled state."""
+    key: str                      # where they are reached (a session key)
+    name: str                     # who they are to the character (the user id)
+    dynamics: RelationshipDynamics = field(default_factory=RelationshipDynamics)
+    trust: float = 0.5
+    absence: float = 0.0          # seconds since the last exchange with them
+    unanswered: int = 0           # messages of its own they have not answered
+    reachable: bool = True        # a channel exists on which a message can reach them
+
+
+def sated(times: tuple[float, ...] | list[float], now: float) -> float:
+    """How much a matter was recently taken up: each time counts 1 at first and fades over real time."""
+    return sum(math.exp(-max(0.0, now - at) / (SATED_HOURS * 3600)) for at in times)
+
+
+def faded(strength: float, age_seconds: float) -> float:
+    """What is left of an open matter with a person after it has waited this long."""
+    return unit(strength * 0.5 ** (max(0.0, age_seconds) / (FOLLOW_UP_HOURS * 3600)))
+
+
+def settle(dynamics: RelationshipDynamics, personality: Personality, state: DecisionState,
+           now: float) -> RelationshipDynamics:
+    """Injury and grievance as they stand now: what time alone has taken off since they were last updated."""
+    if not dynamics.updated_at or now <= dynamics.updated_at:
+        return dynamics
+    settled, _ = update_relationship(dynamics, personality, Perception(), state,
+                                     elapsed=now - dynamics.updated_at, now=now, turn_id=f"settle:{now}")
+    return settled
+
+
+def own_matters(current_self: dict, context: dict, energy: float) -> tuple[Matter, ...]:
+    """The character's own subjects: its interests, open questions and goals, as its retained self has them."""
+    kinds = {"interests": INTEREST, "questions": QUESTION, "goals": GOAL, "opinions": "opinion"}
+    matters = []
+    for ref, record in conversation_sources(current_self, context, energy).items():
+        kind = kinds.get(record["domain"])
+        if kind is None or record.get("negative") or not record["strength"]:
+            continue
+        matters.append(Matter(ref, kind, record["content"] or ref, unit(record["strength"]), record["reason"],
+                              refs=tuple(str(item) for item in record.get("evidence_refs", [])),
+                              substantive=bool(record.get("substantive", True))))
+    return tuple(matters)
+
+
+def _sociable(p: Personality) -> float:
+    return 0.5 * (max(0.0, p.value("self:drives:attachment")) + max(0.0, p.value("self:traits:warm")))
+
+
+def wake_options(current_self: dict, matters: tuple[Matter, ...], people: tuple[Person, ...],
+                 state: DecisionState, *, tools: bool, taken_up: dict[str, float] | None = None,
+                 ) -> tuple[SelfProposal, ...]:
+    """Every option this moment holds, with the estimates the decision will price.
+
+    * ``rest``: only a depleted reserve makes it an option, as in conversation;
+      it is worth the square of the fatigue.
+    * ``reflect``: experience that waits to be digested (:data:`BACKLOG`
+      matters). Worth more the more waits and the more curious the character.
+    * ``pursue``: an interest, question, goal or unfinished plan of its own, or
+      what it holds against someone. It needs tools; without any, nothing can
+      be pursued. A subject recently taken up is worth less (``taken_up``).
+    * ``contact``: per reachable person, the strongest reason to write: an open
+      matter with them, a subject of its own to share, their company after an
+      absence, or what it holds against them. What it holds against them is a
+      cost of every other reason; trust and bonding raise the worth of company;
+      messages of its own they have not answered make writing again worth less.
+
+    Options are estimates. Listing one neither selects nor permits it.
+    """
+    taken_up = taken_up or {}
+    energy = state.energy
+    options: dict[str, SelfProposal] = {}
+
+    def add(kind: str, key: str, content: str, reason: str, refs, value: float, *, cost: float = 0.0,
+            urgency: float = 0.0, uncertainty: float = 0.0) -> None:
+        value = unit(value * SATED ** taken_up.get(key, 0.0))
+        if not value or EFFORT[kind] > energy:
+            return
+        identifier = f"own:{kind}:{key}"
+        options[identifier] = SelfProposal(identifier, kind, content, reason or content,
+                                           tuple(dict.fromkeys((key, *refs))), value, effort=EFFORT[kind],
+                                           character_cost=unit(cost), urgency=unit(urgency),
+                                           uncertainty=unit(uncertainty))
+
+    if energy <= 1 - energy:
+        add("rest", "resource:energy", f"Remaining energy: {energy:.4f}", "Conserve remaining resources.",
+            (), (1 - energy) ** 2)
+    everyone = Personality.from_self(current_self, "") if current_self else Personality()
+    waiting = [m for m in matters if m.kind == BACKLOG]
+    if waiting:
+        count = len(waiting)
+        add("reflect", "experience:undigested", "\n".join(m.content for m in waiting),
+            "Experience it has not yet digested.", tuple(m.id for m in waiting),
+            (1 - REFLECT ** count) * (0.4 + 0.6 * everyone.curiosity))
+    by_key = {person.key: person for person in people}
+    if tools:
+        for matter in matters:
+            if matter.kind in {INTEREST, QUESTION, GOAL}:
+                add("pursue", matter.id, matter.content, matter.reason, matter.refs, matter.strength,
+                    uncertainty=0.3)
+            elif matter.kind == PLAN:
+                # Unfinished work it started is a commitment: its pull does not wait for a mood.
+                add("pursue", matter.id, matter.content, matter.reason, matter.refs, matter.strength,
+                    urgency=0.3 * matter.strength, uncertainty=0.2)
+            elif matter.kind == GRIEVANCE and matter.person in by_key:
+                person = by_key[matter.person]
+                felt = Personality.from_self(current_self, person.name) if current_self else everyone
+                add("pursue", matter.id, matter.content, matter.reason, matter.refs,
+                    unit(resentment(felt, person.dynamics)) * (1 - felt.forgiveness), uncertainty=0.3)
+    shareable = max((m for m in matters if m.kind in {INTEREST, QUESTION, "opinion"} and m.substantive),
+                    key=lambda m: m.strength * SATED ** taken_up.get(m.id, 0.0), default=None)
+    for person in people:
+        if not person.reachable:
+            continue
+        felt = Personality.from_self(current_self, person.name) if current_self else everyone
+        held = unit(resentment(felt, person.dynamics))
+        missed = 1 - math.exp(-max(0.0, person.absence) / (ABSENCE_HOURS * 3600))
+        ease = (1 - person.dynamics.h) * (1 - person.dynamics.r)
+        reasons = []   # (worth, key, content, reason, refs, cost)
+        for matter in matters:
+            if matter.person != person.key:
+                continue
+            if matter.kind == FOLLOW_UP:
+                care = 0.5 + 0.25 * (felt.value("kindness") + felt.value("loyalty"))
+                reasons.append((matter.strength * care, matter.id, matter.content, matter.reason, matter.refs,
+                                0.5 * held))
+            elif matter.kind == GRIEVANCE:
+                # Having it out is its own reason, by how assertive the character is.
+                reasons.append((held * felt.assertiveness, matter.id, matter.content, matter.reason,
+                                matter.refs, 0.3 * closeness(felt, person.trust, state.bonding)))
+        if shareable is not None:
+            reasons.append((shareable.strength * (0.4 + 0.6 * _sociable(felt)) * (0.5 + 0.5 * person.trust) * ease,
+                            shareable.id, shareable.content, shareable.reason, shareable.refs, 0.5 * held))
+        company = (COMPANY * _sociable(felt) * (0.5 + 0.5 * state.bonding) * ease + 0.35 * felt.affinity) * missed
+        reasons.append((company, f"person:{person.key}", f"Time since the last exchange with {person.name}",
+                        "Their company.", (), 0.5 * held))
+        worth, key, content, reason, refs, cost = max(reasons, key=lambda item: item[0] - item[5])
+        option_key = f"{person.key}|{key}"
+        value = unit(worth) * UNANSWERED ** max(0, person.unanswered) * SATED ** taken_up.get(key, 0.0)
+        if value and EFFORT["contact"] <= energy:
+            identifier = f"own:contact:{option_key}"
+            options[identifier] = SelfProposal(
+                identifier, "contact", content, reason or content,
+                tuple(dict.fromkeys((f"person:{person.key}", key, *refs))), unit(value),
+                effort=EFFORT["contact"], character_cost=unit(cost), uncertainty=unit(0.3 * (1 - person.trust)))
+    # A computational bound on alternatives, never a behavioural quota.
+    return tuple(sorted(options.values(), key=lambda o: (-o.character_value, o.id))[:MAX_PROPOSALS])
+
+
+def decide_wake(personality: Personality, state: DecisionState, options: tuple[SelfProposal, ...], *,
+                character_seed: int, turn_id: str, soul_version: int = 2,
+                draw: tuple[float, ...] | None = None, draw_source: str = "") -> TurnDecision:
+    """The one decision of a wake: the same function, scope ``self``, no request, the options as intentions."""
+    return decide(personality, state, RelationshipDynamics(), Perception(), (),
+                  character_seed=character_seed, relationship_id="self", turn_id=turn_id,
+                  soul_version=soul_version, scope="self", proposals=options, draw=draw,
+                  draw_source=draw_source)
+
+
+def action_of(decision: TurnDecision) -> str:
+    """Which of the five things a wake's decision came to."""
+    chosen = decision.selected_intention
+    return chosen.kind if chosen is not None and chosen.kind in ACTIONS else "nothing"
+
+
+def contact_target(intention: SelfProposal) -> str:
+    """The key of the person a ``contact`` intention is for."""
+    for ref in intention.evidence_refs:
+        if ref.startswith("person:"):
+            return ref[len("person:"):]
+    return ""
+
+
+def matter_of(intention: SelfProposal) -> str:
+    """The id of the matter an intention takes up (what satiation is counted against)."""
+    refs = [ref for ref in intention.evidence_refs if not ref.startswith("person:")]
+    return refs[0] if refs else (intention.evidence_refs[0] if intention.evidence_refs else "")
+
+
+def describe(options: tuple[SelfProposal, ...]) -> list[dict[str, Any]]:
+    """The options as a record for the study log."""
+    return [{"id": o.id, "kind": o.kind, "value": round(o.character_value, 4), "cost": round(o.character_cost, 4),
+             "effort": o.effort, "urgency": round(o.urgency, 4), "uncertainty": round(o.uncertainty, 4)}
+            for o in options]

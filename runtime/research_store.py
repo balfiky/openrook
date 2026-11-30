@@ -166,6 +166,9 @@ class ResearchStore:
         manifest = {
             "schema_version": 1,
             "decision_contract_version": 4,
+            # 2: a message the subject sends of its own accord is decided, written and reviewed
+            # like a reply. A run recorded before that keeps what it did (the chosen text as sent).
+            "contact_contract_version": 2,
             "action_contract_version": 5,
             "memory_presentation_version": 2,
             "run_id": uuid.uuid4().hex,

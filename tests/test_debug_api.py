@@ -198,7 +198,7 @@ class TestPerUserDebug:
                     signal["name"] == "anger"
                     for signal in last_turn["affect_state"]["signals"]
                 )
-                assert last_turn["turn_decision"]["policy_version"] == "willingness-1.5"
+                assert last_turn["turn_decision"]["policy_version"] == "willingness-1.6"
                 assert "grants" in last_turn["turn_decision"]
                 assert last_turn["autonomy_level"] == "assisted"
             finally:
@@ -289,7 +289,10 @@ class TestSessionIsolation:
 
                 assert alice_debug["user_id"] == "alice"
                 assert bob_debug["user_id"] == "bob"
-                assert alice_debug["modulators"]["valence"] != bob_debug["modulators"]["valence"]
+                # Each has their own conversation and record; the mood is the character's, one for both.
+                assert alice_debug["modulators"] == bob_debug["modulators"]
+                assert manager.active_sessions["console:alice:direct"].pipeline is not \
+                    manager.active_sessions["console:bob:direct"].pipeline
             finally:
                 await manager.shutdown()
 

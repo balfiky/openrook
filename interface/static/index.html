@@ -229,12 +229,12 @@
         </div>
         <div class="admin-test-result" id="test-maintenance" hidden></div>
       </div>
-      <div class="settings-section"><h3>Proactive</h3><div class="settings-grid">
-        <div class="settings-field"><label for="cfg-proactive_enabled">Enabled</label><select id="cfg-proactive_enabled"><option value="false">No</option><option value="true">Yes</option></select></div>
-        <div class="settings-field"><label for="cfg-proactive_idle_threshold">Idle Threshold (s)</label><input id="cfg-proactive_idle_threshold" type="number" min="0"></div>
-        <div class="settings-field"><label for="cfg-proactive_density_reference">Density Ref</label><input id="cfg-proactive_density_reference" type="number" min="0"></div>
-        <div class="settings-field"><label for="cfg-proactive_recovery_seconds">Recovery (s)</label><input id="cfg-proactive_recovery_seconds" type="number" min="0"></div>
-        <div class="settings-field"><label for="cfg-proactive_check_interval">Check Interval (s)</label><input id="cfg-proactive_check_interval" type="number" min="1"></div>
+      <div class="settings-section"><h3>Its own life</h3>
+        <p class="settings-hint">Between conversations the character wakes now and then and decides for itself what to do: nothing, rest, reflect, pursue something with its tools, or write to someone. You set how often it may wake and how many model calls it may spend.</p>
+        <div class="settings-grid">
+        <div class="settings-field"><label for="cfg-life_enabled">Has its own life</label><select id="cfg-life_enabled"><option value="true">Yes</option><option value="false">No</option></select></div>
+        <div class="settings-field"><label for="cfg-life_wake_minutes">May wake every (minutes)</label><input id="cfg-life_wake_minutes" type="number" min="0.2" step="0.1"></div>
+        <div class="settings-field"><label for="cfg-life_calls_per_hour">Model calls per hour, at most</label><input id="cfg-life_calls_per_hour" type="number" min="0" step="1"></div>
       </div></div>
       <div class="settings-section"><h3>Character</h3><div class="settings-grid">
         <div class="settings-field"><label for="cfg-character_independence">Independence</label><select id="cfg-character_independence"><option value="false">No</option><option value="true">Yes</option></select></div>
@@ -287,5 +287,6 @@
 </main>
 
 <script type="module" src="/assets/chat.js"></script>
+<script type="module" src="/assets/arrivals.js"></script>
 </body>
 </html>

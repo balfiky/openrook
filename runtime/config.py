@@ -104,7 +104,15 @@ class RuntimeConfig:
     proactive_idle_threshold: float = 300.0    # seconds idle before proactive check
     proactive_density_reference: int = 3       # action density reference for recovery pressure
     proactive_recovery_seconds: float = 300.0  # recovery curve after proactive actions
-    proactive_check_interval: float = 60.0     # how often the proactive loop runs
+    proactive_check_interval: float = 60.0     # how often the research activity loop runs
+    # The three fields above it are without effect: no threshold decides whether the character
+    # does something of its own. They stay so existing configuration files keep loading.
+
+    # Its own life (docs/development/phase5-own-life.md). Between conversations the character
+    # wakes now and then and decides for itself what to do with the moment. On by default.
+    life_enabled: bool = True
+    life_wake_interval_seconds: float = 900.0   # how often it may wake
+    life_calls_per_hour: int = 30               # hard cap on the model calls its own life may make
 
     # Character independence runtime
     character_independence: bool = False
@@ -262,6 +270,13 @@ class RuntimeConfig:
             raise ValueError("Research resource and episode limits must be positive")
         if self.proactive_check_interval <= 0 or self.research_reflection_interval <= 0:
             raise ValueError("Runtime intervals must be positive")
+        if (isinstance(self.life_wake_interval_seconds, bool)
+                or not isinstance(self.life_wake_interval_seconds, (int, float))
+                or not self.life_wake_interval_seconds > 0):
+            raise ValueError("The wake interval must be positive")
+        if (isinstance(self.life_calls_per_hour, bool) or not isinstance(self.life_calls_per_hour, int)
+                or self.life_calls_per_hour < 0):
+            raise ValueError("The hourly cap on model calls is a whole number, zero or more")
 
     def learning_budget(self):
         """Build a LearningBudget instance from the configured settings."""

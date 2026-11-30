@@ -16,8 +16,7 @@ from config.loader import OpenRookConfig, SoulConfig, configuration_scope, load_
 from core.dual_process.generator import ResponseGenerator, build_system_prompt, expression_memory_evidence
 from core.dignity import review_response
 from core.memory.digestion import DigestedSession
-from core.types import (LongTermEntry, PipelineContext, SemanticMemoryEntry,
-                        ProactiveAction, ProactiveTrace, ProactiveTrigger, ProactiveTriggerSource)
+from core.types import (LongTermEntry, PipelineContext, SemanticMemoryEntry)
 from core.willingness import DecisionState, Perception, Personality, RelationshipDynamics, RequestComponent, decide
 from pipeline import CognitivePipeline
 from runtime.config import RuntimeConfig
@@ -394,11 +393,15 @@ def test_pipeline_generation_gets_the_frozen_developed_self_and_review_gets_its_
 
 def test_existing_proactive_selection_keeps_its_topic_for_expression(monkeypatch, base):
     topic = "Explore which valley structures survive a change of map scale."
-    action = ProactiveAction("follow_up", ProactiveTrigger(ProactiveTriggerSource.UNRESOLVED_ITEM, topic, 0.8), topic, "An existing open thread.")
-    monkeypatch.setattr("pipeline.core.evaluate_proactive", lambda **kw: (action, ProactiveTrace(action_taken=action)))
+    from core.willingness import SelfProposal
+    intention = SelfProposal("own:contact:alice|thread", "contact", topic, "An existing open thread.",
+                             ("person:alice", "thread"), 0.8)
     backend = Expression()
-    with configuration_scope(OpenRookConfig(soul=base)), closing(CognitivePipeline(backend)) as pipeline:
-        result = pipeline.process_proactive("alice")
-        assert result is not None and result.debug.turn_decision.permits("activity")
+    with configuration_scope(OpenRookConfig(soul=base)), closing(CognitivePipeline(
+            backend, draw_source=lambda size: (0.0,) * size)) as pipeline:
+        result = pipeline.own_message("alice", intention)
+        assert result is not None and result.debug.turn_decision.permits("message")
+        assert result.debug.turn_decision.scope == "self"
         generated = next((s, u) for s, u in backend.inputs if s.startswith("Express the committed"))
-        assert topic in generated[0] and topic in generated[1]
+        # The writer has the topic as the decision's own content, and is told nobody wrote first.
+        assert topic in generated[0] and topic in generated[1] and "nobody_wrote_first" in generated[1]

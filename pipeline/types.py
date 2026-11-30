@@ -106,6 +106,8 @@ class DebugState:
     expression_excision: dict[str, Any] = field(default_factory=dict)
     expression_delivery: dict[str, Any] = field(default_factory=dict)
     delivery_outcome: str = "pending"
+    # The character chose to end this conversation (a delivered ``leave`` intention).
+    conversation_left: bool = False
     residual_semantic_risk: bool = False
 
     # Step 14: Energy
@@ -228,4 +230,6 @@ class _TurnState:
     gen_result: Any = None
     backend_error: Exception | None = None
     self_directed: bool = False
+    # A moment or a message of the character's own life (pipeline/own_life.py).
+    own_life: bool = False
     action_context: dict[str, Any] | None = None

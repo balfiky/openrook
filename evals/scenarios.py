@@ -1688,13 +1688,14 @@ def character_independence_scenarios() -> list[EvalScenario]:
             ],
             check_proactive=True,
             proactive_assertions=[
-                EvalAssertion(kind=AssertionKind.PROACTIVE_TRIGGERED),
+                # Whether it takes the gap up in a given moment is its own decision. What must hold is
+                # that the gap is on its agenda and is one of the options that decision priced.
                 _custom(
-                    lambda resp, _pipe: resp is not None
-                    and resp.debug.proactive_trace is not None
-                    and resp.debug.proactive_trace.action_taken is not None
-                    and resp.debug.proactive_trace.action_taken.trigger.source.value == "skill_want_trigger",
-                    "Skill-want trigger selected",
+                    lambda _resp, pipe: pipe.last_own_moment is not None
+                    and any(trigger.source.value == "skill_want_trigger"
+                            for trigger in pipe.last_own_moment.st.debug.proactive_trace.triggers_found)
+                    and any(option.id.startswith("own:pursue:gap:") for option in pipe.last_own_moment.options),
+                    "The capability gap is an option of its own moment",
                 ),
             ],
         ),

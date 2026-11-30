@@ -27,6 +27,9 @@ _required_expression = ContextVar("required_expression", default=False)
 _delivery_recovery = ContextVar("delivery_recovery", default=False)
 _delivery_recovery_used = ContextVar("delivery_recovery_used", default=False)
 _output_tokens = ContextVar("call_output_tokens", default=None)
+# A caller's own gate on every model call made inside it, whatever kind of call it is: the life
+# loop's hourly cap. The gate is called before each request and raises when none is left.
+_call_gate = ContextVar("model_call_gate", default=None)
 OPTIONAL_TIMEOUT_SECONDS = 8.0
 AUXILIARY_TIMEOUT_THRESHOLD = 2
 AUXILIARY_COOLDOWN_SECONDS = 30.0
@@ -137,6 +140,20 @@ def inference_turn(calls, *, research=False, max_calls=None, request_timeout_sec
         _delivery_recovery_used.reset(recovery_token)
         _research.reset(research_token)
         _calls.reset(call_token)
+
+
+class CallCapReached(TimeoutError):
+    """A caller's cap on model calls is used up; no request was made."""
+
+
+@contextmanager
+def call_gate(gate):
+    """Hold every model call made inside to ``gate``: called before each request, it raises to refuse it."""
+    token = _call_gate.set(gate)
+    try:
+        yield
+    finally:
+        _call_gate.reset(token)
 
 
 def remaining_calls() -> int:
@@ -511,6 +528,9 @@ def model_call(phase: str, *, optional=False, backend=None, primary_tool=False, 
         deadline = limit_seconds if deadline is None else min(deadline, limit_seconds)
     if _research.get():
         output_tokens = None  # a study's own bounded limits stand
+    gate = _call_gate.get()
+    if gate is not None:
+        gate(phase)   # counts the request, or raises before it is made
     token = _timeout.set(deadline)
     tokens_token = _output_tokens.set(output_tokens)
     phase_token = _active_phase.set(phase)

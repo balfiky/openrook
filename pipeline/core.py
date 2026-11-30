@@ -70,7 +70,7 @@ from config.glossary import meanings_for
 from core import spontaneity
 from core.willingness import (
     OWN_SUBJECT, DecisionState, Personality, RelationshipDynamics, RequestComponent,
-    commit_relationship, decide, draw_size, update_relationship,
+    commit_relationship, decide, draw_size, turning_away, update_relationship,
 )
 from core.emotional_engine import EmotionalEngine
 from core.memory.short_term import ShortTermMemory
@@ -119,7 +119,6 @@ from core.dual_process.tool_loop import (
     run_tool_loop,
 )
 from core.tool_appraisal import appraise_tool_result
-from core.proactive import collect_skill_want_triggers, evaluate_proactive
 from core.tool_memory import (
     ToolMemoryEffects,
     create_long_term_entry,
@@ -140,6 +139,7 @@ from pipeline.heuristics import (
 )
 from pipeline.delivery import DeliveryGate
 from pipeline.types import DebugState, PipelineResponse, _TurnState
+from pipeline.own_life import OwnLifeMixin
 
 log = logging.getLogger(__name__)
 
@@ -188,7 +188,7 @@ def default_thought_writer(pipeline: "CognitivePipeline") -> ThoughtWriter | Non
 # CognitivePipeline
 # ---------------------------------------------------------------------------
 
-class CognitivePipeline:
+class CognitivePipeline(OwnLifeMixin):
     """Orchestrates the full v2 cognitive processing flow."""
 
     def __init__(
@@ -392,9 +392,15 @@ class CognitivePipeline:
         # Turns left during which model tool selection is not asked for, after
         # the backend failed a tool-calling request.
         self._tool_selection_pause = 0
-        # Proactive behavior tracking (Phase 8)
-        self._proactive_count: int = 0
-        self._last_proactive_at: float | None = None
+        # Its own life (pipeline/own_life.py): matters this conversation left open with its
+        # person, messages of its own the person has not answered, the mood it shares with the
+        # character's other conversations, and who is told when a turn ends.
+        self._follow_ups: dict[str, dict] = {}
+        self._own_unanswered: int = 0
+        self._shared_mood = None
+        self._life_observer: Callable[..., Any] | None = None
+        self.last_own_moment = None
+        self._last_own_message_debug = None
         self._capability_gaps: dict[str, dict[str, Any]] = {}
 
         # Time tracking for auto-decay between turns
@@ -657,8 +663,12 @@ class CognitivePipeline:
         if previous_update is not None:
             elapsed = now - previous_update
             st.elapsed = max(0.0, elapsed)
-            if elapsed > 0:
+            if elapsed > 0 and self._shared_mood is None:
                 self.engine.decay(elapsed)
+        if self._shared_mood is not None:
+            # One mood for the character: time passes for it once, whichever chat it is in.
+            self._shared_mood.advance(now)
+        self._own_unanswered = 0   # the person wrote
         self._last_turn_time = now
         self._last_external_input_at = now
         self._last_state_update_at = now
@@ -1341,7 +1351,8 @@ class CognitivePipeline:
             candidate_response=st.dialogue_trace.final_candidate,
             tool_catalog=tool_catalog,
             strict=self._research_mode,
-            self_directed=(self._research_mode and st.self_directed and self._research_action_framing == "agent_owned"),
+            self_directed=st.own_life or (
+                self._research_mode and st.self_directed and self._research_action_framing == "agent_owned"),
             action_context=st.action_context,
             max_actions=max_actions,
             action_contract_version=(
@@ -1367,7 +1378,7 @@ class CognitivePipeline:
             if debug.tool_trace is None:
                 debug.tool_trace = ToolTrace()
             for intent in self_intents:
-                blocked = self._self_intent_blocked_reason(intent.tool_name)
+                blocked = self._self_intent_blocked_reason(intent.tool_name, intent.arguments)
                 if max_actions is not None and blocked is None:
                     capability = self._tool_executor.registry.get(intent.tool_name)
                     uncertain = any(
@@ -1514,7 +1525,7 @@ class CognitivePipeline:
                 })
         return PipelineResponse(response="", debug=debug)
 
-    def _self_intent_blocked_reason(self, tool_name: str) -> str | None:
+    def _self_intent_blocked_reason(self, tool_name: str, arguments: dict | None = None) -> str | None:
         """Autonomy gate for self-intent executions; None means allowed.
 
         ``self.*`` actions operate on OpenRook's own state and are the point of
@@ -1556,6 +1567,10 @@ class CognitivePipeline:
             return None
         category = capability.category if capability else ToolCategory.EXTERNAL_ACTION
         if category in (ToolCategory.READ_ONLY, ToolCategory.COGNITIVE):
+            return None
+        # At the default level the character's own activity may also write its own notes:
+        # a file inside its own folder of the workspace, and nothing outside it.
+        if category == ToolCategory.WRITE and self._inside_own_folder(arguments):
             return None
         return (
             f"Self-intent execution blocked: {category.value} tool "
@@ -1636,9 +1651,10 @@ class CognitivePipeline:
             made where the decision constrains the reply, a tool ran or was refused, or an
             earlier draft of the turn was reviewed. Nothing about a draft's wording decides it."""
             decision = st.turn_decision
+            # A message nobody asked for (a decision of scope ``self``) is always reviewed.
             constrained = bool(decision and (decision.declined or decision.selected_intention is not None
                                              or decision.relationship.h or decision.relationship.r
-                                             or decision.perception.affiliation))
+                                             or decision.perception.affiliation or decision.scope == "self"))
             return remaining_calls() > 0 and (bool(debug.expression_reviews) or constrained or bool(
                 debug.tool_trace and (debug.tool_trace.executed_results or debug.tool_trace.final_decision)))
 
@@ -1866,11 +1882,22 @@ class CognitivePipeline:
                   "self_development": st.debug.self_development,
                   "stage_timings_ms": {**st.timings, "elapsed": (time.perf_counter() - st.t_total) * 1000},
                   "state_after": self.engine.snapshot()}
+        if intention is not None and intention.kind == "leave":
+            record["conversation_left"] = st.debug.delivery_outcome.startswith("delivered")
         if st.thought is not None:
             record["thought"] = st.thought.to_dict()
         self._study_complete(st, record)
         self.relationship_memory.record_action_decision(st.user_id, st.turn_id, record["decision"])
         st.debug.relationship_context_after_turn = self.relationship_memory.build_context(st.user_id)
+        self._note_open_matters(st)
+        if (intention is not None and intention.kind == "leave"
+                and st.debug.delivery_outcome.startswith("delivered")):
+            st.debug.conversation_left = True   # the runtime ends the conversation; it chose to
+        if self._life_observer is not None:
+            try:
+                self._life_observer(self, st)
+            except Exception:
+                log.exception("Own-life observer failed")
 
     def _commit_turn_decision(self, st: _TurnState, *, scope: str = "user") -> None:
         if st.turn_decision is not None:
@@ -1894,7 +1921,8 @@ class CognitivePipeline:
         if scope == "user":
             if self._features.self_intent:
                 proposals = conversation_proposals(st.developing_self, st.life_history_context, components,
-                    state.energy, st.appraisal.self_proposals, delivered=self._delivered_subjects)
+                    state.energy, st.appraisal.self_proposals, delivered=self._delivered_subjects,
+                    turn_away=turning_away(personality, state, st.dynamics))
             state, components = ground_conversation_allocation(personality, state, st.life_history_context, components, proposals)
         else:
             # Independent execution retains its already grounded component,
@@ -1928,7 +1956,7 @@ class CognitivePipeline:
         self._study_begin(st, decision)
         self._think(st, own_activity=scope == "self")
 
-    def _think(self, st: _TurnState, *, own_activity: bool) -> None:
+    def _think(self, st: _TurnState, *, own_activity: bool, not_due: str = "") -> None:
         """The private thought of this moment, written from the frozen decision before anything is said.
 
         It goes to the study log and stays on the turn state for the final
@@ -1939,7 +1967,9 @@ class CognitivePipeline:
         """
         started = time.perf_counter()
         try:
-            if self._research_mode:
+            if not_due:
+                thought = thought_not_due(not_due)
+            elif self._research_mode:
                 thought = thought_not_due("research keeps its bounded calls")
             elif self._thought_writer is None:
                 thought = thought_not_due("no thought writer")
@@ -2094,198 +2124,6 @@ class CognitivePipeline:
                                        if m.get("role") == "assistant" and m.get("content"))
         if len(self._conversation_history) > _CONVERSATION_HISTORY_MAX:
             del self._conversation_history[:-_CONVERSATION_HISTORY_MAX]
-
-    # ------------------------------------------------------------------
-    # Proactive behavior (Phase 8)
-    # ------------------------------------------------------------------
-
-    def process_proactive(
-        self,
-        user_id: str = "default",
-        *,
-        density_reference: int = 3,
-        idle_threshold: float = 300.0,
-        recovery_seconds: float = 300.0,
-    ) -> PipelineResponse | None:
-        """Evaluate proactive triggers and generate response if warranted.
-
-        Called by the runtime when a session has been idle. Response is
-        generated through OpenRook (defense + generator), not a hardcoded path.
-
-        Returns PipelineResponse if proactive action was taken, None otherwise.
-        The debug state always contains the ProactiveTrace for observability.
-        """
-        self._ensure_bound_user(user_id)
-        debug = DebugState(user_message="[proactive]", user_id=user_id)
-
-        person = self.person_profiles.get_or_create(user_id)
-        self_prof = self.self_profile.get_profile()
-        life_history_context = self._load_life_history_context()
-        snapshot = _TurnState(user_message="", user_id=user_id, debug=debug, life_history_context=life_history_context)
-        self._capture_developing_self(snapshot)
-        life_influence = derive_life_influence(life_history_context)
-        debug.life_history_context = life_history_context
-        debug.life_influence = life_influence
-        proactive_ctx = PipelineContext(
-            modulator_snapshot=self.engine.snapshot(),
-            soul_profile=self.soul,
-            developing_self=snapshot.developing_self,
-            person_profile=person,
-            self_profile=self_prof,
-            life_history_context=life_history_context,
-            skill_context=self._load_skill_context(),
-            short_term_history=self.short_term.recent(5),
-            autonomy_level=self._autonomy_level,
-        )
-        character_vector = assemble_character_vector(proactive_ctx)
-        debug.character_vector = character_vector
-
-        # Elapsed decay — same as process() Step 0
-        now = time.time()
-        last_input = self._last_external_input_at if self._last_external_input_at is not None else self._last_turn_time
-        idle_seconds = max(0.0, now - last_input) if last_input is not None else 0.0
-        previous_update = self._last_state_update_at if self._last_state_update_at is not None else self._last_turn_time
-        if previous_update is not None:
-            elapsed = now - previous_update
-            if elapsed > 0:
-                self.engine.decay(elapsed)
-        self._last_state_update_at = now
-
-        # 1. Evaluate proactive triggers
-        action, trace = evaluate_proactive(
-            state=self.engine.state,
-            unresolved_items=self.engine.active_unresolved(),
-            active_plan=self._active_task_plan,
-            person=person,
-            idle_seconds=idle_seconds,
-            proactive_count=self._proactive_count,
-            last_proactive_at=self._last_proactive_at,
-            density_reference=density_reference,
-            idle_threshold=idle_threshold,
-            recovery_seconds=recovery_seconds,
-            life_influence=life_influence,
-            character_vector=character_vector,
-            skill_want_triggers=collect_skill_want_triggers(
-                list(self._capability_gaps.values()),
-                character_vector=character_vector,
-            ),
-        )
-        debug.proactive_trace = trace
-        if trace.life_influence_score_deltas:
-            debug.life_influence_effects["proactive_score_deltas"] = dict(trace.life_influence_score_deltas)
-            debug.life_influence_effects["proactive_score_delta"] = round(
-                sum(trace.life_influence_score_deltas.values()),
-                6,
-            )
-
-        if action is None:
-            return None
-        if action.action_type == "continue_task" and (
-            self._active_task_plan is None or not self._active_task_plan.origin_decision_id
-        ):
-            return None  # Legacy/uncommitted work needs an explicit new user grant.
-
-        self._refresh_relationship_state(user_id)
-        self._turn_index += 1
-        subject = (self._active_task_plan.goal if action.action_type == "continue_task" and self._active_task_plan
-                   else action.message or action.action_type)
-        st = _TurnState(user_message=subject, user_id=user_id, debug=debug,
-                        person=person, dynamics=self._dynamics, turn_id=f"proactive:{self._turn_index}",
-                        life_history_context=life_history_context, appraisal=AppraisalFrame())
-        st.developing_self = snapshot.developing_self
-        st.appraisal.request_components = (RequestComponent(
-            "activity", subject,
-            character_value=0.4, user_value=0.3, effort=0.3, uncertainty=0.4,
-        ),)
-        self._commit_turn_decision(st, scope="self")
-        if not st.turn_decision.permits("activity"):
-            self._study_complete(st, self._own_activity_record(st, "", "declined"))
-            return None
-
-        # 2. For task continuation, run tool loop
-        tool_context = ""
-        if (
-            action.action_type == "continue_task"
-            and self._tool_executor is not None
-            and self._active_task_plan is not None
-        ):
-            with execution_scope(st.turn_decision, "activity", purpose="self"):
-                # The character's own decision to go on with its plan carries it on directly.
-                tool_loop_result = continue_plan(
-                    self._active_task_plan, state=self.engine.state, person=person, defense_active=False,
-                    executor=self._tool_executor, engine=self.engine, agency_decision=st.agency_decision,
-                    autonomy_level=self._autonomy_level)
-            tool_context = tool_loop_result.tool_context_summary
-            debug.tool_trace = tool_loop_result.trace
-            debug.action_variables = tool_loop_result.action_variables
-            if tool_loop_result.life_influence_effects:
-                debug.life_influence_effects.update(tool_loop_result.life_influence_effects)
-            self._record_capability_gaps(tool_loop_result.capability_gaps)
-
-            # Update plan state
-            task_trace = tool_loop_result.trace.task_trace
-            if task_trace and task_trace.plan:
-                debug.task_trace = task_trace
-                self._active_task_plan = task_trace.plan
-                if task_trace.plan.is_terminal:
-                    self._active_task_plan = None
-
-        # 4. Generate through OpenRook
-        proactive_semantic = self.semantic_memory.retrieve(
-            action.message,
-            source_person=user_id,
-            limit=self._semantic_cfg.retrieval_limit,
-        )
-        debug.semantic_memories = proactive_semantic
-        skill_context = self._load_skill_context()
-        debug.skill_context = skill_context
-        ctx = PipelineContext(
-            modulator_snapshot=self.engine.snapshot(),
-            soul_profile=self.soul,
-            developing_self=st.developing_self,
-            person_profile=person,
-            self_profile=self_prof,
-            relationship_context=None,
-            semantic_memories=proactive_semantic,
-            life_history_context=life_history_context,
-            skill_context=skill_context,
-            turn_decision=st.turn_decision,
-            agency_decision=st.agency_decision,
-            tool_context_summary=tool_context,
-            last_intake_receipt=self.last_intake_receipt,
-        )
-        proactive_relationship = self.relationship_memory.build_context(user_id)
-        if not proactive_relationship.is_empty():
-            ctx.relationship_context = proactive_relationship
-        debug.retrieved_memories, debug.semantic_memories, debug.relationship_context = (
-            prompt_memory_context(ctx)
-        )
-        gen_result = self.generator.generate(
-            ctx, st.user_message, self._conversation_history,
-        )
-        debug.generation_attempts = 1
-        st.ctx = ctx
-        gen_result = self._check_dignity(st, gen_result)
-        self._dynamics = commit_relationship(st.turn_decision)
-        self.relationship_memory.save_dynamics(user_id, self._dynamics, self._turn_index)
-        debug.response = gen_result.response
-        debug.modulator_snapshot = self.engine.snapshot()
-        self._study_complete(st, self._own_activity_record(
-            st, gen_result.response, debug.delivery_outcome or "proactive"))
-
-        # 5. Update proactive tracking
-        self._proactive_count += 1
-        self._last_proactive_at = time.time()
-        self._append_conversation_history({
-            "role": "assistant", "content": gen_result.response,
-        })
-
-        # 6. Self-observation: proactive behavior recorded
-        self.self_profile.record_behavior(
-            "proactive", 0.6, f"proactive_{action.action_type}",
-        )
-
-        return PipelineResponse(response=gen_result.response, debug=debug)
 
     def _effective_self_expected_traits(self) -> dict[str, float]:
         """Generated self-descriptions do not override consolidated personality."""
@@ -2784,6 +2622,7 @@ class CognitivePipeline:
             "development_history": self._development_history,
             "development_episode_id": self._development_episode_id,
             "development_checkpointed": self._development_checkpointed,
+            "follow_ups": {key: dict(item) for key, item in self._follow_ups.items()}, "own_unanswered": self._own_unanswered,
         }
 
     def restore_session_state(self, state: dict[str, Any]) -> None:
@@ -2812,6 +2651,9 @@ class CognitivePipeline:
             for entry in self.short_term.recent(len(self.short_term)):
                 entry.event.metadata = {**entry.event.metadata, "legacy_not_reappraised": True}
         self._capability_gaps = dict(state.get("capability_gaps", {}))
+        self._follow_ups = {str(key): dict(item) for key, item in (state.get("follow_ups") or {}).items()
+                            if isinstance(item, dict) and item.get("id") and item.get("description")}
+        self._own_unanswered = int(state.get("own_unanswered") or 0)
         self._last_turn_time = state.get("last_turn_time")
         self._last_external_input_at = state.get("last_external_input_at", self._last_turn_time)
         self._last_state_update_at = state.get("last_state_update_at", self._last_turn_time)
@@ -2928,8 +2770,7 @@ class CognitivePipeline:
         self._assistant_replies.clear()
         if not self._research_mode:
             self._active_task_plan = None
-        self._proactive_count = 0
-        self._last_proactive_at = None
+        # What it left open with this person, and its unanswered messages, outlast a conversation.
         if not self._research_mode:
             self._capability_gaps.clear()
 

@@ -1,11 +1,12 @@
 # OpenRook implementation notes
 
-The current conversational policy is `willingness-1.5`. See
+The current conversational policy is `willingness-1.6`. See
 [Phase 1](docs/development/phase1-willingness.md) and
 [Phase 2a/2b](docs/development/phase2-developing-self.md),
 [Phase 4](docs/development/phase4-development.md),
 [Phase 3](docs/development/phase3-whole-personality.md),
 [Phase 6](docs/development/phase6-openness.md),
+[Phase 5](docs/development/phase5-own-life.md),
 [the reading contract](docs/development/reading-contract.md),
 [request routing](docs/development/request-routing.md),
 [the review contract](docs/development/review-contract.md) and
@@ -154,8 +155,9 @@ The current conversational policy is `willingness-1.5`. See
   call (`artifact_draft`) that takes the task's one protected call. A receipt
   that was stopped before it ran is `not attempted`, never `failed`. Multi-step
   requests are the reading's ordered task components; the plan state machine
-  carries a restored plan on, and nothing in a user turn creates one (plans
-  return in Phase 5 as the character's own intention). `reproduce` stands for a
+  carries a running plan on, and nothing in a user turn creates one. Between
+  turns a running plan is on the character's agenda, and it may carry it on by
+  its own choice (its own life, below). `reproduce` stands for a
   task only, and never when it takes in the whole of what asks for it.
 - Context selection comes from the reading: `about_self` loads identity records
   and the first of at most three quoted `topics` is the relationship topic.
@@ -379,6 +381,41 @@ The current conversational policy is `willingness-1.5`. See
 - Commit the immutable `TurnDecision` before executing work. Every task,
   artifact, inspection, continuation and learning intake needs its component's
   grant. Independent activity requires a separate decision and execution scope.
+- Its own life ([Phase 5](docs/development/phase5-own-life.md)). The runtime
+  decides only when the character may wake (`life_wake_interval_seconds`, on by
+  default) and how many model calls its own life may spend
+  (`life_calls_per_hour`, a hard cap checked before every request:
+  `core/inference.py::call_gate`). What it does with a wake is one decision of
+  `core/willingness.py::decide`, scope `self`, no request components, over the
+  options `core/own_life.py::wake_options` builds from its agenda: nothing,
+  rest, reflect, pursue, contact. In a wake no conversational act is realised
+  and no floor is taken. Options are continuous estimates from modelled state
+  (its subjects, unfinished plans, matters left open with a person, experience
+  not yet digested, energy, and per person injury, grievance, trust, attitude,
+  absence and unanswered messages of its own). Add no threshold, quota, timer,
+  cooldown, trigger rule or opener there or in `core/proactive.py`, which only
+  restates a made decision; having done something only makes it worth less,
+  and that fades over real time. The wake's selected `pursue` intention is the
+  separate decision independent activity needs and opens an execution scope of
+  purpose `self` (`core/grants.py`); an intention chosen in a person's turn
+  still grants no tool. Its own tool calls are held to the owner's level: at
+  the default, reading, its own notes and writes inside `own/` in the workspace
+  (`_self_intent_blocked_reason`). A message of its own is a second decision
+  made with that person's relationship (`pipeline/own_life.py::own_message`),
+  and is written, thought about, reviewed and gated like a reply; it may decide
+  not to send. Research contact messages go the same way for runs with
+  `contact_contract_version` 2. Every wake and every own message is a study-log
+  entry of kind `own_activity` with the decision, the thought and the receipts.
+  One mood per character: every conversation shares one engine
+  (`runtime/own_life.py::SharedMood`); activity uses energy and only elapsed
+  time restores it, faster while it rests. In a person's turn `withhold` (say
+  nothing) and `leave` (end the conversation) exist only where something is
+  held against that person (`turning_away`); they are priced like any intention
+  and wear off only through injury and grievance recovery and repair. What a
+  turn leaves open with a person (`_note_open_matters`) comes from the decision
+  and the receipts, never from wording. Web delivery is the inbox
+  (`GET /chat/inbox`, also the page's live channel); nothing of its own runs
+  while the character gate is closed.
 - Personality determines role preferences, courtesy and bluntness. The shipped
   default is tested for non-submission; owners can edit the dispositions and
   values. Do not restore insult-to-refusal scripts or a pressure/stage ladder.

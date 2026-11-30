@@ -24,7 +24,7 @@ One table, `entries`, one row per turn:
 |---|---|
 | `entry_id` | Opaque id of the entry. |
 | `kind` | `chat_turn` (a reply to a person), `own_activity` (an independent decision) or `development` (development that happened when a session ended, outside any turn). New kinds can be added without a schema change. |
-| `person`, `turn_id` | Whose turn, and the pipeline's turn id (`self:N` for own activity). |
+| `person`, `turn_id` | Whose turn, and the pipeline's turn id. Own activity: `wake:N` with person `self` for a wake of its own life, `own:N` with the person's name for a message of its own ([Phase 5](phase5-own-life.md)), `self:N` in research mode. |
 | `created_at`, `updated_at` | Written when the decision is committed; updated when the turn is delivered. |
 | `status` | `committed` (decision made, turn not finished) or `complete`. |
 | `user_input`, `reply` | The message and what was delivered (empty until complete). |

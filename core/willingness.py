@@ -15,6 +15,15 @@ authored spontaneity and the current arousal. The same inputs and the same draw
 always give the same decision. This module never draws: a caller supplies the
 draw (``core/spontaneity.py``), and a call without one derives it from the turn
 seed, which is what tests and offline tools use.
+
+The same function decides what the character does with a moment of its own (a
+wake of its life loop): a decision of scope ``self`` with no request
+components, whose options are its own intentions (rest, reflect, pursue,
+contact) and doing nothing. Nobody is being spoken to in such a moment, so no
+conversational act is realised or rewarded and no floor is taken; the options
+are priced by the same resource terms as any intention and one is picked, or
+none. And in a person's turn two intentions come from how it feels about that
+person: saying nothing (``withhold``) and ending the conversation (``leave``).
 """
 
 from __future__ import annotations
@@ -27,7 +36,13 @@ import math
 import random
 from typing import Any
 
-POLICY_VERSION = "willingness-1.5"
+POLICY_VERSION = "willingness-1.6"
+# Policies whose records keep the draw and the fields of own intentions, and those that chose
+# openness. A record is written, and run again, as its own policy wrote it. 1.6 added the wake
+# of the character's own life and the intentions that come from how it feels about a person;
+# nothing a 1.5 record could hold is decided differently.
+_KEEPS_DRAW = ("willingness-1.4", "willingness-1.5", POLICY_VERSION)
+_CHOSE_OPENNESS = ("willingness-1.5", POLICY_VERSION)
 # The label a turn's seed is derived from. It is not the policy version: a seeded decision
 # keeps the numbers it drew before openness was added, so earlier tables can be reproduced.
 SEED_LABEL = "willingness-1.4"
@@ -62,6 +77,16 @@ SAY_PRICE = 2.0
 # they asked, granted or not, so declining a request never makes room to talk about itself.
 # An idle turn leaves room; a turn that carries real work for the person leaves less.
 OWN_SUBJECT = ("pursue", "share", "redirect")
+# Every kind of intention. ``reflect`` and ``contact`` exist only in a wake of the character's
+# own life; ``withhold`` (say nothing to this person now) and ``leave`` (end this conversation)
+# only in a person's turn, and only from how the character feels about that person.
+INTENTIONS = ("pursue", "share", "disagree", "decline", "defer", "redirect", "close", "rest",
+              "reflect", "contact", "withhold", "leave")
+# Intentions that say nothing: no conversational act is realised or rewarded.
+UNSPOKEN = ("rest", "withhold")
+# What turning away from a person costs, whatever is felt: a fixed part, a part by patience,
+# and the closeness there is to lose (:func:`turning_away`).
+TURN_AWAY = (0.2, 0.45, 0.4)
 LISTENER_ROOM = 4.5
 # Taking the floor with a subject of its own has a price of its own, whatever the request is
 # rated. Speaking up unasked costs more the less assertive and curious the character is. A
@@ -238,7 +263,7 @@ class SelfProposal:
     instead_of: tuple[str, ...] = ()
 
     def __post_init__(self):
-        if self.kind not in {"pursue", "share", "disagree", "decline", "defer", "redirect", "close", "rest"}:
+        if self.kind not in INTENTIONS:
             raise ValueError("Unknown conversational intention")
         if not all(isinstance(v, str) and v.strip() for v in (self.id, self.content, self.reason)):
             raise ValueError("An intention needs identity, content and grounds")
@@ -528,7 +553,7 @@ class TurnDecision:
         # A record is written as its own policy wrote it, so that a stored decision run again
         # gives the stored record. Before 1.4 the fields of own intentions and of the draw were
         # left out when empty; before 1.5 there was no openness.
-        if self.policy_version not in (POLICY_VERSION, "willingness-1.4"):
+        if self.policy_version not in _KEEPS_DRAW:
             for key in ("proposals", "selected_intention", "proposal_utilities", "intention_contributions",
                         "draw", "draw_source"):
                 if not result[key]:
@@ -539,7 +564,7 @@ class TurnDecision:
                 for key, neutral in (("standing", "same"), ("whose_say", "own")):
                     if item["component"][key] == neutral:
                         del item["component"][key]
-        if self.policy_version != POLICY_VERSION:
+        if self.policy_version not in _CHOSE_OPENNESS:
             for key in ("openness_utilities", "openness_contributions", "openness_covers"):
                 if not result[key]:
                     del result[key]
@@ -734,6 +759,33 @@ def proposal_terms(proposal: SelfProposal, personality: Personality, state: Deci
     )
 
 
+def resentment(p: Personality, r: RelationshipDynamics) -> float:
+    """How much the character holds against a person: injury by its pride, grievance by its
+    impatience, and a developed aversion. Zero where nothing was done to it."""
+    return r.h * (0.3 + p.pride) + r.r * (1.2 - p.patience) + 0.5 * p.aversion
+
+
+def closeness(p: Personality, trust: float, bonding: float) -> float:
+    """What there is between the character and a person: trust and bonding by its loyalty, and a developed affinity."""
+    return 0.5 * (trust + bonding) * (0.4 + 0.6 * p.value("loyalty")) + 0.5 * p.affinity
+
+
+def turning_away(p: Personality, s: DecisionState, r: RelationshipDynamics) -> tuple[float, float, float]:
+    """What saying nothing to a person, or ending the conversation with them, is worth and costs.
+
+    Worth: what the character holds against them (:func:`resentment`), at most 1.
+    Cost: a fixed part, more for a patient character, and the closeness it
+    would be turning from. Facing: what saying so to their face costs on top,
+    which is that same worth by how unassertive the character is; ending a
+    conversation is said, saying nothing is not. With nothing held against
+    the person the worth is zero and no such intention exists.
+    """
+    fixed, patient, close = TURN_AWAY
+    worth = unit(resentment(p, r))
+    return (worth, unit(fixed + patient * p.patience + close * closeness(p, s.trust, s.bonding)),
+            worth * (1 - p.assertiveness))
+
+
 def component_stake(c: RequestComponent, perception: Perception) -> float:
     """What one part of the message puts at stake for the character if it answers openly.
 
@@ -773,16 +825,16 @@ def openness_terms(p: Personality, s: DecisionState, r: RelationshipDynamics,
     feeling are all priced the same way.
     """
     distrust = 1 - s.trust
-    resentment = r.h * (0.3 + p.pride) + r.r * (1.2 - p.patience) + 0.5 * p.aversion
-    closeness = 0.5 * (s.trust + s.bonding) * (0.4 + 0.6 * p.value("loyalty")) + 0.5 * p.affinity
+    resent = resentment(p, r)
+    near = closeness(p, s.trust, s.bonding)
     honesty = p.value("honesty")
     terms = {}
-    for option, (base, guarded, proud, resent, share, price, close, fixed) in OPENNESS_PRICES.items():
+    for option, (base, guarded, proud, held, share, price, close, fixed) in OPENNESS_PRICES.items():
         gains = (("stake", stake * (base + guarded * distrust)), ("pride", proud * p.pride * stake),
-                 ("resentment", resent * resentment * stake))
+                 ("resentment", held * resent * stake))
         terms[option] = gains + (
             ("honesty", -honesty * (share * sum(v for _, v in gains) + price)),
-            ("closeness", -close * closeness),
+            ("closeness", -close * near),
             ("concealment", -fixed),
         )
     return terms
@@ -834,6 +886,8 @@ def decide(
     if any(not set(p.instead_of).issubset({c.id for c in components}) for p in proposals):
         raise ValueError("An alternative must reference current request components")
     p, s, r = personality, state, relationship
+    # A moment of the character's own: nobody is being spoken to.
+    wake = scope == "self" and not components
     for obj in (p, s, r, perception):
         for value in asdict(obj).values():
             if isinstance(value, float):
@@ -889,7 +943,7 @@ def decide(
             continue
         if intention and any(g and c.id in intention.instead_of for g, c in zip(grants, components)):
             continue
-        if intention and intention.kind == "rest" and any(grants):
+        if intention and intention.kind in UNSPOKEN and any(grants):
             continue
         effort = sum(c.effort for g, c in zip(grants, components) if g)
         effort += intention.effort if intention else 0.0
@@ -902,9 +956,10 @@ def decide(
         coefficients[3] += 0.15 * effort - 0.6 * urgency
         stance = tuple(unit((b + jitter[i] + 2 * inertia * previous[i]) / (curvature[i] + 2 * inertia))
                        for i, b in enumerate(coefficients))
-        if intention and intention.kind == "rest":
+        if wake or (intention and intention.kind in UNSPOKEN):
             # Silence realizes none of the conversational acts. It cannot earn
-            # warmth, candor, repair or boundary rewards while recovering.
+            # warmth, candor, repair or boundary rewards while recovering, and
+            # in a moment of its own there is nobody to earn them with.
             stance = (0.0,) * len(names)
         social_terms = tuple((name, (coefficients[i] + jitter[i]) * a
                               - 0.5 * curvature[i] * a * a - inertia * (a - previous[i]) ** 2)
@@ -914,7 +969,7 @@ def decide(
         score += sum(sum(v for _, v in terms[i]) + jitter[STANCE_ACTS + i] for i, grant in enumerate(grants) if grant)
         room = 0.0
         if intention:
-            if intention.kind in OWN_SUBJECT:
+            if intention.kind in OWN_SUBJECT and not wake:
                 room = -LISTENER_ROOM * kindness * sum(c.user_value * c.effort for c in components) + floor
             score += sum(v for _, v in own_terms[intention.id]) + own_jitter[intention.id] + room
         allocations.append((score, grants, stance, social_terms, intention, room))
@@ -930,7 +985,7 @@ def decide(
                                         terms[i] + ((NOISE_TERM, jitter[STANCE_ACTS + i]),)))
     stance = Stance(**dict(zip(names, best[2])))
     selected = best[4]
-    silent = not any(best[1]) and stance.engagement == 0 and (selected is None or selected.kind == "rest")
+    silent = not any(best[1]) and stance.engagement == 0 and (selected is None or selected.kind in UNSPOKEN)
     openness, open_worth, concealing, covers = OPENNESS[0], (), (), ()
     if with_openness:
         staked = tuple(c.id for c in components if component_stake(c, perception) > 0)
@@ -954,8 +1009,8 @@ def decide(
                         tuple(proposals), selected,
                         tuple((proposal.id, max((a[0] for a in allocations if a[4] == proposal), default=None)) for proposal in proposals),
                         own_terms[selected.id] + (
-                            ("taking_the_floor", floor if selected.kind in OWN_SUBJECT else 0.0),
-                            ("listener_room", best[5] - (floor if selected.kind in OWN_SUBJECT else 0.0)),
+                            ("taking_the_floor", floor if selected.kind in OWN_SUBJECT and not wake else 0.0),
+                            ("listener_room", best[5] - (floor if selected.kind in OWN_SUBJECT and not wake else 0.0)),
                             (NOISE_TERM, own_jitter[selected.id]))
                         if selected else (),
                         draw=draw, draw_source=draw_source, openness=openness,

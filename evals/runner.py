@@ -282,6 +282,13 @@ def _check_proactive_assertion(
                                       "Expected proactive suppressed")
         return AssertionResult(assertion, True, None)
 
+    # What was on its agenda and what it decided can be checked whether or not it wrote.
+    if proactive_response is None and assertion.kind == AssertionKind.CUSTOM:
+        try:
+            ok = bool(assertion.params["fn"](None, pipeline))
+            return AssertionResult(assertion, ok, ok)
+        except Exception as exc:
+            return AssertionResult(assertion, False, None, str(exc))
     # Fall back to standard check if we have a response
     if proactive_response is not None:
         return _check_assertion(assertion, proactive_response, pipeline)

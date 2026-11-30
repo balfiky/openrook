@@ -68,7 +68,12 @@ def start_background_work(config: RuntimeConfig) -> None:
     """Start the runtime's background loops when they are due: at startup and after a character is restored."""
     from pathlib import Path
 
-    if config.proactive_enabled or (Path(config.data_dir) / "shared" / "agent_runtime.db").is_file():
+    from runtime.character_archive import is_living
+
+    research = (Path(config.data_dir) / "shared" / "agent_runtime.db").is_file()
+    # A character that has lived goes on with its own life when the app starts; one that has
+    # not been born yet starts it with its first conversation (see get_session_manager).
+    if config.proactive_enabled or research or (config.life_enabled and is_living(config.data_dir)):
         get_session_manager().start_background()
 
 
@@ -393,6 +398,9 @@ class ConfigUpdateRequest(BaseModel):
     proactive_density_reference: int | None = Field(default=None, ge=0)
     proactive_recovery_seconds: float | None = Field(default=None, ge=0)
     proactive_check_interval: float | None = Field(default=None, ge=1)
+    life_enabled: bool | None = None
+    life_wake_interval_seconds: float | None = Field(default=None, ge=10)
+    life_calls_per_hour: int | None = Field(default=None, ge=0, le=100000)
     character_independence: bool | None = None
     research_mode: bool | None = None
     research_birth_policy: str | None = Field(default=None, pattern="^(uncommitted|configured)$")
@@ -574,7 +582,29 @@ def get_session_manager() -> SessionManager:
             backend_factory=lambda: create_llm_backend(config),
             tool_executor_factory=lambda: create_tool_executor(config),
         )
+        _wire_own_life(_session_manager)
     return _session_manager
+
+
+def _wire_own_life(manager: SessionManager) -> None:
+    """Give the character's own life what only the web server knows: the gate, Telegram, a running loop."""
+    life = getattr(manager, "_life", None)
+    if life is None:
+        return
+    life.paused = character_gate.is_closed   # nothing of its own while it is archived, replaced or restored
+
+    async def to_telegram(chat_id: str, user_id: str, text: str) -> None:
+        channel = _telegram_channel
+        if channel is None:
+            raise RuntimeError("Telegram is not running")
+        await channel._client.send_message(int(chat_id), text)
+
+    life.senders["telegram"] = to_telegram
+    try:
+        asyncio.get_running_loop()
+    except RuntimeError:
+        return
+    manager.start_background()
 
 
 def set_session_manager(manager: SessionManager | None) -> None:
@@ -740,6 +770,9 @@ async def update_config(req: ConfigUpdateRequest) -> dict:
         proactive_density_reference=_keep(req.proactive_density_reference, existing.proactive_density_reference),
         proactive_recovery_seconds=_keep(req.proactive_recovery_seconds, existing.proactive_recovery_seconds),
         proactive_check_interval=_keep(req.proactive_check_interval, existing.proactive_check_interval),
+        life_enabled=_keep(req.life_enabled, existing.life_enabled),
+        life_wake_interval_seconds=_keep(req.life_wake_interval_seconds, existing.life_wake_interval_seconds),
+        life_calls_per_hour=_keep(req.life_calls_per_hour, existing.life_calls_per_hour),
         character_independence=_keep(req.character_independence, existing.character_independence),
         research_mode=_keep(req.research_mode, existing.research_mode),
         research_birth_policy=_keep_str(req.research_birth_policy, existing.research_birth_policy, fallback="uncommitted"),
@@ -866,6 +899,28 @@ async def session_history(user_id: str = "default", chat_id: str = "default") ->
         path = config.session_history_path(_session_key(user_id, chat_id))
         history = await asyncio.to_thread(load_conversation_history, path)
     return {"history": history}
+
+
+@app.get("/chat/inbox", dependencies=[Depends(_require_bearer)])
+async def chat_inbox(user_id: str = "default", wait: float = 0.0) -> dict:
+    """Messages the character wrote of its own accord that have not reached this person's page yet.
+
+    With ``wait`` the request stays open until one arrives or the time is up:
+    that is the page's live channel. Without it, it is the inbox the page
+    reads when it is opened. A message returned here counts as arrived.
+    """
+    try:
+        _reject_path_traversal_ids(user_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=f"user_id: {exc}") from exc
+    if _pipeline_override is not None:
+        return {"messages": []}
+    life = getattr(get_session_manager(), "_life", None)
+    if life is None:
+        return {"messages": []}
+    messages = await life.inbox(f"{WEB_PLATFORM}:{user_id}", wait=max(0.0, min(float(wait), 30.0)))
+    return {"messages": [{"id": item["id"], "message": item["message"], "created_at": item["created_at"],
+                          "chat_id": item["session_key"].split(":", 2)[-1]} for item in messages]}
 
 
 async def _end_session_result(req: EndSessionRequest):

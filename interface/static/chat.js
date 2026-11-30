@@ -143,6 +143,8 @@ const settingsReady = loadSettings().catch(() => {
   if (status) status.textContent = 'Model status unavailable — check Settings';
 });
 const historyReady = restoreConversation();
+// What arrivals.js needs to show a message the character wrote of its own accord.
+window.OpenRookChat = { userId, historyReady, authedFetch, addMessage, addNotice };
 
 function handleModuleAction(event) {
   const preset = event.target.closest('.wizard-preset[data-preset]');
@@ -231,7 +233,9 @@ async function sendMessage() {
     if (!res.ok) throw new Error(connectionSummary(data));
     typingRow.classList.remove('visible');
     // A chat reply is only the reply. What went on inside is the owner's Study page.
-    addMessage(data.response, 'assistant');
+    // An empty reply is the character's choice not to answer. The page says so; it puts no words in its mouth.
+    if (data.response) addMessage(data.response, 'assistant');
+    else addNotice(agentName + ' did not reply.');
   } catch (err) {
     typingRow.classList.remove('visible');
     addNotice('Could not get a reply. ' + err.message, true);
@@ -361,9 +365,8 @@ async function saveSettings() {
     debug_host: gv('cfg-debug_host'), debug_port: gi('cfg-debug_port'),
     cors_origins: lines('cfg-cors_origins'),
     tools_enabled: gb('cfg-tools_enabled'), autonomy_level: gv('cfg-autonomy_level'), tools_workspace: gv('cfg-tools_workspace'), shell_tool_enabled: gb('cfg-shell_tool_enabled'),
-    proactive_enabled: gb('cfg-proactive_enabled'), proactive_idle_threshold: gf('cfg-proactive_idle_threshold'),
-    proactive_density_reference: gi('cfg-proactive_density_reference'), proactive_recovery_seconds: gf('cfg-proactive_recovery_seconds'),
-    proactive_check_interval: gf('cfg-proactive_check_interval'),
+    life_enabled: gb('cfg-life_enabled'), life_wake_interval_seconds: gf('cfg-life_wake_minutes') * 60,
+    life_calls_per_hour: gi('cfg-life_calls_per_hour'),
     character_independence: gb('cfg-character_independence'), coherence_min_score: gf('cfg-coherence_min_score'),
     coherence_max_regenerations: gi('cfg-coherence_max_regenerations'), pending_intake_ttl_turns: gi('cfg-pending_intake_ttl_turns'),
     telegram_token: gv('cfg-telegram_token'), llm_api_key: gv('cfg-llm_api_key'),
@@ -404,9 +407,8 @@ function applySettings(payload) {
   sv('cfg-debug_host', c.debug_host||'127.0.0.1'); sv('cfg-debug_port', c.debug_port??8077);
   sv('cfg-cors_origins', (c.cors_origins||[]).join('\n'));
   sv('cfg-tools_enabled', String(!!c.tools_enabled)); sv('cfg-autonomy_level', c.autonomy_level||'assisted'); sv('cfg-tools_workspace', c.tools_workspace||''); sv('cfg-shell_tool_enabled', String(!!c.shell_tool_enabled));
-  sv('cfg-proactive_enabled', String(c.proactive_enabled)); sv('cfg-proactive_idle_threshold', c.proactive_idle_threshold??300);
-  sv('cfg-proactive_density_reference', c.proactive_density_reference??3); sv('cfg-proactive_recovery_seconds', c.proactive_recovery_seconds??300);
-  sv('cfg-proactive_check_interval', c.proactive_check_interval??60);
+  sv('cfg-life_enabled', String(c.life_enabled !== false)); sv('cfg-life_wake_minutes', Math.round((c.life_wake_interval_seconds ?? 900) / 6) / 10);
+  sv('cfg-life_calls_per_hour', c.life_calls_per_hour ?? 30);
   sv('cfg-character_independence', String(!!c.character_independence));
   sv('cfg-coherence_min_score', c.coherence_min_score??0.6);
   sv('cfg-coherence_max_regenerations', c.coherence_max_regenerations??2);

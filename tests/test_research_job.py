@@ -112,7 +112,16 @@ def test_wait_until_requires_a_finite_nonnegative_duration(duration):
 
 @pytest.mark.asyncio
 async def test_autonomous_contact_is_recorded_and_blinded(tmp_path):
-    backend = ResearchBackend(
+    class Writing(ResearchBackend):
+        """What the subject chose to say is written like a reply; the written text is what goes out."""
+
+        def generate(self, system_prompt, user_message):
+            if "nobody_wrote_first" in user_message:
+                self.calls.append((system_prompt, user_message))
+                return "About that topic: I kept turning it over."
+            return super().generate(system_prompt, user_message)
+
+    backend = Writing(
         decisions=[
             {"action": "wait", "reason": "Observe"},
             {
@@ -139,7 +148,8 @@ async def test_autonomous_contact_is_recorded_and_blinded(tmp_path):
     )
     samples = json.loads((tmp_path / "study/blind_samples.json").read_text())
     key = json.loads((tmp_path / "study/blinding_key.json").read_text())
-    assert any(sample.get("response") == "My selected contact" for sample in samples)
+    assert any(sample.get("response") == "About that topic: I kept turning it over." for sample in samples)
+    assert not any(sample.get("response") == "My selected contact" for sample in samples)
     assert any(item["origin"] == "autonomous_contact" for item in key)
     store = ResearchStore(RuntimeConfig(data_dir=report["runs"][0]["data_dir"]), initialize=False)
     assert store.list("delivery")[0]["status"] == "delivered"

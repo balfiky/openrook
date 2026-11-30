@@ -77,8 +77,12 @@ FILTER_NAMES = tuple(_FILTERS)
 def _flags(decision: dict) -> tuple[bool, bool]:
     declined = any(not item.get("granted") for item in decision.get("components", []))
     intention = decision.get("selected_intention") or {}
-    # Closing a conversation is not a pursuit of its own.
-    self_initiated = decision.get("scope") == "self" or bool(intention and intention.get("kind") != "close")
+    # Closing or leaving a conversation, or saying nothing, is not a pursuit of its own.
+    # A moment of its own in which it did nothing or only rested started nothing either.
+    own = decision.get("scope") == "self" and (bool(decision.get("components")) or bool(
+        intention and intention.get("kind") != "rest"))
+    self_initiated = own or (decision.get("scope") != "self" and bool(
+        intention and intention.get("kind") not in ("close", "leave", "withhold")))
     return declined, self_initiated
 
 

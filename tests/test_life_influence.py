@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-from datetime import datetime
 
 import pytest
 
@@ -11,8 +10,7 @@ from core.life_influence import (
     derive_life_influence,
 )
 from core.memory.semantic import derive_semantic_entries
-from core.proactive import evaluate_proactive
-from core.types import ActionVariables, ModulatorState, PersonProfile, UnresolvedItem
+from core.types import ActionVariables
 
 
 def test_life_influence_is_neutral_without_context():
@@ -79,31 +77,6 @@ def test_autonomy_does_not_raise_non_read_only_action_bias():
     )
     assert adjusted.autonomy_bias == pytest.approx(0.5)
     assert adjusted.risk_tolerance == pytest.approx(0.45)
-
-
-def test_repair_pressure_creates_proactive_score_delta():
-    influence = derive_life_influence({"drives": [{"name": "repair", "delta": 0.2}]})
-    _, trace = evaluate_proactive(
-        state=ModulatorState(arousal=0.5, valence=0.5, resolution=0.0, energy=1.0),
-        unresolved_items=[
-            UnresolvedItem(
-                id="loop-1",
-                source="relationship",
-                description="unresolved deadline tension",
-                created_at=datetime.utcnow(),
-                intensity=0.35,
-                decay_rate=0.0,
-            )
-        ],
-        active_plan=None,
-        person=PersonProfile(person_id="alice", trust=0.5),
-        idle_seconds=600.0,
-        proactive_count=0,
-        life_influence=influence,
-    )
-
-    assert trace.life_influence_score_deltas
-    assert list(trace.life_influence_score_deltas.values())[0] == pytest.approx(0.08)
 
 
 def test_competence_pressure_records_action_variable_delta():

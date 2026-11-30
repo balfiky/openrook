@@ -193,14 +193,11 @@ def test_proactive_missing_model_records_diagnostic_without_traceback(tmp_path, 
 
     async def run():
         try:
-            await manager._proactive_sweep()
+            await manager.ensure_session("console", "user", "direct")
             factory.assert_not_called()
-            session = await manager.ensure_session("console", "user", "direct")
-            monkeypatch.setattr(
-                session.pipeline, "process_proactive",
-                lambda *args, **kwargs: session.pipeline._llm_backend.generate("system", "message"),
-            )
+            # A wake of its own life needs the model; without one it records why and does nothing.
             await manager._proactive_sweep()
+            assert manager._life.last_wake == {}
             assert llm_health(config)["diagnosis"]["code"] == "configuration"
         finally:
             await manager.shutdown()
