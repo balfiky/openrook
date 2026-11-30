@@ -489,6 +489,7 @@ the older paragraphs (value effects, apologies, tone) are as they were, and the 
 | Component `ends` | The last words of a long `source_span` (the component's span is then the message's own text between them: where an operand may stand; learning material) or of a long text to give back |
 | Component `user_value`, `effort`, `uncertainty`, `autonomy_cost` | `core/willingness.py::_component_terms` |
 | Component `nondefault`: `user_cost`, `user_urgency`, `character_value`, `character_cost`, `character_urgency`, `risk` | `_component_terms` |
+| Component `nondefault`: `disclosure_cost` | `core/willingness.py::component_stake`: how much an open answer to the part would expose of, or cost, the one asked. The decision counts it only up to the reading's `personal_significance`. It prices the turn's openness and says which components the choice covers ([Phase 6](phase6-openness.md)); it prices no grant |
 | Component `value_effects` | `_component_terms` (authored values); `core/self_intent.py` |
 | Component `tool` (`name`, `arguments` with `value` and `end`, `generate`) | The component's capability names (feasibility; the capability check of point 4; which granted tasks reach tool selection); the committed operation (`requested_tool`, `requested_arguments`) and its grant; the session's learning executor; the generated-file writer; tool selection for what is left open, and the bound on it |
 | Component `reproduce` | The copy checks of the reply, for a task the decision undertook (`core/dignity.py::requested_copy`) |

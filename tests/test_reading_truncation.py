@@ -553,7 +553,8 @@ def test_the_reading_asks_only_for_what_is_consumed():
     assert named(properties["perception"]) == ["blame", "vulnerability", "repair_attempt", "repair_credibility",
                                                "repair_relevance", "reliability", "reliability_confidence"]
     assert named(properties["request_components"]["items"]) == [
-        "user_cost", "user_urgency", "character_value", "character_cost", "character_urgency", "risk"]
+        "user_cost", "user_urgency", "character_value", "character_cost", "character_urgency", "risk",
+        "disclosure_cost"]
     stated = {name for item in objects(schema) for name in item["properties"]}
     assert not stated & set(REMOVED) - {"blame", "vulnerability"}
     component = properties["request_components"]["items"]["properties"]

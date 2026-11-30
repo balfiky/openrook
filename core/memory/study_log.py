@@ -9,6 +9,10 @@ One entry per turn. ``kind`` leaves room for the character's own activities:
 decision. An entry is written when the decision is committed (before any work
 runs) and completed after delivery, so a turn that failed midway still leaves
 what was decided.
+
+Each entry also keeps the character's private thought about that moment
+(``core/thought.py``) and how open it chose to be in what it said. The thought
+is stored here and nowhere else.
 """
 
 from __future__ import annotations
@@ -50,13 +54,23 @@ _COLUMNS = """
     counterfactual TEXT,
     source_key TEXT UNIQUE,
     source TEXT NOT NULL DEFAULT '',
-    relationship TEXT NOT NULL DEFAULT ''
+    relationship TEXT NOT NULL DEFAULT '',
+    openness TEXT NOT NULL DEFAULT '',
+    thought TEXT NOT NULL DEFAULT '',
+    thought_status TEXT NOT NULL DEFAULT '',
+    thought_reason TEXT NOT NULL DEFAULT ''
 """
+# Columns added after the first version of the table. An older file gets them on opening, and
+# its entries keep the empty default: no openness was chosen and no thought was asked for then.
+_ADDED_COLUMNS = ("source", "relationship", "openness", "thought", "thought_status", "thought_reason")
 
 _SUMMARY_FIELDS = ("entry_id", "kind", "person", "turn_id", "created_at", "status", "user_input", "reply",
-                   "declined", "self_initiated", "noise_changed")
+                   "declined", "self_initiated", "noise_changed", "openness", "thought", "thought_status",
+                   "thought_reason")
 MIGRATION_BATCH = 300
-_FILTERS = {"declined": "declined = 1", "self_initiated": "self_initiated = 1", "noise_changed": "noise_changed = 1"}
+_FILTERS = {"declined": "declined = 1", "self_initiated": "self_initiated = 1", "noise_changed": "noise_changed = 1",
+            "held_back": "openness = 'hold_back'", "misled": "openness = 'mislead'"}
+FILTER_NAMES = tuple(_FILTERS)
 
 
 def _flags(decision: dict) -> tuple[bool, bool]:
@@ -108,9 +122,13 @@ class StudyLog:
             ensure_schema_version(conn)
             conn.execute(f"CREATE TABLE IF NOT EXISTS entries ({_COLUMNS})")
             have = {row["name"] for row in conn.execute("PRAGMA table_info(entries)")}
-            for column in ("source", "relationship"):
+            for column in _ADDED_COLUMNS:
                 if column not in have:
-                    conn.execute(f"ALTER TABLE entries ADD COLUMN {column} TEXT NOT NULL DEFAULT ''")
+                    try:
+                        conn.execute(f"ALTER TABLE entries ADD COLUMN {column} TEXT NOT NULL DEFAULT ''")
+                    except sqlite3.OperationalError as error:
+                        if "duplicate column" not in str(error):   # another session added it meanwhile
+                            raise
             conn.execute("CREATE INDEX IF NOT EXISTS idx_study_entries_created ON entries (created_at DESC)")
             conn.execute("CREATE INDEX IF NOT EXISTS idx_study_entries_kind ON entries (kind, created_at DESC)")
             conn.commit()
@@ -154,15 +172,34 @@ class StudyLog:
                 else int(bool(counterfactual.get("noise_changed_outcome")))
             params = (entry_id, kind, person, turn_id, now, now, user_input, int(declined), int(self_initiated),
                       changed, _dumps({"input": user_input, "decision": decision}),
-                      _dumps(counterfactual) if counterfactual is not None else None, source, relationship)
+                      _dumps(counterfactual) if counterfactual is not None else None, source, relationship,
+                      str(decision.get("openness") or ""))
         except Exception:
             log.exception("Study entry could not be prepared")
             return ""
         done = self._write(
             "INSERT INTO entries (entry_id, kind, person, turn_id, created_at, updated_at, status, user_input,"
-            " reply, declined, self_initiated, noise_changed, record, counterfactual, source, relationship)"
-            " VALUES (?, ?, ?, ?, ?, ?, 'committed', ?, '', ?, ?, ?, ?, ?, ?, ?)", params)
+            " reply, declined, self_initiated, noise_changed, record, counterfactual, source, relationship,"
+            " openness)"
+            " VALUES (?, ?, ?, ?, ?, ?, 'committed', ?, '', ?, ?, ?, ?, ?, ?, ?, ?)", params)
         return entry_id if done else ""
+
+    def think(self, entry_id: str, thought: dict) -> None:
+        """Keep the private thought of an entry: its text when one was written, and always its status.
+
+        Written as soon as the thought is known, so a turn that fails later
+        still leaves what the character thought.
+        """
+        if not entry_id:
+            return
+        try:
+            params = (time.time(), str(thought.get("text") or ""), str(thought.get("status") or ""),
+                      str(thought.get("reason") or ""), entry_id)
+        except Exception:
+            log.exception("Study thought could not be prepared")
+            return
+        self._write("UPDATE entries SET updated_at = ?, thought = ?, thought_status = ?, thought_reason = ?"
+                    " WHERE entry_id = ?", params)
 
     def complete(self, entry_id: str, record: dict) -> None:
         """Attach the full record once the turn has been delivered."""
@@ -214,7 +251,8 @@ class StudyLog:
     def entries(self, *, filters: Iterable[str] = (), kind: str = "", person: str = "",
                 limit: int = 50, offset: int = 0, before: tuple[float, int] | None = None,
                 full: bool = False) -> list[dict]:
-        """Newest first. ``filters`` are names from ``declined``, ``self_initiated``, ``noise_changed``.
+        """Newest first. ``filters`` are names from ``declined``, ``self_initiated``, ``noise_changed``,
+        ``held_back`` and ``misled``.
 
         ``before`` is a cursor ``(created_at, rowid)``: only entries older than it. Each summary
         carries its own ``cursor`` for the next page.

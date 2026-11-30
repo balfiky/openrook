@@ -162,8 +162,7 @@ keeps technical identifiers as small secondary text for debugging.
 Restored messages contain text only; explanation cards are available for
 replies received on the current page.
 
-The header mood indicator describes a numeric model state, not a feeling;
-its accessible tooltip explains this. **Rest (1hr)**
+The header mood indicator shows the character's modelled mood. **Rest (1hr)**
 applies simulated recovery to modeled energy and mood; it does not wait an hour.
 Session actions are disabled while a reply or another session action is pending.
 

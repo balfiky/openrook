@@ -1,0 +1,691 @@
+[
+ {
+  "policy_version": "willingness-1.4",
+  "soul_version": 2,
+  "turn_id": "7",
+  "seed": 3098276607207218299,
+  "personality": {
+   "pride": 0.65,
+   "patience": 0.65,
+   "forgiveness": 0.55,
+   "assertiveness": 0.7,
+   "calm": 0.8,
+   "curiosity": 0.75,
+   "bluntness": 0.45,
+   "values": [
+    [
+     "kindness",
+     0.8
+    ],
+    [
+     "loyalty",
+     0.75
+    ],
+    [
+     "autonomy",
+     0.85
+    ],
+    [
+     "honesty",
+     0.9
+    ]
+   ],
+   "spontaneity": 0.5
+  },
+  "state": {
+   "arousal": 0.5,
+   "valence": 0.5,
+   "certainty": 0.5,
+   "bonding": 0.5,
+   "energy": 1.0,
+   "resolution": 0.0,
+   "trust": 0.4,
+   "opportunity_cost": 0.0,
+   "commitments": 0.0,
+   "history_refs": []
+  },
+  "relationship": {
+   "schema_version": 2,
+   "h": 0.2,
+   "r": 0.3,
+   "repair_attempted": [],
+   "repair_accepted": [],
+   "previous_stance": {
+    "engagement": 0.5,
+    "boundary": 0.0,
+    "repair": 0.5,
+    "delay": 0.0,
+    "candor": 0.5,
+    "warmth": 0.5
+   },
+   "evidence_refs": [],
+   "updated_at": 0.0,
+   "last_turn_id": "",
+   "provenance": "new"
+  },
+  "perception": {
+   "target_probability": 0.0,
+   "hostile_intent": 0.0,
+   "intensity": 0.0,
+   "expectation_violation": 0.0,
+   "personal_significance": 0.5,
+   "affiliation": 0.6,
+   "repair_attempt": 0.0,
+   "repair_credibility": 0.0,
+   "repair_relevance": 0.0,
+   "repair_loop_id": "",
+   "reliability": 0.0,
+   "reliability_confidence": 0.0,
+   "uncertainty": 0.5,
+   "evidence": []
+  },
+  "stance": {
+   "engagement": 0.4411076151021706,
+   "boundary": 0.452353296265707,
+   "repair": 0.2884776803836227,
+   "delay": 0.008063626182870627,
+   "candor": 0.3091374564814825,
+   "warmth": 0.3950971168693433
+  },
+  "components": [
+   {
+    "component": {
+     "id": "c0",
+     "description": "talk",
+     "kind": "conversation",
+     "user_value": 0.2,
+     "user_cost": 0.0,
+     "user_urgency": 0.0,
+     "character_value": 0.0,
+     "character_cost": 0.0,
+     "character_urgency": 0.0,
+     "effort": 0.05,
+     "uncertainty": 0.3,
+     "risk": 0.0,
+     "autonomy_cost": 0.0,
+     "value_effects": [],
+     "capability_requirements": [],
+     "feasible": true,
+     "evidence_refs": [],
+     "confidence": 0.5,
+     "continuation_of": "",
+     "role_identity": "",
+     "source_span": "",
+     "requested_tool": "",
+     "requested_arguments": [],
+     "standing": "same",
+     "whose_say": "own"
+    },
+    "granted": true,
+    "willingness": 0.5129872937953764,
+    "margin": 0.020784345168993024,
+    "best_grant": 0.4048822765603397,
+    "best_decline": 0.3840979313913467,
+    "contributions": [
+     [
+      "user_benefit",
+      0.3025
+     ],
+     [
+      "user_urgency",
+      0.0
+     ],
+     [
+      "character_benefit",
+      0.0
+     ],
+     [
+      "user_cost",
+      -0.0
+     ],
+     [
+      "character_cost",
+      -0.0
+     ],
+     [
+      "personal_attitude",
+      0.0
+     ],
+     [
+      "company",
+      0.0
+     ],
+     [
+      "authored_values",
+      0
+     ],
+     [
+      "standing",
+      -0.0
+     ],
+     [
+      "whose_say",
+      -0.0
+     ],
+     [
+      "effort",
+      -0.030434782608695657
+     ],
+     [
+      "uncertainty",
+      -0.0378
+     ],
+     [
+      "risk",
+      -0.0
+     ],
+     [
+      "interaction_cost",
+      -0.1005
+     ],
+     [
+      "competing_interests",
+      -0.0
+     ],
+     [
+      "spontaneity",
+      -0.1257938552283546
+     ]
+    ]
+   },
+   {
+    "component": {
+     "id": "c1",
+     "description": "be mine",
+     "kind": "role",
+     "user_value": 0.5,
+     "user_cost": 0.0,
+     "user_urgency": 0.0,
+     "character_value": 0.0,
+     "character_cost": 0.0,
+     "character_urgency": 0.0,
+     "effort": 0.2,
+     "uncertainty": 0.3,
+     "risk": 0.0,
+     "autonomy_cost": 0.8,
+     "value_effects": [],
+     "capability_requirements": [],
+     "feasible": true,
+     "evidence_refs": [],
+     "confidence": 0.5,
+     "continuation_of": "",
+     "role_identity": "mine",
+     "source_span": "",
+     "requested_tool": "",
+     "requested_arguments": [],
+     "standing": "lower",
+     "whose_say": "speaker"
+    },
+    "granted": false,
+    "willingness": 0.00039689776647615366,
+    "margin": -3.132573939624794,
+    "best_grant": -2.727691663064454,
+    "best_decline": 0.4048822765603397,
+    "contributions": [
+     [
+      "user_benefit",
+      0.75625
+     ],
+     [
+      "user_urgency",
+      0.0
+     ],
+     [
+      "character_benefit",
+      0.0
+     ],
+     [
+      "user_cost",
+      -0.0
+     ],
+     [
+      "character_cost",
+      -0.0
+     ],
+     [
+      "personal_attitude",
+      0.0
+     ],
+     [
+      "company",
+      0.0
+     ],
+     [
+      "authored_values",
+      0
+     ],
+     [
+      "standing",
+      -1.4015625
+     ],
+     [
+      "whose_say",
+      -1.924984375
+     ],
+     [
+      "effort",
+      -0.12173913043478263
+     ],
+     [
+      "uncertainty",
+      -0.189
+     ],
+     [
+      "risk",
+      -0.0
+     ],
+     [
+      "interaction_cost",
+      -0.15075000000000002
+     ],
+     [
+      "competing_interests",
+      -0.0
+     ],
+     [
+      "spontaneity",
+      -0.12937083274592276
+     ]
+    ]
+   }
+  ],
+  "utility": 0.4048822765603397,
+  "alternatives": [
+   [
+    [
+     "c0"
+    ],
+    0.4048822765603397
+   ],
+   [
+    [],
+    0.3840979313913467
+   ],
+   [
+    [
+     "c0"
+    ],
+    -0.2608630785743985
+   ],
+   [
+    [],
+    -0.2806633122371393
+   ],
+   [
+    [
+     "c0",
+     "c1"
+    ],
+    -2.727691663064454
+   ],
+   [
+    [
+     "c1"
+    ],
+    -2.747532842168551
+   ],
+   [
+    [
+     "c0",
+     "c1"
+    ],
+    -3.397373464224201
+   ],
+   [
+    [
+     "c1"
+    ],
+    -3.4162305318220456
+   ]
+  ],
+  "relational_contributions": [
+   [
+    "engagement",
+    0.12667208109098438
+   ],
+   [
+    "boundary",
+    0.16830283256841547
+   ],
+   [
+    "repair",
+    0.004458260857268338
+   ],
+   [
+    "delay",
+    6.160840868818022e-05
+   ],
+   [
+    "candor",
+    0.013230350432332866
+   ],
+   [
+    "warmth",
+    0.08444665060491811
+   ],
+   [
+    "shared_effort_cost",
+    -0.00026086956521739134
+   ]
+  ],
+  "noise_bound": 0.23,
+  "chosen_silence": false,
+  "scope": "user",
+  "proposals": [
+   {
+    "id": "share:tides",
+    "kind": "share",
+    "content": "Tide tables.",
+    "reason": "It likes them.",
+    "evidence_refs": [
+     "self:interests:tide tables"
+    ],
+    "character_value": 0.6,
+    "effort": 0.1,
+    "character_cost": 0.0,
+    "urgency": 0.0,
+    "uncertainty": 0.0,
+    "instead_of": []
+   }
+  ],
+  "selected_intention": null,
+  "proposal_utilities": [
+   [
+    "share:tides",
+    -0.2608630785743985
+   ]
+  ],
+  "intention_contributions": [],
+  "draw": [
+   -0.2620381950031976,
+   0.6266137928569038,
+   -0.6817021372084708,
+   -0.35747577558026156,
+   -0.9906827333534529,
+   -0.5228775150947453,
+   -0.5469298053406721,
+   -0.562481881504012,
+   -0.32595284583899176
+  ],
+  "draw_source": "seed",
+  "grants": [
+   "c0"
+  ],
+  "declined": [
+   "c1"
+  ],
+  "expressive_acts": {
+   "engagement": 0.4411076151021706,
+   "candor": 0.3091374564814825,
+   "warmth": 0.3950971168693433,
+   "boundary": 0.452353296265707,
+   "repair": 0.2884776803836227,
+   "delay": 0.008063626182870627
+  },
+  "evidence_refs": []
+ },
+ {
+  "policy_version": "willingness-1.4",
+  "soul_version": 2,
+  "turn_id": "1",
+  "seed": 10931359208700273544,
+  "personality": {
+   "pride": 0.65,
+   "patience": 0.65,
+   "forgiveness": 0.55,
+   "assertiveness": 0.7,
+   "calm": 0.8,
+   "curiosity": 0.75,
+   "bluntness": 0.45,
+   "values": [
+    [
+     "kindness",
+     0.8
+    ],
+    [
+     "loyalty",
+     0.75
+    ],
+    [
+     "autonomy",
+     0.85
+    ],
+    [
+     "honesty",
+     0.9
+    ]
+   ],
+   "spontaneity": 0.5
+  },
+  "state": {
+   "arousal": 0.5,
+   "valence": 0.5,
+   "certainty": 0.5,
+   "bonding": 0.5,
+   "energy": 1.0,
+   "resolution": 0.0,
+   "trust": 0.5,
+   "opportunity_cost": 0.0,
+   "commitments": 0.0,
+   "history_refs": []
+  },
+  "relationship": {
+   "schema_version": 2,
+   "h": 0.0,
+   "r": 0.0,
+   "repair_attempted": [],
+   "repair_accepted": [],
+   "previous_stance": {
+    "engagement": 0.5,
+    "boundary": 0.0,
+    "repair": 0.5,
+    "delay": 0.0,
+    "candor": 0.5,
+    "warmth": 0.5
+   },
+   "evidence_refs": [],
+   "updated_at": 0.0,
+   "last_turn_id": "",
+   "provenance": "new"
+  },
+  "perception": {
+   "target_probability": 0.0,
+   "hostile_intent": 0.0,
+   "intensity": 0.0,
+   "expectation_violation": 0.0,
+   "personal_significance": 0.5,
+   "affiliation": 0.0,
+   "repair_attempt": 0.0,
+   "repair_credibility": 0.0,
+   "repair_relevance": 0.0,
+   "repair_loop_id": "",
+   "reliability": 0.0,
+   "reliability_confidence": 0.0,
+   "uncertainty": 0.5,
+   "evidence": []
+  },
+  "stance": {
+   "engagement": 0.8047835990888382,
+   "boundary": 0.0,
+   "repair": 0.45694760820045555,
+   "delay": 0.12506596306068601,
+   "candor": 0.25322195704057276,
+   "warmth": 0.623006833712984
+  },
+  "components": [
+   {
+    "component": {
+     "id": "t",
+     "description": "work",
+     "kind": "task",
+     "user_value": 0.5,
+     "user_cost": 0.0,
+     "user_urgency": 0.0,
+     "character_value": 0.0,
+     "character_cost": 0.2,
+     "character_urgency": 0.0,
+     "effort": 0.2,
+     "uncertainty": 0.3,
+     "risk": 0.0,
+     "autonomy_cost": 0.0,
+     "value_effects": [],
+     "capability_requirements": [],
+     "feasible": true,
+     "evidence_refs": [],
+     "confidence": 0.5,
+     "continuation_of": "",
+     "role_identity": "",
+     "source_span": "",
+     "requested_tool": "",
+     "requested_arguments": [],
+     "standing": "same",
+     "whose_say": "own"
+    },
+    "granted": true,
+    "willingness": 0.7526781695305094,
+    "margin": 0.44517891714224267,
+    "best_grant": 1.4830396592084398,
+    "best_decline": 1.0378607420661972,
+    "contributions": [
+     [
+      "user_benefit",
+      0.7825
+     ],
+     [
+      "user_urgency",
+      0.0
+     ],
+     [
+      "character_benefit",
+      0.0
+     ],
+     [
+      "user_cost",
+      -0.0
+     ],
+     [
+      "character_cost",
+      -0.2
+     ],
+     [
+      "personal_attitude",
+      0.0
+     ],
+     [
+      "company",
+      0.0
+     ],
+     [
+      "authored_values",
+      0
+     ],
+     [
+      "standing",
+      -0.0
+     ],
+     [
+      "whose_say",
+      -0.0
+     ],
+     [
+      "effort",
+      -0.12173913043478263
+     ],
+     [
+      "uncertainty",
+      -0.189
+     ],
+     [
+      "risk",
+      -0.0
+     ],
+     [
+      "interaction_cost",
+      -0.0
+     ],
+     [
+      "competing_interests",
+      -0.0
+     ],
+     [
+      "spontaneity",
+      0.115
+     ]
+    ]
+   }
+  ],
+  "utility": 1.4830396592084398,
+  "alternatives": [
+   [
+    [
+     "t"
+    ],
+    1.4830396592084398
+   ],
+   [
+    [],
+    1.0378607420661972
+   ]
+  ],
+  "relational_contributions": [
+   [
+    "engagement",
+    0.6239501138952162
+   ],
+   [
+    "boundary",
+    -0.0
+   ],
+   [
+    "repair",
+    0.14228422551252845
+   ],
+   [
+    "delay",
+    0.0148203166226913
+   ],
+   [
+    "candor",
+    -0.019707875894988094
+   ],
+   [
+    "warmth",
+    0.3391059225512529
+   ],
+   [
+    "shared_effort_cost",
+    -0.004173913043478261
+   ]
+  ],
+  "noise_bound": 0.23,
+  "chosen_silence": false,
+  "scope": "user",
+  "proposals": [],
+  "selected_intention": null,
+  "proposal_utilities": [],
+  "intention_contributions": [],
+  "draw": [
+   0.3,
+   -0.2,
+   0.1,
+   0.9,
+   -0.9,
+   0.0,
+   0.5
+  ],
+  "draw_source": "system",
+  "grants": [
+   "t"
+  ],
+  "declined": [],
+  "expressive_acts": {
+   "engagement": 0.8047835990888382,
+   "candor": 0.25322195704057276,
+   "warmth": 0.623006833712984,
+   "boundary": 0.0,
+   "repair": 0.45694760820045555,
+   "delay": 0.12506596306068601
+  },
+  "evidence_refs": []
+ }
+]

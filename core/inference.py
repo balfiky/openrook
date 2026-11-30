@@ -61,6 +61,14 @@ REVIEW_ATTEMPTS = 2
 # A review is a short object. A cut-off answer is asked again with twice the room.
 REVIEW_OUTPUT_TOKENS = 2048
 REVIEW_OUTPUT_TOKENS_MAX = 8192
+# The private thought (``core/thought.py``) has its own allowance, outside the five base
+# calls, so it can never take a call from the reply: one call, and a second only for an answer
+# that was cut off, which gets twice the room. It is not required work: it runs under the
+# auxiliary deadline and cooldown, and a turn goes on without it. Like the reading it has its
+# own output limit, roomy enough for a model that reasons before it answers (reasoning counts
+# toward the limit), and ``llm_thought_max_output_tokens`` overrides it.
+THOUGHT_CALLS = 2
+THOUGHT_OUTPUT_TOKENS = 4096
 # Finish reasons with which a server says it stopped at the output limit.
 _STOPPED_AT_LIMIT = frozenset({"length", "max_tokens"})
 
@@ -71,6 +79,7 @@ class _AuxiliaryPolicy:
     timeout_seconds: float | None = None
     cooldown_seconds: float = AUXILIARY_COOLDOWN_SECONDS
     reading_output_tokens: int | None = None
+    thought_output_tokens: int | None = None
 
 
 _auxiliary_policy = ContextVar("auxiliary_inference_policy", default=_AuxiliaryPolicy())
@@ -111,14 +120,15 @@ def _health_for(backend, phase: str) -> _AuxiliaryHealth | None:
 @contextmanager
 def inference_turn(calls, *, research=False, max_calls=None, request_timeout_seconds=None,
                    auxiliary_timeout_seconds=None, auxiliary_cooldown_seconds=AUXILIARY_COOLDOWN_SECONDS,
-                   reading_output_tokens=None):
+                   reading_output_tokens=None, thought_output_tokens=None):
     call_token = _calls.set(calls)
     research_token = _research.set(research)
     limit_token = _limit.set(max_calls)
     recovery_token = _delivery_recovery_used.set(False)
     policy_token = _auxiliary_policy.set(_AuxiliaryPolicy(
         request_timeout_seconds, auxiliary_timeout_seconds, auxiliary_cooldown_seconds,
-        reading_output_tokens if valid_reading_output_tokens(reading_output_tokens) else None))
+        reading_output_tokens if valid_reading_output_tokens(reading_output_tokens) else None,
+        thought_output_tokens if valid_reading_output_tokens(thought_output_tokens) else None))
     try:
         yield
     finally:
@@ -131,7 +141,8 @@ def inference_turn(calls, *, research=False, max_calls=None, request_timeout_sec
 
 def remaining_calls() -> int:
     limit = _limit.get()
-    spent = sum(not (item.get("primary_tool", False) or item.get("reading", False) or item.get("review", False))
+    spent = sum(not (item.get("primary_tool", False) or item.get("reading", False) or item.get("review", False)
+                     or item.get("thought", False))
                 for item in _calls.get() or [])
     return max(0, limit - spent - _reserved_calls.get()) if limit is not None else 1000000
 
@@ -173,6 +184,15 @@ def reading_output_tokens(*, after_cut_off: bool = False) -> int:
     return min(READING_OUTPUT_TOKENS_RANGE[1], 2 * limit) if after_cut_off else limit
 
 
+def thought_output_tokens(*, after_cut_off: bool = False) -> int:
+    """The output limit of a thought call: the configured one, else the default; twice as much after a cut-off answer.
+
+    It has the reading's range (``READING_OUTPUT_TOKENS_RANGE``).
+    """
+    limit = _auxiliary_policy.get().thought_output_tokens or THOUGHT_OUTPUT_TOKENS
+    return min(READING_OUTPUT_TOKENS_RANGE[1], 2 * limit) if after_cut_off else limit
+
+
 def response_facts(backend) -> dict:
     """How the backend's last answer ended, when the backend says.
 
@@ -202,6 +222,12 @@ def remaining_reading_calls() -> int:
     if _limit.get() is None:
         return READING_CALLS
     return max(0, READING_CALLS - sum(bool(item.get("reading")) for item in _calls.get() or []))
+
+
+def remaining_thought_calls() -> int:
+    if _limit.get() is None:
+        return THOUGHT_CALLS
+    return max(0, THOUGHT_CALLS - sum(bool(item.get("thought")) for item in _calls.get() or []))
 
 
 def remaining_review_calls(*, retry: bool = False, confirmation: bool = False) -> int:
@@ -441,7 +467,7 @@ def final_expression_attempt():
 @contextmanager
 def model_call(phase: str, *, optional=False, backend=None, primary_tool=False, reading=False,
                review=False, review_retry=False, review_confirmation=False, limit_seconds=None,
-               output_tokens=None):
+               output_tokens=None, thought=False):
     phase = _phase.get() or phase
     primary_tool = primary_tool and phase in GRANTED_TASK_PHASES and _primary_tool_calls.get() > 0
     if primary_tool:
@@ -457,6 +483,11 @@ def model_call(phase: str, *, optional=False, backend=None, primary_tool=False, 
         optional = False
         if not remaining_review_calls(retry=review_retry, confirmation=review_confirmation):
             raise OptionalInferenceCooldown("Per-turn review allowance exhausted")
+    if thought:
+        # Never required: the auxiliary deadline and cooldown, and its own allowance of one.
+        optional = True
+        if not remaining_thought_calls():
+            raise OptionalInferenceCooldown("Per-turn thought allowance exhausted")
     optional = optional or phase == "regeneration"
     if phase == "regeneration" and _required_expression.get():
         optional = False
@@ -464,7 +495,7 @@ def model_call(phase: str, *, optional=False, backend=None, primary_tool=False, 
     if recovery:
         _delivery_recovery_used.set(True)
         optional = False
-    if not primary_tool and not recovery and not reading and not review and remaining_calls() == 0:
+    if not primary_tool and not recovery and not reading and not review and not thought and remaining_calls() == 0:
         raise OptionalInferenceCooldown("Per-turn inference budget exhausted")
     health = _health_for(backend, phase) if optional and not _research.get() else None
     # Optional deadlines adapt to how long expression takes. The reading and the
@@ -516,6 +547,8 @@ def model_call(phase: str, *, optional=False, backend=None, primary_tool=False, 
             item["primary_tool"] = True
         if reading:
             item["reading"] = True
+        if thought:
+            item["thought"] = True
         if review:
             item["review"] = True
             if review_retry:
@@ -549,9 +582,10 @@ def model_call(phase: str, *, optional=False, backend=None, primary_tool=False, 
 
 def generate(backend, phase, system_prompt, user_message, *, optional=False, reading=False, review=False,
              review_retry=False, review_confirmation=False, limit_seconds=None, output_tokens=None,
-             primary_tool=False, **kwargs):
+             primary_tool=False, thought=False, **kwargs):
     with model_call(phase, optional=optional, backend=backend, reading=reading, review=review,
                     review_retry=review_retry, review_confirmation=review_confirmation,
-                    limit_seconds=limit_seconds, output_tokens=output_tokens, primary_tool=primary_tool):
+                    limit_seconds=limit_seconds, output_tokens=output_tokens, primary_tool=primary_tool,
+                    thought=thought):
         result = backend.generate(system_prompt, user_message, **kwargs)
         return strip_reasoning(result) if isinstance(result, str) else result

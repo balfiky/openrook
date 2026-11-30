@@ -108,7 +108,7 @@ def _state(baseline_shift: dict[str, float], snapshot: dict[str, float]) -> str:
         )
     return (
         f"Modeled activation is {arousal:.2f}, tone is {valence:.2f}, "
-        f"and energy is {snapshot.get('energy', 0.0):.2f}. These are numeric settings, not feelings."
+        f"and energy is {snapshot.get('energy', 0.0):.2f}."
     )
 
 

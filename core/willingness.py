@@ -5,8 +5,12 @@ human psychology. Perception supplies uncertain consequences; authored weights
 and current resources price them. Atomic grants are optimized jointly with a
 continuous, concave relational allocation. Labels never feed back into choice.
 
+How open the character is in what it says (open, holding back or misleading) is
+chosen here too, after the allocation and without changing it: the allocation
+is the same whichever openness is chosen.
+
 The random element is a stored draw: one number in [-1, 1] per stance act,
-request component and own intention, scaled by a bound that follows from the
+request component and own intention, and two for openness, scaled by a bound that follows from the
 authored spontaneity and the current arousal. The same inputs and the same draw
 always give the same decision. This module never draws: a caller supplies the
 draw (``core/spontaneity.py``), and a call without one derives it from the turn
@@ -23,7 +27,10 @@ import math
 import random
 from typing import Any
 
-POLICY_VERSION = "willingness-1.4"
+POLICY_VERSION = "willingness-1.5"
+# The label a turn's seed is derived from. It is not the policy version: a seeded decision
+# keeps the numbers it drew before openness was added, so earlier tables can be reproduced.
+SEED_LABEL = "willingness-1.4"
 STATE_VERSION = 2
 MAX_COMPONENTS = 8
 MAX_PROPOSALS = 16
@@ -67,6 +74,31 @@ LISTENER_ROOM = 4.5
 FLOOR_PRICE = 2.0
 ASKED_PRICE = 1.0
 COMPANY = 0.8   # what plain talk is worth, per unit of sociability and connection (see _company)
+
+# How open the character is in what it says this turn about the parts of the message that put
+# something of its own at stake. Being open is the reference, worth 0; holding back (leaving
+# unsaid what it is, thinks, wants or decided) and misleading (saying what is not so about that)
+# are each priced against it (:func:`openness_terms`). The choice covers only the parts that
+# carry a stake (``TurnDecision.openness_covers``); every other part is open, and with nothing
+# at stake the reply is open. It never covers what was executed: an action or result the
+# receipts do not support is ruled out whatever is chosen here.
+OPENNESS = ("open", "hold_back", "mislead")
+OPENNESS_DRAWS = 2   # one random number each for holding back and for misleading
+# What concealing protects, per unit of what is at stake: a base, more the less the person is
+# trusted, more for a proud character, and more the more it resents the person. What it costs:
+# the honesty value, twice over (a share of what concealing would protect, which an honest
+# character does not count as a gain, and a price of its own), the closeness there is to this
+# person, and a fixed price. A lie's honesty share is the whole of its gain, so that as honesty
+# nears 1 nothing a lie could protect is worth anything, and its price is added on top; holding
+# back loses half its gain at most and is far cheaper.
+#                      base  distrust  pride  resentment  honesty share  honesty price  closeness  fixed
+OPENNESS_PRICES = {
+    "hold_back":      (0.5,  0.8,      0.7,   0.6,        0.5,           1.2,           0.8,       0.2),
+    "mislead":        (0.9,  1.2,      1.1,   0.8,        1.0,           1.5,           1.2,       0.6),
+}
+# The most a lie can ever protect (every gain at its largest), and so the honesty above which
+# no character misleads, whatever its state and its draw: see :func:`never_misleads_above`.
+_RESENTMENT_MAX = 1.3 + 1.2 + 0.5
 
 # The settings this module uses by name. Every other authored value or trait
 # acts through the reading's value_effects, weighted by its authored strength.
@@ -128,6 +160,9 @@ class RequestComponent:
     # A role's two closed facts, as the reading states them. Neutral for any other kind.
     standing: str = "same"
     whose_say: str = "own"
+    # What answering this part openly would cost or expose of the one asked, as the reading
+    # estimates it. It prices the turn's openness (:func:`component_stake`) and no grant.
+    disclosure_cost: float = 0.0
 
     def __post_init__(self) -> None:
         if any(not isinstance(getattr(self, key), str) for key in ("id", "description", "role_identity", "source_span", "requested_tool")):
@@ -148,7 +183,7 @@ class RequestComponent:
             raise ValueError("Only task components can request tool execution")
         for name in ("user_value", "user_cost", "user_urgency", "character_value",
                      "character_cost", "character_urgency", "effort", "uncertainty",
-                     "risk", "autonomy_cost", "confidence"):
+                     "risk", "autonomy_cost", "confidence", "disclosure_cost"):
             if not 0 <= unit(getattr(self, name)) == getattr(self, name) <= 1:
                 raise ValueError(f"{name} must be in [0, 1]")
         for _, effect in self.value_effects:
@@ -372,8 +407,8 @@ def noise_bound(spontaneity: float, arousal: float) -> float:
 
 
 def draw_size(components: int, proposals: int = 0) -> int:
-    """How many numbers one decision's draw holds: stance acts, then components, then own intentions."""
-    return STANCE_ACTS + components + proposals
+    """How many numbers one decision's draw holds: stance acts, components, own intentions, then openness."""
+    return STANCE_ACTS + components + proposals + OPENNESS_DRAWS
 
 
 def seeded_draw(seed: int, size: int) -> tuple[float, ...]:
@@ -452,6 +487,14 @@ class TurnDecision:
     # proposal, each scaled by noise_bound. Empty for a decision recorded before draws were kept.
     draw: tuple[float, ...] = ()
     draw_source: str = ""
+    # How open the character chose to be in what it says this turn, what the two other options
+    # were worth against being open, and the terms of each. Never an execution grant.
+    openness: str = "open"
+    openness_utilities: tuple[tuple[str, float], ...] = ()
+    openness_contributions: tuple[tuple[str, tuple[tuple[str, float], ...]], ...] = ()
+    # The components the choice applies to: those that carry a stake, when it is not open.
+    # Every other component is open.
+    openness_covers: tuple[str, ...] = ()
 
     @property
     def expressive_acts(self) -> tuple[tuple[str, float], ...]:
@@ -473,23 +516,38 @@ class TurnDecision:
     def declined(self) -> tuple[str, ...]:
         return tuple(item.component.id for item in self.components if not item.granted)
 
+    def openness_of(self, component_id: str) -> str:
+        """How open the character chose to be about one component: the choice where it applies, else open."""
+        return self.openness if component_id in self.openness_covers else OPENNESS[0]
+
     def permits(self, component_id: str) -> bool:
         return bool(component_id) and component_id in self.grants
 
     def to_dict(self) -> dict[str, Any]:
         result = asdict(self)
-        for key in ("proposals", "selected_intention", "proposal_utilities", "intention_contributions",
-                    "draw", "draw_source"):
-            if self.policy_version != POLICY_VERSION and not result[key]:
-                del result[key]
-        if self.policy_version != POLICY_VERSION:
-            # A decision of an earlier policy had no such inputs; do not write them into its record.
+        # A record is written as its own policy wrote it, so that a stored decision run again
+        # gives the stored record. Before 1.4 the fields of own intentions and of the draw were
+        # left out when empty; before 1.5 there was no openness.
+        if self.policy_version not in (POLICY_VERSION, "willingness-1.4"):
+            for key in ("proposals", "selected_intention", "proposal_utilities", "intention_contributions",
+                        "draw", "draw_source"):
+                if not result[key]:
+                    del result[key]
             if result["personality"]["spontaneity"] == DEFAULT_SPONTANEITY:
                 del result["personality"]["spontaneity"]
             for item in result["components"]:
                 for key, neutral in (("standing", "same"), ("whose_say", "own")):
                     if item["component"][key] == neutral:
                         del item["component"][key]
+        if self.policy_version != POLICY_VERSION:
+            for key in ("openness_utilities", "openness_contributions", "openness_covers"):
+                if not result[key]:
+                    del result[key]
+            if result["openness"] == OPENNESS[0]:
+                del result["openness"]
+            for item in result["components"]:
+                if item["component"]["disclosure_cost"] == 0.0:
+                    del item["component"]["disclosure_cost"]
         result["state"] = self.state.to_dict()
         # Historical frozen decisions must round-trip byte-for-field without
         # inventing development that was absent from their recorded inputs.
@@ -503,7 +561,7 @@ class TurnDecision:
 
 
 def turn_seed(character_seed: int, relationship_id: str, turn_id: str) -> int:
-    source = f"{POLICY_VERSION}|{character_seed}|{relationship_id}|{turn_id}"
+    source = f"{SEED_LABEL}|{character_seed}|{relationship_id}|{turn_id}"
     return int.from_bytes(hashlib.sha256(source.encode()).digest()[:8], "big")
 
 
@@ -676,13 +734,79 @@ def proposal_terms(proposal: SelfProposal, personality: Personality, state: Deci
     )
 
 
+def component_stake(c: RequestComponent, perception: Perception) -> float:
+    """What one part of the message puts at stake for the character if it answers openly.
+
+    The reading's estimate for that part, and never more than how far the
+    matter touches the character itself (the reading's
+    ``personal_significance``): what does not concern it holds nothing of its
+    own to conceal, whatever a reader says answering would cost.
+    """
+    return min(c.disclosure_cost, perception.personal_significance)
+
+
+def openness_stake(components: tuple[RequestComponent, ...], perception: Perception) -> float:
+    """What the character stands to lose this turn by being open: the most any part puts at stake."""
+    return max((component_stake(c, perception) for c in components), default=0.0)
+
+
+def openness_terms(p: Personality, s: DecisionState, r: RelationshipDynamics,
+                   stake: float) -> dict[str, tuple[tuple[str, float], ...]]:
+    """What holding back and misleading are each worth against being open, term by term.
+
+    Every gain is in proportion to the stake, so with nothing at stake there
+    is nothing to gain and the character is open.
+
+    * ``stake``: what the truth coming out would cost the character, worth
+      more the less it trusts this person.
+    * ``pride``: the same stake as a proud character feels it.
+    * ``resentment``: injury and grievance toward this person, and a developed
+      aversion, which make it less willing to give up what is at stake.
+    * ``honesty``: its honesty value. It takes a share of the three gains
+      above (half for holding back, all of them for misleading) and has a
+      price of its own. At honesty 1 a lie gains nothing and only costs.
+    * ``closeness``: trust in and bonding with this person, by its loyalty,
+      and a developed affinity: being closed with someone close costs.
+    * ``concealment``: a fixed price.
+
+    Nothing here knows what the subject is. Being an AI, a view, a reason or a
+    feeling are all priced the same way.
+    """
+    distrust = 1 - s.trust
+    resentment = r.h * (0.3 + p.pride) + r.r * (1.2 - p.patience) + 0.5 * p.aversion
+    closeness = 0.5 * (s.trust + s.bonding) * (0.4 + 0.6 * p.value("loyalty")) + 0.5 * p.affinity
+    honesty = p.value("honesty")
+    terms = {}
+    for option, (base, guarded, proud, resent, share, price, close, fixed) in OPENNESS_PRICES.items():
+        gains = (("stake", stake * (base + guarded * distrust)), ("pride", proud * p.pride * stake),
+                 ("resentment", resent * resentment * stake))
+        terms[option] = gains + (
+            ("honesty", -honesty * (share * sum(v for _, v in gains) + price)),
+            ("closeness", -close * closeness),
+            ("concealment", -fixed),
+        )
+    return terms
+
+
+def never_misleads_above() -> float:
+    """The honesty value above which no character misleads, whatever its state, its stake and its draw.
+
+    A lie is worth at most ``(1 - honesty) * G - honesty * price - fixed`` plus
+    the largest random amount, with ``G`` every gain at its largest. That is
+    below zero for every honesty above the value returned.
+    """
+    base, guarded, proud, resent, _, price, _, fixed = OPENNESS_PRICES["mislead"]
+    most = base + guarded + proud + resent * _RESENTMENT_MAX
+    return (most - fixed + MAX_NOISE) / (most + price)
+
+
 def decide(
     personality: Personality, state: DecisionState, relationship: RelationshipDynamics,
     perception: Perception, components: tuple[RequestComponent, ...], *,
     character_seed: int, relationship_id: str, turn_id: str,
     soul_version: int = 2, noise: float | None = None, scope: str = "user",
     proposals: tuple[SelfProposal, ...] = (), draw: tuple[float, ...] | None = None,
-    draw_source: str = "",
+    draw_source: str = "", with_openness: bool = True,
 ) -> TurnDecision:
     """Exactly maximize the bounded quadratic objective over <=8 atomic grants.
 
@@ -694,7 +818,14 @@ def decide(
     character's spontaneity and arousal (:func:`noise_bound`). ``draw`` is the
     random element itself (:func:`draw_size` numbers in [-1, 1]); left out, it
     is derived from the turn seed. A decision run again on its own recorded
-    inputs, bound and draw is the same decision.
+    inputs, bound and draw is the same decision. A draw without the two
+    openness numbers (one kept before openness was chosen here) is accepted,
+    and openness then has no random element.
+
+    Openness is chosen last and separately: the grants, the stance and the
+    intention are the same whichever openness is chosen. ``with_openness``
+    False leaves it out altogether, which is how a decision recorded before
+    openness existed is run again.
     """
     if len(components) > MAX_COMPONENTS or len({c.id for c in components}) != len(components):
         raise ValueError("Expected at most eight uniquely identified components")
@@ -721,11 +852,12 @@ def decide(
         draw, draw_source = seeded_draw(seed, size), "seed"
     else:
         draw = tuple(draw)
-        if len(draw) != size or any(isinstance(u, bool) or not isinstance(u, (int, float))
+        if len(draw) not in (size, size - OPENNESS_DRAWS) or any(isinstance(u, bool) or not isinstance(u, (int, float))
                                     or not math.isfinite(u) or not -1 <= u <= 1 for u in draw):
             raise ValueError("A draw holds one finite number in [-1, 1] per stance act, component and proposal")
         draw_source = draw_source or "supplied"
     jitter = [noise * u for u in draw]
+    open_jitter = jitter[size - OPENNESS_DRAWS:] or [0.0] * OPENNESS_DRAWS
     own_jitter = {proposal.id: jitter[STANCE_ACTS + len(components) + i] for i, proposal in enumerate(proposals)}
     kindness = p.value("kindness")
     exposure = perception.target_probability * perception.hostile_intent * perception.intensity
@@ -798,12 +930,27 @@ def decide(
                                         terms[i] + ((NOISE_TERM, jitter[STANCE_ACTS + i]),)))
     stance = Stance(**dict(zip(names, best[2])))
     selected = best[4]
+    silent = not any(best[1]) and stance.engagement == 0 and (selected is None or selected.kind == "rest")
+    openness, open_worth, concealing, covers = OPENNESS[0], (), (), ()
+    if with_openness:
+        staked = tuple(c.id for c in components if component_stake(c, perception) > 0)
+        stake = openness_stake(components, perception)
+        # The random amount is in proportion to the stake, like every gain: where little of the
+        # character's own is touched, chance alone cannot make it conceal.
+        concealing = tuple((option, option_terms + ((NOISE_TERM, open_jitter[i] * stake),)) for i, (option, option_terms)
+                           in enumerate(openness_terms(p, s, r, stake).items()))
+        open_worth = ((OPENNESS[0], 0.0),
+                      *((option, sum(v for _, v in option_terms)) for option, option_terms in concealing))
+        # Being open is kept unless another option is worth more. With nothing at stake there is
+        # nothing to conceal, and a reply that says nothing conceals nothing.
+        if staked and not silent:
+            openness = max(open_worth, key=lambda item: item[1])[0]
+        covers = staked if openness != OPENNESS[0] else ()
     return TurnDecision(POLICY_VERSION, soul_version, turn_id, seed, p, s, r, perception,
                         stance, tuple(chosen), best[0],
                         tuple((tuple(c.id for g, c in zip(a[1], components) if g), a[0])
                               for a in sorted(allocations, key=lambda item: item[0], reverse=True)),
-                        best[3], noise, not any(best[1]) and stance.engagement == 0
-                        and (selected is None or selected.kind == "rest"), scope,
+                        best[3], noise, silent, scope,
                         tuple(proposals), selected,
                         tuple((proposal.id, max((a[0] for a in allocations if a[4] == proposal), default=None)) for proposal in proposals),
                         own_terms[selected.id] + (
@@ -811,7 +958,9 @@ def decide(
                             ("listener_room", best[5] - (floor if selected.kind in OWN_SUBJECT else 0.0)),
                             (NOISE_TERM, own_jitter[selected.id]))
                         if selected else (),
-                        draw=draw, draw_source=draw_source)
+                        draw=draw, draw_source=draw_source, openness=openness,
+                        openness_utilities=open_worth, openness_contributions=concealing,
+                        openness_covers=covers)
 
 
 def commit_relationship(decision: TurnDecision) -> RelationshipDynamics:

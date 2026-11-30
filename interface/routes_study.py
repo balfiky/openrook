@@ -20,7 +20,7 @@ from interface import api as api_mod
 
 router = APIRouter(prefix="/study", dependencies=[Depends(api_mod._require_owner)])
 
-_FILTER_NAMES = ("declined", "self_initiated", "noise_changed")
+_FILTER_NAMES = ("declined", "self_initiated", "noise_changed", "held_back", "misled")
 _SUMMARY_TEXT_CHARS = 280
 _EXPORT_PAGE = 200
 
@@ -46,8 +46,8 @@ def _read(action):
             log.close()
 
 
-def _selected(declined: bool, self_initiated: bool, noise_changed: bool) -> tuple[str, ...]:
-    return tuple(name for name, on in zip(_FILTER_NAMES, (declined, self_initiated, noise_changed)) if on)
+def _selected(*chosen: bool) -> tuple[str, ...]:
+    return tuple(name for name, on in zip(_FILTER_NAMES, chosen) if on)
 
 
 def _short(text: str) -> str:
@@ -57,17 +57,19 @@ def _short(text: str) -> str:
 @router.get("/entries")
 def study_entries(
     declined: bool = False, self_initiated: bool = False, noise_changed: bool = False,
+    held_back: bool = False, misled: bool = False,
     kind: str = "", person: str = "", limit: int = Query(50, ge=1, le=500),
     before_time: float | None = None, before_row: int | None = None,
 ) -> dict:
     """Newest first; ``before_time`` and ``before_row`` (an entry's ``cursor``) page to older ones."""
-    filters = _selected(declined, self_initiated, noise_changed)
+    filters = _selected(declined, self_initiated, noise_changed, held_back, misled)
     cursor = (before_time, before_row) if before_time is not None and before_row is not None else None
 
     def action(log: StudyLog) -> dict:
         items = log.entries(filters=filters, kind=kind, person=person, limit=limit, before=cursor)
         for item in items:
             item["user_input"], item["reply"] = _short(item["user_input"]), _short(item["reply"])
+            item["thought"] = _short(item["thought"])
         return {"total": log.count(filters=filters, kind=kind, person=person), "entries": items,
                 "next_cursor": items[-1]["cursor"] if len(items) == limit else None}
 
@@ -85,10 +87,11 @@ def study_entry(entry_id: str) -> dict:
 @router.get("/export")
 def study_export(
     declined: bool = False, self_initiated: bool = False, noise_changed: bool = False,
+    held_back: bool = False, misled: bool = False,
     kind: str = "", person: str = "",
 ) -> StreamingResponse:
     """Every matching entry as one JSON document, written a page at a time."""
-    filters = _selected(declined, self_initiated, noise_changed)
+    filters = _selected(declined, self_initiated, noise_changed, held_back, misled)
 
     def stream():
         log, owned = _open_log()

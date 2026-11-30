@@ -69,7 +69,8 @@ consecutive timeouts pause that phase for `llm_auxiliary_cooldown_seconds`
 remain independent. The call that reads each message has its own output-token
 limit, 4096 by default; set `llm_reading_max_output_tokens` (256 to 32768) if a
 model that reasons at length has its readings cut off (`null` restores the
-default). Ordinary conversation uses two calls: one that reads the message
+default). The character's private thought, kept in the owner's study log,
+has its own limit in the same way (`llm_thought_max_output_tokens`). Ordinary conversation uses two calls: one that reads the message
 (two if its first answer cannot be used) and one expression call. Constrained
 expression adds a review;
 ordinary correction adds generation and review. Critical assent or uniformly stale drafts can use the last
@@ -177,7 +178,7 @@ emotion or unrestricted autonomy. See [research operation](docs/RESEARCH_RUNTIME
 
 Read left to right through 90 minutes; each line is an internal value on a 0–1 scale.
 In this authored sequence, a rupture lowers valence (modeled mood) and raises tension; the repair clears this example’s unresolved tension.
-These are heuristic engine values, not feelings: the events and dialogue are illustrative, and no LLM is called.
+The events and dialogue are illustrative, and no LLM is called.
 
 <p align="center">
   <picture>

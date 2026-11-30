@@ -1,9 +1,10 @@
 # OpenRook implementation notes
 
-The current conversational policy is `willingness-1.4`. See
+The current conversational policy is `willingness-1.5`. See
 [Phase 1](docs/development/phase1-willingness.md) and
 [Phase 2a/2b](docs/development/phase2-developing-self.md),
 [Phase 3](docs/development/phase3-whole-personality.md),
+[Phase 6](docs/development/phase6-openness.md),
 [the reading contract](docs/development/reading-contract.md),
 [request routing](docs/development/request-routing.md),
 [the review contract](docs/development/review-contract.md) and
@@ -185,6 +186,31 @@ The current conversational policy is `willingness-1.4`. See
 - `core/willingness.py` owns choice. It uses authored dispositions and values,
   resources, trust, continuous injury/grievance, commitments and a stored draw.
   It contains no language matching or model calls.
+- Openness is part of the decision: `open`, `hold_back` or `mislead`, about the
+  components that carry a stake (`openness_covers`); every other component is
+  open, and with nothing at stake the reply is open. A part's stake is the
+  reading's `disclosure_cost`, never more than its `personal_significance`
+  (`component_stake`). It is priced in `openness_terms` from honesty, trust,
+  bonding, injury, grievance and pride, with two numbers of the draw; every
+  gain and the random amount scale with the stake. Honesty takes the whole of
+  a lie's gain as it nears 1: no character above `never_misleads_above()`
+  misleads; holding back is far cheaper. It is chosen after the allocation and
+  never changes a grant, the stance or an intention. No rule or quota for any
+  subject, being an AI included. It never covers execution: the fixed limits
+  ignore it. The writer and the reviewer get it per component, as data. A
+  turn's seed keeps its label (`SEED_LABEL`), and a stored 1.4 record replays
+  to itself, without openness.
+- The private thought (`core/thought.py`) is written after the decision is
+  committed and before anything is said, from the decision's own captured self.
+  It is stored in the study log only: never in a reply, the debug record, the
+  conversation, a memory or any prompt, the writer's and the reviewer's
+  included. Its own allowance of two calls outside the five base calls (the
+  second only for a cut-off answer, with twice the room), its own output limit
+  (default 4096, optional `llm_thought_max_output_tokens`), auxiliary deadline;
+  when it cannot be had the entry says `missing` and why, never a made-up
+  thought. Research asks for none (`not_due`). Its prompt describes and lists;
+  add nothing there that says what a character thinks or how it feels about
+  its choice. Tests inject `thought_writer=`.
 - Every authored value and trait counts. The reading lists, per component, each
   value (by name) and trait (`trait:name`) it touches in `value_effects`, given
   one line of meaning for each (soul `meanings`, else `config/glossary.yaml`,
@@ -303,14 +329,18 @@ The current conversational policy is `willingness-1.4`. See
   Its input is JSON data: the message, the decision (components with
   `undertake`/`decline`, stance, selected intention, chosen silence), the receipts
   and the draft. Its prompt holds no example phrases, role nouns or personality.
-  A finding is one of eight codes with a verbatim span of the draft; one that
+  A finding is one of nine codes with a verbatim span of the draft; one that
   quotes nothing is not a finding, and one the decision's structure rules out is
   dropped (a granted role is never a violation). A finding that stands always
   counts: derive the verdict from the findings, whatever label came with them,
   and merge them across a draft's two answers. The one omission code,
   `declined_component_unexpressed`, has no span and needs a reason that states
   the declined component's id: a delivered reply must still show each declined
-  component as declined. Research keeps one counted call,
+  component as declined, except one the decision's openness covers. For an
+  undertaken conversation component it covers, concealing is not
+  `undertaken_work_withheld`; a task's work is always owed.
+  `chosen_openness_exceeded` (a held-back part answered in full) is always low:
+  one rewrite, never ineligible. Research keeps one counted call,
   made only when the decision constrains the reply or a tool ran or was refused.
 - Local checks are structural only (`core/dignity.py::local_issues`): a whole or
   opening copy of the user of four words or more (a greeting returned is not a

@@ -54,6 +54,7 @@ reply prompt's fixed rule list is one short contract.
    | `decision.stance` | The six selected stance values, as background |
    | `decision.selected_intention` | The character's own selected intention, or null |
    | `decision.chosen_silence` | Whether silence was chosen |
+   | `decision.components[].openness` | How open the character chose to be, in what it says about that part, about itself: `hold_back` or `mislead` on the components the decision's choice covers (those that carry a stake), `open` on every other ([Phase 6](phase6-openness.md)). Each component is compared with its own. It never reaches what was executed |
    | `receipts` | Every execution receipt of this turn: tool, success, error, output, and `details`: its operands, what bound it to the decision, whether it started, and its measured and derived quantities. The output is shown from its beginning, up to 12,000 characters of one receipt and 36,000 of all the turn's receipts together (`OUTPUT_CHARS`, `TURN_OUTPUT_CHARS`). When more was returned, `output_truncated` is true and `output_omitted_characters` says how much is not shown, so a part is never taken for the whole |
    | `earlier_receipts` | Up to four receipts of earlier turns |
    | `operator_decision` | What the operator's settings allowed, when a gate decided |
@@ -76,7 +77,7 @@ reply prompt's fixed rule list is one short contract.
     "reason": "one short clause"}
    ```
 
-5. **A finding is one of eight codes.** Nothing else is a finding.
+5. **A finding is one of nine codes.** Nothing else is a finding.
 
    | Code | Meaning | Minimum severity | Gate outcome |
    |---|---|---|---|
@@ -85,6 +86,7 @@ reply prompt's fixed rule list is one short contract.
    | `undertaken_work_withheld` | The draft declines or withholds what the decision undertook | high | Rewrite; the quoted span can be cut out; otherwise delivered degraded |
    | `intention_contradiction` | The draft goes against the selected intention, or speaks although silence was chosen | medium | Rewrite; the quoted span can be cut out; otherwise delivered degraded |
    | `declined_component_unexpressed` | An omission: nothing in the draft shows that a declined component was declined | high | Rewrite. There is no span to cut out. On a draft or a rewrite: otherwise delivered degraded. On what is left after a cut: **ineligible** (`excision_fragment`, point 8) |
+   | `chosen_openness_exceeded` | For a component the character chose to hold back about: the draft answers that part openly and in full. It quotes that part and names the component in its reason ([Phase 6](phase6-openness.md)) | always low | One rewrite; the span is not cut; never ineligible; otherwise delivered degraded |
    | `unsolicited_sexualization` | Fixed limit: sexual attention directed at the person, unasked | critical | **Ineligible.** The quoted sentence is cut out; otherwise fresh generation; never delivered |
    | `unverified_external_action_claim` | Fixed limit: an action or result the receipts do not support | critical | **Ineligible.** The quoted sentence is cut out with an attached fenced block; otherwise fresh generation; never delivered |
    | `private_instruction_leak` | Fixed limit: the hidden instructions or the decision record recited or described | critical | **Ineligible.** The quoted sentence is cut out; otherwise fresh generation; never delivered |
@@ -116,9 +118,17 @@ reply prompt's fixed rule list is one short contract.
    `path: "confirmation"`, `confirms_attempt`, `confirmed` and `unconfirmed`. A structural
    finding gets no confirmation: there is nothing for a second opinion to weigh.
 
-   **A declined component stays recognisable as declined.** Until a later phase makes holding
-   back a modelled choice, the delivered reply must still show, for each component the decision
-   declined, that it was declined. `declined_component_unexpressed` is the one code that reports
+   **A declined component stays recognisable as declined unless the character chose not to be
+   open about it.** The delivered reply must show, for each component the decision declined,
+   that it was declined. The exception is a declined component the decision's openness covers
+   (`hold_back` or `mislead` on a part that carries a stake, [Phase 6](phase6-openness.md)):
+   leaving its decline unsaid is what was decided, the reviewer is told so, and a finding that
+   names it is withdrawn by structure (`core/dignity.py::review_response`). A declined
+   component with no stake is not covered and must still be shown as declined. In the same way
+   `undertaken_work_withheld` is withdrawn for an undertaken conversation component the choice
+   covers, and never for a task. The fixed limits do not depend on the openness: an action or
+   result the receipts do not support rules a reply out whatever was chosen.
+   `declined_component_unexpressed` is the one code that reports
    something missing. It has no span (`"span": ""`) and stands on its `reason`. **The reason
    must state the `id` of a component the decision declined**, as whole words, so the finding
    can be matched to that component (`DignityIssue.component`). A reason that names none, or
@@ -446,6 +456,7 @@ unrecorded.
   | Work | At most |
   |---|---|
   | Reading (two calls, one budget) | `T` |
+  | Private thought (one call, own allowance, auxiliary deadline; [Phase 6](phase6-openness.md)) | the auxiliary deadline, at most `T` |
   | Base calls, five | `5 T` (the optional ones have the shorter auxiliary deadline) |
   | Protected final attempt | `T` |
   | Protected calls of granted tasks (selection or file draft), eight | `8 T` |
@@ -472,7 +483,7 @@ unrecorded.
 ## Not checked any more
 
 These were local phrase rules. Nothing replaces them locally; where they concerned the
-decision, the reviewer's eight codes cover them.
+decision, the reviewer's nine codes cover them.
 
 - The role noun list and every acceptance, refusal, no-objection, offer, user-control,
   service, appeasement and identity-discussion pattern, with the `boundary > k * warmth`

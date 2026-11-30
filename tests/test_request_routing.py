@@ -2167,7 +2167,8 @@ def test_a_tool_entry_names_the_capability_and_no_component_writes_what_does_not
     assert older.request_components[0].capability_requirements == ("web.search",)
     # Raised from 13,000 in Phase 3: value_effects now says how to name each authored value and trait a
     # part touches and where their one-line meanings are (about 400 characters).
-    assert len(READING_SYS_PROMPT) < 13_500 and '"capability_requirements"' not in READING_SYS_PROMPT
+    # Raised from 13,500 in Phase 6: one more name in nondefault, with what it estimates (about 150 characters).
+    assert len(READING_SYS_PROMPT) < 13_650 and '"capability_requirements"' not in READING_SYS_PROMPT
 
 
 # ---------------------------------------------------------------------------
