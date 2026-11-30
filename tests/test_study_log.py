@@ -509,11 +509,7 @@ class TestNeverAPromptInput:
                     named.append(relative)
         assert sorted(named) == ["core/memory/relationship.py", "pipeline/core.py"]
         source = (ROOT / "pipeline/core.py").read_text(encoding="utf-8")
-<<<<<<< HEAD
-        assert re.findall(r"study_log\.(?!begin\b|complete\b|note\b|migrate_relationship_records\b|close\b)\w+", source) == []
-=======
-        assert re.findall(r"study_log\.(?!begin\b|think\b|complete\b|migrate_relationship_records\b|close\b)\w+", source) == []
->>>>>>> goal-phase-6
+        assert re.findall(r"study_log\.(?!begin\b|think\b|complete\b|note\b|migrate_relationship_records\b|close\b)\w+", source) == []
 
     def test_the_store_is_imported_only_by_the_writer_and_the_owner_routes(self):
         importers = []

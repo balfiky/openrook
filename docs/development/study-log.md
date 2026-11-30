@@ -120,12 +120,8 @@ open when that is empty too, as before.
 
 The owner area:
 
-<<<<<<< HEAD
 - `/study/development`: how the character has changed (born as, now, each change with its experience).
-- `/study/*`: `entries` (filters `declined`, `self_initiated`, `noise_changed`, `kind`, `person`, a
-=======
 - `/study/*`: `entries` (filters `declined`, `self_initiated`, `noise_changed`, `held_back`, `misled`, `kind`, `person`, a
->>>>>>> goal-phase-6
   `before_time`/`before_row` cursor), `entries/{id}`, `export` (streamed JSON download) and
   `last-turn`. The Study page is part of Settings (`/settings#study`; `/study` redirects there).
 - `/admin/*`, `/debug`, `/config`, and the evaluation, backup, skills, life and research routes.
