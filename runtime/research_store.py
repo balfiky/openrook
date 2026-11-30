@@ -160,8 +160,17 @@ class ResearchStore:
             key: runtime.pop(key, "") for key in ("llm_api_key", "api_key", "telegram_token")
         }
         credentials["llm_api_key"] = config.effective_llm_api_key
-        birth_configuration = asdict(research_configuration(config.research_birth_policy))
+        birth = research_configuration(config.research_birth_policy)
+        birth_configuration = asdict(birth)
         from runtime.life_history import DEFAULT_DRIVES, experience_digestion_prompt
+
+        # A run that starts from the setup personality starts from its drives too; a blank start
+        # keeps the neutral ones.
+        birth_drives = dict(DEFAULT_DRIVES)
+        if config.research_birth_policy == "configured":
+            for name, value in (birth.soul.drives or {}).items():
+                if name in birth_drives and isinstance(value, (int, float)) and not isinstance(value, bool):
+                    birth_drives[name] = (min(1.0, max(0.0, float(value))), birth_drives[name][1])
 
         manifest = {
             "schema_version": 1,
@@ -172,7 +181,13 @@ class ResearchStore:
             "created_at": time.time(),
             "runtime": runtime,
             "birth_configuration": birth_configuration,
-            "birth_drives": DEFAULT_DRIVES,
+            "birth_drives": birth_drives,
+            # Which start this run was born from, in plain terms, for anyone reading its provenance.
+            "birth_start": {
+                "policy": config.research_birth_policy,
+                "start": "setup personality" if config.research_birth_policy == "configured" else "blank",
+                "personality_name": birth.soul.name,
+            },
             "features": getattr(config, "_research_features", {}),
             "code_fingerprints": _code_fingerprint(),
             "prompt_fingerprints": {

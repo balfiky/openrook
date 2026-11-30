@@ -1006,7 +1006,7 @@ const state = createSurfaceState({
     const sourceType = document.getElementById("lifeSourceType").value.trim() || "pasted_text";
     const text = document.getElementById("lifeText").value.trim();
     const participants = splitList(document.getElementById("lifeParticipants").value);
-    const res = await authedFetch("/admin/life/experiences/text", {
+    const res = await authedFetch(withChatId("/admin/life/experiences/text"), {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ title, source_type: sourceType, text, participants }),
@@ -1014,8 +1014,60 @@ const state = createSurfaceState({
     const data = await readJsonResponse(res);
     if (!res.ok) throw new Error(responseErrorMessage(data, "Text digestion failed"));
     document.getElementById("lifeText").value = "";
-    showToast("Experience digested.");
+    showToast(offerToast(data));
     await loadLife();
+  }
+
+  // The chat page keeps the browser's own chat id here; the same id finds the owner's relationship.
+  function browserChatId() {
+    try { return localStorage.getItem("openrook_user_id") || ""; } catch (_err) { return ""; }
+  }
+  function withChatId(url) {
+    const id = browserChatId();
+    return id ? url + (url.includes("?") ? "&" : "?") + "user_id=" + encodeURIComponent(id) : url;
+  }
+
+  function offerToast(data) {
+    const decided = (data.decision && data.decision.decided) || "";
+    if (decided === "read") return "Offered. The character read it.";
+    if (decided === "declined") return "Offered. The character declined to read it; the document is kept.";
+    return "Offered. The character has not decided yet; the document is kept.";
+  }
+
+  async function loadOffers() {
+    const box = document.getElementById("lifeOffers");
+    if (!box) return;
+    const res = await authedFetch("/admin/life/offers");
+    if (!res || !res.ok) return;
+    const data = await readJsonResponse(res);
+    box.textContent = "";
+    const offers = data.offers || [];
+    if (!offers.length) {
+      box.textContent = "Nothing offered yet.";
+      return;
+    }
+    for (const offer of offers) {
+      const row = document.createElement("div");
+      row.className = "life-row";
+      const label = document.createElement("span");
+      label.textContent = `${offer.title} (${offer.status}, offered ${offer.times_offered} time${offer.times_offered === 1 ? "" : "s"})`;
+      row.appendChild(label);
+      if (offer.status !== "read") {
+        const button = document.createElement("button");
+        button.className = "secondary";
+        button.type = "button";
+        button.textContent = "Offer again";
+        button.addEventListener("click", async () => {
+          const again = await authedFetch(withChatId(`/admin/life/offers/${offer.id}/offer`), { method: "POST" });
+          const body = await readJsonResponse(again);
+          if (!again.ok) return showToast(responseErrorMessage(body, "Could not offer"), "error");
+          showToast(offerToast(body));
+          await loadLife();
+        });
+        row.appendChild(button);
+      }
+      box.appendChild(row);
+    }
   }
 
   async function ingestLifeFile() {
@@ -1031,13 +1083,13 @@ const state = createSurfaceState({
       form.append("file", upload);
       form.append("title", title);
       form.append("participants", participantsText);
-      res = await authedFetch("/admin/life/experiences/upload", {
+      res = await authedFetch(withChatId("/admin/life/experiences/upload"), {
         method: "POST",
         body: form,
       });
     } else {
       const participants = splitList(participantsText);
-      res = await authedFetch("/admin/life/experiences/file", {
+      res = await authedFetch(withChatId("/admin/life/experiences/file"), {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ file_path: filePath, title, participants }),
@@ -1047,7 +1099,7 @@ const state = createSurfaceState({
     if (!res.ok) throw new Error(responseErrorMessage(data, "File digestion failed"));
     if (uploadInput) uploadInput.value = "";
     document.getElementById("lifeFilePath").value = "";
-    showToast("File experience digested.");
+    showToast(offerToast(data));
     await loadLife();
   }
 
@@ -1066,6 +1118,7 @@ const state = createSurfaceState({
       (data.counts && data.counts.open_questions) || {},
     );
     loadConstitution();
+    loadOffers();
   }
 
   async function loadConstitution() {
@@ -1076,6 +1129,12 @@ const state = createSurfaceState({
     if (!res || !res.ok) return;
     const data = await readJsonResponse(res);
     textarea.value = data.constitution || "";
+    const stanceEl = document.getElementById("constitutionStance");
+    if (stanceEl) {
+      stanceEl.textContent = data.read
+        ? (data.stance ? `What the character made of it: ${data.stance}` : "The character read it and recorded no view.")
+        : (data.constitution ? "The character has not read this letter yet, so it is not in its prompt. It decides whether to." : "");
+    }
     if (updatedEl) {
       const ts = Number(data.updated_at || 0);
       if (ts > 0) {
@@ -1715,13 +1774,16 @@ const state = createSurfaceState({
       const res = await authedFetch("/admin/identity/constitution", {
         method: "PUT",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ constitution: textarea.value }),
+        body: JSON.stringify({ constitution: textarea.value, user_id: browserChatId() }),
       });
       if (res && res.ok) {
-        showToast("Constitution saved", "ok");
+        const saved = await readJsonResponse(res);
+        const decided = (saved.decision && saved.decision.decided) || "";
+        showToast(decided === "declined" ? "Letter saved. The character declined to read it for now." :
+                  decided === "read" ? "Letter saved. The character read it." : "Letter saved.", "ok");
         await loadConstitution();
       } else {
-        showToast("Failed to save constitution", "error");
+        showToast("Failed to save letter", "error");
       }
     });
     document.getElementById("ingestLifeTextBtn").addEventListener("click", () => {

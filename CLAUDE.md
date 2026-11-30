@@ -350,8 +350,19 @@ The current conversational policy is `willingness-1.5`. See
   Review compares the draft with the decision made from that self and is given no
   personality to hold a draft's manner against.
   A decline withholds its work, not unrelated memory, Life History or dialogue.
-  Constitution/skill/operator rerouting and research birth policy remain deferred;
-  preserve those entry paths and all delivery floors.
+  Preserve all delivery floors. Owner influences (see
+  [Phase 7](docs/development/phase7-owner-controls.md)): the constitution is a letter,
+  offered like any document; only after the character decides to read it and a model
+  digests it does it enter a prompt (`owner_letter`, with the stance from that same
+  reading), it is private like the controls (`core/dignity.py` compares replies with it),
+  and versions of it in a row are one sitting; skills are offered as know-how and their
+  use is recorded, with no privileged source weight (`operator_directive` and
+  `migrate_skill_to_life` are gone); uploads are only kept until the character decides
+  (`pipeline/offers.py`, an ordinary `decide` component in scope `self`, priced against
+  the owner's relationship only when one exists, a stable seed for the same state), and
+  nothing is written to beliefs or the worldview notes from the owner's material;
+  research starts from the setup personality (`research_birth_policy: configured`)
+  unless `uncommitted` is chosen, and protocols that do not state it keep the blank start.
 - Before choice, self-intent supplies grounded conversational alternatives from
   interests/questions, opinions/reasons, tastes, actual commitments and resources.
   Shared appraisal can estimate disagreement, deferral, redirection and closure;

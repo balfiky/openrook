@@ -122,9 +122,9 @@ def test_constitution_ui_loads_and_saves(uat_server, page):
         }""",
         ["#constitutionText", new_text],
     )
-    expect(page.locator("#toast")).to_contain_text("Constitution saved", timeout=15_000)
+    expect(page.locator("#toast")).to_contain_text("Letter saved", timeout=15_000)
 
-    expect(page.locator("#toast")).to_contain_text("Constitution saved", timeout=15_000)
+    expect(page.locator("#toast")).to_contain_text("Letter saved", timeout=15_000)
 
     final = expect_json(uat_server.get("/admin/identity/constitution"))
     assert final["constitution"] == new_text
@@ -816,64 +816,6 @@ description: Always prefer evidence over speculation in answers.
 When asked anything, lean on observed facts rather than imagined ones.
 Refuse to fabricate detail that the operator didn't provide.
 """
-
-
-def test_skill_migration_to_life_history_marks_migrated_and_seeds_experience(uat_server):
-    """``runtime.skills.migrate_skill_to_life`` should:
-
-    - mark the original skill ``status='migrated'`` and disabled
-    - create a life-history experience with ``source_type='operator_directive'``
-    - keep the migrated skill out of ``enabled_skill_context``
-    """
-    from runtime.config import RuntimeConfig
-    from runtime.skills import enabled_skill_context, migrate_skill_to_life
-
-    imported = expect_json(
-        uat_server.post(
-            "/admin/skills/import",
-            {"skill_markdown": _DISPOSITIONAL_SKILL, "name_hint": "uat-be-grounded"},
-        )
-    )["skill"]
-    expect_json(uat_server.post(f"/admin/skills/{imported['id']}/enable"))
-
-    # Sanity: skill is enabled and present in context before migration.
-    config = RuntimeConfig.from_yaml(str(uat_server.config_path))
-    pre_ctx = enabled_skill_context(config)
-    assert any(s["id"] == imported["id"] for s in pre_ctx["skills"])
-
-    life_before = expect_json(uat_server.get("/admin/life"))
-    operator_directives_before = sum(
-        1 for exp in life_before.get("recent_experiences") or []
-        if exp.get("source_type") == "operator_directive"
-    )
-
-    result = migrate_skill_to_life(config, imported["id"])
-    assert result["status"] == "migrated"
-    assert result["id"] == imported["id"]
-    assert result["experience"]["source_type"] == "operator_directive"
-
-    # Skill record reflects migration in /admin/skills.
-    skills_after = expect_json(uat_server.get("/admin/skills"))["skills"]
-    record = next(s for s in skills_after if s["id"] == imported["id"])
-    assert record["status"] == "migrated"
-    assert record["enabled"] is False
-
-    # Migrated skill is no longer in enabled context.
-    post_ctx = enabled_skill_context(config)
-    assert not any(s["id"] == imported["id"] for s in post_ctx["skills"])
-
-    # Re-importing migration is idempotent error: already migrated.
-    from runtime.skills import SkillError
-    with pytest.raises(SkillError):
-        migrate_skill_to_life(config, imported["id"])
-
-    # Life history shows a new operator_directive experience.
-    life_after = expect_json(uat_server.get("/admin/life"))
-    operator_directives_after = sum(
-        1 for exp in life_after.get("recent_experiences") or []
-        if exp.get("source_type") == "operator_directive"
-    )
-    assert operator_directives_after > operator_directives_before
 
 
 # ---------------------------------------------------------------------------

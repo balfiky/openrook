@@ -109,7 +109,10 @@ class RuntimeConfig:
     # Character independence runtime
     character_independence: bool = False
     research_mode: bool = False
-    research_birth_policy: str = "uncommitted"
+    # Where a research run's character starts. "configured" (the default) is the personality
+    # from setup; "uncommitted" is a blank start, chosen on purpose. A run keeps the start it
+    # was born with (it is in the run's manifest), whatever the config says later.
+    research_birth_policy: str = "configured"
     research_action_framing: str = "agent_owned"
     research_action_feedback: str = "receipts"
     research_execution_mode: str = "batch"

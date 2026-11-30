@@ -30,6 +30,7 @@ async def test_end_session_resource_signal_is_checkpointed_before_teardown_and_r
         source,
         DigestionBackend(),
         research_calls_per_day=2 if kind == "daily" else 100,
+        research_birth_policy="uncommitted",    # the call counts below were written for a blank start
     )
     field = "resume_at" if kind == "daily" else "study_stopped"
     status = "resource_wait" if kind == "daily" else "resource_stop"

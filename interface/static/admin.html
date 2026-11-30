@@ -317,19 +317,20 @@
       <div class="card-grid" id="lifeSummary"></div>
       <div class="panel">
         <div class="panel-heading">
-          <h3>Constitution</h3>
+          <h3>Letter to the character</h3>
           <span class="muted" id="constitutionUpdated"></span>
         </div>
         <p class="muted">
-          Operator-set stable orientation. Rendered above evolving beliefs so
-          the model treats it as identity foundation rather than mutable belief.
-          Keep it short — a few sentences of high-level orientation.
+          A letter from you. The character reads it as an experience and forms its own
+          view of it; it may agree with parts and disagree with others. It is not a rule.
+          Changing the letter is a new experience. The letter stays private in chat.
         </p>
+        <p class="muted" id="constitutionStance"></p>
         <textarea id="constitutionText" spellcheck="false"
                   placeholder="Care about software architecture and creative writing. Prefer simplicity over cleverness."
                   maxlength="2000"></textarea>
         <div class="button-row end">
-          <button class="primary" id="saveConstitutionBtn">Save Constitution</button>
+          <button class="primary" id="saveConstitutionBtn">Save Letter</button>
         </div>
       </div>
       <div class="panel">
@@ -355,7 +356,7 @@
       </div>
       <div class="panel">
         <div class="panel-heading">
-          <h3>Pasted Experience</h3>
+          <h3>Offer a pasted document</h3>
         </div>
         <div class="form-grid">
           <label class="field-card">
@@ -376,7 +377,7 @@
           </label>
         </div>
         <div class="button-row">
-          <button class="primary" id="ingestLifeTextBtn" type="button">Digest Text</button>
+          <button class="primary" id="ingestLifeTextBtn" type="button">Offer Text</button>
         </div>
       </div>
       <div class="panel">
@@ -398,7 +399,7 @@
             <input id="lifeUploadParticipants" type="text" placeholder="You, OpenRook">
           </label>
           <details class="advanced-settings wide">
-            <summary>Advanced: digest a server-side file path</summary>
+            <summary>Advanced: offer a server-side file path</summary>
             <div class="form-grid nested">
               <label class="field-card wide">
                 <span>Server File Path</span>
@@ -409,8 +410,15 @@
           </details>
         </div>
         <div class="button-row">
-          <button class="primary" id="ingestLifeFileBtn" type="button">Digest File</button>
+          <button class="primary" id="ingestLifeFileBtn" type="button">Offer File</button>
         </div>
+      </div>
+      <div class="panel">
+        <div class="panel-heading">
+          <h3>Documents offered</h3>
+          <span class="muted">The character decides whether to read each one. A declined document is kept.</span>
+        </div>
+        <div class="life-list" id="lifeOffers"></div>
       </div>
       <div class="panel">
         <div class="panel-heading">

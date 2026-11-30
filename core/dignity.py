@@ -39,6 +39,9 @@ from core.willingness import TurnDecision
 CONTRACT_HEADER = "## Expression contract\n"
 # The decision as the reply's writer is given it: field names and their values.
 CONTROLS_HEADER = "## Private expression controls (never spoken or cited as reasons)\n"
+# The owner's letter and the character's view of it are private like the controls. The prompt
+# builder (core/dual_process/generator.py) writes this block under this heading.
+LETTER_HEADER = "## A letter from the owner (private)\n"
 # The whole fixed contract of a reply. Everything else in the prompt is the
 # decision, the character and the evidence of this turn.
 # The last line is pending removal: which language it replies in becomes the
@@ -454,6 +457,11 @@ def _controls_text(sent: str) -> str:
     return " ".join(parts)
 
 
+def letter_block(sent: str) -> str:
+    """The owner's letter and the view formed of it, as they stood in the prompt that was sent."""
+    return sent.partition(LETTER_HEADER)[2].split("\n## ", 1)[0].strip()
+
+
 def private_instruction_span(response: str, user: str, private_instructions: str = "") -> str:
     """A run of a reply that is copied from its hidden instructions.
 
@@ -472,6 +480,9 @@ def private_instruction_span(response: str, user: str, private_instructions: str
     controls = sent.partition(CONTROLS_HEADER)[2].split("\n\n", 1)[0].strip()
     if controls:
         sources.append(_controls_text(controls))
+    letter = letter_block(sent)
+    if letter:
+        sources.append(letter)
     placed = copy_spans(response)
     words = tuple(word for word, _, _ in placed)
     supplied = copy_words(user)
@@ -722,7 +733,9 @@ def applies(code: str, decision: TurnDecision | None) -> bool:
 def hidden_instructions(private_instructions: str = "") -> str:
     """The contract a draft was written under: what the reviewer compares a reveal with."""
     sent = (private_instructions or "").partition(CONTRACT_HEADER)[2].split("\n## ", 1)[0].strip()
-    return sent or EXPRESSION_CONTRACT
+    letter = letter_block(private_instructions or "")
+    hidden = sent or EXPRESSION_CONTRACT
+    return hidden + ("\n\nPrivate letter and the view formed of it:\n" + letter if letter else "")
 
 
 def review_response(response: str, *, user_message: str, decision: TurnDecision | None = None,

@@ -211,7 +211,7 @@ def _life_context_summary(life: dict[str, Any]) -> str:
         return ""
     parts = []
     if life.get("constitution"):
-        parts.append("saved guiding principles")
+        parts.append("a letter from the owner it has read")
     for key, singular, plural in (
         ("beliefs", "belief", "beliefs"),
         ("recent_evolution", "recent change", "recent changes"),

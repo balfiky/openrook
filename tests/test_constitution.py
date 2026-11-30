@@ -47,7 +47,7 @@ def test_get_constitution_defaults_to_empty_string(tmp_path):
     config = _config(tmp_path)
     with LifeHistoryStore(config) as store:
         result = store.get_constitution()
-    assert result == {"constitution": "", "updated_at": result["updated_at"]}
+    assert result["constitution"] == "" and result["stance"] == "" and result["read"] is False
     assert isinstance(result["updated_at"], float)
 
 
@@ -96,8 +96,8 @@ def test_prompt_context_includes_constitution(tmp_path):
     text = "Stable orientation under test."
     with LifeHistoryStore(config) as store:
         store.set_constitution(text)
-        ctx = store.prompt_context()
-    assert ctx["constitution"] == text
+        # Saved but not read: not in the prompt context.
+        assert store.prompt_context()["constitution"] == "" and store.get_constitution()["constitution"] == text
 
 
 def test_prompt_context_returns_empty_constitution_when_unset(tmp_path):
@@ -111,12 +111,12 @@ def test_prompt_context_returns_empty_constitution_when_unset(tmp_path):
 # Generator section rendering
 # ---------------------------------------------------------------------------
 
-def test_life_history_section_renders_constitution_above_beliefs():
+def test_life_history_section_renders_the_letter_above_beliefs():
     from core.dual_process.generator import _build_life_history_section
 
     class Stub:
         life_history_context = {
-            "constitution": "Stable orientation about architecture.",
+            "constitution": "Stable orientation about architecture.", "letter_read": True,
             "beliefs": [
                 {"key": "autonomy", "statement": "I value autonomy.", "confidence": 0.7},
             ],
@@ -127,22 +127,23 @@ def test_life_history_section_renders_constitution_above_beliefs():
 
     rendered = _build_life_history_section(Stub())
     assert "## Life History / Evolving Worldview" in rendered
-    assert "Stable orientation (operator-set):" in rendered
+    assert "## A letter from the owner (private)" in rendered
+    assert "The owner wrote this to you:" in rendered
     assert "Stable orientation about architecture." in rendered
-    # Constitution must appear before the beliefs section
+    # The letter must appear before the beliefs section
     constitution_idx = rendered.index("Stable orientation about architecture.")
     beliefs_idx = rendered.index("Current beliefs:")
     assert constitution_idx < beliefs_idx
 
 
-def test_life_history_section_renders_when_only_constitution_set():
-    """A constitution alone should produce the section; empty beliefs/drives
+def test_life_history_section_renders_when_only_the_letter_is_set():
+    """A letter alone should produce its section; empty beliefs/drives
     must not collapse it to empty."""
     from core.dual_process.generator import _build_life_history_section
 
     class Stub:
         life_history_context = {
-            "constitution": "Care about clarity.",
+            "constitution": "Care about clarity.", "letter_read": True,
             "beliefs": [],
             "drives": [],
             "recent_evolution": [],
@@ -150,7 +151,7 @@ def test_life_history_section_renders_when_only_constitution_set():
         skill_context = {}
 
     rendered = _build_life_history_section(Stub())
-    assert "## Life History / Evolving Worldview" in rendered
+    assert "## A letter from the owner (private)" in rendered
     assert "Care about clarity." in rendered
 
 

@@ -19,8 +19,8 @@ model. Five state categories plus deliberation and safety:
 - **self-evolution** — wall-clock metabolism, theme→belief promotion,
   drive-gap detection, open-question lifecycle, ask-user surfacing
   (LearningBudget)
-- **skills** — imported, `applies_when`-filtered trigger-time loading,
-  skill→life migration
+- **skills** — imported, `applies_when`-filtered trigger-time loading; offered
+  to the character as know-how it may use, with the offer and the use recorded
 - **affective state** — six emotion modulators with deterministic decay,
   feeding appraisal and memory retrieval
 - bounded deliberation and self-check gates
@@ -71,8 +71,11 @@ With `research_mode: true`, `runtime/agent.py` and `runtime/research_store.py`
 own one persistent subject independently of open chats. Both executable hosts
 use the same owner lock and background lifecycle; only one owner may drive a
 data directory. The manifest fixes birth conditions, not future preferences.
-The default uncommitted birth policy does not assign an assistant role or
-prescribed loyalty. Existing manifests remain authoritative after upgrades.
+A research run starts from the personality set up for the character
+(`research_birth_policy: configured`, the default). A blank start
+(`uncommitted`: no assistant role, values or loyalty) is an explicit option. The
+manifest records which start was used (`birth_start`). Existing manifests remain
+authoritative after upgrades.
 
 `runtime/goal_execution.py` manages resumable goals, dependencies, revisions,
 action receipts, and evidence-checked completion. `runtime/outcome_learning.py`
@@ -472,9 +475,10 @@ Supported v1 inputs:
 
 | Input | Path |
 |---|---|
-| Pasted text | `POST /admin/life/experiences/text` |
-| Browser-uploaded text/Markdown file | `POST /admin/life/experiences/upload` |
-| Advanced local text/Markdown file | `POST /admin/life/experiences/file` |
+| Pasted text (offered, not digested) | `POST /admin/life/experiences/text` |
+| Browser-uploaded text/Markdown file (offered) | `POST /admin/life/experiences/upload` |
+| Advanced local text/Markdown file (offered) | `POST /admin/life/experiences/file` |
+| Offered documents, offering one again | `GET /admin/life/offers`, `POST /admin/life/offers/{id}/offer` |
 | Explicit conversation learning URL/text | A task whose reading names `learning.intake`; `runtime.learning_intake` via `SessionManager`, inside that task's grant |
 | Salient session autobiography | `CognitivePipeline.end_session` when `autobiographical_learning` is enabled |
 
@@ -562,8 +566,8 @@ Declines withhold their component's work/operands while preserving unrelated
 memory, Life History and dialogue. Schema 3 migrates the genesis soul, retained
 beliefs/drives and bounded numeric trait evidence once, with provenance for
 missing birth evidence. See [Phase 2a/2b](development/phase2-developing-self.md) for
-the contract and causal offline tests. Constitution/skill/operator rerouting and
-research birth policy remain deferred; their entry paths are unchanged.
+the contract and causal offline tests. Constitution, skills, uploads and the
+research start were reworked in [Phase 7](development/phase7-owner-controls.md).
 
 Life History supplies factual context and numeric active commitments to the
 frozen willingness decision. `LifeInfluence` remains a compatibility description
@@ -580,14 +584,13 @@ from a write-only ledger into an evolving record. Code entry points:
 `runtime/life_history.py`, `core/dual_process/tool_loop.py`,
 `runtime/learning_budget.py`, `core/self_intent.py`.
 
-**Constitution layer (operator-set).** A single-row `identity_state` table
-holds an operator-authored constitution string (≤2000 chars). The runtime
-exposes it on every chat turn through `debug.life_history_context.constitution`
-and the prompt renderer places it as a "Stable orientation (operator-set)"
-section above evolving beliefs, so the LLM treats it as identity foundation
-rather than a mutable belief on the same plane. Endpoints:
-`GET/PUT /admin/identity/constitution`. UI: textarea + Save button on the
-Life page.
+**The owner's letter (formerly the constitution).** A single-row `identity_state`
+table holds the owner's letter (≤2000 chars). Saving a changed letter offers it to the
+character like a document; if it decides to read it, it is digested as an experience
+(`owner_letter`) and the character's own view (`stance`) is recorded. Only a letter that
+was read reaches the prompt ("A letter from the owner (private)", with that stance, no
+instruction), and it is private like the controls. Endpoints:
+`GET/PUT /admin/identity/constitution`. UI: textarea + Save Letter on the Life page.
 
 **Metabolism tick.** A `metabolism_state` row tracks `last_decay_at`. On
 each session start (and via the operator endpoint
@@ -640,13 +643,10 @@ Skills without `applies_when` keep their always-on behavior for backward
 compatibility but the audit emits a warning. Code entry point:
 `runtime/skills.enabled_skill_context(context_hint=...)`.
 
-**Skill → life migration.** `runtime.skills.migrate_skill_to_life(config,
-skill_id)` is the one-way path for moving a skill's body into Life History
-as an `operator_directive` experience. The original skill is marked
-`status='migrated'` and disabled; its files stay on disk for provenance.
-Decision is operator-driven — there is no automatic classifier between
-"procedural craft" (belongs in the registry with `applies_when`) and
-"dispositional content" (belongs in Life History).
+**Skills are know-how, not guidance.** An enabled skill is offered in the prompt as
+something the character knows how to do. After delivery one optional call records
+which offered skills the reply drew on (`pipeline/skill_use.py`, in the turn record
+as `skills`). The old skill-to-identity migration (`operator_directive`) is gone.
 
 **Scope.** Birth and the developing self are persisted regardless of the legacy
 `character_independence` toggle. Setup edits do not overwrite them. Constitution,

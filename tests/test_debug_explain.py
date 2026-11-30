@@ -182,7 +182,7 @@ def test_memory_explanation_handles_relationship_summary_and_empty_context():
         "constitution": "Be clear.",
         "beliefs": [{"statement": "Ask useful questions."}],
         "dispositions": ["Ask follow-up questions."],
-    }, "saved guiding principles, 1 belief, 1 learned tendency"),
+    }, "a letter from the owner it has read, 1 belief, 1 learned tendency"),
 ])
 def test_learned_life_history_is_reported_only_in_its_own_section(life, expected):
     explanation = explain_turn(DebugState(life_history_context=life))

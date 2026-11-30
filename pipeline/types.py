@@ -75,6 +75,8 @@ class DebugState:
     life_influence: LifeInfluence = field(default_factory=LifeInfluence)
     life_influence_effects: dict[str, Any] = field(default_factory=dict)
     skill_context: dict[str, Any] = field(default_factory=dict)
+    # Which know-how was offered this turn and which the reply drew on (the owner's study log).
+    skill_use: dict[str, Any] = field(default_factory=dict)
     relationship_context: RelationshipContext | None = None
     # Current ledger for display; keep retrieved context as evidence of memory used.
     relationship_context_after_turn: RelationshipContext | None = None
@@ -189,6 +191,8 @@ class _TurnState:
     turn_decision: TurnDecision | None = None
     turn_id: str = ""
     study_entry: str = ""
+    # The record written to the study log for this turn, kept so that what is only known later can be added to it.
+    turn_record: dict | None = None
     # The private thought of this moment (``core.thought.Thought``). It is kept here and in the
     # study log only: never in the debug record, the conversation or any prompt.
     thought: Any = None

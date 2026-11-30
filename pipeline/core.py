@@ -139,6 +139,7 @@ from pipeline.heuristics import (
     relationship_topic as topic_of,
 )
 from pipeline.delivery import DeliveryGate
+from pipeline.skill_use import note_skills_offered, record_skill_use
 from pipeline.types import DebugState, PipelineResponse, _TurnState
 
 log = logging.getLogger(__name__)
@@ -1786,7 +1787,9 @@ class CognitivePipeline:
         self.person_profiles.save(person)
         debug.person_profile = person
         self._record_live_development(st)
+        note_skills_offered(st)
         self._record_social_turn(st)
+        record_skill_use(self, st)      # last: after the reply is final and the other optional work, with what call is left
 
         # ---- Self-observations (1-3 per turn) ----
         self._record_self_observations(
@@ -1864,15 +1867,17 @@ class CognitivePipeline:
                   "llm_calls": call_telemetry(),
                   "tool_selection": dict(st.debug.tool_selection),
                   "self_development": st.debug.self_development,
+                  "skills": dict(st.debug.skill_use),
                   "stage_timings_ms": {**st.timings, "elapsed": (time.perf_counter() - st.t_total) * 1000},
                   "state_after": self.engine.snapshot()}
         if st.thought is not None:
             record["thought"] = st.thought.to_dict()
+        st.turn_record = record
         self._study_complete(st, record)
         self.relationship_memory.record_action_decision(st.user_id, st.turn_id, record["decision"])
         st.debug.relationship_context_after_turn = self.relationship_memory.build_context(st.user_id)
 
-    def _commit_turn_decision(self, st: _TurnState, *, scope: str = "user") -> None:
+    def _commit_turn_decision(self, st: _TurnState, *, scope: str = "user", seeded: bool = False) -> None:
         if st.turn_decision is not None:
             return
         if not st.developing_self:
@@ -1906,7 +1911,10 @@ class CognitivePipeline:
         # The random element is drawn here, from real randomness, and kept with the decision.
         # A study must be repeatable: in research mode the draw is derived from the turn seed
         # (character seed, person and turn), so two runs with the same inputs decide alike.
-        if self._draw_source is not None:
+        if seeded:
+            # A decision that must repeat for the same inputs (an offer made again): the draw comes from the turn seed.
+            random_element = {}
+        elif self._draw_source is not None:
             random_element = dict(draw=self._draw_source(draw_size(len(components), len(proposals))),
                                   draw_source="injected")
         elif self._research_mode:
@@ -1996,6 +2004,10 @@ class CognitivePipeline:
         except Exception:
             logging.getLogger("openrook.study_log").exception("Study entry failed")
             st.study_entry = ""
+
+    def _complete_turn_entry(self, st: _TurnState) -> None:
+        """Write the turn's record again, with what became known after the reply (see ``skill_use``)."""
+        self._study_complete(st, st.turn_record)
 
     def _study_complete(self, st: _TurnState, record: dict) -> None:
         try:
@@ -2098,6 +2110,11 @@ class CognitivePipeline:
     # ------------------------------------------------------------------
     # Proactive behavior (Phase 8)
     # ------------------------------------------------------------------
+
+    def consider_offer(self, user_id: str, offer_id: int, *, relationship: bool = True) -> dict[str, Any]:
+        """Decide whether to read a document the owner offered (see ``pipeline/offers.py``)."""
+        from pipeline.offers import consider_offer
+        return consider_offer(self, user_id, offer_id, relationship=relationship)
 
     def process_proactive(
         self,
@@ -3059,7 +3076,7 @@ class CognitivePipeline:
                     st.debug.self_development["pending_turns"] = len(self._development_history)
             elif self._description_due():
                 st.debug.self_development["description"] = self._describe_self(backend)
-            elif self._development_backlog is not False:
+            elif self._development_backlog is not False or self._reads_pending():
                 digested = self._digest_backlog(backend)
                 if not digested:
                     return
@@ -3150,6 +3167,19 @@ class CognitivePipeline:
         with LifeHistoryStore(self._runtime_config) as store:
             return store.describe_self(backend)
 
+    def _reads_pending(self) -> bool:
+        """Whether the shared store holds a reading the character decided on that no model has done yet.
+
+        Another session's pipeline may have made the offer, so a running one cannot know from its own
+        flag; the store is asked, cheaply, only when this pipeline believes it has no backlog.
+        """
+        try:
+            from runtime.life_history import LifeHistoryStore
+            with LifeHistoryStore(self._runtime_config) as store:
+                return bool(store.pending_reads())
+        except Exception:
+            return False
+
     def _digest_backlog(self, backend) -> list:
         """One older episode that waited for a model, if any does."""
         from runtime.life_history import LifeHistoryStore
@@ -3157,9 +3187,14 @@ class CognitivePipeline:
         with LifeHistoryStore(self._runtime_config) as store:
             waiting = [item for item in store.pending_development(status="waiting")
                        if item["occurrence_id"] != current]
-            if not waiting:
+            reads = store.pending_reads() if not waiting else []
+            if not waiting and not reads:
                 self._development_backlog = False
                 return []
+            if not waiting:
+                # A document or letter it decided to read that no model has digested yet.
+                self._development_backlog = len(reads) > 1 or None
+                return store.retry_pending_read(backend)
             self._development_backlog = len(waiting) > 1 or None
             return store.digest_pending_development(backend, limit=1, exclude=(current,))
 

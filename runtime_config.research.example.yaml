@@ -1,6 +1,8 @@
 data_dir: data-research
 research_mode: true
-research_birth_policy: uncommitted
+# configured: the run starts from the personality set up for this character.
+# uncommitted: a blank start (no values, traits, tastes or boundaries), on purpose.
+research_birth_policy: configured
 research_action_framing: agent_owned
 research_action_feedback: receipts
 research_execution_mode: batch

@@ -681,7 +681,7 @@ class TestConfigEndpoint:
             # _normalize_autonomy_level: off|assisted|autonomous|high_risk
             # (default "assisted").
             "autonomy_level": "autonomous",
-            "research_birth_policy": "configured",
+            "research_birth_policy": "uncommitted",
             "research_action_framing": "conversational",
             "research_action_feedback": feedback_mode,
             "research_execution_mode": execution_mode,

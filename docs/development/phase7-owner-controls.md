@@ -103,3 +103,97 @@ Digestion logic itself is unchanged.
 Non-owner responses (`/chat`, `/ws`, `/v1/chat`, `/v1/health`) already carried only the reply. The chat page
 lost its leftover mood styles, its pulse variable and the copy that promised a "modeled mood". Mood and energy
 are in Settings > Testing and the owner routes.
+
+# Second half: the owner as one influence among others
+
+The owner differs from other people only by owning settings and tool permissions. What the owner writes or
+uploads reaches the character as experience it can take or leave.
+
+## The constitution is a letter, and it is offered
+
+`identity_state` still holds the text (the routes keep their names). Saving a changed letter
+(`LifeHistoryStore.set_constitution`) reads nothing. It makes an offer of kind `letter`, exactly like an uploaded
+document, and the route then asks the character: `CognitivePipeline.consider_offer`, one decision in its own scope,
+committed and written to the study log before anything is read. Only if it grants does the letter go through the
+ordinary digestion as an `owner_letter` experience: it is data, the digest may form its own view and propose
+grounded `self_updates`, and the fast and slow lanes decide what changes. The digest of a letter also returns
+`stance`, the character's own account of what it agrees with, disagrees with or leaves open. The same text saved
+again changes nothing; a changed text is a new offer.
+
+**Versions of the letter are one sitting.** Letters read one after another, with no other experience between them
+(a conversation, another reading), count as one sitting, so rewording cannot add sittings and move a value. Any other
+experience ends the run; the next version is a new sitting. This follows the order of experiences, not a timer
+(`LifeHistoryStore._letter_sitting`). One sitting never moves a slow-lane value (that needs two).
+
+**An unread letter is not in the prompt.** The prompt shows "A letter from the owner (private)" only for the
+last letter the character read (decision granted and a model's digest usable), with the stance from that same
+reading: "The owner wrote this to you", the text, "What you made of it when you read it", the stance. A letter that
+is waiting, declined, unreadable for now, or read by a digest that was downgraded or rejected is not shown, and
+neither is its stance. A newer unread letter does not replace the one that was read. No sentence tells the character
+to follow, keep or weigh the letter.
+
+**A reading that could not be done is tried again.** A granted reading no model could digest leaves the offer
+`read_pending`. It is tried again with the other undigested material (the same slot as waiting development
+episodes, `_digest_backlog`), at most `PENDING_ATTEMPTS` times, then `read_failed`. The text is kept and the owner
+can offer it again.
+
+**Private like the controls.** The letter and the stance are hidden material. `core/dignity.py` compares a reply
+with the letter block of the prompt that was sent the same way it compares it with the contract and the controls: a
+copied run of words that the person did not write themselves makes the reply ineligible (`private_instruction_leak`,
+critical). No wording rule is involved. The reviewer's `hidden_instructions` input includes the letter and stance.
+
+## Skills are know-how
+
+The prompt offers each enabled skill as something it knows how to do and says that nothing has run. `applies_when`
+is still the owner's data, matched as whole words. The turn record in the study log has
+`skills: {offered, used, status, reason}`. The offer is written with the turn. Which offered skills the reply drew on
+is read by one optional call (`pipeline/skill_use.py`) made last: after the reply is final, after the other optional
+after-reply work, and only if a call is left. It is not free, because the turn returns only when it finishes, like the
+other optional work; it then rewrites the entry. If it is not asked or fails, `used` is null and `reason` says why.
+`migrate_skill_to_life`, the `operator_directive` source and its larger weight are removed: no source gets a
+privileged weight.
+
+## Uploads are offered
+
+The three upload routes (`/admin/life/experiences/text|upload|file`) only keep the document (table `document_offers`)
+and then ask the character. A declined document stays with every decision; `POST /admin/life/offers/{id}/offer`
+offers it again. `?consider=false` only keeps it. The wizard's first experience is offered too (its old `birth_seed`
+source type is ignored; its message now says it was offered). From the owner's material nothing is written to the
+older belief table, worldview notes or revisions; only grounded `self_updates` can change the character.
+
+**The decision** (`pipeline/offers.py`) is one request component priced by `core.willingness.decide` in scope
+`self`. There is no new option kind in `core/willingness.py`. What the numbers stand for:
+
+| Number | Value | Stands for |
+|---|---|---|
+| `user_value` | 0.3 | the owner offers and asks nothing: worth something to them, well below a request |
+| `character_value` | 0.35 | what reading is worth to the character is unknown before it reads, so a modest prior; its own curiosity, energy, trust, injury and pride act around it |
+| `uncertainty`, `confidence` | 0.6, 0.4 | the content is unseen |
+| `effort` | 0.1 to 0.6 | length in characters over 100000, capped, so a long text costs more energy |
+
+With these, a rested character reads short things whatever its disposition, a proud one declines long ones, and every
+character declines something very long when tired (the test covers three characters, three lengths, two energies).
+
+**Whose relationship.** The standing with the owner enters only when that relationship exists (a ledger with turns
+in it): the Settings page passes the browser's own chat id (the one the chat page keeps) and that relationship is used
+if it exists; else the Telegram owner (`owner_chat_id`) under its real platform key; else no relationship at all. In
+that case the neutral relationship is used, no person profile is made, and nothing is written to any ledger (a
+service session named `offers` carries the character's own state). Each decision records `relationship.used`
+(`existing` or `none`).
+
+**Offering again is not a re-roll.** The random element comes from the turn seed, which names the offer and a key of
+the self revision, the mood and the relationship (rounded). The same offer to the same state gives the same answer;
+a changed self, mood or relationship gives another seed. `times_offered_before` is recorded.
+
+## Research starts from the setup personality
+
+`research_birth_policy` is `configured` by default (the setup personality) and `uncommitted` is a blank start chosen on
+purpose. Explicit values in existing configs are honoured; only an absent value changed. A run keeps its start in its
+manifest (`birth_start`: policy, start, personality name), whatever the config says later.
+
+- **Protocols and baselines keep the start they were written for.** None of the stored protocols states a policy. They
+  were written for a blank start, so `evals/research.py` sets `uncommitted` where each condition's config is built
+  (a condition states `research_birth_policy` in its `runtime` to start from the setup personality instead), and
+  `evals/learning_baselines.py` states it too. The protocol files and their hashes are unchanged.
+- **Drives.** A new `configured` run takes the setup personality's drives as its birth drives (they used to be the
+  neutral defaults), so it does not match an older `configured` run in that respect. Existing manifests are unchanged.

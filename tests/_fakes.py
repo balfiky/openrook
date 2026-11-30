@@ -13,6 +13,7 @@ backend is configured.
 from __future__ import annotations
 
 from core.review import REVIEW_SYS_PROMPT
+from pipeline.skill_use import SKILL_USE_PROMPT
 from evals.social_backend import ScriptedSocialBackend as ScriptedSocialBackend
 
 _REVIEW_PROMPT_START = REVIEW_SYS_PROMPT[:25]
@@ -42,6 +43,8 @@ class MockLLMBackend:
         if system_prompt.startswith(_REVIEW_PROMPT_START):
             self.review_count += 1
             return self._response
+        if system_prompt.startswith(SKILL_USE_PROMPT[:40]):
+            return self._response  # the after-delivery record of which know-how the reply used
         self.last_system_prompt = system_prompt
         self.last_user_message = user_message
         return self._response
