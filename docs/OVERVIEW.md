@@ -57,8 +57,7 @@ the model:
   runtime can ask the user.
 - **Skills** — imported via paste / file / zip; skills declaring `applies_when`
   load when chat hints match, while enabled skills without it remain always-on.
-  A `migrate_skill_to_life`
-  helper for skills that turn out to be disposition.
+  They are offered as know-how the character may use, and its use is recorded.
 - **Affective state** — six emotion modulators (arousal, valence,
   certainty, bonding, energy, resolution) with deterministic decay,
   driving appraisal and weighting memory retrieval.
@@ -148,16 +147,15 @@ record into an evolving one. A wall-clock metabolism tick, rate-limited to
 ≥1 day elapsed, decays belief confidences, revokes weak beliefs, decays
 theme weights, promotes strong recurring themes to beliefs, and emits
 open-question rows for unresolved gaps (contradictions, low-confidence
-themes, drive-gap signals). An operator-authored **constitution** sits as
-a stable orientation above evolving beliefs in every prompt. An **ask-user
+themes, drive-gap signals). The owner's **letter** is shown in every prompt as
+what the owner wrote, with the character's own recorded view of it. An **ask-user
 autonomy** layer (Sprint 5) lets the runtime surface an open question to
 the user during chat when budget and drives align, then mark it
 `pursuing`; the default `LearningBudget` allows at most three questions per user
 per rolling 24-hour budget period, shared across sessions and restarts.
 **Trigger-time skill retrieval** filters skills declaring `applies_when` based
 on chat-message hint tokens. Enabled skills without that field remain always-on.
-Operators can move a "skill" that's actually disposition into Life History
-with `migrate_skill_to_life`. See
+See
 [ARCHITECTURE.md § Self-Evolution Model](ARCHITECTURE.md#self-evolution-model)
 for the full mechanic and endpoint inventory. These ordinary-mode controls are
 separate from the research condition, where goals and preferences can develop

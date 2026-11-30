@@ -21,7 +21,8 @@ from runtime.research_store import encode
 def run_baseline(output_dir: str, *, seed: int, learn: bool) -> dict:
     root = Path(output_dir)
     root.mkdir(parents=True, exist_ok=False)
-    config = RuntimeConfig(data_dir=str(root), research_mode=True, tools_enabled=True)
+    # The baseline was written for a blank start and keeps it.
+    config = RuntimeConfig(data_dir=str(root), research_mode=True, tools_enabled=True, research_birth_policy="uncommitted")
     seed_learning_environment(config, {"profile": PROFILE, "seed": seed, "attempt_limit": 24})
     executor = create_learning_executor(config)
     selection_random = random.Random(seed)

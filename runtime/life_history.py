@@ -50,6 +50,21 @@ DEFAULT_DRIVES: dict[str, tuple[float, str]] = {
 }
 
 CONVERSATION_SOURCES = {"conversation_learning_text", "conversation_learning_url"}
+# What the owner puts in front of the character. Both are read like any document: the digest
+# may propose grounded self_updates, and nothing else is written from them. The older belief
+# table and the worldview notes are not written from the owner's material.
+OWNER_LETTER = "owner_letter"
+OFFERED_DOCUMENT = "offered_document"
+OWNER_SOURCES = {OWNER_LETTER, OFFERED_DOCUMENT}
+MAX_LETTER_CHARS = 2000
+LETTER_STANCE_PROMPT = (
+    "\n\nThe material is a letter that the character's owner wrote to it. The owner is one person "
+    "among those it deals with; the letter is what they said, not what the character is. Besides the "
+    "fields above, return stance: a string of at most 1200 characters, in the character's own "
+    "voice, saying what it makes of the letter as a whole: what it agrees with, what it does not, "
+    "what it leaves open, and why. Disagreeing with all of it, or with none, is as admissible as "
+    "anything between. A view it forms of a part of the letter is an ordinary self_updates entry."
+)
 PENDING_ATTEMPTS = 3        # times an episode no model digested is given to a model before it is marked failed
 PENDING_KEEP = 64           # undigested episodes kept whole; past that the oldest keeps only its entry
 PENDING_DROPPED_KEEP = 256  # entries of dropped episodes that are kept
@@ -556,7 +571,10 @@ class LifeHistoryStore:
                 "evolution_events": self._count("evolution_events"),
                 "beliefs": self._count("beliefs"),
             },
-            "constitution": self.get_constitution().get("constitution", ""),
+            # The letter reaches a prompt only once the character has read it, with the view from that reading.
+            "constitution": (letter := self.read_letter() or {}).get("text", ""),
+            "letter_stance": letter.get("stance", ""),
+            "letter_read": bool(letter),
             "beliefs": beliefs,
             "drives": changed_drives[:drive_limit],
             "all_drives": self.list_drives(),
@@ -1219,11 +1237,14 @@ class LifeHistoryStore:
                 title=title, text=text, source_type=source_type, source_ref=source_ref,
                 participants=participants, metadata=given, interpreted_self=interpreted_self, digest=digest)
         metadata["theme_signatures"] = signatures
+        if source_type == OWNER_LETTER and digest.get("stance") and digest.get("digest_quality") == "high":
+            metadata["stance"] = digest["stance"]
         revision_input = {
             "summary": digest["summary"], "emotional_impact": digest["emotional_impact"],
             "text_excerpt": prepared_text[:4000],
         }
-        prepared_revisions = ([] if metadata.get("development_only") else
+        owner_material = source_type in OWNER_SOURCES
+        prepared_revisions = ([] if metadata.get("development_only") or owner_material else
                               self._prepare_belief_revisions(revision_input, llm_client=llm_client))
         # What a quote may be taken from: what was actually said to it or read by it.
         sources = [prepared_text]
@@ -1345,14 +1366,14 @@ class LifeHistoryStore:
                         )
                     if event:
                         evolution_events.append(event)
-                for belief in digest["beliefs"]:
+                for belief in ([] if owner_material else digest["beliefs"]):
                     if not isinstance(belief, dict):
                         continue
                     weighted = _weighted_belief(belief, influence_weight, digest["confidence"])
                     event = self._apply_belief(experience_id, weighted, batch_id=batch_id)
                     if event:
                         evolution_events.append(event)
-                for item in digest["future_behavior"]:
+                for item in ([] if owner_material else digest["future_behavior"]):
                     if not str(item).strip():
                         continue
                     event = self._insert_evolution_event(
@@ -2026,37 +2047,229 @@ class LifeHistoryStore:
         self._conn.commit()
 
     # ------------------------------------------------------------------
-    # Constitution (operator-set stable orientation)
+    # The owner's letter (kept under its old name, "constitution", in storage and routes)
     # ------------------------------------------------------------------
 
-    def get_constitution(self) -> dict[str, Any]:
-        """Return the operator-set constitution and its last-updated timestamp."""
-        row = self._conn.execute(
-            "SELECT constitution, updated_at FROM identity_state WHERE id = 1"
-        ).fetchone()
-        if row is None:
-            return {"constitution": "", "updated_at": 0.0}
-        return {
-            "constitution": str(row["constitution"] or ""),
-            "updated_at": float(row["updated_at"] or 0.0),
-        }
+    def _ensure_letter_columns(self) -> None:
+        self._ensure_column("identity_state", "letter_hash", "TEXT NOT NULL DEFAULT ''")
+        self._ensure_column("identity_state", "letter_experience_id", "INTEGER")
+        self._ensure_column("identity_state", "letter_offer_id", "INTEGER")
 
-    def set_constitution(self, text: str, *, max_chars: int = 2000) -> dict[str, Any]:
-        """Replace the constitution. Returns the new state."""
+    def read_letter(self) -> dict[str, Any] | None:
+        """The last letter the character read, with the view it formed in that same reading.
+
+        Only a reading that its model digested usably counts: an unread letter, a declined one, a
+        reading no model could do and one whose digest was downgraded are not here, so none of them
+        reaches a prompt. A later letter that has not been read does not replace this one.
+        """
+        for row in self._conn.execute(
+                "SELECT id, raw_excerpt, metadata_json FROM experience_events WHERE source_type = ? ORDER BY id DESC",
+                (OWNER_LETTER,)):
+            metadata = _loads_json(row["metadata_json"], {})
+            if metadata.get("digest_quality") == "high" and not metadata.get("undigested"):
+                return {"text": row["raw_excerpt"], "stance": str(metadata.get("stance") or ""),
+                        "experience_id": row["id"]}
+        return None
+
+    def get_constitution(self) -> dict[str, Any]:
+        """The owner's letter as saved, and where it stands with the character.
+
+        ``read`` is true when the character has read this very text (it decided to and a model
+        digested it); ``stance`` is then its own recorded view from that reading. ``offer`` is the
+        letter's offer (status ``waiting``, ``read_pending``, ``read`` or ``read_failed``).
+        """
+        self._ensure_letter_columns()
+        row = self._conn.execute(
+            "SELECT constitution, updated_at, letter_experience_id, letter_offer_id FROM identity_state WHERE id = 1"
+        ).fetchone()
+        empty = {"constitution": "", "updated_at": 0.0, "stance": "", "read": False, "experience_id": None, "offer": None}
+        if row is None:
+            return empty
+        offer = None
+        if row["letter_offer_id"] is not None and (row["constitution"] or ""):
+            try:
+                offer = self.get_offer(row["letter_offer_id"], with_text=False)
+            except LifeHistoryError:
+                offer = None
+        stance, read, experience_id = "", False, None
+        if offer is not None and offer["status"] == "read" and offer["experience_id"] is not None:
+            found = self._conn.execute("SELECT metadata_json FROM experience_events WHERE id = ?",
+                                       (offer["experience_id"],)).fetchone()
+            if found is not None:
+                stance, read, experience_id = str(_loads_json(found["metadata_json"], {}).get("stance") or ""), True, offer["experience_id"]
+        return {"constitution": str(row["constitution"] or ""), "updated_at": float(row["updated_at"] or 0.0),
+                "stance": stance, "read": read, "experience_id": experience_id, "offer": offer}
+
+    def set_constitution(self, text: str, *, max_chars: int = MAX_LETTER_CHARS) -> dict[str, Any]:
+        """Save the owner's letter. Nothing is read here.
+
+        A letter that differs from the saved one is a new letter and is offered to the character
+        like any document (``CognitivePipeline.consider_offer``): the character decides whether to
+        read it, and only a reading puts it in front of the character, with its own view. The same
+        text again changes nothing. An emptied letter leaves what earlier readings made of the
+        character; the experiences stay.
+        """
+        self._ensure_letter_columns()
         cleaned = _trim(str(text or "").strip(), max_chars)
-        now = time.time()
+        digest_of = hashlib.sha256(cleaned.encode("utf-8")).hexdigest() if cleaned else ""
+        before = self._conn.execute("SELECT letter_hash, letter_offer_id FROM identity_state WHERE id = 1").fetchone()
+        offer_id = before["letter_offer_id"] if before is not None else None
+        if cleaned and (before is None or before["letter_hash"] != digest_of):
+            offer_id = self.offer_document(
+                title="A letter from the owner", text=cleaned, source_ref=f"letter:{digest_of[:16]}",
+                participants=["owner"], kind="letter", metadata={"input_mode": "owner_letter", "letter_hash": digest_of})["id"]
+        elif not cleaned:
+            offer_id = None
         self._conn.execute(
             """
-            INSERT INTO identity_state (id, constitution, updated_at)
-            VALUES (1, ?, ?)
+            INSERT INTO identity_state (id, constitution, updated_at, letter_hash, letter_offer_id)
+            VALUES (1, ?, ?, ?, ?)
             ON CONFLICT(id) DO UPDATE SET
-                constitution = excluded.constitution,
-                updated_at = excluded.updated_at
+                constitution = excluded.constitution, updated_at = excluded.updated_at,
+                letter_hash = excluded.letter_hash, letter_offer_id = excluded.letter_offer_id
             """,
-            (cleaned, now),
+            (cleaned, time.time(), digest_of, offer_id),
         )
         self._conn.commit()
-        return {"constitution": cleaned, "updated_at": now}
+        return self.get_constitution()
+
+    # ------------------------------------------------------------------
+    # Documents offered to the character
+    # ------------------------------------------------------------------
+
+    def _ensure_offers_table(self) -> None:
+        self._conn.execute("""CREATE TABLE IF NOT EXISTS document_offers (
+            id INTEGER PRIMARY KEY AUTOINCREMENT, created_at REAL NOT NULL, title TEXT NOT NULL,
+            source_ref TEXT NOT NULL DEFAULT '', text TEXT NOT NULL, text_hash TEXT NOT NULL,
+            participants_json TEXT NOT NULL DEFAULT '[]', status TEXT NOT NULL DEFAULT 'waiting',
+            experience_id INTEGER, decisions_json TEXT NOT NULL DEFAULT '[]', metadata_json TEXT NOT NULL DEFAULT '{}',
+            kind TEXT NOT NULL DEFAULT 'document', read_attempts INTEGER NOT NULL DEFAULT 0)""")
+        self._ensure_column("document_offers", "kind", "TEXT NOT NULL DEFAULT 'document'")
+        self._ensure_column("document_offers", "read_attempts", "INTEGER NOT NULL DEFAULT 0")
+
+    def offer_document(self, *, title: str, text: str, source_ref: str = "pasted",
+                       participants: list[str] | None = None, metadata: dict[str, Any] | None = None,
+                       kind: str = "document") -> dict[str, Any]:
+        """Keep a document the owner wants the character to have the chance to read.
+
+        Nothing is digested here and nothing is changed in the character. The document stays
+        until the owner removes it; the character decides whether to read it
+        (``CognitivePipeline.consider_offer``). ``kind`` is ``letter`` for the owner's letter.
+        """
+        text = _require_text(text, "text", max_chars=MAX_PASTED_TEXT_CHARS)
+        resolved = (title or "").strip() or _heuristic_title(text)
+        self._ensure_offers_table()
+        cursor = self._conn.execute(
+            "INSERT INTO document_offers (created_at, title, source_ref, text, text_hash, participants_json, metadata_json, kind)"
+            " VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            (time.time(), _trim(resolved, 180), _trim(source_ref, 900), text,
+             hashlib.sha256(text.encode("utf-8")).hexdigest(), json.dumps(list(participants or [])),
+             json.dumps({"char_count": len(text), **(metadata or {})}), kind))
+        self._conn.commit()
+        return self.get_offer(int(cursor.lastrowid), with_text=False)
+
+    def offer_local_file(self, *, file_path: str, title: str = "", participants: list[str] | None = None) -> dict[str, Any]:
+        path = _resolve_allowed_file(self.config, file_path)
+        if path.suffix.lower() not in LOCAL_FILE_SUFFIXES:
+            raise LifeHistoryError("Only plain text/markdown files are supported in Experience Intake v1.")
+        size = path.stat().st_size
+        if size > MAX_LOCAL_FILE_BYTES:
+            raise LifeHistoryError(f"Local file is too large for v1 intake ({size} bytes; max {MAX_LOCAL_FILE_BYTES}).")
+        return self.offer_document(
+            title=title.strip() or path.stem.replace("_", " ").replace("-", " "),
+            text=path.read_text(encoding="utf-8", errors="replace"), source_ref=str(path),
+            participants=participants, metadata={"input_mode": "local_file", "byte_count": size})
+
+    def offer_uploaded_text(self, *, filename: str, text: str, title: str = "",
+                            participants: list[str] | None = None) -> dict[str, Any]:
+        filename = (filename or "uploaded-file").strip() or "uploaded-file"
+        text = _require_text(text, "text", max_chars=MAX_LOCAL_FILE_BYTES)
+        return self.offer_document(
+            title=title.strip() or Path(filename).stem.replace("_", " ").replace("-", " ") or "Uploaded material",
+            text=text, source_ref=filename, participants=participants,
+            metadata={"input_mode": "browser_upload", "filename": filename})
+
+    def get_offer(self, offer_id: int, *, with_text: bool = True) -> dict[str, Any]:
+        self._ensure_offers_table()
+        row = self._conn.execute("SELECT * FROM document_offers WHERE id = ?", (int(offer_id),)).fetchone()
+        if row is None:
+            raise LifeHistoryError(f"Offered document not found: {offer_id}")
+        decisions = _loads_json(row["decisions_json"], [])
+        offer = {"id": row["id"], "created_at": row["created_at"], "title": row["title"], "kind": row["kind"],
+                 "source_ref": row["source_ref"], "status": row["status"], "experience_id": row["experience_id"],
+                 "participants": _loads_json(row["participants_json"], []), "decisions": decisions,
+                 "times_offered": len(decisions), "read_attempts": row["read_attempts"],
+                 "metadata": _loads_json(row["metadata_json"], {}), "char_count": len(row["text"])}
+        if with_text:
+            offer["text"] = row["text"]
+        return offer
+
+    def list_offers(self) -> list[dict[str, Any]]:
+        self._ensure_offers_table()
+        return [self.get_offer(row["id"], with_text=False) for row in
+                self._conn.execute("SELECT id FROM document_offers WHERE kind = 'document' ORDER BY id DESC")]
+
+    def record_offer_decision(self, offer_id: int, decision: dict[str, Any]) -> None:
+        """Add what the character decided about an offer. A declined document stays; it can be offered again."""
+        offer = self.get_offer(offer_id, with_text=False)
+        self._conn.execute("UPDATE document_offers SET decisions_json = ? WHERE id = ?",
+                           (json.dumps([*offer["decisions"], decision], ensure_ascii=False), int(offer_id)))
+        self._conn.commit()
+
+    def _letter_sitting(self) -> str | None:
+        """The sitting a letter belongs to. Versions of the letter read one after another, with no
+        other experience in between, are one sitting; any other experience (a conversation, another
+        reading) ends it. It follows the order of experiences, not time."""
+        run = []
+        for row in self._conn.execute("SELECT id, source_type FROM experience_events ORDER BY id DESC"):
+            if row["source_type"] != OWNER_LETTER:
+                break
+            run.append(row["id"])
+        return f"experience:{run[-1]}" if run else None
+
+    def read_offer(self, offer_id: int, *, llm_client: LLMBackend | None) -> dict[str, Any]:
+        """The character reads an offered document or letter: the same digestion as any document.
+
+        A reading no model could do leaves the offer ``read_pending`` and is tried again
+        (``retry_pending_read``) up to ``PENDING_ATTEMPTS`` times, then ``read_failed``; the document
+        is kept and can be offered again.
+        """
+        offer = self.get_offer(offer_id)
+        letter = offer["kind"] == "letter"
+        sitting = self._letter_sitting() if letter else None
+        result = self._ingest_text(
+            title=offer["title"], text=offer["text"], source_type=OWNER_LETTER if letter else OFFERED_DOCUMENT,
+            source_ref=offer["source_ref"] or f"offer:{offer['id']}", participants=offer["participants"],
+            llm_client=llm_client,
+            metadata={**offer["metadata"], "offer_id": offer["id"], **({"sitting": sitting} if sitting else {})})
+        digested = (result.get("development") or {}).get("status") == "digested"
+        experience = result.get("experience") or {}
+        attempts = offer["read_attempts"] + 1
+        status = "read" if digested else ("read_failed" if attempts >= PENDING_ATTEMPTS else "read_pending")
+        self._conn.execute("UPDATE document_offers SET status = ?, experience_id = ?, read_attempts = ? WHERE id = ?",
+                           (status, experience.get("id") if digested else None, attempts, int(offer_id)))
+        if letter and digested:
+            self._conn.execute("UPDATE identity_state SET letter_experience_id = ? WHERE letter_offer_id = ?",
+                               (experience.get("id"), int(offer_id)))
+        self._conn.commit()
+        return {**result, "read": digested, "status": status}
+
+    def pending_reads(self) -> list[dict[str, Any]]:
+        """Offers the character decided to read that no model has digested yet, oldest first."""
+        if not self.developing._has_table("document_offers"):
+            return []
+        self._ensure_offers_table()
+        return [self.get_offer(row["id"], with_text=False) for row in
+                self._conn.execute("SELECT id FROM document_offers WHERE status = 'read_pending' ORDER BY id")]
+
+    def retry_pending_read(self, llm_client: LLMBackend | None) -> list[dict[str, Any]]:
+        """Try the oldest pending reading once more."""
+        waiting = self.pending_reads()
+        if not waiting:
+            return []
+        result = self.read_offer(waiting[0]["id"], llm_client=llm_client)
+        return [{"offer_id": waiting[0]["id"], "kind": waiting[0]["kind"], "status": result["status"],
+                 "read": result["read"]}]
 
     def _ensure_genesis_storage(self) -> None:
         if self._conn.execute("SELECT 1 FROM genesis_marker WHERE id = 1").fetchone():
@@ -2794,6 +3007,8 @@ def _try_llm_digest(
     people: list | None = None,
 ) -> dict[str, Any] | None:
     system_prompt = experience_digestion_prompt(research_mode=research_mode)
+    if source_type == OWNER_LETTER:
+        system_prompt += LETTER_STANCE_PROMPT
     if development_only:
         system_prompt = (
             "Interpret the supplied interaction episode through the current retained self. "
@@ -2854,6 +3069,7 @@ def _normalize_digest(data: dict[str, Any], *, title: str, text: str) -> dict[st
         "self_updates": _as_list(data.get("self_updates")),
         "self_updates_provided": isinstance(data.get("self_updates"), list),
         "future_behavior": [str(item) for item in _as_list(data.get("future_behavior"))],
+        "stance": _trim(str(data.get("stance") or "").strip(), 1200),
         "title": title,
     }
 

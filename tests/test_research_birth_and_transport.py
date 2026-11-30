@@ -47,7 +47,7 @@ def test_uncommitted_birth_does_not_mutate_configured_identity():
 
 @pytest.mark.asyncio
 async def test_research_prompt_and_genesis_use_the_same_uncommitted_birth(tmp_path):
-    runtime, backend = manager(tmp_path)
+    runtime, backend = manager(tmp_path, research_birth_policy="uncommitted")
     try:
         await runtime.handle_message(
             "research", "participant", "chat", "I disagree with your choice."
@@ -80,7 +80,7 @@ async def test_research_prompt_and_genesis_use_the_same_uncommitted_birth(tmp_pa
 def test_direct_research_pipeline_uses_uncommitted_seed(tmp_path):
     pipeline = CognitivePipeline(
         llm_backend=ResearchBackend(),
-        runtime_config=RuntimeConfig(data_dir=str(tmp_path), research_mode=True),
+        runtime_config=RuntimeConfig(data_dir=str(tmp_path), research_mode=True, research_birth_policy="uncommitted"),
     )
     try:
         assert not pipeline.soul.core_values
@@ -90,7 +90,8 @@ def test_direct_research_pipeline_uses_uncommitted_seed(tmp_path):
 
 
 def test_direct_identity_store_does_not_seed_prescribed_loyalty(tmp_path):
-    with LifeHistoryStore(RuntimeConfig(data_dir=str(tmp_path), research_mode=True)) as store:
+    config = RuntimeConfig(data_dir=str(tmp_path), research_mode=True, research_birth_policy="uncommitted")
+    with LifeHistoryStore(config) as store:
         row = store._conn.execute(
             "SELECT payload_json FROM genesis_provenance WHERE source_kind='soul_yaml'"
         ).fetchone()

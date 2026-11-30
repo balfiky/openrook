@@ -24,6 +24,7 @@ _LIFE_UPLOAD_SUFFIXES = {".txt", ".md", ".markdown", ".rst", ".text"}
 class AdminLifeTextRequest(BaseModel):
     title: str = Field(default="", max_length=180)
     text: str = Field(..., min_length=1, max_length=250000)
+    # Ignored: an offered document is always read as an offered document. Kept so older callers still work.
     source_type: str = Field("pasted_text", min_length=1, max_length=80)
     participants: list[str] = Field(default_factory=list, max_length=20)
 
@@ -39,9 +40,10 @@ class AdminLifeRollbackRequest(BaseModel):
 
 
 class AdminConstitutionRequest(BaseModel):
-    """Operator-set stable orientation rendered above evolving beliefs."""
+    """The owner's letter to the character. It is read as an experience; it is not a rule."""
 
     constitution: str = Field(..., max_length=2000)
+    user_id: str = Field(default="", max_length=200)   # the browser's own chat id, to find its relationship
 
 
 @router.get("/admin/life")
@@ -55,47 +57,46 @@ async def admin_life_overview() -> dict:
         _raise_life_http_error(exc)
 
 
+async def _consider(offer_id: int, user_id: str = "") -> dict:
+    """Ask the character whether it will read an offered document, as its own decision."""
+    from runtime import offers
+
+    return await offers.consider(api_mod, offer_id, user_id)
+
+
 @router.post("/admin/life/experiences/text")
-async def admin_life_ingest_text(req: AdminLifeTextRequest) -> dict:
+async def admin_life_ingest_text(req: AdminLifeTextRequest, consider: bool = True, user_id: str = "") -> dict:
+    """Offer pasted text to the character. Nothing is digested unless it decides to read it."""
     from runtime.life_history import LifeHistoryError, LifeHistoryStore
 
-    config = api_mod._load_runtime_config()
-    backend = api_mod._optional_life_llm_backend(config)
     try:
-        with LifeHistoryStore(config) as store:
-            result = store.ingest_pasted_text(
-                title=req.title,
-                text=req.text,
-                source_type=req.source_type,
-                participants=req.participants,
-                llm_client=backend,
-            )
+        with LifeHistoryStore(api_mod._load_runtime_config()) as store:
+            offer = store.offer_document(title=req.title, text=req.text, source_ref="pasted",
+                                         participants=req.participants, metadata={"input_mode": "pasted_text"})
     except LifeHistoryError as exc:
         _raise_life_http_error(exc)
-    finally:
-        _close_optional_backend(backend)
-    return {"ok": True, **result}
+    return await _offered(offer, consider, user_id)
+
+
+async def _offered(offer: dict, consider: bool, user_id: str = "") -> dict:
+    decision = await _consider(offer["id"], user_id) if consider else None
+    from runtime.life_history import LifeHistoryStore
+
+    with LifeHistoryStore(api_mod._load_runtime_config()) as store:
+        offer = store.get_offer(offer["id"], with_text=False)
+    return {"ok": True, "offer": offer, "decision": decision}
 
 
 @router.post("/admin/life/experiences/file")
-async def admin_life_ingest_file(req: AdminLifeFileRequest) -> dict:
+async def admin_life_ingest_file(req: AdminLifeFileRequest, consider: bool = True, user_id: str = "") -> dict:
     from runtime.life_history import LifeHistoryError, LifeHistoryStore
 
-    config = api_mod._load_runtime_config()
-    backend = api_mod._optional_life_llm_backend(config)
     try:
-        with LifeHistoryStore(config) as store:
-            result = store.ingest_local_file(
-                file_path=req.file_path,
-                title=req.title,
-                participants=req.participants,
-                llm_client=backend,
-            )
+        with LifeHistoryStore(api_mod._load_runtime_config()) as store:
+            offer = store.offer_local_file(file_path=req.file_path, title=req.title, participants=req.participants)
     except LifeHistoryError as exc:
         _raise_life_http_error(exc)
-    finally:
-        _close_optional_backend(backend)
-    return {"ok": True, **result}
+    return await _offered(offer, consider, user_id)
 
 
 @router.post("/admin/life/experiences/upload")
@@ -103,8 +104,10 @@ async def admin_life_ingest_upload(
     file: UploadFile = File(...),
     title: str = Form(""),
     participants: str = Form(""),
+    consider: bool = True,
+    user_id: str = "",
 ) -> dict:
-    """Digest a browser-uploaded text or Markdown file into Life History."""
+    """Offer a browser-uploaded text or Markdown file to the character."""
     from runtime.life_history import LifeHistoryError, LifeHistoryStore
 
     filename = api_mod._upload_filename(file, fallback="uploaded-experience.txt")
@@ -120,23 +123,37 @@ async def admin_life_ingest_upload(
         label="Life History file",
     )
     text = payload.decode("utf-8", errors="replace")
-
-    config = api_mod._load_runtime_config()
-    backend = api_mod._optional_life_llm_backend(config)
     try:
-        with LifeHistoryStore(config) as store:
-            result = store.ingest_uploaded_text(
-                filename=filename,
-                text=text,
-                title=title,
-                participants=_split_form_list(participants),
-                llm_client=backend,
-            )
+        with LifeHistoryStore(api_mod._load_runtime_config()) as store:
+            offer = store.offer_uploaded_text(filename=filename, text=text, title=title,
+                                              participants=_split_form_list(participants))
     except LifeHistoryError as exc:
         _raise_life_http_error(exc)
-    finally:
-        _close_optional_backend(backend)
-    return {"ok": True, **result}
+    return await _offered(offer, consider, user_id)
+
+
+@router.get("/admin/life/offers")
+async def admin_life_offers() -> dict:
+    """Documents offered to the character, with what it decided each time. Nothing here is deleted."""
+    from runtime.life_history import LifeHistoryStore
+
+    with LifeHistoryStore(api_mod._load_runtime_config()) as store:
+        return {"offers": store.list_offers()}
+
+
+@router.post("/admin/life/offers/{offer_id}/offer")
+async def admin_life_offer_again(offer_id: int, user_id: str = "") -> dict:
+    """Offer a document again (one that was declined, or not yet read). Each offer is a new decision."""
+    from runtime.life_history import LifeHistoryError, LifeHistoryStore
+
+    try:
+        with LifeHistoryStore(api_mod._load_runtime_config()) as store:
+            offer = store.get_offer(offer_id, with_text=False)
+    except LifeHistoryError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    if offer["status"] == "read":
+        raise HTTPException(status_code=409, detail="The character has already read this document.")
+    return await _offered(offer, True, user_id)
 
 
 @router.get("/admin/life/experiences")
@@ -204,13 +221,21 @@ async def admin_get_constitution() -> dict:
 
 @router.put("/admin/identity/constitution")
 async def admin_set_constitution(req: AdminConstitutionRequest) -> dict:
+    """Save the owner's letter and offer it to the character, which decides whether to read it."""
     from runtime.life_history import LifeHistoryError, LifeHistoryStore
 
+    config = api_mod._load_runtime_config()
     try:
-        with LifeHistoryStore(api_mod._load_runtime_config()) as store:
-            return {"ok": True, **store.set_constitution(req.constitution)}
+        with LifeHistoryStore(config) as store:
+            saved = store.set_constitution(req.constitution)
     except LifeHistoryError as exc:
         _raise_life_http_error(exc)
+    decision = None
+    if saved["offer"] is not None and not saved["read"]:
+        decision = await _consider(saved["offer"]["id"], req.user_id)
+        with LifeHistoryStore(config) as store:
+            saved = store.get_constitution()
+    return {"ok": True, **saved, "decision": decision}
 
 
 @router.get("/admin/life/open-questions")

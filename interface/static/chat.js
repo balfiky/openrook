@@ -1172,7 +1172,7 @@ async function wizardSaveLife() {
     wizardSkipLife();
     return;
   }
-  wizardShowResult('wiz-life-result', '', 'Digesting first experience...');
+  wizardShowResult('wiz-life-result', '', 'Offering the first document to the character...');
   try {
     const title = (document.getElementById('wiz-life-title')?.value || '').trim() || 'Initial formative context';
     const participants = splitLoose(document.getElementById('wiz-life-participants')?.value || '');
@@ -1202,7 +1202,7 @@ async function wizardSaveLife() {
     if (!res.ok) throw new Error((data && data.detail) || 'HTTP ' + res.status);
     wizardLifeStatus = 'digested';
     if (uploadInput) uploadInput.value = '';
-    wizardShowResult('wiz-life-result', 'ok', 'First experience digested into Life History.');
+    wizardShowResult('wiz-life-result', 'ok', 'First document offered. The character decides whether to read it; it is kept either way.');
     setTimeout(() => wizardGoto(6), 250);
   } catch (err) {
     wizardShowResult('wiz-life-result', 'error', 'Life History save failed: ' + err.message);
@@ -1221,7 +1221,7 @@ function wizardRenderSummary() {
     '<div>Tools: <strong>' + esc(gv('wiz-tools_enabled') === 'true' ? ('Enabled / ' + (gv('wiz-autonomy_level') || 'assisted')) : 'Disabled') + '</strong></div>' +
     '<div>Shell tool: <strong>' + esc(gv('wiz-shell_tool_enabled') === 'true' ? 'Enabled' : 'Disabled') + '</strong></div>' +
     '<div>Character: <strong>' + esc((wizardCurrentPreset() || {}).label || 'Custom') + '</strong></div>' +
-    '<div>First experience: <strong>' + esc(wizardLifeStatus === 'digested' ? 'Digested into Life History' : 'Skipped') + '</strong></div>' +
+    '<div>First experience: <strong>' + esc(wizardLifeStatus === 'digested' ? 'Offered to the character (it decides whether to read it)' : 'Skipped') + '</strong></div>' +
     (preset && preset.base_url ? '<div>Endpoint: <strong>' + esc(gv('wiz-llm_base_url') || preset.base_url) + '</strong></div>' : '') +
     (preset ? '<div>Model: <strong>' + esc(gv('wiz-llm_model') || (preset.backend === 'codex' ? 'Codex default' : 'Not selected')) + '</strong></div>' : '');
 }

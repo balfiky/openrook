@@ -186,6 +186,8 @@ async def run_protocol(
                 except ResearchStudyLimit:
                     break
             values = config.to_yaml_dict()
+            # Protocols were written for a blank start: one that does not state its start keeps it.
+            values["research_birth_policy"] = "uncommitted"
             values.update(condition.get("runtime", {}))
             values["data_dir"] = str(root / f"replicate_{replicate + 1}" / f"condition_{index + 1}")
             values["telegram_allowlist"] = set(values.get("telegram_allowlist", []))

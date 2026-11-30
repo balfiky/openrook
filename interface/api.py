@@ -775,7 +775,7 @@ async def update_config(req: ConfigUpdateRequest) -> dict:
         life_calls_per_hour=_keep(req.life_calls_per_hour, existing.life_calls_per_hour),
         character_independence=_keep(req.character_independence, existing.character_independence),
         research_mode=_keep(req.research_mode, existing.research_mode),
-        research_birth_policy=_keep_str(req.research_birth_policy, existing.research_birth_policy, fallback="uncommitted"),
+        research_birth_policy=_keep_str(req.research_birth_policy, existing.research_birth_policy, fallback="configured"),
         research_action_framing=_keep_str(req.research_action_framing, existing.research_action_framing, fallback="agent_owned"),
         research_action_feedback=feedback_mode,
         research_execution_mode=execution_mode,

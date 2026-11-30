@@ -408,7 +408,7 @@ applying the tracking removal; restore your backup afterward if needed.
 <summary><strong>What's new</strong> — OpenRook and experience-grounded autonomy (full notes in <a href="CHANGELOG.md">CHANGELOG.md</a>)</summary>
 
 - **OpenRook branding** — new package, commands, UI, and Python API names, with legacy command/import/environment compatibility.
-- **Persistent research subject** — uncommitted birth policy, autonomous background activity, passive observation, and uncorrected expression.
+- **Persistent research subject** — setup-personality start by default (a blank start is an option), autonomous background activity, passive observation, and uncorrected expression.
 - **Closed-loop action and learning** — durable goals, action receipts, verified outcomes, revisable procedures, and history-conditioned choices.
 - **Functional affect controls** — compare expression-only appraisal, retrieval-connected appraisal, and a label-free numerical control.
 - **Reliability fixes** — first-use identity storage, inference outside SQLite write transactions, legacy theme preservation, and optional appraisal fallback.

@@ -426,6 +426,7 @@
   "self:",
   "self:interests:",
   "self_development",
+  "skills",
   "source_ref",
   "stage_timings_ms",
   "state_after",
@@ -585,6 +586,7 @@
   "self_trait_changes",
   "self_updates",
   "self_updates_provided",
+  "stance",
   "summary",
   "title"
  ],
@@ -615,5 +617,15 @@
   "risk_flags",
   "root",
   "skills"
+ ],
+ "pipeline/skill_use.py::record_skill_use": [
+  "offered",
+  "reply",
+  "used"
+ ],
+ "pipeline/skill_use.py::note_skills_offered": [
+  "not_asked",
+  "offered",
+  "used"
  ]
 }

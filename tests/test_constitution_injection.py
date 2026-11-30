@@ -20,6 +20,7 @@ SENTINEL = "CONSTITUTION_E2E_SENTINEL_2XQ7"
 def _provider_with_constitution() -> dict:
     return {
         "constitution": SENTINEL,
+        "letter_read": True,
         "beliefs": [],
         "drives": [],
         "recent_evolution": [],
