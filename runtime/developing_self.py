@@ -298,7 +298,7 @@ class DevelopingSelf:
     def consolidate(self, experience_id: int, proposals: list, *, text: str,
                     quality: float, influence: float, person_ids: list[str] | None = None,
                     sources: list[str] | None = None, shown: list[dict] | None = None,
-                    sitting: str | None = None) -> list[dict]:
+                    sitting: str | None = None, replies: list[str] | None = None) -> list[dict]:
         """Take grounded observations into the self, at two speeds.
 
         Every item says which shown record it is about (``record``: an id, or
@@ -309,9 +309,14 @@ class DevelopingSelf:
 
         Grounding. The quote must be a run of whole words, long enough to say
         something, of one of ``sources``: what the other person said, the
-        document that was read, or what a tool returned. Serialized state, a
-        summary and the character's own words are never sources. A passage
-        counts once per record however it is quoted again.
+        document that was read, or what a tool returned. For the fast lane it
+        may instead come from ``replies``: what the character itself said, and
+        delivered, in answer to something said to it in the same episode. That
+        is how it responded to a real experience, which is what shows a view
+        formed or an interest taken. The slow lane takes no such quote.
+        Serialized state, a summary, its own description and anything it said
+        with nothing before it are never quoted. A passage counts once per
+        record however it is quoted again.
 
         Sittings. A sitting (one conversation from start to end, or one
         document) counts once for a record and once against it. So one sitting
@@ -346,7 +351,9 @@ class DevelopingSelf:
             named = str(raw.get("key", "")).strip()[:160]
             step = {"domain": domain, "key": named, "record": raw.get("record"),
                     "matched": None, "lane": "fast" if domain in FAST_DOMAINS else "slow", "status": "rejected",
-                    "size": 0.0, "experience_id": experience_id, "sitting": sitting}
+                    "size": 0.0, "experience_id": experience_id, "sitting": sitting,
+                    # What the digest actually gave, so a rejection can be understood later.
+                    "given": sorted(str(name) for name in raw)}
             steps.append(step)
             if domain not in SLOW_DOMAINS | FAST_DOMAINS:
                 step["reason"] = "unknown_domain"
@@ -357,10 +364,14 @@ class DevelopingSelf:
                 if not key:
                     step["reason"] = "no_key"
                     continue
-                if key in state[domain] or record_id(domain, key) in taken:
+                if key in state[domain] or record_id(domain, key) in by_id:
+                    # It called it new and gave it the exact name of a record of the same kind:
+                    # it plainly names that record. No wording is compared; the name is the same.
+                    step["matched"], step["matched_by"] = record_id(domain, key), "key"
+                elif record_id(domain, key) in taken:
                     step["reason"] = "key_in_use"
                     continue
-                if domain == "dispositions":
+                elif domain == "dispositions":
                     # Temperament is authored. Experience moves it; it does not add to it.
                     step["reason"] = "not_a_record_of_the_self"
                     continue
@@ -390,8 +401,13 @@ class DevelopingSelf:
                 step["reason"] = "not_an_observation"
                 continue
             run = next((quoted_run(evidence, source) for source in sources if backs_claim(evidence, source)), None)
+            step["quoted"] = "what_was_said_to_it"
+            if not run and domain in FAST_DOMAINS:
+                run = next((quoted_run(evidence, reply) for reply in replies or () if backs_claim(evidence, reply)), None)
+                step["quoted"] = "its_own_reply"
             if not run:
                 step["reason"] = "evidence_not_in_material"
+                del step["quoted"]
                 continue
             if not reason:
                 step["reason"] = "no_reason"

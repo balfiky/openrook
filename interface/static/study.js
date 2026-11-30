@@ -166,7 +166,8 @@ function developmentBlock(development) {
       const row = el("tr");
       row.append(el("td", "", step.lane), el("td", "", step.domain + ": " + step.key),
         el("td", "", step.matched ? "same as " + step.matched : String(step.record ?? "(no answer)")),
-        el("td", "", (step.side === "against" ? "against it: " : "") + (step.kind || step.status).replaceAll("_", " ") + (step.reason ? ": " + step.reason.replaceAll("_", " ") : "")),
+        el("td", "", (step.side === "against" ? "against it: " : "") + (step.kind || step.status).replaceAll("_", " ") + (step.reason ? ": " + step.reason.replaceAll("_", " ") : "")
+          + (step.quoted === "its_own_reply" ? " (quoting its own reply)" : "")),
         el("td", "", step.status === "accepted" ? number(step.size) : "-"));
       table.append(row);
     }

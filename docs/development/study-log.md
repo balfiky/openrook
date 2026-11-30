@@ -43,7 +43,9 @@ digested after the reply, and one line per item the digest proposed (`steps`) wi
 or `slow`), its sitting, the record it said it was about (`record` as answered, `matched` when that
 was a shown id), whether it was for or against the record (`side`), what became of it (`accepted`
 with `kind` and signed `size`, `waiting_for_a_second_experience`, `no_change`, or `rejected` with
-`reason`) and the experience it belongs to. A rewrite of its own description or a refused one
+`reason`), which fields the digest gave (`given`), whether the quote was something said to it or its
+own reply (`quoted`), `matched_by: key` when a "new" item used a record's exact name, and the
+experience it belongs to. A rewrite of its own description or a refused one
 (`description`), an older episode digested late or given up on (`backlog`), undigested turns handed
 to Life History (`handed_on`) and waiting episodes that were let go (`dropped`) are in the same place.
 Development at a session's end has no turn, so it is written as an entry of kind `development`

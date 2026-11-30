@@ -269,15 +269,22 @@ The current conversational policy is `willingness-1.4`. See
 - Grounding: a reason, an observation, and a quote held to
   `core/perception.py::backs_claim` (whole words in a row, substantive, by
   Unicode category) against what was said to the character or read by it: the
-  other person's turns, the document, real tool output. Never serialized state,
-  a summary, its own replies or its own description. A passage counts once per
-  record by the run of words it resolves to (`quoted_run`), not by the string.
+  other person's turns, the document, real tool output. The fast lane also
+  takes a quote of the character's own delivered reply to something said to it
+  in the same episode (how it responded to a real experience); the slow lane
+  never does. Never serialized state, a summary, its own description, an
+  undelivered draft, or words of its own with nothing before them. A passage
+  counts once per record by the run of words it resolves to (`quoted_run`),
+  not by the string.
 - A repeat is matched by meaning, by the digest. Digestion is shown the existing
   records with ids (`shown_records`, slow observations that still wait among
   them; attitudes toward people not present are neither shown nor in its copy
   of the self) and answers `record` for every item: a shown id, or `new` with an
   unused key. Anything else is rejected and recorded with its reason, never
-  guessed. A digest in which no item gives a usable answer is undigested, not
+  guessed; `new` under the exact key of a record of the same kind is that
+  record. The protocol text names every field exactly, lists the people
+  present, and describes without recommending; keep
+  `tests/test_development_live_replay.py` (a real model's answers) passing. A digest in which no item gives a usable answer is undigested, not
   empty. A record may be reworded by evidence: each wording keeps the support of
   the sittings that used it, the record shows the best supported one and keeps
   the rest. Add no text similarity, keyword or word-list matching anywhere here.

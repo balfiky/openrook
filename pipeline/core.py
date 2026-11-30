@@ -3020,9 +3020,6 @@ class CognitivePipeline:
         """Digest the turns that wait. While the session runs, turns no model digested stay
         here (and in the saved session); when it ends they are handed to Life History to wait."""
         from runtime.life_history import LifeHistoryStore
-        dialogue = [item for turn in self._development_history for item in (
-            {"role": "user", "content": turn["user"]},
-            {"role": "assistant", "content": turn["expression"]})]
         material = self._episode_material(self._development_history)
         self._development_new = 0
         with LifeHistoryStore(self._runtime_config) as store:

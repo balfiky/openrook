@@ -535,7 +535,8 @@ well established). Values, traits, dispositions and drive baselines are the slow
 lane: at least two separate sittings and at most 0.03 a step. A sitting is one
 conversation or one document and counts once for a record and once against it.
 A quote must be whole words in a row from what was said to the character or read
-by it, never from serialized state or its own words. Digestion is shown the
+by it, or, for the fast lane, from its own delivered reply to that; never from
+serialized state, a summary or its own description. Digestion is shown the
 existing records with ids and says for each item which record it is about, or
 that it is new; an id it was not shown is rejected and recorded, and no wording
 is compared. No phrase list filters memories or documents, and session digestion

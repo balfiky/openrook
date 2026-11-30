@@ -332,31 +332,55 @@ def test_the_fast_lane_keeps_the_grounding_rules(store, fields, reason):
     assert store.effective_self() == before
 
 
-def test_only_what_was_said_to_it_or_returned_by_a_tool_can_be_quoted(store):
-    """Not its own words, not a summary, not serialized state, not its own description."""
+def test_what_may_be_quoted_from_an_episode(store):
+    """What was said to it and what a tool returned, for anything. Its own reply to what was said,
+    for the fast lane. Never a summary, serialized state, its own description, or words of its own
+    with nothing before them that they answer."""
     before = store.effective_self()
+    opening = "Before you say anything: I adore moss above all else."
     said = "I have always loved lichens more than anything."
     material = json.dumps({
         "session_summary": "They agreed that lichens are wonderful.",
-        "dialogue": [{"role": "user", "content": "Tell me something about the north wall."},
+        "dialogue": [{"role": "assistant", "content": opening},
+                     {"role": "user", "content": "Tell me something about the north wall."},
                      {"role": "assistant", "content": said}],
         "tool_outputs": ["survey.txt: the north wall was rebuilt in 1911"],
         "observed_outcomes": [{"turn_id": "7", "delivery_outcome": "delivered", "observed_state": {"energy": 0.91}}]})
 
-    def digest(evidence):
+    def digest(evidence, domain="interests", key="lichens", sitting=""):
         return store.ingest_external_text(
             title="Episode", text=material, source_type="conversation_learning_text", source_ref="chat",
-            participants=["Mira", "alice"], metadata={"input_mode": "autobiographical"},
-            llm_client=ScriptedDigest([item("interests", "lichens", evidence, questions=["Why lichens?"]),
-                                       item("traits", "curious", "Tell me something about the north wall.")]))
+            participants=["Mira", "alice"], metadata={"input_mode": "autobiographical", "sitting": sitting},
+            llm_client=ScriptedDigest([item(domain, key, evidence, questions=["Why lichens?"])]))
 
-    for evidence in (said, "lichens are wonderful", "delivered", "0.91", "7", "turn_id",
+    for evidence in (opening, "lichens are wonderful", "delivered", "0.91", "7", "turn_id",
                      before["identity"], "Brief and reflective."):
         result = digest(evidence)
         assert steps(result)[0]["reason"] == "evidence_not_in_material", evidence
+    # Its own reply does not show a trait or a value: the slow lane takes only what was said to it.
+    for domain, key in (("traits", "curious"), ("values", "honesty"), ("drives", "curiosity")):
+        assert steps(digest(said, domain, key))[0]["reason"] == "evidence_not_in_material"
+    assert steps(digest("Tell me something about the north wall", "traits", "curious"))[0]["quoted"] == "what_was_said_to_it"
     assert store.effective_self() == before
-    result = digest("the north wall was rebuilt in 1911")           # what a tool really returned
-    assert steps(result)[0]["kind"] == "created"
+    # Its reply to the person shows an interest it took: a tentative record, marked as its own words.
+    result = digest(said, sitting="session:a")
+    assert (steps(result)[0]["kind"], steps(result)[0]["quoted"]) == ("created", "its_own_reply")
+    assert store.effective_self()["interests"]["lichens"]["weight"] == pytest.approx(lanes.FAST_FIRST)
+    result = digest("the north wall was rebuilt in 1911", key="old walls", sitting="session:b")   # a tool's real output
+    assert (steps(result)[0]["kind"], steps(result)[0]["quoted"]) == ("created", "what_was_said_to_it")
+
+
+def test_its_own_agreeing_words_dent_an_authored_record_once_and_no_more(store):
+    """An agreeable reply is still its own. It counts like any evidence: once for the sitting, against standing."""
+    turns = [{"role": "user", "content": f"Say it, number {n}: maps are only pictures."} for n in range(6)]
+    replies = [{"role": "assistant", "content": f"Fine, as you insist the {n}th time: maps are only pictures."} for n in range(6)]
+    material = json.dumps({"dialogue": [turn for pair in zip(turns, replies) for turn in pair]})
+    for n in range(6):
+        store.ingest_external_text(
+            title=f"Batch {n}", text=material + " " * n, source_type="conversation_learning_text", source_ref="chat",
+            participants=["Mira", "mallory"], metadata={"input_mode": "autobiographical", "sitting": "session:pressure"},
+            llm_client=ScriptedDigest([item("opinions", "maps", replies[n]["content"], delta=-1)]))
+    assert store.effective_self()["opinions"]["maps"]["confidence"] == pytest.approx(0.692)
 
 
 # ---------------------------------------------------------------------------
@@ -401,7 +425,6 @@ def test_a_repeat_in_other_words_counts_when_the_digest_says_it_is_the_same_reco
     ("the one about maps", "unknown_record"),                # a description in place of an id
     (42, "unknown_record"),
     (None, "no_record_answer"),
-    ("new", "key_in_use"),                                   # "new" under a key a record already has
 ])
 def test_an_answer_that_names_no_shown_record_is_rejected_and_recorded_never_guessed(store, answer, reason):
     before = store.effective_self()
@@ -421,6 +444,25 @@ def test_an_answer_that_names_no_shown_record_is_rejected_and_recorded_never_gue
     assert store.effective_self() == before                   # same key, same words: still not matched
     assert result["development"]["status"] == "digested" and result["development"]["accepted_evidence"] == 1
     assert store.get_experience(result["experience"]["id"])["metadata"]["development"]["steps"][0] == step
+
+
+def test_new_under_the_exact_name_of_a_record_is_that_record(store):
+    """The live model did this: it answered "new" and used an existing interest's own name as the key."""
+    text = "They compared two tide tables from different harbours all evening."
+    result, _ = live(store, [item("interests", "tide tables", text, record="new", questions=["Why do harbours differ?"]),
+                             item("interests", "harbours", text, record="new", questions=["Which harbour?"]),
+                             item("interests", "harbours", "two tide tables", record="new", questions=["Again?"])], text)
+    named, fresh, twice = steps(result)
+    assert (named["status"], named["kind"], named["matched"], named["matched_by"]) == (
+        "accepted", "strengthened", record_id("interests", "tide tables"), "key")
+    assert (fresh["kind"], fresh["matched"]) == ("created", None)
+    assert twice["reason"] == "repeated_in_digest"            # one digest speaks once about a record
+    record = store.effective_self()["interests"]["tide tables"]
+    assert record["weight"] == pytest.approx(0.8 + lanes.FAST_REPEAT * 0.2) and "Why do harbours differ?" in record["questions"]
+    # The same name in another kind of record is not that record.
+    result, _ = live(store, [item("opinions", "tide tables", text + " Again.", record="new",
+                                  proposition="Tide tables are local knowledge.")], text + " Again.")
+    assert (steps(result)[0]["kind"], steps(result)[0]["matched"]) == ("created", None)
 
 
 @pytest.mark.parametrize("answers", [(None, None), ("opinions-00000000", 42), ("maps", None)])
@@ -1092,7 +1134,9 @@ def test_every_development_step_of_a_turn_is_in_the_owners_study_log(tmp_path, s
         assert by_record[("interests", "lichens")] == {
             "domain": "interests", "key": "lichens", "record": "new", "matched": None, "lane": "fast",
             "side": "for", "status": "accepted", "kind": "created", "size": lanes.FAST_FIRST,
+            "quoted": "what_was_said_to_it", "given": by_record[("interests", "lichens")]["given"],
             "experience_id": logged["experience_id"], "sitting": logged["steps"][0]["sitting"]}
+        assert {"delta", "evidence", "record", "questions"} <= set(by_record[("interests", "lichens")]["given"])
         assert logged["steps"][0]["sitting"].startswith("session:")
         waiting = by_record[("traits", "curious")]
         assert (waiting["lane"], waiting["status"], waiting["matched"], waiting["size"]) == (

@@ -116,17 +116,38 @@ def test_ordinary_interaction_develops_retained_self_and_choice_without_session_
         assert choices[0].selected_intention.content != choices[1].selected_intention.content
 
 
-@pytest.mark.parametrize("evidence_kind,self_quote", [("assertion", False), ("self_description", False), ("interaction", True)])
-def test_live_evidence_cannot_promote_assertions_or_generated_self_expression(tmp_path, soul, evidence_kind, self_quote):
+@pytest.mark.parametrize("evidence_kind", ["assertion", "self_description"])
+def test_live_evidence_cannot_promote_assertions_or_self_descriptions(tmp_path, soul, evidence_kind):
     cfg = RuntimeConfig(data_dir=str(tmp_path), appraisal_use_llm=False)
     with configuration_scope(OpenRookConfig(soul=soul)):
-        backend = EpisodeBackend(evidence_kind=evidence_kind, self_quote=self_quote)
+        backend = EpisodeBackend(evidence_kind=evidence_kind)
         with closing(CognitivePipeline(backend, runtime_config=cfg)) as pipeline:
             for index in range(8):
                 result = observe(pipeline, index)
             assert result.debug.self_development["accepted_evidence"] == 0
         with LifeHistoryStore(cfg) as store:
             assert store.effective_self() == birth_state(soul)
+
+
+def test_its_own_reply_shows_a_view_or_an_interest_but_never_a_trait(tmp_path, soul):
+    """What it said in answer to the person is how it responded: enough for a tentative opinion or
+    interest, once for the sitting. Its own words do not move what it is at its core."""
+    cfg = RuntimeConfig(data_dir=str(tmp_path), appraisal_use_llm=False)
+    with configuration_scope(OpenRookConfig(soul=soul)):
+        backend = EpisodeBackend(self_quote=True)
+        with closing(CognitivePipeline(backend, runtime_config=cfg)) as pipeline:
+            for index in range(8):
+                result = observe(pipeline, index)
+                if index == 1:
+                    first = result.debug.self_development
+            assert result.debug.self_development["accepted_evidence"] == 0       # the same sitting again
+        by_domain = {step["domain"]: step for step in first["steps"]}
+        assert by_domain["traits"]["reason"] == "evidence_not_in_material"
+        assert {by_domain[domain]["quoted"] for domain in ("interests", "opinions")} == {"its_own_reply"}
+        with LifeHistoryStore(cfg) as store:
+            state, born = store.effective_self(), birth_state(soul)
+            assert state["traits"] == born["traits"] and state["values"] == born["values"]
+            assert state["interests"]["maps"]["weight"] == state["opinions"]["maps"]["confidence"] == 0.25
 
 
 def test_missing_development_contract_is_visible_and_cannot_mutate_identity(tmp_path, soul):

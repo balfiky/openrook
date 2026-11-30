@@ -91,16 +91,25 @@ An item needs a reason, a kind of evidence that is an observation, and a quote.
   `quoted_run`): a contiguous run of whole words, long enough to say something, matched by Unicode
   category with no word list. A single letter, a digit, part of a word or words that are not in a row
   are not quotes.
-- It must come from what was actually said to the character or read by it: the other person's turns,
-  the document, or what a tool returned. Serialized state, a session summary, the character's own
-  replies and its own description are never sources.
+- For any record it may come from what was actually said to the character or read by it: the other
+  person's turns, the document, or what a tool returned.
+- For the fast lane it may instead come from what the character itself said, and delivered, in reply
+  to something said to it in the same episode. A view it argued or a question it asked is how it
+  responded to a real experience, and that is what shows an opinion formed or an interest taken. The
+  step records which it was (`quoted`: `what_was_said_to_it` or `its_own_reply`).
+- The slow lane takes no quote of its own words: a value, trait, disposition or drive is shown only
+  by what was said to it or returned by a tool.
+- Never a source: serialized state, a session summary, its own description, a draft that was not
+  delivered, and anything it said with nothing before it that it answers (a self-claim).
 - A passage counts once per record however it is quoted again. Two quotes are the same passage when
   they resolve to the same run of words in the material, so changing a letter's case or a comma does
   not make a new one.
 - One digest speaks once about a record: its first usable item is taken.
 
-A wrong "this is an observation" label on a real quote still gets through. What limits the damage is
-the sitting rule and standing, not the label.
+A wrong "this is an observation" label on a real quote still gets through, and an agreeable reply
+is still the character's own reply. What limits the damage is the sitting rule and standing: a test
+has a person press the character into agreeing six times in one conversation, and the authored
+opinion is dented once.
 
 ### Rewording
 
@@ -128,7 +137,14 @@ in `record`:
 - `"new"`, with a `key` no record has yet.
 
 The runtime never compares wording to decide whether two things are the same. An answer that is not a
-shown id is rejected and recorded with its reason. It is never guessed.
+shown id is rejected and recorded with its reason. It is never guessed. One case is not a guess:
+`"new"` under the exact key of an existing record of the same kind names that record, and is taken
+as it (`matched_by: key`).
+
+The protocol the digest reads (`RECORD_ANSWER_PROTOCOL`, `EPISODE_EVIDENCE`, `DOMAIN_FIELDS`) names
+every field exactly, says that `delta` is a number, lists the people present (the ids an attitude
+uses), and says that the record list is what exists so far, not the range of what an entry can be
+about. It describes; it does not recommend proposing anything.
 
 Slow-lane observations that are waiting for their second sitting are shown too, marked `pending`.
 Attitudes toward people who are not part of the experience are not shown, and are left out of the
@@ -247,6 +263,26 @@ the calls it used.
   read (waiting, failed or dropped).
 
 Changes are recorded in a `self_changes` table from this version on.
+
+## What the first live check showed
+
+A newborn packaged character talked about beekeeping with a person in two sittings on a real model.
+Digestion ran and answered with ids, but the only change was one authored interest strengthened by
+0.078: no interest in bees, no record of the view it argued, no attitude toward the person.
+`tests/fixtures/phase4_live_digests.json` keeps that dialogue and what each digest proposed;
+`tests/test_development_live_replay.py` replays it. Four causes, all in the runtime's rules or
+prompt, not in the model's reading:
+
+| What happened | Why | Now |
+|---|---|---|
+| 8 items rejected `evidence_not_in_material` | The digest quoted what the character said. Only the other person's words counted, so a view of its own could not be grounded at all | Its delivered reply to something said to it grounds a fast-lane item |
+| 5 slow items rejected `no_change_stated` | The prompt said "signed delta"; the model wrote a field called `signed` | The protocol names each field exactly; each step lists the fields the digest gave (`given`) |
+| 1 item rejected `key_in_use` | The digest answered `"new"` with the exact name of an existing interest | Taken as that record |
+| Nothing new proposed, and no attitude | The prompt led with the record list and never gave the ids of the people present | The protocol says what an entry can be about and lists the people present |
+
+With the same answers the replay now accepts 7 items where the live run accepted 1. It still
+records nothing new, because those answers proposed nothing new: whether a real model does so under
+the reworded protocol is for the next live check.
 
 ## Limits
 
