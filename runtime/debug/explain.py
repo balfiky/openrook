@@ -17,7 +17,6 @@ def explain_turn(debug: Any) -> dict[str, str]:
     life = getattr(debug, "life_history_context", {}) or {}
     influence = getattr(debug, "life_influence", None)
     life_effects = getattr(debug, "life_influence_effects", {}) or {}
-    defense = getattr(debug, "defense_activation", None)
     self_check_issues = getattr(debug, "self_check_issues", []) or []
     decision = getattr(debug, "turn_decision", None)
 
@@ -33,7 +32,7 @@ def explain_turn(debug: Any) -> dict[str, str]:
         ),
         "life_history": _life_history(life, influence, life_effects),
         "tools": _tools(tool_trace),
-        "limits": _limits(defense, self_check_issues, getattr(debug, "dignity_outcome", "clear")),
+        "limits": _limits(self_check_issues, getattr(debug, "dignity_outcome", "clear")),
     }
 
 
@@ -250,14 +249,10 @@ def _life_history(life: dict[str, Any], influence: Any, effects: dict[str, Any])
     return " ".join([summary, *details])
 
 
-def _limits(defense: Any, self_check_issues: list[str], dignity_outcome: str = "clear") -> str:
-    if dignity_outcome == "fallback":
-        return "A short fallback was used because the draft violated the character's stance and one correction did not resolve it."
-    if defense is None and not self_check_issues:
+def _limits(self_check_issues: list[str], dignity_outcome: str = "clear") -> str:
+    if not self_check_issues:
         return "No response safeguard or self-check correction was triggered."
     parts: list[str] = []
-    if defense is not None:
-        parts.append("A response safeguard adjusted how I approached this reply.")
     if self_check_issues:
         count = len(self_check_issues)
         parts.append(

@@ -284,8 +284,9 @@ def test_the_threshold_rules_and_fixed_openers_are_gone():
         for former in ("on my mind", "been thinking", "Should I continue", "wanted to follow up"):
             assert former not in text, (path, former)
     assert "evaluate_proactive" not in (ROOT / "pipeline/core.py").read_text(encoding="utf-8")
-    # The former settings load and decide nothing.
-    assert RuntimeConfig(proactive_idle_threshold=0, proactive_density_reference=0).life_enabled is True
+    # The former thresholds are gone; a configuration file that still names them loads.
+    assert not hasattr(RuntimeConfig(), "proactive_idle_threshold")
+    assert RuntimeConfig().life_enabled is True
 
 
 # ---------------------------------------------------------------------------

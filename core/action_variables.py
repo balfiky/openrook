@@ -13,7 +13,6 @@ Section 8 shaping rules:
   - low energy    → lower persistence, lower urgency
   - high resolution → higher persistence (closing loops)
   - high bonding/trust → higher risk tolerance, higher autonomy bias
-  - defense active → lower risk tolerance, lower autonomy bias
 """
 
 from __future__ import annotations
@@ -29,7 +28,6 @@ def _clamp(value: float) -> float:
 def derive_action_variables(
     state: ModulatorState,
     trust: float = 0.5,
-    defense_active: bool = False,
     life_influence: LifeInfluence | None = None,
     read_only_action: bool = False,
 ) -> ActionVariables:
@@ -39,19 +37,16 @@ def derive_action_variables(
         state: Current modulator snapshot (arousal, valence, certainty,
                bonding, energy, resolution).
         trust: Trust level toward the current person (0.0-1.0).
-        defense_active: Whether a defense mechanism fired this turn.
 
     Returns:
         ActionVariables with all five derived values clamped to [0, 1].
     """
     # -- risk_tolerance --
-    # Higher with certainty and trust; lower under defense
+    # Higher with certainty and trust
     risk_tolerance = 0.5
     risk_tolerance += (state.certainty - 0.5) * 0.3   # confident → riskier
     risk_tolerance += (trust - 0.5) * 0.2              # trusted user → riskier
     risk_tolerance += (state.bonding - 0.5) * 0.1      # bonded → slightly riskier
-    if defense_active:
-        risk_tolerance -= 0.15                          # defensive → cautious
 
     # -- action_urgency --
     # Higher with arousal and resolution; lower with low energy
@@ -72,17 +67,13 @@ def derive_action_variables(
     persistence_drive = 0.45
     persistence_drive += (state.resolution) * 0.25     # unfinished → persistent
     persistence_drive += (state.energy - 0.5) * 0.2    # energized → persistent
-    if defense_active:
-        persistence_drive -= 0.1                        # defensive → gives up easier
 
     # -- autonomy_bias --
-    # Higher with certainty and trust; lower under defense
+    # Higher with certainty and trust
     autonomy_bias = 0.5
     autonomy_bias += (state.certainty - 0.5) * 0.3    # confident → act alone
     autonomy_bias += (trust - 0.5) * 0.2              # trusted → act alone
     autonomy_bias += (state.bonding - 0.5) * 0.1      # bonded → act alone
-    if defense_active:
-        autonomy_bias -= 0.15                           # defensive → defer
 
     variables = ActionVariables(
         risk_tolerance=_clamp(risk_tolerance),

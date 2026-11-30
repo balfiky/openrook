@@ -337,10 +337,6 @@ def _collect_metrics(
         # Unresolved items
         metrics.unresolved_items_created += debug.unresolved_count
 
-        # Defense
-        if debug.defense_activation:
-            metrics.defense_activations += 1
-
     if proactive_response:
         metrics.proactive_count += 1
 

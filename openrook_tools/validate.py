@@ -43,7 +43,6 @@ EXPECTED_PACKAGE_FILES = {
     "config/values_seed.yaml",
     "config/semantic_memory.yaml",
     "config/prompts/generator.md",
-    "config/prompts/self_check.md",
     "config/prompts/digestion.md",
 }
 EXPECTED_DOCS = {

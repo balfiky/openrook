@@ -11,7 +11,6 @@ ablation result is untrustworthy.
 
 from __future__ import annotations
 
-import pytest
 
 from tests._fakes import MockLLMBackend
 from core.memory.relationship import NullRelationshipMemory, RelationshipMemory
@@ -27,8 +26,8 @@ class TestPipelineFeaturesDataclass:
         assert PipelineFeatures().disabled_labels() == []
 
     def test_labels_reflect_disabled_components(self):
-        f = PipelineFeatures(relationship_memory=False, defense=False)
-        assert set(f.disabled_labels()) == {"relationship_memory", "defense"}
+        f = PipelineFeatures(relationship_memory=False, self_intent=False)
+        assert set(f.disabled_labels()) == {"relationship_memory", "self_intent"}
         assert f.is_baseline() is False
 
 
@@ -141,107 +140,6 @@ class TestSemanticMemoryToggle:
         pipe.close()
 
 
-class TestInnerDialogueToggle:
-    def _pipeline(self, *, enabled: bool) -> CognitivePipeline:
-        return CognitivePipeline(
-            llm_backend=MockLLMBackend(response="I understand."),
-            features=PipelineFeatures(inner_dialogue=enabled),
-        )
-
-    def test_disabled_produces_empty_trace(self):
-        pipe = self._pipeline(enabled=False)
-        result = pipe.process("I'm really upset about this", user_id="alice")
-        trace = result.debug.dialogue_trace
-        assert trace is not None, "shape must stay stable — empty trace, not None"
-        assert trace.rounds == []
-        assert trace.final_candidate == ""
-        assert trace.total_llm_calls == 0
-        assert trace.reached_deadlock is False
-        pipe.close()
-
-    def test_disabled_does_not_create_deadlock_items(self):
-        pipe = self._pipeline(enabled=False)
-        before = len(pipe.engine.active_unresolved())
-        # A message that would normally trigger contradictions/deliberation
-        pipe.process("I love and hate you at the same time", user_id="alice")
-        after = len(pipe.engine.active_unresolved())
-        # No deadlock items added by inner-dialogue when it didn't run.
-        # (Other sources like contradictions can still add items, so just
-        # check the dialogue trace has reached_deadlock=False.)
-        # This test is primarily about the trace, handled above; here we
-        # confirm the system still completes a turn without crashing.
-        assert after >= before
-        pipe.close()
-
-    def test_disabled_means_no_inner_dialogue_content_in_prompt(self):
-        """Locks the 'no prompt injection' half of the toggle contract.
-
-        Scope note: the ``## Draft Response to Refine`` section (built by
-        ``_build_candidate_section``) consumes whatever sits in
-        ``ctx.candidate_response``. With inner_dialogue disabled but
-        defense still enabled, the defense mechanism can *independently*
-        fill that same slot with its suppression instruction — that is
-        defense doing its job, not an inner-dialogue leak. To cleanly
-        isolate the inner-dialogue contract we disable defense too in
-        this test, so any remaining content in the candidate slot would
-        have to come from inner dialogue.
-        """
-        pipe = CognitivePipeline(
-            llm_backend=MockLLMBackend(response="I understand."),
-            features=PipelineFeatures(inner_dialogue=False, defense=False),
-        )
-        pipe.process("I love and hate you at the same time", user_id="alice")
-        system_prompt = pipe._llm_backend.last_system_prompt
-        assert "## Draft Response to Refine" not in system_prompt, (
-            "inner-dialogue marker leaked into prompt despite both "
-            "inner_dialogue and defense being disabled"
-        )
-        pipe.close()
-
-
-class TestDefenseToggle:
-    def _pipeline(self, *, enabled: bool) -> CognitivePipeline:
-        return CognitivePipeline(
-            llm_backend=MockLLMBackend(response="I understand."),
-            features=PipelineFeatures(defense=enabled),
-        )
-
-    def test_disabled_never_records_activation(self):
-        pipe = self._pipeline(enabled=False)
-        # A scenario that would normally trigger defense
-        result = pipe.process("I'm furious and I hate you", user_id="alice")
-        assert result.debug.defense_activation is None
-        pipe.close()
-
-    def test_disabled_does_not_log_defense_events(self):
-        pipe = self._pipeline(enabled=False)
-        before_count = len(pipe.self_profile.get_profile().defense_log)
-        pipe.process("I'm furious and I hate you", user_id="alice")
-        after_count = len(pipe.self_profile.get_profile().defense_log)
-        assert after_count == before_count, (
-            "defense events must not accumulate when defense is disabled"
-        )
-        pipe.close()
-
-    def test_disabled_means_no_defense_section_in_prompt(self):
-        """Locks the 'no prompt injection' half of the toggle contract.
-
-        When disabled, the ``## Defense Filter`` section that the
-        generator injects when a defense is active (see
-        ``_build_defense_instruction_section``) must never appear in
-        the system prompt, even on a high-intensity message that would
-        normally trigger defense activation.
-        """
-        pipe = self._pipeline(enabled=False)
-        pipe.process("I am furious and I hate you right now!", user_id="alice")
-        system_prompt = pipe._llm_backend.last_system_prompt
-        assert "## Defense Filter" not in system_prompt, (
-            "defense instruction section leaked into prompt despite "
-            "feature being disabled"
-        )
-        pipe.close()
-
-
 class TestMultipleTogglesCombine:
     def test_all_disabled_pipeline_still_runs(self):
         """Turning everything off should not crash — just produce a minimal run."""
@@ -249,8 +147,6 @@ class TestMultipleTogglesCombine:
             llm_backend=MockLLMBackend(response="ok"),
             features=PipelineFeatures(
                 relationship_memory=False,
-                inner_dialogue=False,
-                defense=False,
                 semantic_memory=False,
             ),
         )
@@ -258,6 +154,11 @@ class TestMultipleTogglesCombine:
         assert result.response == "ok"
         assert isinstance(pipe.relationship_memory, NullRelationshipMemory)
         assert isinstance(pipe.semantic_memory, NullSemanticMemory)
-        assert result.debug.dialogue_trace.rounds == []
-        assert result.debug.defense_activation is None
         pipe.close()
+
+
+def test_retired_flags_are_still_accepted_and_change_nothing():
+    """Stored experiment manifests name the two retired components; they must still load."""
+    features = PipelineFeatures(inner_dialogue=False, defense=False)
+    assert features.is_baseline() is True
+    assert features.disabled_labels() == []

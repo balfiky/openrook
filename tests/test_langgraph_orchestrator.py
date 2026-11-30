@@ -80,7 +80,6 @@ def test_langgraph_shell_call_returns_tool_context() -> None:
         user_message="check the disk space",
         state=engine.state,
         person=None,
-        defense_active=False,
         engine=engine,
         autonomy_level="high_risk",
     )
@@ -105,7 +104,6 @@ def test_langgraph_no_tool_call_returns_empty_trace_without_fallback() -> None:
         user_message="hello",
         state=engine.state,
         person=None,
-        defense_active=False,
         engine=engine,
     )
 
@@ -141,7 +139,6 @@ def test_langgraph_runner_accepts_life_influence_and_records_action_effect() -> 
         user_message="what is your hostname?",
         state=engine.state,
         person=None,
-        defense_active=False,
         engine=engine,
         autonomy_level="high_risk",
         life_influence=LifeInfluence(competence_pressure=0.04),
@@ -168,7 +165,6 @@ def test_nothing_runs_when_the_model_selects_no_tool() -> None:
         user_message="how much disk space left",
         state=engine.state,
         person=None,
-        defense_active=False,
         engine=engine,
         autonomy_level="high_risk",
     )
@@ -206,7 +202,6 @@ def test_structured_router_handles_unseen_disk_phrasing() -> None:
         user_message="what is the root partition pressure on this box?",
         state=engine.state,
         person=None,
-        defense_active=False,
         engine=engine,
         autonomy_level="high_risk",
     )
@@ -251,7 +246,6 @@ def test_structured_router_uses_history_for_followup_reference() -> None:
         ),
         state=engine.state,
         person=None,
-        defense_active=False,
         engine=engine,
         autonomy_level="high_risk",
     )
@@ -294,7 +288,6 @@ def test_structured_router_handles_confirmation_after_pending_tool_request() -> 
         ),
         state=engine.state,
         person=None,
-        defense_active=False,
         engine=engine,
         autonomy_level="high_risk",
     )
@@ -377,7 +370,7 @@ def test_a_granted_task_is_offered_only_its_capabilities_and_is_given_as_data() 
 
     result = runner.run_tool_loop(
         user_message=selection.request, selection=selection, state=engine.state, person=None,
-        defense_active=False, engine=engine, autonomy_level="high_risk",
+        engine=engine, autonomy_level="high_risk",
     )
 
     assert len(executor.registry.list_tools()) > 20 and model.tools == ["system__hostname"]
@@ -392,6 +385,6 @@ def test_a_granted_task_is_offered_only_its_capabilities_and_is_given_as_data() 
     # Without a selection the runner behaves as before: the request text alone, every allowed tool.
     plain = _RecordingModel([AIMessage(content="done")])
     LangGraphToolRunner(executor=executor, base_url="http://localhost:8000/v1", model="test", chat_model=plain).run_tool_loop(
-        user_message="which machine is this?", state=engine.state, person=None, defense_active=False,
+        user_message="which machine is this?", state=engine.state, person=None,
         engine=engine, autonomy_level="high_risk")
     assert len(plain.tools) > 20 and plain.asked[0][1].content == "which machine is this?"

@@ -377,7 +377,6 @@ class TestToolLoopMultiStep:
                                         reason="test", expected_outcome="test"),
             state=engine.state,
             person=PersonProfile(person_id="u1", trust=0.7),
-            defense_active=False,
             executor=exe,
             engine=engine,
         )
@@ -408,7 +407,6 @@ class TestToolLoopMultiStep:
             active_plan,
             state=engine.state,
             person=PersonProfile(person_id="u1", trust=0.7),
-            defense_active=False,
             executor=exe,
             engine=engine,
         )
@@ -444,7 +442,6 @@ class TestToolLoopMultiStep:
             active_plan,
             state=engine.state,
             person=PersonProfile(person_id="u1", trust=0.7),
-            defense_active=False,
             executor=exe,
             engine=engine,
             autonomy_level="assisted",
@@ -697,7 +694,6 @@ class TestPhase7Regression:
                                         reason="test", expected_outcome="test"),
             state=engine.state,
             person=PersonProfile(person_id="u1", trust=0.7),
-            defense_active=False,
             executor=exe,
             engine=engine,
         )

@@ -273,16 +273,6 @@ class PersonProfile:
 
 
 @dataclass
-class DefenseEvent:
-    """Record of a single defense activation, stored in self-profile."""
-    timestamp: float
-    defense_type: str  # "rationalization" | "deflection" | "minimization" | "projection"
-    raw_intensity: float
-    expressed_intensity: float
-    suppression_delta: float
-
-
-@dataclass
 class SelfProfile:
     """The AI's model of itself — same mechanism as person profiles."""
     observed_traits: list[str] = field(default_factory=list)
@@ -291,7 +281,6 @@ class SelfProfile:
     triggers: list[str] = field(default_factory=list)
     dissonance: float = 0.0  # gap between self-model and recent behavior
     maturity_score: float = 0.0  # 0.0-1.0, grows with self-awareness (v2)
-    defense_log: list[DefenseEvent] = field(default_factory=list)
 
 
 @dataclass
@@ -574,10 +563,8 @@ class PipelineContext:
     short_term_history: list[ShortTermEntry] = field(default_factory=list)
     contradiction_flags: list[str] = field(default_factory=list)
     contagion: DetectedEmotion | None = None
-    # v2: inner dialogue candidate and defense instruction
+    # The candidate a self-directed turn carries (own-life matter), as data.
     candidate_response: str = ""
-    defense_instruction: str = ""
-    defense_state: dict[str, Any] = field(default_factory=dict)
     # Phase 11.3: response strategy hint for generator
     response_strategy: str = ""
     # Derived affect and agency stance
@@ -599,21 +586,8 @@ class PipelineContext:
     generator_prompt: str | None = None
 
 
-@dataclass
-class CoherenceVerdict:
-    """Deterministic response/vector fit verdict."""
-
-    score: float = 1.0
-    misalignments: list[str] = field(default_factory=list)
-    correction_note: str = ""
-
-    @property
-    def passed(self) -> bool:
-        return self.score >= 0.6 and not self.misalignments
-
-
 # ---------------------------------------------------------------------------
-# v2 Types — Resolution, Anticipation, Inner Dialogue, Defense
+# Resolution, and the trace a self-directed turn carries
 # ---------------------------------------------------------------------------
 
 @dataclass
@@ -671,16 +645,6 @@ class UnresolvedItem:
 
 
 @dataclass
-class Anticipation:
-    """Forward emotional prediction — what the system expects before processing."""
-    predicted_topics: list[str]
-    predicted_emotional_tone: str
-    modulator_pre_shifts: dict[str, float]
-    confidence: float  # 0-1
-    basis: str  # why this prediction
-
-
-@dataclass
 class DialogueRound:
     """One round of fast/slow path negotiation."""
     round_number: int
@@ -701,16 +665,6 @@ class InnerDialogueTrace:
     deadlock_resolution: Optional[str] = None  # "arbiter" | None
     dominant_path: str = "fast"  # "fast" | "slow" | "arbiter"
     tension_level: float = 0.0  # 0-1
-
-
-@dataclass
-class DefenseActivation:
-    """Record of a defense mechanism activation."""
-    defense_type: str  # "rationalization" | "deflection" | "minimization" | "projection"
-    raw_intensity: float
-    expressed_intensity: float
-    suppression_delta: float  # the gap — how much is being hidden
-    reason: str
 
 
 # ---------------------------------------------------------------------------
@@ -820,7 +774,7 @@ class ActionVariables:
     """Turn-level derived variables that shape tool decisions.
 
     Not stored modulators — computed fresh each turn from ModulatorState,
-    trust level, and defense state.
+    and trust level.
     """
     risk_tolerance: float = 0.5
     action_urgency: float = 0.3
@@ -913,7 +867,7 @@ class TaskTrace:
 
 
 # ---------------------------------------------------------------------------
-# Proactive Behavior — trigger model (Phase 8)
+# Proactive behavior — trigger model
 # ---------------------------------------------------------------------------
 
 class ProactiveTriggerSource(str, Enum):

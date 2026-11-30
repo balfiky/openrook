@@ -367,8 +367,7 @@ async function saveSettings() {
     tools_enabled: gb('cfg-tools_enabled'), autonomy_level: gv('cfg-autonomy_level'), tools_workspace: gv('cfg-tools_workspace'), shell_tool_enabled: gb('cfg-shell_tool_enabled'),
     life_enabled: gb('cfg-life_enabled'), life_wake_interval_seconds: gf('cfg-life_wake_minutes') * 60,
     life_calls_per_hour: gi('cfg-life_calls_per_hour'), life_actions_per_wake: gi('cfg-life_actions_per_wake'),
-    character_independence: gb('cfg-character_independence'), coherence_min_score: gf('cfg-coherence_min_score'),
-    coherence_max_regenerations: gi('cfg-coherence_max_regenerations'), pending_intake_ttl_turns: gi('cfg-pending_intake_ttl_turns'),
+    pending_intake_ttl_turns: gi('cfg-pending_intake_ttl_turns'),
     telegram_token: gv('cfg-telegram_token'), llm_api_key: gv('cfg-llm_api_key'),
     api_key: gv('cfg-api_key'),
     setup_completed: document.getElementById('cfg-setup_completed').checked,
@@ -410,9 +409,6 @@ function applySettings(payload) {
   sv('cfg-life_enabled', String(c.life_enabled !== false)); sv('cfg-life_wake_minutes', Math.round((c.life_wake_interval_seconds ?? 900) / 6) / 10);
   sv('cfg-life_calls_per_hour', c.life_calls_per_hour ?? 30);
   sv('cfg-life_actions_per_wake', c.life_actions_per_wake ?? 3);
-  sv('cfg-character_independence', String(!!c.character_independence));
-  sv('cfg-coherence_min_score', c.coherence_min_score??0.6);
-  sv('cfg-coherence_max_regenerations', c.coherence_max_regenerations??2);
   sv('cfg-pending_intake_ttl_turns', c.pending_intake_ttl_turns??3);
   sv('cfg-telegram_allowlist', (c.telegram_allowlist||[]).join('\n'));
   sv('cfg-telegram_token',''); sv('cfg-llm_api_key',''); sv('cfg-api_key','');

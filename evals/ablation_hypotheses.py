@@ -53,27 +53,6 @@ ABLATIONS: list[Ablation] = [
         ),
     ),
     Ablation(
-        label="no_inner_dialogue",
-        features=PipelineFeatures(inner_dialogue=False),
-        hypothesis=(
-            "Phase 11 assertions check strategy selection and modulator state, "
-            "both upstream of inner dialogue. No scenario failures are predicted; "
-            "this ablation primarily produces a metrics delta (LLM calls, latency) "
-            "that tells us what inner dialogue costs for no structural change."
-        ),
-        expected_failures=(),
-    ),
-    Ablation(
-        label="no_defense",
-        features=PipelineFeatures(defense=False),
-        hypothesis=(
-            "Defense shapes response wording; Phase 11 assertions check structural "
-            "outcomes (strategy, modulators, memory writes) that are upstream of "
-            "defense. No scenario failures are predicted."
-        ),
-        expected_failures=(),
-    ),
-    Ablation(
         label="no_semantic_memory",
         features=PipelineFeatures(semantic_memory=False),
         hypothesis=(
@@ -105,8 +84,7 @@ ABLATIONS: list[Ablation] = [
     ),
 
     # Negative control: all cognitive enrichment disabled (prompt-only baseline).
-    # Constitution + conversation window only — no memory retrieval, no inner
-    # dialogue, no defense, no life history. Quantifies the OpenRook value-add vs
+    # Constitution + conversation window only — no memory retrieval, no life history. Quantifies the OpenRook value-add vs
     # a bare LLM call.  Modulator-based assertions (adversarial, tool_recovery,
     # long_horizon) are expected to hold since the emotional engine is always
     # active. Scenarios that depend on any memory layer should fail.

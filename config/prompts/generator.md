@@ -37,5 +37,3 @@ Return only expression text. Honor component grants and actual execution receipt
 {tool_context}
 
 {self_intents}
-
-{defense_instruction}

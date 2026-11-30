@@ -601,7 +601,7 @@ def test_the_trace_exercises_every_call_that_hands_over_the_message(reached):
     finally:
         pipe.close()
     traced = {f"{path}::{qualname}" for path, qualname in reached.reached}
-    assert len(handed) >= 9 and sorted(set(handed) - traced) == []
+    assert len(handed) >= 8 and sorted(set(handed) - traced) == []
     # The same holds for the state object and for components handed to the decision.
     for label in ("pipeline/core.py::CognitivePipeline._commit_turn_decision",
                   "core/self_intent.py::conversation_proposals",

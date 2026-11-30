@@ -23,10 +23,6 @@
   "social comparison",
   "very low valence"
  ],
- "core/anticipation.py::AnticipationEngine._person_patterns": [
-  "bracing",
-  "lashes_out"
- ],
  "core/dual_process/tool_loop.py::_build_step_gate": [
   "execute"
  ],

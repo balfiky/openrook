@@ -401,16 +401,8 @@ class OpenRookConfig:
 
     # Prompt templates
     generator_prompt: str = ""
-    self_check_prompt: str = ""
     digestion_prompt: str = ""
-    contagion_prompt: str = ""
-    classify_event_prompt: str = ""
-    detect_topics_prompt: str = ""
     # v2 prompts
-    fast_path_prompt: str = ""
-    slow_path_prompt: str = ""
-    fast_path_revision_prompt: str = ""
-    arbiter_prompt: str = ""
     self_intent_prompt: str = ""
 
 
@@ -604,16 +596,8 @@ def load_config(config_dir: str | Path | None = None) -> OpenRookConfig:
 
     # --- Prompts ---
     cfg.generator_prompt = _load_prompt("generator.md", cdir)
-    cfg.self_check_prompt = _load_prompt("self_check.md", cdir)
     cfg.digestion_prompt = _load_prompt("digestion.md", cdir)
-    cfg.contagion_prompt = _load_prompt("contagion.md", cdir)
-    cfg.classify_event_prompt = _load_prompt("classify_event.md", cdir)
-    cfg.detect_topics_prompt = _load_prompt("detect_topics.md", cdir)
     # v2 prompts
-    cfg.fast_path_prompt = _load_prompt("fast_path.md", cdir)
-    cfg.slow_path_prompt = _load_prompt("slow_path.md", cdir)
-    cfg.fast_path_revision_prompt = _load_prompt("fast_path_revision.md", cdir)
-    cfg.arbiter_prompt = _load_prompt("arbiter.md", cdir)
     cfg.self_intent_prompt = _load_prompt("self_intent.md", cdir)
 
     return cfg

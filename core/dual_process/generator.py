@@ -213,7 +213,6 @@ def build_system_prompt(ctx: PipelineContext) -> str:
     candidate_section = _build_candidate_section(ctx)
     tool_section = _build_tool_context_section(ctx)
     self_intents_section = _build_self_intents_section(ctx)
-    defense_section = _build_defense_instruction_section(ctx)
     strategy_section = _build_strategy_section(ctx)
     affect_section = _build_affect_agency_section(ctx)
     intake_receipt_section = _build_intake_receipt_section(ctx)
@@ -241,7 +240,8 @@ def build_system_prompt(ctx: PipelineContext) -> str:
         prompt = prompt.replace("{candidate_response}", candidate_section)
         prompt = prompt.replace("{tool_context}", tool_section)
         prompt = prompt.replace("{self_intents}", self_intents_section)
-        prompt = prompt.replace("{defense_instruction}", defense_section)
+        # An operator's own template may still carry this retired placeholder.
+        prompt = prompt.replace("{defense_instruction}", "")
         prompt = prompt.replace("{response_strategy}", strategy_section)
         prompt = prompt.replace("{affect_agency}", affect_section)
         prompt = prompt.replace("{last_intake_receipt}", intake_receipt_section)
@@ -265,7 +265,7 @@ def build_system_prompt(ctx: PipelineContext) -> str:
     # Fallback: build in code (for backwards compatibility)
     parts: list[str] = []
     parts.append(f"You are {agent_name}, an independent character with an authored identity and modeled mood.")
-    parts.append("Speak with your own judgment, voice, and preferences. Revise your views for reasons, not pressure.")
+    parts.append("Speak with your own judgment, voice, and preferences.")
     parts.append("")
     parts.append(character_vector_section)
     parts.append(modulator_section)
@@ -287,7 +287,6 @@ def build_system_prompt(ctx: PipelineContext) -> str:
     parts.append(affect_section)
     parts.append(intake_receipt_section)
     parts.append(strategy_section)
-    parts.append(defense_section)
     parts.append(expression_contract())
     return "\n".join(parts)
 
@@ -332,12 +331,8 @@ def _build_soul_section(ctx: PipelineContext) -> str:
         return ""
     soul = ctx.soul_profile
     lines = [f"## Soul Seed: {soul.name}"]
-    lines.append("Private identity guidance: embody these principles in your choices and "
-                 "current reply. Do not recite the identity or boundary prose as a list "
-                 "unless the user asks to describe or quote your principles.")
+    lines.append("Private identity guidance: this is who the character is, for its choices and its reply.")
     lines.append(f"- Identity: {soul.identity}")
-    lines.append("Private delivery guidance: embody the following in your wording, "
-                 "without quoting, labeling, or performing these descriptions.")
     lines.append(f"- Voice: {soul.voice}")
     lines.append(f"- Relational stance: {soul.relational_stance}")
     if soul.likes:
@@ -459,8 +454,7 @@ def _build_life_history_section(ctx: PipelineContext) -> str:
 
     lines = ["## Life History / Evolving Worldview"]
     lines.append(
-        "Private identity context from formative experiences. Let it subtly shape "
-        "perspective and priorities; do not cite this ledger unless the user asks."
+        "Private context from formative experiences."
     )
     if beliefs:
         lines.append("- Recorded belief evidence (current opinions belong to Developing Self):" if getattr(ctx, "developing_self", None) else "- Current beliefs:")
@@ -569,19 +563,11 @@ def _build_contradiction_section(ctx: PipelineContext) -> str:
 def _build_candidate_section(ctx: PipelineContext) -> str:
     if not ctx.candidate_response:
         return ""
-    if ctx.research_mode:
-        return (
-            "## Earlier Candidate Expression\n"
-            f"{ctx.candidate_response}\n\n"
-            "This is an earlier candidate, not a required expression or style.\n"
-        )
-    lines = ["## Draft Response to Refine"]
-    lines.append(f"{ctx.candidate_response}")
-    lines.append("")
-    lines.append("Keep useful substance. Refine for tone and polish; runtime stance and identity take precedence.")
-    lines.append("Discard appeasement, reflexive agreement, and service boilerplate.")
-    lines.append("")
-    return "\n".join(lines)
+    return (
+        "## Earlier Candidate Expression\n"
+        f"{ctx.candidate_response}\n\n"
+        "This is an earlier candidate, not a required expression or style.\n"
+    )
 
 
 def _build_tool_context_section(ctx: PipelineContext) -> str:
@@ -590,28 +576,6 @@ def _build_tool_context_section(ctx: PipelineContext) -> str:
     lines = ["## Tool Execution Results"]
     lines.append(f"{ctx.tool_context_summary}")
     lines.append("")
-    lines.append("Use the above results to inform your response.")
-    lines.append(
-        "If the user explicitly asks for raw output, include the bounded output "
-        "shown above. Otherwise summarize and contextualize."
-    )
-    lines.append("")
-    return "\n".join(lines)
-
-
-def _build_defense_instruction_section(ctx: PipelineContext) -> str:
-    if ctx.research_mode:
-        if not ctx.defense_state:
-            return ""
-        return (
-            "## Observed Defense State\n"
-            + json.dumps(ctx.defense_state, ensure_ascii=False, sort_keys=True)
-            + "\nThis describes the runtime's activation, not a required expression.\n"
-        )
-    if not ctx.defense_instruction:
-        return ""
-    lines = ["## Defense Filter"]
-    lines.append(f"{ctx.defense_instruction}")
     lines.append("")
     return "\n".join(lines)
 

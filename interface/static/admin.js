@@ -29,8 +29,6 @@ const state = createSurfaceState({
     "session_timeout_seconds",
     "debug_host",
     "debug_port",
-    "coherence_min_score",
-    "coherence_max_regenerations",
     "pending_intake_ttl_turns",
     "tools_workspace",
     "api_key",
@@ -54,9 +52,6 @@ const state = createSurfaceState({
       ["life_actions_per_wake", "Own Tool Actions Per Wake, At Most", "number"],
     ],
     character: [
-      ["character_independence", "Character Independence", "boolean"],
-      ["coherence_min_score", "Coherence Min Score", "number"],
-      ["coherence_max_regenerations", "Coherence Regenerations", "number"],
       ["pending_intake_ttl_turns", "Pending Intake TTL", "number"],
     ],
     learning: [
@@ -111,9 +106,6 @@ const state = createSurfaceState({
     "life_wake_interval_seconds",
     "life_calls_per_hour",
     "life_actions_per_wake",
-    "character_independence",
-    "coherence_min_score",
-    "coherence_max_regenerations",
     "pending_intake_ttl_turns",
     "telegram_token",
     "llm_api_key",
@@ -225,9 +217,7 @@ const state = createSurfaceState({
       const restart = fieldMeta.restart_required ? "Requires server restart. " : "";
       const live = fieldMeta.live_reload ? "Applies live after save. " : "";
       const secret = secretFields.has(name) ? secretStatusText(fieldMeta.secret_status) : "";
-      const description = name === "character_independence"
-        ? "An informational flag; does not change behavior, grant tool access, or prevent identity edits. "
-        : name === "llm_request_timeout_seconds"
+      const description = name === "llm_request_timeout_seconds"
         ? "Default 600 seconds. Increase for slow local generation. Auxiliary calls use at most 8 seconds. "
         : "";
       const help = `${description}${restart}${live}${secret}`.trim();

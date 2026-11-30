@@ -11,7 +11,6 @@ import hashlib
 import json
 import logging
 import os
-import re
 from core.clock import clock as time
 from core.clock import identifiers as uuid
 from dataclasses import asdict, replace
@@ -25,7 +24,6 @@ from core.inference import CallCapReached, call_telemetry, expression_retry, fin
 from core.types import (
     AppraisalFrame,
     DetectedEmotion,
-    DefenseActivation,
     EmotionalEvent,
     EventType,
     InnerDialogueTrace,
@@ -103,10 +101,6 @@ from core.dual_process.generator import (
     ResponseGenerator,
     prompt_memory_context,
 )
-from core.dual_process.self_check import SelfChecker
-from core.dual_process.inner_dialogue import InnerDialogue
-from core.anticipation import AnticipationEngine
-from core.defense_mechanisms import DefenseMechanism
 from core.self_intent import (
     conversation_proposals, conversation_sources, ground_conversation_allocation, propose_self_intents,
 )
@@ -221,7 +215,7 @@ class CognitivePipeline(OwnLifeMixin):
             db_path: Per-user database path for memories, person profiles,
                      topic profiles, and person observations.
             self_db_path: Shared database path for self-model observations and
-                          defense history.  When None, falls back to db_path
+                          history.  When None, falls back to db_path
                           (single-DB mode, backward compatible).
             tool_executor: Optional ToolExecutor for agentic tool use.
                            When None, the tool loop is skipped entirely.
@@ -308,7 +302,7 @@ class CognitivePipeline(OwnLifeMixin):
         self.person_profiles = PersonProfileManager(self._person_profile_store, db_path=db_path)
         self.topic_profiles = TopicProfileManager(db_path=db_path)
 
-        # Shared self-model store (self observations + defense events)
+        # Shared self-model store (self observations)
         # WAL mode + busy timeout when shared DB is explicitly separated
         effective_self_db = self_db_path if self_db_path is not None else db_path
         self._self_profile_store = ProfileStore(
@@ -323,14 +317,6 @@ class CognitivePipeline(OwnLifeMixin):
 
         # Master generator uses fast backend (thinking off — prompt has full context)
         self.generator = ResponseGenerator(backend=self._llm_backend_fast)
-        # Self-checker: rule-based by default; LLM only for high-intensity turns
-        self.self_checker = SelfChecker(llm_client=None)
-        self._self_check_llm = SelfChecker(llm_client=self._llm_backend_fast)
-
-        # Inner dialogue uses fast backend (no thinking needed for gut reaction + evaluation)
-        self.inner_dialogue = InnerDialogue(backend=self._llm_backend_fast)
-        self.anticipation_engine = AnticipationEngine()
-        self.defense_mechanism = DefenseMechanism()
 
         # Values are seeded from the authored soul and remain stable unless updated deliberately.
         self.values = ValueHierarchy(values=dict(self._config.values))
@@ -598,9 +584,9 @@ class CognitivePipeline(OwnLifeMixin):
     def _process_turn(self, user_message: str, user_id: str = "default") -> PipelineResponse:
         """Process a user message through the full v2 cognitive pipeline.
 
-        Flow: anticipation → contagion → appraisal → context → event →
-              resolution → memory → profiles → contradiction → inner dialogue →
-              defense → master LLM → post-processing.
+        Flow: contagion → appraisal → context → event →
+              resolution → memory → profiles → contradiction → decision →
+              expression → review → post-processing.
 
         Returns the response text and full debug state.
         """
@@ -613,8 +599,7 @@ class CognitivePipeline(OwnLifeMixin):
             debug=DebugState(user_message=user_message, user_id=user_id),
         )
 
-        # Stage 1: deterministic pre-pass (Steps 0-11b). May short-circuit
-        # with a direct identity answer.
+        # Stage 1: deterministic pre-pass (Steps 0-11b).
         # Everything executed in these stages belongs to a granted component and runs inside its
         # execution scope. A call that reaches the executor here without one is denied.
         with turn_stages():
@@ -622,8 +607,8 @@ class CognitivePipeline(OwnLifeMixin):
             if short_circuit is not None:
                 return short_circuit
 
-            # Stage 2: gated deliberation — inner dialogue, tool loop,
-            # self-intent, defense shaping, response strategy (Steps 12-13b).
+            # Stage 2: deliberation — tool loop,
+            # self-intent, response strategy (Steps 12-13b).
             self._stage_deliberation(st)
 
             # Stage 3: master LLM generation (Step 14).
@@ -645,8 +630,7 @@ class CognitivePipeline(OwnLifeMixin):
         """Deterministic pre-pass (Steps 0-11b).
 
         Perception, engine update, memory/profile retrieval, and derived
-        affect. Returns a short-circuit PipelineResponse for identity
-        questions, otherwise None.
+        affect. Returns None; nothing in a turn answers before the decision.
         """
         debug = st.debug
         timings = st.timings
@@ -674,25 +658,6 @@ class CognitivePipeline(OwnLifeMixin):
         self._last_turn_time = now
         self._last_external_input_at = now
         self._last_state_update_at = now
-
-        # ---- Step 1: ANTICIPATION (0 LLM calls) ----
-        _ts = time.perf_counter()
-        recent_msgs = [
-            m["content"] for m in self._conversation_history
-            if m["role"] == "user"
-        ][-5:]
-        all_topics = self.topic_profiles.all_profiles()
-        topic_dict = {tp.topic: tp for tp in all_topics}
-
-        anticipation = self.anticipation_engine.predict(
-            recent_messages=recent_msgs,
-            person_profile=person,
-            topic_profiles=topic_dict,
-            current_state=self.engine.state,
-            unresolved_items=self.engine.active_unresolved(),
-        )
-        debug.anticipation = anticipation
-        timings["anticipation"] = (time.perf_counter() - _ts) * 1000
 
         # ---- Step 2: TONE — unknown until the message has been read ----
         _ts = time.perf_counter()
@@ -863,9 +828,12 @@ class CognitivePipeline(OwnLifeMixin):
         st.person = person
         self_prof = self.self_profile.get_profile()
         st.self_prof = self_prof
-        active_topics = self._detect_topics(user_message)
+        # The relationship topic and the topics in play come from the reading's quoted topics only;
+        # a stored topic profile is found by the reading's own name for it, never by searching the text.
+        relationship_topic = topic_of(appraisal.topics)
+        named = {str(name).casefold() for name in appraisal.topics}
+        active_topics = [tp for tp in self.topic_profiles.all_profiles() if tp.topic.casefold() in named]
         st.active_topics = active_topics
-        relationship_topic = active_topics[0].topic if active_topics else topic_of(appraisal.topics)
         st.relationship_topic = relationship_topic
         _ts = time.perf_counter()
         relationship_context = self.relationship_memory.build_context(
@@ -1064,7 +1032,7 @@ class CognitivePipeline(OwnLifeMixin):
         return component.description if not span or span in component.description else f"{component.description}\n{span}"
 
     def _stage_arguments(self, st: _TurnState) -> dict[str, Any]:
-        return dict(state=self.engine.state, person=st.person, defense_active=False, engine=self.engine,
+        return dict(state=self.engine.state, person=st.person, engine=self.engine,
                     agency_decision=st.agency_decision, autonomy_level=self._autonomy_level)
 
     def _selection(self, component: RequestComponent, receipts: list[ToolResult]) -> Selection:
@@ -1830,7 +1798,7 @@ class CognitivePipeline(OwnLifeMixin):
 
         # ---- Self-observations (1-3 per turn) ----
         self._record_self_observations(
-            event, st.detected, st.appraisal, st.defense, self.engine.state,
+            event, st.detected, st.appraisal, self.engine.state,
             gen_result.response,
             declined=bool(st.turn_decision is not None and st.turn_decision.declined
                           and debug.delivery_outcome.startswith("delivered")),
@@ -1851,18 +1819,6 @@ class CognitivePipeline(OwnLifeMixin):
         )
         if salience_delta:
             debug.life_influence_effects["memory_salience_delta"] = salience_delta
-
-        # ---- Persist defense event ----
-        if st.defense:
-            from core.types import DefenseEvent
-            de = DefenseEvent(
-                timestamp=time.time(),
-                defense_type=st.defense.defense_type,
-                raw_intensity=st.defense.raw_intensity,
-                expressed_intensity=st.defense.expressed_intensity,
-                suppression_delta=st.defense.suppression_delta,
-            )
-            self.self_profile.persist_defense_event(de)
 
         timings["total"] = (time.perf_counter() - st.t_total) * 1000
         debug.stage_timings_ms = timings
@@ -2095,7 +2051,6 @@ class CognitivePipeline(OwnLifeMixin):
         st: _TurnState,
         *,
         candidate_response: str = "",
-        defense_instruction: str = "",
         response_strategy: str = "",
         tool_context_summary: str = "",
         self_intents: list[SelfIntent] | None = None,
@@ -2126,8 +2081,6 @@ class CognitivePipeline(OwnLifeMixin):
             contradiction_flags=st.contradiction_flags,
             contagion=st.detected,
             candidate_response=candidate_response,
-            defense_instruction="" if self._research_mode else defense_instruction,
-            defense_state=asdict(st.defense) if self._research_mode and st.defense else {},
             response_strategy="" if self._research_mode else response_strategy,
             affect_state=st.affect_state,
             agency_decision=st.agency_decision,
@@ -2314,7 +2267,6 @@ class CognitivePipeline(OwnLifeMixin):
         action_vars = derive_action_variables(
             self.engine.state,
             trust=trust,
-            defense_active=False,
         )
         placeholder_intent = ToolIntent(
             tool_name=WRITE_FILE,
@@ -2459,7 +2411,6 @@ class CognitivePipeline(OwnLifeMixin):
         event: EmotionalEvent,
         detected: DetectedEmotion,
         appraisal: AppraisalFrame,
-        defense: DefenseActivation | None,
         state: ModulatorState,
         response: str,
         *,
@@ -2490,10 +2441,6 @@ class CognitivePipeline(OwnLifeMixin):
         if detected.valence < 0.3 and not appraisal.targets_assistant:
             observations.append(("empathetic", 0.6, "negative_user_emotion"))
 
-        # Defensive: defense mechanism fired
-        if defense is not None:
-            observations.append(("defensive", defense.raw_intensity, defense.defense_type))
-
         # Avoidant: avoidance topic active and energy low
         if state.energy < 0.3:
             observations.append(("avoidant", 0.5, "low_energy"))
@@ -2501,25 +2448,6 @@ class CognitivePipeline(OwnLifeMixin):
         # Cap at 3 observations per turn
         for trait, value, context in observations[:3]:
             self.self_profile.record_behavior(trait, value, context)
-
-    # ------------------------------------------------------------------
-    # Self-check gating
-    # ------------------------------------------------------------------
-
-    @staticmethod
-    def _should_use_llm_self_check(
-        event: EmotionalEvent,
-        contradiction_flags: list[str],
-        dialogue_trace: InnerDialogueTrace | None,
-    ) -> bool:
-        """Use the LLM self-check only when the turn truly warrants it."""
-        if event.intensity > 0.85:
-            return True
-        if contradiction_flags:
-            return True
-        if dialogue_trace is not None and dialogue_trace.reached_deadlock:
-            return True
-        return False
 
     # ------------------------------------------------------------------
     # Resolution source detection (v2)
@@ -3101,51 +3029,8 @@ class CognitivePipeline(OwnLifeMixin):
         """Classify user message into an EmotionalEvent.
 
         Always uses rule-based heuristics (0 LLM calls).
-        LLM classification available via _classify_event_via_llm() if needed.
         """
         return self._classify_event_via_rules(text, detected, appraisal)
-
-    def _classify_event_via_llm(
-        self,
-        text: str,
-        detected: DetectedEmotion,
-        appraisal: AppraisalFrame,
-    ) -> EmotionalEvent | None:
-        """LLM-based event classification. Returns None on failure."""
-        prompt_template = get_config().classify_event_prompt
-        if not prompt_template:
-            return None
-
-        prompt = prompt_template.replace("{arousal}", f"{detected.arousal:.2f}")
-        prompt = prompt.replace("{valence}", f"{detected.valence:.2f}")
-        prompt = prompt.replace("{certainty}", f"{detected.certainty:.2f}")
-        prompt = prompt.replace("{intensity}", f"{detected.intensity:.2f}")
-
-        try:
-            raw = self._llm_backend.generate(prompt, text)
-            raw = raw.strip()
-            if raw.startswith("```"):
-                raw = re.sub(r"^```(?:json)?\s*", "", raw)
-                raw = re.sub(r"\s*```$", "", raw)
-            data = json.loads(raw)
-
-            event_type_str = data.get("event_type", "user_message")
-            intensity = float(data.get("intensity", 0.3))
-
-            # Validate event type
-            try:
-                event_type = EventType(event_type_str)
-            except ValueError:
-                return None
-
-            return EmotionalEvent(
-                event_type=event_type,
-                intensity=max(0.0, min(1.0, intensity)),
-                source="user",
-                metadata=self._appraisal_metadata(appraisal),
-            )
-        except (json.JSONDecodeError, KeyError, TypeError, ValueError):
-            return None
 
     def _classify_event_via_rules(
         self,
@@ -3178,46 +3063,6 @@ class CognitivePipeline(OwnLifeMixin):
             "affiliation_bid": appraisal.affiliation_bid,
             "mixed_affect": appraisal.mixed_affect,
         }
-
-    def _detect_topics(self, text: str) -> list[TopicProfile]:
-        """Detect active topics via substring matching (0 LLM calls).
-
-        LLM detection available via _detect_topics_via_llm() if needed.
-        """
-        all_topic_profiles = self.topic_profiles.all_profiles()
-        if not all_topic_profiles:
-            return []
-
-        topics = []
-        lower = text.lower()
-        for tp in all_topic_profiles:
-            if tp.topic.lower() in lower:
-                topics.append(tp)
-        return topics
-
-    def _detect_topics_via_llm(
-        self, text: str, all_profiles: list[TopicProfile]
-    ) -> list[TopicProfile] | None:
-        """LLM-based topic detection. Returns None on failure."""
-        prompt_template = get_config().detect_topics_prompt
-        if not prompt_template:
-            return None
-
-        known_list = ", ".join(tp.topic for tp in all_profiles)
-        prompt = prompt_template.replace("{known_topics}", known_list)
-
-        try:
-            raw = self._llm_backend.generate(prompt, text)
-            raw = raw.strip()
-            if raw.startswith("```"):
-                raw = re.sub(r"^```(?:json)?\s*", "", raw)
-                raw = re.sub(r"\s*```$", "", raw)
-            data = json.loads(raw)
-
-            matched_names = set(t.lower() for t in data.get("topics", []))
-            return [tp for tp in all_profiles if tp.topic.lower() in matched_names]
-        except (json.JSONDecodeError, KeyError, TypeError, ValueError):
-            return None
 
     @staticmethod
     def _event_valence(event: EmotionalEvent) -> float:

@@ -40,8 +40,6 @@ def text_report(report: EvalReport) -> str:
             metrics_parts.append(f"llm={m.llm_call_count}")
         if m.tool_call_count:
             metrics_parts.append(f"tools={m.tool_call_count}")
-        if m.defense_activations:
-            metrics_parts.append(f"defense={m.defense_activations}")
         if m.proactive_count:
             metrics_parts.append(f"proactive={m.proactive_count}")
         if m.task_loop_count:
@@ -105,7 +103,6 @@ def _result_to_dict(result: EvalResult) -> dict[str, Any]:
             "proactive_count": result.metrics.proactive_count,
             "task_loop_count": result.metrics.task_loop_count,
             "unresolved_items_created": result.metrics.unresolved_items_created,
-            "defense_activations": result.metrics.defense_activations,
         },
         "turns": [
             {

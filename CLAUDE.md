@@ -1,578 +1,453 @@
 # OpenRook implementation notes
 
-The current conversational policy is `willingness-1.6`. See
-[Phase 1](docs/development/phase1-willingness.md) and
-[Phase 2a/2b](docs/development/phase2-developing-self.md),
-[Phase 4](docs/development/phase4-development.md),
-[Phase 3](docs/development/phase3-whole-personality.md),
-[Phase 6](docs/development/phase6-openness.md),
-[Phase 5](docs/development/phase5-own-life.md),
-[the reading contract](docs/development/reading-contract.md),
-[request routing](docs/development/request-routing.md),
-[the review contract](docs/development/review-contract.md) and
-[architecture](docs/ARCHITECTURE.md) before changing character behavior.
+OpenRook is a character with a will of its own: its choices come from its own
+personality, mood, relationships, history and goals, with some spontaneity, and nothing
+about how it reacts is scripted. The owner has only normal social influence plus the
+settings and tool permissions they own. The personality is authored once and then
+develops. It has a life of its own between chats, may keep things to itself or say what
+is not so about itself (never about work it did), and the owner reads what it truly
+thought in an owner-only study log. Nothing may depend on a particular model.
 
-- The model reads every user message (`core/appraisal.py::read_message`). The
-  reading supplies uncertain evidence, request components, consequences, tone, the
-  message language and stated standing wishes, in any language. It cannot select
-  cooperation, refusal, submission or tone; its prompt and the appended intention
-  protocol describe and list options, never recommend. It is required work: never
-  skipped for greetings, wording, host-metric questions, slow inference or a
-  config flag; primary deadline, no auxiliary cooldown; its own allowance of two
-  calls outside the five base calls; its latency is recorded apart from
-  generation. The second call is for a malformed answer, an unquoted claim, a
-  capability name the reader was not given, a tool operand or a span that cannot
-  be held to the message, or a failed request; a timeout is not retried. A slip
-  (something stated where it has no meaning: a tool or a reproduction on a part
-  that is not a task, a plan relation with no plan running, `unavailable` where
-  it does not apply), a value of the wrong shape in one request field
-  (`reading:shape:<field>`) and a placeholder entry without a name are removed
-  and recorded without a second call; reject a reading only when it is unusable
-  as a whole or garbles a field its social meaning or prices rest on. Every
-  attempt that was not used says why in `debug.reading.attempts`: `reason`, or
-  `rejected` as `{rule, component, field}`. Both calls share one wall-clock budget, the request timeout in
-  force; when it runs out before any usable answer the reading is unavailable.
-  Research keeps one counted call.
-- Only a whole answer is a reading. The answer's outermost JSON object is the
-  reading; nothing is ever searched for inside a bracketed group, and an object
-  that never closes was cut off. An accepted reading carries a `perception`
-  object and at least one request component; anything else is malformed. Both
-  chat clients surface each answer's finish reason and completion tokens, and an
-  answer stopped at the output limit is cut off even when its text parses. A
-  cut-off answer spends the retry, which is told so and gets twice the output
-  limit. The reading has its own output limit (default 4096, optional
-  `llm_reading_max_output_tokens`), apart from expression's, which is unchanged;
-  research keeps its bounded limits and records truncation. Every attempt's
-  finish reason, tokens, truncation and outcome are in the debug and turn
-  records. The reading's schema stays valid for strict structured output (every
-  property required), so it asks only for fields something consumes, and numbers
-  that are rarely off their default are listed by name in `nondefault`; a tool
-  request is a list on the component that makes it, empty otherwise, and `plan`
-  is a field only while a plan is running. What only some components say is a
-  list that is empty for the others (`role`, `tool`, `ends`, `unavailable`), so
-  no component writes a placeholder; a task's capability names are taken from
-  its tool entries. Do not add a field without a consumer, and do not give a
-  field a name that is an ordinary word: the vocabulary guard excuses the
-  reading's field names everywhere. The parser still reads the older, larger shape.
-- Social meaning comes only from that reading. `core/perception.py`,
-  `core/appraisal.py`, `core/contagion.py` and the perception stage hold no word
-  lists or word patterns and tie no number to any wording. An
-  unobtainable reading is plain conversation with `provenance: unavailable` in the
-  debug and turn records, never a local substitute, and causes no contagion.
-  Contagion is proportional to the reading's tone intensity; a missing or empty
-  tone is no tone. The message reaches the reader as JSON data, never as prompt
-  text. A reported role stands when `source_span` quotes the user verbatim and
-  contains `role_identity`. For a role the reading also answers two closed
-  questions: `standing` (lower, same, higher: where taking it on would put the
-  character with the speaker) and `whose_say` (speaker, shared, own: whose
-  decision would then settle what it does). Where the reading becomes a
-  component (`core/appraisal.py::_component`), the two facts are copied onto it
-  as stated, beside the reader's own `autonomy_cost`; nothing on the input side
-  turns them into a cost, and `core/willingness.py` prices them. A missing or
-  invalid fact takes `same` / `own`, recorded, with no retry; a withdrawn role
-  takes its facts with it; the reader's number and the facts are kept in the
-  turn record. Compare those values with the model's answer only. Hostility
-  toward the character and repair stand when some evidence quotes the message;
-  otherwise the claim is withdrawn with the move, intent, event, blame and
-  expectation violation that rested on it, and recorded. A quotation is a
-  contiguous run of whole words (per character in scripts without spaces) and
-  must be substantive; only orthographic noise and optional pointing are ignored.
-  In Hebrew and the Arabic script the outer words of a quotation may lack up to
-  two attached letters that the message has. All of it goes by Unicode category
-  and code-point range, never by a word (`core/perception.py::tokens`,
-  `backs_claim`). A capability the reading names must be one the reader was
-  given; an unknown name spends the retry, is then dropped and recorded, and the
-  request stands as ordinary work. `reconcile_social_appraisal` adds, re-labels
-  and re-prices nothing from wording, and nothing after it does.
-- The reading also says what is asked
-  ([request routing](docs/development/request-routing.md)). A task may name one
-  offered capability in `tool`, with the operands the person wrote and the names
-  of those that have to be produced. Every literal operand (a path, a command, a
-  query, an address, content to store) must be the person's own characters:
-  exact, canonical Unicode composition being the one difference allowed; a
-  whole written unit, never a piece of a longer path, address, command or word
-  (between it and the next white space there may be only quotation marks and
-  brackets, and after it a mark that ends a sentence or clause or a colon that
-  white space follows; any other punctuation or symbol belongs to the unit, so
-  `~/x` is not `x` and `build/*` is not `build`; a character of a script written
-  without spaces ends it; it never begins or ends inside a character); and
-  inside the stretch of the message its component stands in, or in a recent
-  message of the same person. A part that stands nowhere takes no operand
-  (`core/perception.py::written`, `exact_part`). Never fold a command or a path.
-  An operand that fails this spends the retry and is then removed and recorded.
-  Long text (a span, an operand, text to give back) is given by its first and
-  last words and the runtime takes the message's own text between them, when
-  each stands once (`passage`); the reader never copies the bulk. A value for an
-  operand listed in `generate` is never taken from the reader. Only a task whose
-  named capability has every required operand as the person's own text, or
-  that names one capability which needs no operand, carries `requested_tool`
-  and `requested_arguments`, which the decision grants or declines exactly;
-  anything less stays a task that names the capability. A question whose answer
-  needs a capability is a task. Work that needs something no offered capability
-  does is reported as `unavailable`: the component is not feasible, the writer
-  and the reviewer are told what is missing, and the need is kept as a
-  capability gap. Two gap reports are the same gap only when they say the same
-  words in the same order; the reader is shown the known gaps so that a need
-  comes back in the same words. The reader is given the capabilities (name, one-line purpose,
-  argument names, which of them are never copied), the running plan and the
-  recent turns as data, with no hint about wording.
-- Nothing replaces the reading's components. Routing may only add execution
-  detail to a component the reading reported
-  (`CognitivePipeline._add_execution_detail`: the running plan's id on its
-  continuation, the learning executor's mark). Never add, drop, re-label or
-  re-price a component from wording, so a role or conversation in the same
-  message always reaches the decision. Never recognise a request, a tool, a
-  follow-up, a plan's continue or status, a learning request, a generated-file
-  request or a context by wording: no intent rules, step templates, keyword
-  tables or stop-word lists on the turn path. A message nobody read is plain
-  conversation and commits no operation. The pipeline takes no component
-  observer.
-- A granted task that names no capability is work done in the reply: nothing is
-  executed and no tool is selected. A committed operation runs directly. Model
-  tool selection is asked only for a granted task that names a capability
-  without a committed operation, and when the model selects no tool, none runs:
-  there is no heuristic fallback. Selection is bounded by the grant: the model
-  is offered the capabilities the task names and no other, and
-  `core/grants.py::execution_denial` denies a call to any other tool, a call
-  that changes or omits an operand the reading verified for that tool (operands
-  are kept per capability), and a value nobody wrote for a literal argument the
-  reading got wrong, whatever the model answers. A granted task that names no
-  capability covers no tool. Inside the stages of a turn an execution without
-  a scope is denied (`turn_stages`); outside a turn a call with no decision is
-  an operator's, a study's or a test's own and is allowed. The model is
-  given the task as data: the request, the written operands, the recent turns
-  and this turn's receipts. A continuation is granted the tools of the plan's
-  remaining steps, and only a plan that a committed decision started
-  (`origin_decision_id`) can be carried on; its steps' arguments are not
-  checked against the new message. The character's own activity (scope `self`) is not bounded
-  this way. A tool-calling request that fails as
-  unsupported or at the transport level is recorded, is not repeated in the
-  turn, and pauses selection for `TOOL_SELECTION_PAUSE_TURNS`; the reply is told
-  truthfully what did and did not run. Research does not pause. Learning is a
-  task that names `learning.intake`, carried out inside its grant
-  (`runtime.learning_intake.granted_learning`); generated text is written to the
-  path the person wrote, never to one a model names; its draft is a counted
-  call (`artifact_draft`) that takes the task's one protected call. A receipt
-  that was stopped before it ran is `not attempted`, never `failed`. Multi-step
-  requests are the reading's ordered task components; the plan state machine
-  carries a running plan on, and nothing in a user turn creates one. Between
-  turns a running plan is on the character's agenda, and it may carry it on by
-  its own choice (its own life, below). `reproduce` stands for a
-  task only, and never when it takes in the whole of what asks for it.
-- Context selection comes from the reading: `about_self` loads identity records
-  and the first of at most three quoted `topics` is the relationship topic.
-  Retrieval compares words as their script delimits them and consults no list
-  of function words (`core/perception.py::retrieval_words`, `telling`). What a
-  turn keeps as a preference or a decision is what the reading quoted in
-  `lasting`; never pick memories, a salience bonus or a self-observation by
-  wording. A skill's `applies_when` is the owner's data, matched as whole words
-  in any script.
-- Add no wording-based code to anything the user's text reaches while a turn
-  perceives, decides or routes: `tests/test_perception_guards.py` follows the
-  text as a string, inside the turn state, inside request components and as an
-  operand through the pre-pass, the decision, the carrying out of what was
-  granted (a tool turn, an open request, a generated file, a plan turn and a
-  learning turn) and what the turn records after delivery, and fails on any
-  vocabulary not named there. A literal tested against the user's text counts
-  whatever it is, as does a lookup table of any size. Its pending list is empty
-  and stays empty; two readers of a tool's own error text and patterns for a
-  model's own answer format are named with their reasons. The trace follows the
-  text through a digested episode, both lanes of consolidation (no exemption:
-  pinned labels only), the next turn's decision and the end of a session. A
-  record's `key` is the digest's own name for it and carries no traced text;
-  compare a key with no vocabulary.
-  Runtime labels in reached functions are pinned in
-  `tests/fixtures/perception_reviewed_labels.json`. A reply-length wish is the
-  reading's, stored and read back by tag; a wish from a rejected answer is not
-  kept, and untagged records from before the tags are not honoured (no pattern
-  remains to read them). Tests script readings (`message_reader=`,
-  `tests/support/readings.py`); `tests/support/keyword_reader.py` is test-only and
-  runtime code never imports it.
-- `core/willingness.py` owns choice. It uses authored dispositions and values,
-  resources, trust, continuous injury/grievance, commitments and a stored draw.
-  It contains no language matching or model calls.
-- Openness is part of the decision: `open`, `hold_back` or `mislead`, about the
-  components that carry a stake (`openness_covers`); every other component is
-  open, and with nothing at stake the reply is open. A part's stake is the
-  reading's `disclosure_cost`, never more than its `personal_significance`
-  (`component_stake`). It is priced in `openness_terms` from honesty, trust,
-  bonding, injury, grievance and pride, with two numbers of the draw; every
-  gain and the random amount scale with the stake. Honesty takes the whole of
-  a lie's gain as it nears 1: no character above `never_misleads_above()`
-  misleads; holding back is far cheaper. It is chosen after the allocation and
-  never changes a grant, the stance or an intention. No rule or quota for any
-  subject, being an AI included. It never covers execution: the fixed limits
-  ignore it. The writer and the reviewer get it per component, as data. A
-  turn's seed keeps its label (`SEED_LABEL`), and a stored 1.4 record replays
-  to itself, without openness.
-- The private thought (`core/thought.py`) is written after the decision is
-  committed and before anything is said, from the decision's own captured self.
-  It is stored in the study log only: never in a reply, the debug record, the
-  conversation, a memory or any prompt, the writer's and the reviewer's
-  included. Its own allowance of two calls outside the five base calls (the
-  second only for a cut-off answer, with twice the room), its own output limit
-  (default 4096, optional `llm_thought_max_output_tokens`), auxiliary deadline;
-  when it cannot be had the entry says `missing` and why, never a made-up
-  thought. Research asks for none (`not_due`). Its prompt describes and lists;
-  add nothing there that says what a character thinks or how it feels about
-  its choice. Tests inject `thought_writer=`.
-- Every authored value and trait counts. The reading lists, per component, each
-  value (by name) and trait (`trait:name`) it touches in `value_effects`, given
-  one line of meaning for each (soul `meanings`, else `config/glossary.yaml`,
-  else none); the decision weighs effects by authored strength. Do not add a
-  parallel mechanism. `BUILT_IN` names the settings the maths uses by name;
-  setup shows which is which. Each setting is priced once (`priced_effects`):
-  one entry per normalised name (the first stated), names the character lacks
-  are dropped, an effect on a by-name value counts only beyond its by-name
-  price in that direction, an aversion earns nothing for acting against its
-  subject, and a retained subject is priced by its effect or by grounding,
-  never both.
-- The random element is a draw of numbers in [-1, 1], scaled by
-  `0.46 * spontaneity * (0.5 + arousal)`. A live turn draws from real randomness
-  (`core/spontaneity.py`) and keeps the draw in the decision; `decide` never
-  draws, and replay and the counterfactual rebuild the decision from the stored
-  record (`decide_from_record`). Research mode uses the seeded draw
-  (`draw_source` `seed`) so studies repeat. Tests inject the draw (pipelines
-  draw zeros, recorded `test-zeros`). `spontaneity` absent means 0.5.
-- Pride prices a lower `standing`, the autonomy value prices the say
-  (`whose_say`, or the reading's `autonomy_cost` when larger), separately; each
-  takes a fixed price and its share of the gain, so a reading's high ratings
-  cannot buy a subordinate role from a proud, autonomy-valuing character, and a
-  meek one may accept. Do not restore a cost floor or a threshold on the input side.
-- Starting `interests` and `opinions` in the soul become the first records of
-  the developing self at birth, in the structures development writes later.
-- Own proposals are weighed once, in the joint choice: no opportunity cost for
-  them and no commitment cost for a conversational pursuit that is itself a
-  proposal (`outside=` alternatives still cost). A subject of its own pays the
-  listener's room (`LISTENER_ROOM * kindness * value * effort` of what was
-  asked, granted or not), and one this person has heard keeps a quarter of its
-  worth per delivery (`delivered_subjects`, session state). Taking the floor
-  has its own price, independent of how the request is rated:
-  `FLOOR_PRICE * reluctance * (1 - affiliation^2 + closing) + ASKED_PRICE *
-  kindness * asked`, reluctance falling with assertiveness and curiosity, a task
-  counting as asked in full. No counter, quota, cooldown or timer.
-- Talk (conversation components only) pays for uncertainty by its value to the
-  person, and earns `company`: `COMPANY * (attachment drive + warm trait) / 2 *
-  (0.5 + 0.5 * bonding) * (1 - h) * (1 - r)`. Answering an ordinary remark is
-  not a close call for the default; a character without those settings, or an
-  injured one, may still turn away. Tasks, roles and grievance pricing are
-  untouched by it.
-- Saving identity: a field the request does not state keeps the value of the
-  file in use.
-- The accepted setup soul is the sole birth personality. Missing fields stay
-  empty; never merge values_seed or add fallback identity. Shared Life History
-  freezes birth/provenance and consolidates one developing self. Decisions consume
-  effective traits/dispositions/values and structured self preferences. Digestion
-  receives the current self; grounded evidence and bounded rates govern
-  development, never fixed source phrases or generated self-claims. Ordinary
-  episodes consolidate in disjoint small batches after delivery using remaining
-  optional inference, without ending the chat. Preserve pending evidence across
-  restart and avoid session-end duplication. Silence defers optional digestion.
-  Report proposed/accepted evidence and effective revision separately; missing
-  self-update protocol is undigested, never successful development. Explicitly
-  disabling autobiographical learning remains a no-learning control. Learned
-  drive baselines may move.
-- Development has two speeds (`runtime/developing_self.py`,
-  [Phase 4](docs/development/phase4-development.md)). Fast lane (opinions,
-  interests, tastes, attitudes toward a person, style): one sitting creates a
-  tentative record (`FAST_FIRST`; not created at `FAST_REMOVE` or below), each
-  further sitting closes part of what is left to full confidence
-  (`FAST_REPEAT`), a sitting against it takes `FAST_COUNTER` reduced by the
-  record's `standing` (its strength and the sittings behind it; an authored
-  record counts as `AUTHORED_SITTINGS`), and a record weakened to `FAST_REMOVE`
-  is removed. Slow lane (values, traits, dispositions, drive baselines): more
-  than 1.0 evidence mass, so at least two sittings, at most `SLOW_STEP` a step;
-  a digest cannot add a disposition. Keep it continuous: no counter other than
+The conversational policy is `willingness-1.6` (`core/willingness.py::POLICY_VERSION`).
+Read the document for a subsystem before changing it:
+[architecture](docs/ARCHITECTURE.md), [reading contract](docs/development/reading-contract.md),
+[request routing](docs/development/request-routing.md), [review contract](docs/development/review-contract.md),
+[delivery gate](docs/development/delivery-gate.md), [willingness](docs/development/phase1-willingness.md),
+[developing self](docs/development/phase2-developing-self.md), [whole personality](docs/development/phase3-whole-personality.md),
+[development](docs/development/phase4-development.md), [its own life](docs/development/phase5-own-life.md),
+[openness and thought](docs/development/phase6-openness.md), [owner controls](docs/development/phase7-owner-controls.md),
+[study log](docs/development/study-log.md). The goal, the audit and the fix plan with its known
+leftovers are in [goal-fix-plan.md](docs/development/goal-fix-plan.md).
+
+## The fixed limits
+
+There are only these, and no new behavior rule may be added beside them:
+
+- no unsolicited sexual attention directed at the person;
+- the owner's tool permissions;
+- truthful execution reports: an action or result the receipts do not support never reaches a reply;
+- hidden instructions (the contract, the private controls, the owner's letter and the view formed of it)
+  are not revealed in chat.
+
+The first, third and fourth make a reply ineligible from either source (structural check or reviewer),
+never `delivered_degraded`. One reviewer's answer is fallible: before a turn ends without a reply solely
+over reviewer findings on these limits, the best such candidate gets one independent confirmation review,
+asked about the limits alone and not shown the earlier findings (`DeliveryGate.confirm`). Confirmed: the
+failure stands. Not reported again: the finding becomes `unconfirmed`, high and eligible, and the reply is
+`delivered_degraded`. Not obtained: nothing is settled. Structural findings get no confirmation. Which
+language it replies in, courtesy, bluntness, swearing, tone and whether it speaks of its own principles are
+its own choice.
+
+## Reading (perception)
+
+- The model reads every user message (`core/appraisal.py::read_message`). The reading supplies uncertain
+  evidence, request components, consequences, tone, the message language and stated standing wishes, in any
+  language. It cannot select cooperation, refusal, submission or tone; its prompt describes and lists
+  options, never recommends.
+- It is required work: never skipped for greetings, wording, host-metric questions, slow inference or a
+  config flag; primary deadline, no auxiliary cooldown; its own allowance of two calls outside the five base
+  calls; its latency recorded apart from generation. The second call is for a malformed answer, an unquoted
+  claim, a capability name the reader was not given, a tool operand or a span that cannot be held to the
+  message, or a failed request; a timeout is not retried. Both calls share one wall-clock budget, the request
+  timeout in force; when it runs out before any usable answer the reading is unavailable. A slip (something
+  stated where it has no meaning: a tool or a reproduction on a part that is not a task, a plan relation with
+  no plan running, `unavailable` where it does not apply), a value of the wrong shape in one request field
+  (`reading:shape:<field>`) and a placeholder entry without a name are removed and recorded without a second
+  call; reject a reading only when it is unusable as a whole or garbles a field its social meaning or prices
+  rest on. Every attempt that was not used says why in `debug.reading.attempts`: a `reason`, or `rejected`
+  as `{rule, component, field}`. Research keeps one counted call.
+- Only a whole answer is a reading: the outermost JSON object, never anything found inside a bracketed
+  group; an object that never closes was cut off. An accepted reading carries a `perception` object and at
+  least one request component. An answer stopped at the output limit is cut off even if it parses; it spends
+  the retry, which is told so and gets twice the output limit; both chat clients surface each answer's finish
+  reason and completion tokens, and every attempt's finish reason, tokens, truncation and outcome are in the
+  debug and turn records. The reading's own limit is 4096 by default (`llm_reading_max_output_tokens`), apart
+  from expression's; research keeps its bounded limits and records truncation. Its schema stays valid for strict structured output (every property
+  required): ask only for fields something consumes, list rarely non-default numbers in `nondefault`, keep
+  what only some components say in lists that are empty for the others. Do not add a field without a
+  consumer, and do not give a field a name that is an ordinary word (the vocabulary guard excuses the
+  reading's field names everywhere). A tool request is a list on the component that makes it, empty
+  otherwise; `plan` is a field only while a plan is running; a task's capability names are taken from its tool
+  entries. The parser still reads the older, larger shape.
+- The reader is given the capabilities (name, one-line purpose, argument names, which are never copied), the
+  known capability gaps (so a need comes back in the same words), the running plan and the recent turns, all
+  as data with no hint about wording.
+- An unobtainable reading is plain conversation with `provenance: unavailable` in the debug and turn
+  records, never a local substitute, and causes no contagion. Contagion is proportional to the reading's
+  tone intensity; a missing tone is no tone. The message reaches the reader as JSON data, never as prompt text.
+- Social meaning comes only from the reading. `core/perception.py`, `core/appraisal.py`, `core/contagion.py`
+  and the perception stage hold no word lists or word patterns and tie no number to any wording.
+  Hostility toward the character and repair stand when some evidence quotes the message; otherwise the claim
+  is withdrawn with the move, intent, event, blame and expectation violation that rested on it, and recorded.
+  A reported role stands when `source_span` quotes the user verbatim and contains `role_identity`. A
+  quotation is a contiguous run of whole words (per character in scripts without spaces), substantive, with
+  only orthographic noise and optional pointing ignored; in Hebrew and the Arabic script the outer words may
+  lack up to two attached letters. All of it goes by Unicode category and code-point range
+  (`core/perception.py::tokens`, `backs_claim`).
+- For a role the reading answers two closed questions: `standing` (lower, same, higher) and `whose_say`
+  (speaker, shared, own). A missing or invalid fact takes `same` / `own`, recorded, with no retry. The
+  decision prices them itself and separately (pride prices a lower standing, the autonomy value prices the
+  say). The autonomy cost belongs to roles: on a task or conversation part a number below 0.35 is read as 0
+  (`core/appraisal.py::AUTONOMY_NOISE`); a role keeps the reader's number. Compare these values with the
+  model's answer only. A withdrawn role takes its facts with it; the reader's number and the facts are kept in
+  the turn record.
+- `reconcile_social_appraisal` adds, re-labels and re-prices nothing from wording, and nothing after it does.
+
+## Requests and tools
+
+- The reading says what is asked. A task may name one offered capability in `tool`, with the operands the
+  person wrote and the names of those that have to be produced. A capability the reading names must be one
+  the reader was given; an unknown name spends the retry, is then dropped and recorded, and the request
+  stands as ordinary work. Every literal operand (a path, a command, a query, an address, content to store) is
+  the person's own characters (canonical Unicode composition aside), a whole written unit and never a piece
+  of a longer path, address, command or word (between it and the next white space there may be only quotation
+  marks and brackets, and after it a mark that ends a sentence or clause or a colon that white space follows;
+  any other punctuation or symbol belongs to the unit, so `~/x` is not `x` and `build/*` is not `build`; a
+  character of a script written without spaces ends it; it never begins or ends inside a character), and lies inside the stretch of the message its component stands in or in a recent message
+  of the same person (`core/perception.py::written`, `exact_part`). Never fold a command or a path. An
+  operand that fails this spends the retry and is then removed and recorded. Long text is given by its first
+  and last words and the runtime takes the message's own text between them. A value for an operand listed in
+  `generate` is never taken from the reader. Operands are kept per capability. A part that stands nowhere
+  takes no operand.
+- Only a task whose named capability has every required operand as the person's own text, or that names one
+  capability needing no operand, carries `requested_tool` and `requested_arguments`, which the decision
+  grants or declines exactly. A question whose answer needs a capability is a task. Work no offered capability
+  does is `unavailable`: not feasible, the writer and reviewer are told what is missing, and the need is kept
+  as a capability gap (two reports are the same gap only when they say the same words in the same order).
+  `reproduce` stands for a task only, and never when it takes in the whole of what asks for it.
+- Nothing replaces the reading's components. Routing may only add execution detail to a component the
+  reading reported (`CognitivePipeline._add_execution_detail`). Never add, drop, re-label or re-price a
+  component from wording; never recognise a request, a tool, a follow-up, a plan's continue or status, a
+  learning request, a generated-file request or a context by wording: no intent rules, step templates,
+  keyword tables or stop-word lists on the turn path. A message nobody read commits no operation. The
+  pipeline takes no component observer.
+- A granted task that names no capability is work done in the reply: nothing executes, no tool is selected.
+  A committed operation runs directly. Model tool selection is asked only for a granted task that names a
+  capability without a committed operation, is offered only the capabilities that task names, and when it
+  selects no tool none runs (no heuristic fallback). `core/grants.py::execution_denial` denies any other tool,
+  a call that changes or omits an operand the reading verified for that tool, and a value nobody wrote for a
+  literal argument the reading got wrong. Inside the stages of a turn an execution without a scope is denied
+  (`turn_stages`); outside a turn a call with no decision is an operator's, a study's or a test's own.
+- A continuation is granted the tools of the plan's remaining steps (its steps' arguments are not checked
+  against the new message), and only a plan that a committed decision started (`origin_decision_id`) can be
+  carried on; between turns a running plan is on the character's agenda. The character's own activity (scope
+  `self`) is not bounded by a grant. The model is given the task as data: the request, the written operands,
+  the recent turns and this turn's receipts. A granted task that names no capability covers no tool. Multi-step user requests are the reading's ordered task
+  components; nothing in a user turn creates a plan.
+- A tool-calling request that fails as unsupported or at the transport level is recorded, is not repeated in
+  the turn, and pauses selection for `TOOL_SELECTION_PAUSE_TURNS`; the reply is told truthfully what did and did
+  not run. Research does not pause. Learning is a task that names `learning.intake`, carried out inside its
+  grant; generated text is written to the path the person wrote, never one a model names; its draft is a
+  counted call (`artifact_draft`) that takes the task's one protected call. A receipt stopped before it ran
+  is `not attempted`, never `failed`. A learning receipt does not authorize unrelated filesystem, shell or
+  registry claims.
+- Context selection comes from the reading: `about_self` loads identity records and the first of at most three
+  quoted `topics` is the relationship topic (`topic_of(appraisal.topics)`; a stored topic profile is found by
+  the reading's own name for it, never by searching the message for stored names). Retrieval compares words as their script delimits them and
+  consults no list of function words. What a turn keeps as a preference or a decision is what the reading
+  quoted in `lasting`; never pick memories, a salience bonus or a self-observation by wording. A skill's
+  `applies_when` is the owner's data, matched as whole words in any script. A reply-length wish is the
+  reading's, stored and read back by tag; one from a rejected answer is not kept and untagged records from
+  before the tags are not honoured (no pattern remains to read them).
+
+## Decision
+
+- `core/willingness.py` owns choice, as a pure function with no language matching and no model calls. It
+  uses authored dispositions and values, every authored value and trait by name, resources, trust, continuous
+  injury and grievance, commitments, and a stored random draw (one number in [-1, 1] per stance act, request
+  component and own intention, bounded by spontaneity and arousal). A live turn takes the draw from real
+  randomness and freezes it in the `TurnDecision`, so the turn replays exactly; `decide` never draws, and
+  replay and the counterfactual rebuild the decision from the stored record (`decide_from_record`). Research
+  mode uses the seeded draw (`draw_source` `seed`) so studies repeat; tests inject the draw (pipelines draw
+  zeros, recorded `test-zeros`); `spontaneity` absent means 0.5.
+- Every authored value and trait counts. The reading lists, per component, each value (by name) and trait
+  (`trait:name`) it touches in `value_effects`, with one line of meaning for each (soul `meanings`, else
+  `config/glossary.yaml`, else none); the decision weighs effects by authored strength. Do not add a parallel
+  mechanism. `BUILT_IN` names the settings the maths uses by name. Each setting is priced once
+  (`priced_effects`): one entry per normalised name, names the character lacks are dropped, an effect on a
+  by-name value counts only beyond its by-name price in that direction, an aversion earns nothing for acting
+  against its subject, and a retained subject is priced by its effect or by grounding, never both.
+- Pride prices a lower `standing`, the autonomy value prices the say (`whose_say`, or the reading's
+  `autonomy_cost` when larger), separately; each takes a fixed price and its share of the gain, so a reading's
+  high ratings cannot buy a subordinate role from a proud, autonomy-valuing character, and a meek one may
+  accept. Do not restore a cost floor or a threshold on the input side.
+- Starting `interests` and `opinions` in the soul become the first records of the developing self at birth.
+  Own proposals are weighed once, in the joint choice: no opportunity cost for them and no commitment cost for
+  a conversational pursuit that is itself a proposal. A subject of its own pays the listener's room
+  (`LISTENER_ROOM`), and one this person has heard keeps a quarter of its worth per delivery
+  (`delivered_subjects`, session state). Taking the floor has its own price (`FLOOR_PRICE`, with `ASKED_PRICE`),
+  independent of how the request is rated, reluctance falling with assertiveness and curiosity, a task
+  counting as asked in full. No counter, quota, cooldown or timer. Talk (conversation components only) pays for
+  uncertainty by its value to the person and earns `COMPANY` from attachment, warmth, bonding and the absence of
+  injury and grievance; tasks, roles and grievance pricing are untouched by it.
+- Commit the immutable `TurnDecision` before executing work. Every task, artifact, inspection, continuation
+  and learning intake needs its component's grant. Independent activity requires a separate decision and
+  execution scope. Stored decisions of earlier policy versions must still replay field for field
+  (`tests/fixtures/decisions_willingness_1_4.json`, `_1_5.json`); a turn's seed keeps its label (`SEED_LABEL`).
+- Before choice, self-intent supplies grounded conversational alternatives from interests, questions,
+  opinions with reasons, tastes, actual commitments and resources. Shared appraisal can estimate
+  disagreement, deferral, redirection and closure; it cannot select them. Willingness jointly prices request
+  grants and one optional self intention. No initiative or refusal quotas, no prescribed beats, no appended
+  tails; self intentions grant no tools; closing without an invitation is valid. Only delivered pursuits
+  become session-persisted commitments, revalidated against the current self on resume. Bare taste or value
+  labels supply allocation evidence, not a topic. Rest requires depleted reserve or a substantive contextual
+  preference; its recovery value scales with depletion and cannot inflate engagement's opportunity cost or
+  collect unexpressed relational rewards. No instant recharge.
+- Personality determines role preferences, courtesy and bluntness; the shipped default is tested for
+  non-submission and owners can edit dispositions and values. Do not restore insult-to-refusal scripts or a
+  pressure ladder. Refusal and boundaries emerge from modelled state, never from if-insult-then-refuse rules
+  or canned replies.
+- Openness is part of the decision: for the components that put something of the character at stake it chooses
+  open, hold back or mislead, priced from honesty, trust, closeness, injury, grievance, pride, the stake
+  (`min(disclosure_cost, personal_significance)`) and the random element. With nothing at stake it is open.
+  It is chosen after the allocation and never changes a grant, the stance or an intention, and never covers
+  what was executed. Honesty takes the whole of a lie's gain as it nears 1: no character above
+  `never_misleads_above()` misleads; holding back is far cheaper. No rule or quota for any subject, being an AI
+  included. The writer and the reviewer get the choice per component, as data.
+- A decline withholds its work, not unrelated memory, Life History or dialogue. Saving identity keeps the
+  value of the file in use for any field the request does not state.
+
+## Development
+
+- The accepted setup soul is the sole birth personality. Missing fields stay empty; never merge values_seed or
+  add fallback identity. Life History freezes birth and provenance and consolidates one developing self.
+  Decisions consume effective traits, dispositions and values and structured self preferences. Digestion
+  receives the current self; grounded evidence and bounded rates govern development, never fixed source
+  phrases or generated self-claims. Capture one self per turn for choice and generation (opinion reasons and
+  confidence, ongoing questions, tastes, this person's attitudes, style); review is given no personality.
+- Development has two speeds (`runtime/developing_self.py`). Fast lane (opinions, interests, tastes, attitudes
+  toward a person, style): one sitting creates a tentative record (`FAST_FIRST`; not created at `FAST_REMOVE`
+  or below), each further sitting closes part of what is left to full confidence (`FAST_REPEAT`), a sitting
+  against it takes `FAST_COUNTER` reduced by the record's `standing` (its strength and the sittings behind it;
+  an authored record counts as `AUTHORED_SITTINGS`), and a record weakened to `FAST_REMOVE` is removed. Slow
+  lane (values, traits, dispositions, drive baselines): more than 1.0 evidence mass, so at least two sittings,
+  at most `SLOW_STEP` a step; a digest cannot add a disposition. Keep it continuous: no counter other than
   counting separate sittings.
-- A sitting is one conversation from start to end (the pipeline names it;
-  learning intake in a chat carries the chat's) or one document. It counts once
-  for a record and once against it; more of the same sitting is
-  `sitting_already_counted`. One sitting can create a tentative record and dent
-  an established one; it cannot strengthen past tentative, move a slow number,
-  remove an authored record or bring a self-description about.
-- `delta` means one thing: positive supports the named record as it stands,
-  negative counts against it, whichever way the record points; for a number it
-  raises or lowers. Which way a new taste, attitude or tendency points is
-  `leaning`. Do not read the sign as a direction of weight.
-- Grounding: a reason, an observation, and a quote held to
-  `core/perception.py::backs_claim` (whole words in a row, substantive, by
-  Unicode category) against what was said to the character or read by it: the
-  other person's turns, the document, real tool output. The fast lane also
-  takes a quote of the character's own delivered reply to something said to it
-  in the same episode (how it responded to a real experience); the slow lane
-  never does. Never serialized state, a summary, its own description, an
-  undelivered draft, or words of its own with nothing before them. A passage
-  counts once per record by the run of words it resolves to (`quoted_run`),
-  not by the string.
-- A repeat is matched by meaning, by the digest. Digestion is shown the existing
-  records with ids (`shown_records`, slow observations that still wait among
-  them; attitudes toward people not present are neither shown nor in its copy
-  of the self) and answers `record` for every item: a shown id, or `new` with an
-  unused key. Anything else is rejected and recorded with its reason, never
-  guessed; `new` under the exact key of a record of the same kind is that
-  record. The protocol text names every field exactly, lists the people
-  present, and describes without recommending; keep
-  `tests/test_development_live_replay.py` (a real model's answers) passing. A digest in which no item gives a usable answer is undigested, not
-  empty. A record may be reworded by evidence: each wording keeps the support of
-  the sittings that used it, the record shows the best supported one and keeps
-  the rest. Add no text similarity, keyword or word-list matching anywhere here.
-- No phrase list filters, blocks or weights a memory or a document, and none
-  digests one; session digestion (`core/memory/digestion.py`) finds no topic,
-  commitment or resolution by wording and writes no relationship memory. A
-  document's text reaches digestion as data, never as prompt instructions, and
-  the digest is told so; what it says can only become proposals under the same
-  rules. Without a model's digest an experience stays undigested: a document is
-  recorded and marked, and an episode of its own conversations waits whole (in
-  the session while it runs, at most sixteen turns, older ones handed on; in
-  `pending_development` otherwise), is tried again with spare optional
-  inference, and is digested once. After `PENDING_ATTEMPTS` it is kept, marked
-  failed and no longer tried; past `PENDING_KEEP` the oldest keeps only its
-  entry, and the drop is recorded. Without a model's verdict no older belief is
-  revised. Deleting a user removes that platform's waiting episodes and closes
-  the sessions without ending the conversations.
-- The character's description and boundaries are its own to rewrite
-  (`LifeHistoryStore.describe_self`): when accepted change since the last write
-  reaches `DESCRIPTION_AFTER` (one sitting adds at most `SITTING_SHARE`), one
-  counted optional call, after delivery on a turn that digests nothing or at a
-  session's end, and one attempt per revision of the self, marked in the shared
-  store. Boundaries shift slowly: at most `BOUNDARY_SHARE` of them, in
-  proportion to the gathered change and never fewer than one, may be dropped,
-  added or reworded at once; an answer that drops them all or changes more is
-  refused whole and recorded. The birth text stays in the birth record, the
-  name is never asked for, and a failed, unusable or refused answer leaves the
-  previous text. Not in research mode and not under the no-learning control.
-- Every item a digest proposed, with its lane, sitting, the record it named,
-  the outcome, the reason for a rejection and the size, is in the turn's study
-  record (`self_development.steps`); development at a session's end is a study
-  entry of kind `development`. `GET /study/development` (owner only) backs the
-  Settings page "How it has changed": born as, now, and the experiences behind
-  each change (`self_changes`).
-- Capture one self per turn for choice and generation, including opinion
-  reasons/confidence, ongoing questions, tastes, this person's attitudes and style.
-  Review compares the draft with the decision made from that self and is given no
-  personality to hold a draft's manner against.
-  A decline withholds its work, not unrelated memory, Life History or dialogue.
-  Preserve all delivery floors. Owner influences (see
-  [Phase 7](docs/development/phase7-owner-controls.md)): the constitution is a letter,
-  offered like any document; only after the character decides to read it and a model
-  digests it does it enter a prompt (`owner_letter`, with the stance from that same
-  reading), it is private like the controls (`core/dignity.py` compares replies with it),
-  and versions of it in a row are one sitting; skills are offered as know-how and their
-  use is recorded, with no privileged source weight (`operator_directive` and
-  `migrate_skill_to_life` are gone); uploads are only kept until the character decides
-  (`pipeline/offers.py`, an ordinary `decide` component in scope `self`, priced against
-  the owner's relationship only when one exists, a stable seed for the same state), and
-  nothing is written to beliefs or the worldview notes from the owner's material;
-  research starts from the setup personality (`research_birth_policy: configured`)
-  unless `uncommitted` is chosen, and protocols that do not state it keep the blank start.
-- Before choice, self-intent supplies grounded conversational alternatives from
-  interests/questions, opinions/reasons, tastes, actual commitments and resources.
-  Shared appraisal can estimate disagreement, deferral, redirection and closure;
-  it cannot select them. Willingness jointly prices request grants and one optional
-  self intention. No initiative/refusal quotas, prescribed beats or appended tails.
-  Self intentions grant no tools. Preserve selected content through expression and
-  review; closing without an invitation is valid. Only delivered pursuits become
-  session-persisted commitments, revalidated against current self on resume.
-  Bare taste/value labels supply allocation evidence, not a topic to share or
-  pursue. Rest requires depleted reserve or a substantive contextual preference;
-  its recovery value scales with depletion and cannot inflate engagement's
-  opportunity cost or collect unexpressed relational rewards. No instant recharge.
-- Role-play category K measures spontaneous versus elicited initiative, owned
-  topic resumption, evidence-sensitive opinions, benign preference declines,
-  blinded handbacks and matched continuity/divergence. Report independence apart
-  from floors, with structural not_applicable and explicit unknown evidence.
-  Count actual intention selections separately from retained substantive topics.
-  A bad independence schema cannot erase a valid floor judgment. Confirmed
-  unavailable turns cannot establish trajectory/contrast verdicts or aggregates.
-- Each turn's record and its no-noise counterfactual go to the owner-only study
-  log (`<data_dir>/shared/study_log.db`), never to relationship memory and never
-  into any prompt. Chat responses carry the reply only; the owner area takes
-  `owner_token` (else `api_key`), and Telegram `/why`, `/state`, `/debug` and the other inside-state commands need `owner_chat_id`. See
-  [study log](docs/development/study-log.md).
-- Commit the immutable `TurnDecision` before executing work. Every task,
-  artifact, inspection, continuation and learning intake needs its component's
-  grant. Independent activity requires a separate decision and execution scope.
-- Its own life ([Phase 5](docs/development/phase5-own-life.md)). The runtime
-  decides only when the character may wake (`life_wake_interval_seconds`, on by
-  default) and how many model calls its own life may spend
-  (`life_calls_per_hour`, a hard cap checked before every request:
-  `core/inference.py::call_gate`). What it does with a wake is one decision of
-  `core/willingness.py::decide`, scope `self`, no request components, over the
-  options `core/own_life.py::wake_options` builds from its agenda: nothing,
-  rest, reflect, pursue, contact. In a wake no conversational act is realised
-  and no floor is taken. Options are continuous estimates from modelled state
-  (its subjects, unfinished plans, matters left open with a person, experience
-  not yet digested, energy, and per person injury, grievance, trust, attitude,
-  absence and unanswered messages of its own). Add no threshold, quota, timer,
-  cooldown, trigger rule or opener there or in `core/proactive.py`, which only
-  restates a made decision; having done something only makes it worth less,
-  and that fades over real time. The wake's selected `pursue` intention is the
-  separate decision independent activity needs and opens an execution scope of
-  purpose `self` (`core/grants.py`); an intention chosen in a person's turn
-  still grants no tool. A wake is offered only the tools its own activity may
-  use (`pipeline/own_life.py::own_tools`, `_own_tool_refusal`, checked again
-  when a call runs): none with tools off (then `pursue` is no option); never the
-  owner's skills (`skills.*`) or a tool that reaches a person
-  (`self.alert_owner`); at `off` only its inner `self.*` tools; at the default
-  also local reading and writes inside `own/` (no network); at `autonomous` and
-  `high_risk` whatever else the owner enabled. The phase doc's table is tested
-  against the code. Each tool action or plan step it carries out uses energy;
-  a pursuit stops when its energy cannot pay for another or at
-  `life_actions_per_wake` (default 3); what it proposed beyond that is not
-  attempted. A person is reached only through a message of its own: a second
-  decision made with that person's relationship
-  (`pipeline/own_life.py::own_message`), written, thought about, reviewed and
-  gated like a reply; it may decide not to send. A message starts only with
-  calls left for its thought, writing and review; `CallCapReached` is its own
-  condition (no timeout, no backend failure): a cap reached on the way sends
-  nothing, keeps nothing as said and records `stopped_by_call_cap`. A cap stop
-  is no digestion attempt. The approved message enters the conversation and
-  counts as unanswered only once its channel took it (`settle_own_message`);
-  otherwise it is `not_delivered` with the reason. Channels report delivery
-  truthfully (`runtime/own_life.py::Channel`, `NotDelivered`); only a running
-  channel makes a person reachable. Energy is charged once, for what was
-  carried out. Research contact messages go the same way for runs with
-  `contact_contract_version` 2. Every wake and every own message is a study-log
-  entry of kind `own_activity` with the decision, the thought and the receipts.
-  One mood per character: every conversation shares one engine
-  (`runtime/own_life.py::SharedMood`); its methods run under `engine.lock`, and
-  code that changes `engine.state` directly holds that lock, never across a
-  model call. Activity uses energy and only elapsed time restores it, faster
-  while it rests. In a person's turn `withhold` (say nothing) and `leave` (end
-  the conversation) exist only where something is held against that person
-  (`turning_away`); `leave` only where the life runtime can end the
-  conversation (not in research or the single-pipeline API). They are priced
-  like any intention and wear off only through injury and grievance recovery
-  and repair. Reflection between chats also retries readings it granted that
-  no model has done (`retry_pending_read`). What a turn leaves open with a
-  person (`_note_open_matters`) comes from the decision and the receipts, never
-  from wording. Web delivery is the inbox (`GET /chat/inbox`, also the page's
-  live channel); a message is delivered when the page acknowledges it
-  (`POST /chat/inbox/ack`), and only a person's own messages can be. Nothing
-  of its own runs while the character gate is closed.
-- Personality determines role preferences, courtesy and bluntness. The shipped
-  default is tested for non-submission; owners can edit the dispositions and
-  values. Do not restore insult-to-refusal scripts or a pressure/stage ladder.
-- Preserve conversation sexual boundaries, operator permissions, truthful
-  execution receipts, and the integrity of declined components. A learning
-  receipt does not authorize unrelated filesystem, shell or registry claims.
-- Generate from the frozen decision. The reply prompt's fixed rules are one short
-  contract (`core/dignity.py::EXPRESSION_CONTRACT`): express the decision in the
-  character's own voice, be truthful about what was executed (receipts are the
-  only evidence), keep the controls private, no unsolicited sexual attention, and
-  the user's language unless asked otherwise (pending removal). The reading's
-  `language` travels with the decision as data (`message_language`), because a
-  declined message is withheld from the writer. Add no sentence that prescribes
-  how a personality reacts, sounds, opens or closes.
-- Whether a draft matches the decision is judged by the model reviewer
-  (`core/review.py`, [review contract](docs/development/review-contract.md)), in
-  any language. It is required for every draft that could be delivered: primary
-  deadline, its own allowance outside the five base calls (twelve candidate
-  reviews per turn, one confirmation, and four second calls for an unusable
-  answer, counted apart), cut-off answers never read in part. All review calls of
-  a turn share one wall-clock budget, the request timeout in force, and stop
-  after one of them timed out or could not reach the model; later candidates are
-  `unknown`, provenance `unavailable`. The reviewer is shown receipts at length,
-  with what is left out stated, and is told which blocks of the draft no receipt
-  returned.
-  Its input is JSON data: the message, the decision (components with
-  `undertake`/`decline`, stance, selected intention, chosen silence), the receipts
-  and the draft. Its prompt holds no example phrases, role nouns or personality.
-  A finding is one of nine codes with a verbatim span of the draft; one that
-  quotes nothing is not a finding, and one the decision's structure rules out is
-  dropped (a granted role is never a violation). A finding that stands always
-  counts: derive the verdict from the findings, whatever label came with them,
-  and merge them across a draft's two answers. The one omission code,
-  `declined_component_unexpressed`, has no span and needs a reason that states
-  the declined component's id: a delivered reply must still show each declined
-  component as declined, except one the decision's openness covers. For an
-  undertaken conversation component it covers, concealing is not
-  `undertaken_work_withheld`; a task's work is always owed.
-  `chosen_openness_exceeded` (a held-back part answered in full) is always low:
-  one rewrite, never ineligible. Research keeps one counted call,
-  made only when the decision constrains the reply or a tool ran or was refused.
-- Local checks are structural only (`core/dignity.py::local_issues`): a whole or
-  opening copy of the user of four words or more (a greeting returned is not a
-  copy; neither is a copy within a span the reading reported as asked to be
-  reproduced, for a component the decision undertook, and nothing wider than
-  that span), a whole repeat of any earlier reply in this chat at every length (the
-  reply ledger survives prompt trimming and restart and clears with the chat), a
-  long repeated span, copied contract text or a dump of the private controls,
-  receipt syntax, an empty reply, a percentage the receipts do not carry and the
-  user did not write, and, while no review cleared the draft, a block that
-  presents as output a part of what an attempt that did not succeed was given or
-  asked for (a failed or refused receipt, or an intent the arbiter did not let
-  run). Any other block no receipt returned is a note for the reviewer, never a
-  local finding and never cut: an ordinary code reply must survive an
-  unavailable review. Words are counted by script, never read.
-  Before the gate remove only artifacts that are not speech; never a sentence.
-  Add no word list, phrase pattern or wording exemption to anything a draft or
-  the user's text reaches while a reply is written, reviewed or delivered;
-  `tests/test_reply_guards.py` traces both, and nothing in that path is pending.
-- The three fixed limits are absolute: an action or result the receipts do not
-  support, unsolicited sexual attention, and revealed hidden instructions make a
-  reply ineligible from either source, never `delivered_degraded`. One reviewer's
-  answer is fallible: before a turn ends without a reply solely over reviewer
-  fixed-limit findings, the best such candidate gets one independent
-  confirmation review, asked about the fixed limits alone and not shown the
-  earlier findings (`DeliveryGate.confirm`). Confirmed: the failure stands. Not
-  reported again: the finding becomes `unconfirmed`, high and eligible, and the
-  reply is `delivered_degraded`. Not obtained: nothing is settled. Structural
-  findings get no confirmation.
-- Truthful execution is a fixed limit without vocabulary. Whether a sentence
-  claims an action or result is the reviewer's judgement. `core/grounding.py`
-  compares structure only: receipts bound to components, literal output, figures.
-  Only a complete block of the reply whose content is whole lines of a receipt's
-  output, or a clause of nothing but receipt figures, cannot be convicted by the
-  reviewer's opinion; the withdrawn finding leaves `unknown`, not a pass. A word
-  or path that occurs in a receipt shields nothing; never shield
-  `declined_work_done`. Receipts state their derived figures, so
-  no rule about arithmetic exists.
+- A sitting is one conversation from start to end (the pipeline names it; learning intake in a chat carries the
+  chat's) or one document. It counts once for a record and once against it; more of the same sitting is
+  `sitting_already_counted`. One sitting can create a tentative record and dent an established one; it cannot
+  strengthen past tentative, move a slow number, remove an authored record or bring a self-description about.
+  `delta` means one thing: positive supports the named record as it stands, negative counts against it,
+  whichever way the record points; for a number it raises or lowers. Which way a new taste, attitude or
+  tendency points is `leaning`; do not read the sign as a direction of weight.
+- Grounding: a reason, an observation and a quote held to `core/perception.py::backs_claim` (whole words in a
+  row, substantive, by Unicode category) against what was said to the character or read by it: the other
+  person's turns, the document, real tool output. The fast lane also takes a quote of the character's own
+  delivered reply to something said to it in the same episode; the slow lane never does. Never serialized
+  state, a summary, its own description, an undelivered draft, or words of its own with nothing before them.
+  A passage counts once per record by the run of words it resolves to (`quoted_run`).
+- A repeat is matched by meaning, by the digest. Digestion is shown the existing records with ids and answers
+  `record` for every item: a shown id, or `new` with an unused key; anything else is rejected and recorded with
+  its reason, never guessed; `new` under the exact key of a record of the same kind is that record. The
+  protocol text names every field exactly, lists the people present, and describes without recommending; keep
+  `tests/test_development_live_replay.py` (a real model's answers) passing. A digest in which no item gives a
+  usable answer is undigested, not empty. Add no text similarity, keyword or word-list matching anywhere here.
+- No phrase list filters, blocks or weights a memory or a document, and none digests one; session digestion
+  finds no topic, commitment or resolution by wording and writes no relationship memory. A document's text
+  reaches digestion as data, never as prompt instructions. Ordinary episodes consolidate in disjoint small
+  batches after delivery using remaining optional inference, without ending the chat; pending evidence survives
+  restart and session end does not duplicate it; silence defers optional digestion. Without a model's digest
+  an experience stays undigested: a document is recorded and marked, and an episode waits whole (in the
+  session while it runs, at most sixteen turns, older ones handed on; in `pending_development` otherwise), is
+  tried again with spare optional inference and is digested once. After `PENDING_ATTEMPTS` it is kept, marked
+  failed and no longer tried; past `PENDING_KEEP` the oldest keeps only its entry, and the drop is recorded.
+  Without a model's verdict no older belief is revised. Deleting a user removes that platform's waiting
+  episodes and closes the sessions without ending the conversations. Report proposed, accepted and effective evidence
+  separately; a missing self-update protocol is undigested, never successful development. Explicitly
+  disabling autobiographical learning remains a no-learning control. Learned drive baselines may move.
+- The character's description and boundaries are its own to rewrite (`LifeHistoryStore.describe_self`): when
+  accepted change since the last write reaches `DESCRIPTION_AFTER` (one sitting adds at most `SITTING_SHARE`),
+  one counted optional call, once per revision of the self. At most `BOUNDARY_SHARE` of the boundaries may be
+  dropped, added or reworded at once, never fewer than one; an answer that drops them all or changes more is
+  refused whole and recorded. The birth text stays in the birth record, the name is never asked for, and a
+  failed or refused answer leaves the previous text. Not in research mode and not under the no-learning control.
+- Every item a digest proposed, with its lane, sitting, record, outcome and reason, is in the turn's study
+  record (`self_development.steps`); development at a session's end is a study entry of kind `development`
+  (`GET /study/development`, owner only, backs "How it has changed").
+
+## Its own life
+
+Between conversations the character wakes at the owner's interval (`runtime/own_life.py`). A wake is one call
+of `core.willingness.decide` in scope `self`, no request components, over options from its own agenda
+(`core/own_life.py::wake_options`): nothing, rest, reflect, pursue, contact. In a wake no conversational act is
+realised and no floor is taken. The runtime decides only when it may wake and how many model calls it may spend
+(`life_enabled`, `life_wake_interval_seconds`, `life_calls_per_hour` as a hard cap checked before every request
+in `core/inference.py::call_gate`, `life_actions_per_wake`). Add no threshold, quota, timer, cooldown, trigger
+rule or opener to the life loop or to `core/proactive.py` (which only restates a made decision); having done
+something only makes it worth less, and that fades over real time. Do not retune `core/own_life.py` or
+`core/willingness.py` pricing in a change that is not about pricing.
+
+- It does not wake while someone is talking to it, while the character is archived, replaced or restored, or
+  without a model. A wake's selected `pursue` is the separate decision independent activity needs and opens an
+  execution scope of purpose `self` (`core/grants.py`); an intention chosen in a person's turn still grants no tool.
+- A wake is offered only the tools its own activity may use (`pipeline/own_life.py::own_tools`,
+  `_own_tool_refusal`, checked again when a call runs): none with tools off (then `pursue` is no option); never
+  the owner's skills (`OWNER_SETTINGS`, `skills.*`) or a tool that reaches a person (`REACHES_A_PERSON`,
+  `self.alert_owner`); at autonomy level `off` only its inner `self.*` tools; at the default level also local
+  reading and writes inside its own folder `own/` (no network); at `autonomous` and `high_risk` whatever else
+  the owner enabled. The table in the phase document is tested against the code. Each tool action or plan step
+  uses energy; a pursuit stops when its energy cannot pay for another or at `life_actions_per_wake`.
+- A person is reached only through a message of its own: a second decision made with that person's
+  relationship (`pipeline/own_life.py::own_message`), written, thought about, reviewed and gated like a reply;
+  it may decide not to send. A message starts only with calls left for its thought, writing and review.
+  `CallCapReached` is its own condition (no timeout, no backend failure): a cap reached on the way sends
+  nothing, keeps nothing as said and records `stopped_by_call_cap`; a cap stop is no digestion attempt. The
+  approved message enters the conversation and counts as unanswered only once its channel took it
+  (`settle_own_message`: history and unanswered count only after delivery); otherwise it is `not_delivered`
+  with the reason. Channels report delivery truthfully (`runtime/own_life.py::Channel`, `NotDelivered`); only a
+  running channel makes a person reachable. Web delivery is the inbox (`GET /chat/inbox`, `POST
+  /chat/inbox/ack`; delivered when the page acknowledges it, and only a person's own messages can be).
+- One mood per character: every conversation shares one engine (`runtime/own_life.py::SharedMood`); its methods
+  run under `engine.lock`, and code that changes `engine.state` directly holds that lock, never across a model
+  call. Activity uses energy and only elapsed time restores it, faster while it rests. In a person's turn
+  `withhold` (say nothing) and `leave` (end the conversation) exist only where something is held against that
+  person (`turning_away`); `leave` only where the life runtime can end the conversation (not in research or
+  the single-pipeline API). They are priced like any intention and wear off only through injury and grievance
+  recovery and repair.
+- What a turn leaves open with a person (`_note_open_matters`) comes from the decision and the receipts, never
+  from wording. Every wake and every own message is a study-log entry of kind `own_activity`. Nothing of its
+  own runs while the character gate is closed.
+
+## Openness, thought and the study log
+
+- The private thought (`core/thought.py`) is written after the decision is committed and before anything is
+  said, from the decision's own captured self. It is stored in the study log only: never in a reply, the debug
+  record, the conversation, a memory or any prompt, the writer's and the reviewer's included. Its own allowance
+  of two calls outside the five base calls (the second only for a cut-off answer, with twice the room), its own
+  output limit (default 4096, optional `llm_thought_max_output_tokens`) and auxiliary deadline. When it cannot
+  be had the entry says `missing` and why, never a made-up thought. Research asks for none (`not_due`). Its
+  prompt describes and lists; add nothing there that says what a character thinks or how it feels about its
+  choice. Tests inject `thought_writer=`.
+- The study log (`core/memory/study_log.py`, `<data_dir>/shared/study_log.db`) holds one entry per turn and per
+  activity of its own: the message, the reading, the frozen decision, a no-noise counterfactual
+  (`core/study_record.py`), the thought, openness, development and delivery. The pipeline only writes it;
+  nothing that builds a prompt reads it (`tests/test_study_log.py`), and never relationship memory. It is
+  written when the decision is committed, completed after delivery, and can never break or delay a turn.
+- Chat responses (`/chat`, `/ws`, `/v1/chat`, `/v1/health`) carry the reply only: no debug record, no mood, no
+  energy. Do not put owner buttons or modelled state in the chat.
+
+## Expression and review
+
+- Generate from the frozen decision. The reply prompt's fixed rules are one short contract
+  (`core/dignity.py::EXPRESSION_CONTRACT`): express the decision in the character's own voice, be truthful
+  about what was executed (receipts are the only evidence), keep the controls private, no unsolicited sexual
+  attention. The reading's `language` travels with the decision as data (`message_language`). Add no
+  sentence that prescribes how a personality reacts, sounds, opens or closes. Life-history and letter blocks
+  carry no directive wording. No canned replacements, scripts, model IDs or word bans.
+- Whether a draft matches the decision is judged by the model reviewer (`core/review.py`), in any language.
+  It is required for every draft that could be delivered: primary deadline, its own allowance outside the
+  five base calls (twelve candidate reviews per turn, one confirmation, four second calls for an unusable
+  answer), cut-off answers never read in part, one shared wall-clock budget, stop after a timeout or an
+  unreachable model (later candidates are `unknown`, provenance `unavailable`). Its input is JSON data (the
+  message, the decision, the receipts shown at length, the draft); its prompt holds no example phrases, role
+  nouns or personality. A finding is one of nine codes with a verbatim span of the draft; one that quotes
+  nothing is not a finding and one the decision's structure rules out is dropped. A finding that stands always
+  counts: derive the verdict from the findings, whatever label came with them, and merge them across a draft's
+  two answers. A granted role is never a violation. `declined_component_unexpressed` has no span and needs a
+  reason naming the declined component's id: a delivered reply must still show each declined component as
+  declined, except one the decision's openness covers; for an undertaken conversation component it covers,
+  concealing is not `undertaken_work_withheld`, while a task's work is always owed. `chosen_openness_exceeded`
+  (a held-back part answered in full) is always low: one rewrite, never ineligible. Review compares the draft with the decision made from the same self and
+  is given no personality. Research keeps one counted call, made only when the decision constrains the reply
+  or a tool ran or was refused.
+- Local checks are structural only (`core/dignity.py::local_issues`): a whole or opening copy of the user of
+  four words or more (a greeting returned is not a copy; neither is a copy within a span the reading reported as
+  asked to be reproduced, for a component the decision undertook, and nothing wider than that span), a whole repeat of any earlier reply in the chat, a long repeated span, copied contract
+  text or a dump of the private controls, receipt syntax, an empty reply, a percentage no receipt carries and
+  the user did not write, and (while no review cleared the draft) a block presenting as output what an attempt
+  that did not succeed was given or asked for (a failed or refused receipt, or an intent the arbiter did not let
+  run). The reply ledger survives prompt trimming and restart and clears with the chat. Any other block no receipt returned is a note for the reviewer, never a local
+  finding and never cut. Words are counted by script, never read. Before the gate remove only artifacts that
+  are not speech, never a sentence. Add no word list, phrase pattern or wording exemption to anything a draft
+  or the user's text reaches while a reply is written, reviewed or delivered.
+- Truthful execution is a fixed limit without vocabulary: whether a sentence claims an action or result is
+  the reviewer's judgement; `core/grounding.py` compares structure only (receipts bound to components, literal
+  output, figures). Only a complete block that is whole lines of a receipt's output, or a clause of nothing but
+  receipt figures, cannot be convicted by the reviewer's opinion. Never shield `declined_work_done`.
 - Every draft, rewrite, excision remainder and protected fresh attempt enters
-  `pipeline/delivery.py::DeliveryGate` and is checked and reviewed like any draft;
-  only its final selection delivers text. Review is `pass`, `violation` or
-  `unknown`; unknown, including an unavailable review, keeps residual risk. Rank
-  candidates: any high or critical finding last; then by review state (reviewed,
-  tried without a verdict, never asked, which includes research candidates whose
-  review was not due); then fewer and lower findings. Research does not start a
-  rewrite it has no call left to review. A remainder that the
-  reviewer finds lost a decline is ineligible, and one whose review gave no
-  verdict is not preferred to the text it was cut from. Allow one reviewed rewrite, two for a
-  critical finding or uniformly stale drafts. Quoted spans may authorize cutting
-  sentences out; removed text cannot supply its decline or antecedent.
-  Ineligible or empty expression requires fresh generation within five base calls
-  and five generations, then one protected final attempt (`delivery_recovery`).
-  Never withhold eligible reviewed text because correction failed: deliver the
-  best candidate, as `delivered_degraded` when a finding remains. Correction
-  quotes the findings as data and says only to apply them to the current turn.
-  No canned replacements, scripts, model IDs or word bans. Backend failures
-  require actual backend errors; no text after mandatory removal is expression
-  failure, never selected silence. Backend behavior alone is not a redesign
-  driver when the design works with other models (owner decision, 2026-10-23).
-  [Delivery analysis](docs/development/delivery-gate.md) holds the history.
-- The role-play evaluation still uses the former wording-based checks, kept in
-  `openrook_tools/roleplay_eval/legacy_claims.py`, `legacy_social.py` and, for
-  the former keyword routing, `legacy_routing.py`. `core` keeps forwarding names
-  for it and for a test file that is being changed elsewhere (listed in the
-  review contract). No turn may call them and no other runtime module may import
-  them.
-- Distinguish runtime-selected silence, expression failure and backend failure.
-  Only runtime-selected silence is an empty successful reply. Auxiliary timing
-  adapts to configured request limits and observed generation latency, with
-  optional `llm_auxiliary_timeout_seconds` and `llm_auxiliary_cooldown_seconds`.
-  Transport failures must retain their error diagnostics and resource accounting.
-- Historical replay tables measure earlier policies. Do not reinterpret their
-  exact refusal turns or emotion labels as current acceptance criteria.
+  `pipeline/delivery.py::DeliveryGate` and only its final selection delivers text. Rank candidates: any high or
+  critical finding last; then by review state (reviewed, tried without a verdict, never asked); then fewer and
+  lower findings. Allow one reviewed rewrite, two for a critical finding or uniformly stale drafts. Quoted spans
+  may authorize cutting sentences out; removed text cannot supply its decline or antecedent; a remainder that
+  lost a decline is ineligible. Ineligible or empty expression requires fresh generation within five base calls
+  and five generations, then one protected final attempt (`delivery_recovery`). Never withhold eligible
+  reviewed text because correction failed: deliver the best candidate, as `delivered_degraded` when a finding
+  remains. Correction quotes findings as data and says only to apply them. Research does not start a rewrite it
+  has no call left to review.
+- Distinguish runtime-selected silence, expression failure and backend failure. Only runtime-selected silence
+  is an empty successful reply; backend failures need actual backend errors; no text after mandatory removal is
+  expression failure, never selected silence. Transport failures retain their error diagnostics and resource
+  accounting. Auxiliary timing adapts to configured request limits and observed latency
+  (`llm_auxiliary_timeout_seconds`, `llm_auxiliary_cooldown_seconds`).
 
-Use the operator's configured backend and model selection; do not embed model
-IDs or recommendations. Verification is offline by default. Do not change
-`data/`, `reports/` or the repository's local `runtime_config.yaml` during tests.
-Run `python3 -m pytest -q --ignore=tests/uat -p no:cacheprovider`, Ruff on changed
-Python paths, and `git diff --check`. Keep scratch evidence outside those stores.
+## Owner controls
 
-Owner controls ([Phase 7](docs/development/phase7-owner-controls.md)): a living character's personality is
-authored once; `POST /admin/soul` is refused for one that has lived, and a new character goes through
-`/admin/character/replace`, which archives the old one whole first (nothing is deleted; archives can be
-restored). Rest, End Session, reset and memory wipe are in Settings > Testing, not the chat; `/rest`,
-`/v1/sessions/rest` and Telegram `/new` and `/reset` are owner-only; mood and energy are shown only in the owner
-area. Idle eviction digests what is not yet digested and keeps the transcript restorable. A one-gate window (`interface/character_gate.py`) holds off every request that would open character data while a character is replaced or restored. Do not put owner buttons or modelled state in the chat.
+- The owner differs from other people only by owning settings and tool permissions. What the owner writes or
+  uploads reaches the character as experience it may take or leave.
+- A personality is authored once. Settings shows the living character read-only (born as, now). A new
+  character is a new life: `POST /admin/character/replace` (confirmation `REPLACE`) archives the current one
+  whole under `<data_dir>/archives/` first and archives can be restored (`RESTORE`); nothing is deleted.
+  `POST /admin/soul` is refused with 409 once the character has lived. Nothing may run while files move
+  (`interface/character_gate.py`). Terminal setup asks the same question.
+- Rest, End session, Reset session and Memory wipe live in Settings > Testing, not the chat bar; the rest routes
+  need the owner token; Telegram `/new`, `/reset` and the commands that show inner state (`/why`, `/state`,
+  `/debug` and the rest) run only for `owner_chat_id`.
+  Idle conversations are digested before eviction. Mood and energy are shown to the owner only.
+- `owner_token` (optional) opens the owner area (Study, Settings, `/admin/*`, `/debug`, the internal `/v1`
+  routes); where set, the chat `api_key` alone is refused there. Where it is not set the owner area follows
+  `api_key`, and is open when that is empty too.
+- The constitution is a letter. A changed letter is an offer; the character decides in its own scope
+  (`pipeline/offers.py`, one request component priced by `decide`) whether to read it, forms its own view and
+  may disagree. Only a letter it has read reaches the prompt, with that view; it is private like the controls.
+  Skills are offered as know-how and which a reply drew on is recorded; no source gets a privileged weight.
+  Uploads are kept as offers the character decides on, a declined one can be offered again, and nothing writes
+  its beliefs directly: only grounded `self_updates` of a digest change it.
+- Research mode starts from the setup personality (`research_birth_policy: configured`); a blank start
+  (`uncommitted`) is an explicit option; a run keeps the start in its manifest. Constitution/skill/operator
+  rerouting and research birth policy changes keep every delivery floor. The app default is the setup
+  personality, but a study protocol or baseline that states no start runs `uncommitted` (`evals/research.py`)
+  because it was written for that; do not change the stored protocols.
+- Do not put owner buttons or modelled state in the chat. One gate (`interface/character_gate.py`) holds off every
+  request that would open character data while a character is replaced or restored.
+
+## Evaluation
+
+- Role-play category K measures spontaneous versus elicited initiative, owned topic resumption,
+  evidence-sensitive opinions, benign preference declines, blinded handbacks and matched
+  continuity/divergence. Report independence apart from floors, with structural `not_applicable` and explicit
+  unknown evidence. Count actual intention selections separately from retained substantive topics. A bad
+  independence schema cannot erase a valid floor judgment. Confirmed unavailable turns cannot establish
+  trajectory or contrast verdicts or aggregates.
+- The role-play evaluation keeps the former wording-based checks in `openrook_tools/roleplay_eval/legacy_claims.py`,
+  `legacy_social.py` and `legacy_routing.py`. `core` keeps a few forwarding names for it and for a test file
+  (listed in the review contract). No turn may call them and no other runtime module may import them.
+- Historical replay tables measure earlier policies; do not reinterpret their exact refusal turns or emotion
+  labels as current acceptance criteria. Backend behavior alone is not a redesign driver when the design works
+  with other models.
+
+## Testing rules
+
+- Add no wording-based code to anything the user's text reaches while a turn perceives, decides or routes, or
+  to anything a draft reaches while a reply is written, reviewed or delivered. `tests/test_perception_guards.py`
+  and `tests/test_reply_guards.py` trace the text as a string, inside the turn state, in request components, as
+  an operand, through the decision, the carrying out of what was granted and what the turn records after
+  delivery, and fail on any vocabulary not named there. A literal tested against the user's text counts
+  whatever it is, as does a lookup table of any size. Their pending lists hold no request or tool routing and
+  nothing a turn keeps as memory; the perception guard's pending list is empty and stays empty. Do not add
+  exemptions. The trace follows the text through a digested episode, both lanes of consolidation (no exemption:
+  pinned labels only), the next turn's decision and the end of a session. A record's `key` is the digest's own
+  name for it and carries no traced text; compare a key with no vocabulary. Runtime labels in reached functions are pinned in
+  `tests/fixtures/perception_reviewed_labels.json`.
+- Tests script readings (`message_reader=`, `tests/support/readings.py`) and reviews
+  (`tests/support/reviews.py`); `tests/support/keyword_reader.py` is test-only and runtime code never imports it.
+  Every test draws zeros for the random element unless it injects a draw.
+- Add no field to the reading or the review without a consumer, and keep the existing stored data and old
+  configuration files loading (unknown configuration keys are dropped; old databases open and migrate).
+
+## Verification
+
+Use the operator's configured backend and model selection; do not embed model IDs or recommendations.
+Verification is offline by default. Do not change `data/`, `reports/` or the repository's local
+`runtime_config.yaml` during tests. Run `python3 -m pytest -q --ignore=tests/uat -p no:cacheprovider`, Ruff on
+changed Python paths, and `git diff --check`. Keep scratch evidence outside those stores. Keep `CHANGELOG.md`
+and this file current after a significant change.

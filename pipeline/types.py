@@ -7,7 +7,6 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from core.character_vector import CharacterVector
-from core.dual_process.self_check import CoherenceVerdict
 from core.life_influence import LifeInfluence
 from core.tool_memory import ToolMemoryEffects
 from core.willingness import RelationshipDynamics, TurnDecision
@@ -15,9 +14,7 @@ from core.types import (
     ActionVariables,
     AffectState,
     AgencyDecision,
-    Anticipation,
     AppraisalFrame,
-    DefenseActivation,
     DetectedEmotion,
     EmotionalEvent,
     InnerDialogueTrace,
@@ -71,7 +68,6 @@ class DebugState:
     life_history_context: dict[str, Any] = field(default_factory=dict)
     self_development: dict[str, Any] = field(default_factory=dict)
     character_vector: CharacterVector | None = None
-    coherence_verdict: CoherenceVerdict | None = None
     life_influence: LifeInfluence = field(default_factory=LifeInfluence)
     life_influence_effects: dict[str, Any] = field(default_factory=dict)
     skill_context: dict[str, Any] = field(default_factory=dict)
@@ -118,14 +114,8 @@ class DebugState:
     # Emotion label (for display)
     emotion_label: str = ""
 
-    # v2: Anticipation
-    anticipation: Anticipation | None = None
-
-    # v2: Inner dialogue
+    # What a self-directed turn carries as data
     dialogue_trace: InnerDialogueTrace | None = None
-
-    # v2: Defense mechanisms
-    defense_activation: DefenseActivation | None = None
 
     # v2: Resolution
     unresolved_count: int = 0
@@ -152,7 +142,7 @@ class DebugState:
     # Self-action layer (v0.30): what OpenRook chose to do for itself this turn.
     self_intents: list[SelfIntent] = field(default_factory=list)
 
-    # Proactive behavior (Phase 8)
+    # Proactive behavior
     proactive_trace: ProactiveTrace | None = None
 
     # Timing instrumentation (ms)
@@ -228,7 +218,6 @@ class _TurnState:
     character_vector: CharacterVector | None = None
     tool_context_summary: str = ""
     filtered_output: str = ""
-    defense: DefenseActivation | None = None
     strategy: ResponseStrategy | None = None
     ctx: PipelineContext | None = None
     gen_result: Any = None

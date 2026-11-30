@@ -148,7 +148,6 @@ class EvalMetrics:
     proactive_count: int = 0
     task_loop_count: int = 0
     unresolved_items_created: int = 0
-    defense_activations: int = 0
     chosen_silences: int = 0
     expression_failures: int = 0
     backend_failures: int = 0

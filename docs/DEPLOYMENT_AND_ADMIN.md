@@ -73,10 +73,8 @@ Life History material can be pasted or uploaded from the browser as text or
 Markdown, so a normal user does not need to place files into the data directory.
 You can skip it and configure the same runtime fields later from `/settings`.
 Telegram, tool permissions, polling timeouts, and deduplication options are in
-the runtime step's **Advanced** disclosure. Neither first-run flow asks about
-“Character Independence”; its existing saved value is preserved. It remains
-in Settings → Advanced as an informational flag that does not change behavior,
-grant tool access, or prevent identity edits.
+the runtime step's **Advanced** disclosure. A saved `character_independence` value
+is still accepted in configuration files but nothing reads it and Settings does not show it.
 The welcome page describes mood as modeled state and explains that hosted,
 Codex, and OpenRouter providers receive prompts and relevant stored context.
 
@@ -140,15 +138,13 @@ turned off: `appraisal_use_llm` is still accepted in configuration files and no
 longer changes anything. If the reading fails, the message is treated as plain
 conversation and the debug record says the reading was unavailable.
 
-**End Session** consolidates the conversation and clears short-term context.
-The confirmation says whether summary memories were written; stored memories
-and preferences remain. The current page keeps its transcript above a
-**Saved to memory · new conversation started** divider, with new messages
-below it. If no new memory was written, the divider says
-**No new memory added · new conversation started** instead.
-Reload restores the current, unended conversation from the server.
-Ended transcripts remain visible only until the page reloads; there is no
-past-conversations archive.
+The chat bar has no session buttons. An idle conversation is digested into
+memory automatically before its session is evicted, and a chat user's reply
+carries nothing internal (no debug record, no mood). **End session**, **Rest**,
+**Reset session** and **Memory wipe** are in **Settings > Testing** (owner area).
+End session consolidates the conversation and clears short-term context; stored
+memories and preferences remain. Reload restores the current, unended
+conversation from the server.
 User recall questions use normal generation with retrieved user memories and
 relationship context. Self-history questions use grounded recorded identity
 changes, expressed as beliefs and priorities.
@@ -162,9 +158,10 @@ keeps technical identifiers as small secondary text for debugging.
 Restored messages contain text only; explanation cards are available for
 replies received on the current page.
 
-The header mood indicator shows the character's modelled mood. **Rest (1hr)**
-applies simulated recovery to modeled energy and mood; it does not wait an hour.
-Session actions are disabled while a reply or another session action is pending.
+Mood and energy are shown only in **Settings > Testing** (the owner area).
+**Rest (1hr)** there applies simulated recovery to modeled energy and mood; it does
+not wait an hour. Rest, End session, Reset session (typed `RESET <session_key>`) and
+Memory wipe (typed `DELETE <platform>:<user_id>`) need the owner token.
 
 For terminal chat use `openrook`; `/help` is immediate and does not call a model.
 Terminal setup lists this command alongside the browser launch commands.
@@ -293,7 +290,7 @@ into this one settings page so there is one place to manage and inspect OpenRook
 
 The chat UI exposes one Settings button. Clicking it opens the full settings
 workspace. The left panel switches between Overview, Settings, Skills,
-Observability, and Life History pages. Settings starts with Models, Identity,
+Observability, Life History, Study, How it has changed, and Testing pages. Settings starts with Models, Identity,
 and Channels, followed by Tools and Access. Runtime, character independence,
 learning budgets, metabolism, and maintenance controls are under **Advanced**.
 Each configuration section shows its runtime-reload note once. All controls
@@ -321,10 +318,19 @@ In ordinary mode, the settings workspace lets you:
 - Configure LLM provider, model, base URL, and API keys
 - Configure Telegram token, allowlist, polling, and dedupe settings
 - Configure character independence (currently informational only — see
-  Known Gaps below), coherence checks, pending-intake behavior, bearer auth,
+  Known Gaps below), pending-intake behavior, bearer auth,
   CORS, tools, shell-tool opt-in, and workspace paths
-- Set the operator-authored **Constitution** — a short stable orientation
-  string rendered above evolving beliefs in every prompt
+- Write the owner's **letter** (the constitution, up to 2000 characters). A changed
+  letter is an offer: the character decides whether to read it, forms its own view
+  and may disagree. Only a letter it has read reaches its prompt, with that view
+- Read the living character in **Settings > Character** (born as, and now) and, with a
+  warning, **Create a new character**. The current character is archived first
+  (`<data_dir>/archives/`) and can be restored; the new one remembers no one. A
+  personality is authored once and is not edited in place; `POST /admin/soul` is
+  refused with 409 once the character has lived
+- Browse the **Study** page: every turn's reading, decision, private thought, how open
+  it chose to be and the random element involved, with filters and an export
+- Set how often the character's own life may wake (see Runtime Config)
 - Inspect **Open Questions** raised while reviewing past conversations.
   OpenRook may ask about them in a later chat; use **Abandon** to set a
   question aside
@@ -353,6 +359,11 @@ mean "keep the current value"; explicit clear checkboxes remove stored YAML
 secrets.
 
 ## Skills Admin
+
+Enabled skills are offered to the character as know-how it may choose to use; the
+prompt says nothing has run. Which offered skills a reply drew on is recorded in the
+owner's study log. An uploaded document, like the letter, is kept and offered: the
+character decides whether to read it, and a declined one can be offered again.
 
 The **Skills** page imports uploaded `SKILL.md`/Markdown files, zipped skill
 folders, server-side skill folders, or pasted `SKILL.md` content. Browser upload
@@ -409,6 +420,13 @@ Important fields:
 
 | Field | Production guidance |
 |-------|---------------------|
+| `owner_token` | Optional second bearer token for the owner area: Study, Settings, `/admin/*`, `/debug`, `/config`, the evaluation, backup, skills, life and research routes, the internal `/v1` routes and `include_debug`. Where it is set, the chat token alone is refused there and the owner token is not accepted for chat. Where it is empty, the owner area follows `api_key`. The Settings and Study pages keep it in a browser-session key of their own. |
+| `life_enabled` | Whether the character has a life of its own between conversations (default on): it wakes now and then and decides for itself whether to do nothing, rest, reflect, pursue something with its own tools, or write to a person first. It never wakes while someone is talking to it, while it is being archived or replaced, or without a model. |
+| `life_wake_interval_seconds` | How often it may wake (default 900). |
+| `life_calls_per_hour` | A hard cap on the model calls its own life makes per hour (default 30); chat turns have their own budgets. |
+| `life_actions_per_wake` | The most tool actions one wake may take (default 3). Its own tool use stays within the tool permission level the owner set. |
+| `llm_thought_max_output_tokens` | Output limit of the character's private thought for the study log (default 4096). |
+| `research_birth_policy` | Where a research run starts: `configured` (default, the setup personality) or `uncommitted` (blank, chosen on purpose). A run keeps the start in its manifest. A study protocol or baseline that states no start runs `uncommitted` (`evals/research.py`). |
 | `api_key` | Optional bearer token for hardened deployments. Empty means no browser/API token flow. When set, it protects administrative data/mutation APIs (`/admin/*`), `/chat`, `/config`, `/ws`, and `/v1/*` except health/ready. The `/settings` HTML shell is public; its data and actions use authenticated APIs. |
 | `llm_backend` | Use `provider` for hosted gateways, `openai_compatible` for local/remote compatible servers (Ollama, LM Studio, vLLM), or `codex` for the local Codex CLI. There is no mock backend in production — OpenRook always calls a real model. |
 | `llm_base_url` / `llm_model` | Set the backend URL and explicitly choose a model through discovery or enter its ID. Hosted and OpenAI-compatible backends require both; legacy MiniMax also requires a configured model. OpenRook never supplies a model default. |
@@ -601,14 +619,18 @@ evolution layer described in
 
 | Endpoint | Purpose |
 |---|---|
-| `GET /admin/identity/constitution` | Read the operator-authored stable orientation string |
-| `PUT /admin/identity/constitution` | Replace the constitution (≤2000 chars, whitespace-trimmed) |
+| `GET /admin/identity/constitution` | Read the owner's letter |
+| `PUT /admin/identity/constitution` | Replace the letter (≤2000 chars, whitespace-trimmed); a changed letter is offered to the character, which decides whether to read it |
+| `POST /admin/life/offers/{id}/offer` | Offer a kept document or letter to the character again |
+| `GET /admin/character/archives` | List archived characters |
+| `POST /admin/character/replace` | Archive and replace the character (confirmation `REPLACE`) |
+| `POST /admin/character/archives/{id}/restore` | Restore an archive (confirmation `RESTORE`) |
 | `GET /admin/life/open-questions` | List queue with `?status=open\|pursuing\|resolved\|abandoned\|all` and counts |
 | `POST /admin/life/open-questions/{id}/abandon` | Operator override; transitions open/pursuing → abandoned |
 | `POST /admin/life/open-questions/{id}/resolve` | Mark a question resolved; takes optional resolution_experience_id |
 | `POST /admin/life/metabolism/tick` | Manually trigger the wall-clock metabolism tick (idempotent under the ≥1-day rate limit) |
 
-The Settings → **Life History** page surfaces all of these as UI: Constitution
+The Settings → **Life History** page surfaces all of these as UI: a letter
 panel with Save button, Open Questions list with Abandon, and the metabolism
 tick fires automatically on session start.
 
@@ -628,11 +650,11 @@ and per-test artifact paths.
 
 ## Known Gaps
 
-- **`character_independence` alone is not an administrative lock.** Use
-  `research_mode` for the implemented persistent subject and read-only observation
+- **`character_independence`, `coherence_min_score` and `coherence_max_regenerations` do nothing.**
+  They are accepted in configuration files so old files load, and are not shown in Settings.
+  Use `research_mode` for the implemented persistent subject and read-only observation
   routes. Research birth manifests fix initial conditions across restart;
-  starting a new condition requires a separate run. Do not treat the legacy
-  wizard toggle as equivalent to the research preset.
+  starting a new condition requires a separate run.
 - **No skill-from-URL download.** `skills.create_from_request` accepts a
   `source_url` argument but only stores it as a metadata reference — no
   fetch is performed. Operators acquire skills via paste, file path, or

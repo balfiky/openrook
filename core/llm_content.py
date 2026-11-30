@@ -10,8 +10,7 @@ from typing import Any
 _THINK_BLOCK = re.compile(r"<(think|thinking)\b[^>]*>.*?(?:</\1\s*>|\Z)", re.I | re.S)
 _THINK_END = re.compile(r"^.*</(?:think|thinking)\s*>", re.I | re.S)
 _INTERNAL_EXPRESSION_MARKER = re.compile(
-    r"\[\[SILENCE\]\]|\[(?:declined request\s*;\s*answer context omitted|"
-    r"(?:Defense instruction|Self-check correction):[^\]]*)\]", re.I,
+    r"\[\[SILENCE\]\]|\[declined request\s*;\s*answer context omitted\]", re.I,
 )
 _FORMAT_LINE = re.compile(r"(?m)^\s*%(?:[-+#0 ]*\d*(?:\.\d+)?[hlL]?[diuoxXfFeEgGaAcspn])[ \t]*(?:\n|$)")
 _CODE = re.compile(r"(```.*?(?:```|\Z)|`[^`\n]*`)", re.S)

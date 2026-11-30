@@ -5,7 +5,7 @@ cognitive components *fully* off. "Fully off" means three things —
 any deviation muddies ablation results:
 
 1. **No state**: the component does not record anything. No events, no
-   loops, no observations, no defense logs.
+   loops, no observations.
 2. **No retrieval**: every read returns an empty result.
 3. **No prompt injection**: the generator sees no section for the
    component.
@@ -28,6 +28,8 @@ class PipelineFeatures:
     """Which cognitive components are active in a pipeline instance."""
 
     relationship_memory: bool = True
+    # Retired components. The two flags are still accepted so stored experiment manifests load;
+    # they change nothing and are not reported as disabled.
     inner_dialogue: bool = True
     defense: bool = True
     semantic_memory: bool = True
@@ -39,10 +41,6 @@ class PipelineFeatures:
         labels = []
         if not self.relationship_memory:
             labels.append("relationship_memory")
-        if not self.inner_dialogue:
-            labels.append("inner_dialogue")
-        if not self.defense:
-            labels.append("defense")
         if not self.semantic_memory:
             labels.append("semantic_memory")
         if not self.life_history_context:

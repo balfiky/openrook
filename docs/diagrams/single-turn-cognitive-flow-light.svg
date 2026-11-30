@@ -27,7 +27,7 @@
 <rect x="400" y="216" width="216" height="104" rx="6" fill="none" stroke="#D8D1E0" stroke-width="1.5"/>
 <text x="420" y="238" font-family="'DejaVu Sans','Inter','Segoe UI',Helvetica,Arial,sans-serif" font-size="12" font-weight="600" text-anchor="start" fill="#655C72">02</text>
 <text x="420" y="264" font-family="'DejaVu Sans','Inter','Segoe UI',Helvetica,Arial,sans-serif" font-size="20" font-weight="600" text-anchor="start" fill="#1F1830">Deliberation</text>
-<text x="420" y="289" font-family="'DejaVu Sans','Inter','Segoe UI',Helvetica,Arial,sans-serif" font-size="16" font-weight="400" text-anchor="start" fill="#655C72">defense · tool policy</text>
+<text x="420" y="289" font-family="'DejaVu Sans','Inter','Segoe UI',Helvetica,Arial,sans-serif" font-size="16" font-weight="400" text-anchor="start" fill="#655C72">tool policy · grants</text>
 </g>
 <g data-node="Generate" data-role="step" data-focal="false">
 <rect x="640" y="216" width="216" height="104" rx="6" fill="#FFFFFF" stroke="none" stroke-width="1.5"/>
@@ -36,13 +36,13 @@
 <text x="660" y="264" font-family="'DejaVu Sans','Inter','Segoe UI',Helvetica,Arial,sans-serif" font-size="20" font-weight="600" text-anchor="start" fill="#1F1830">Generate</text>
 <text x="660" y="289" font-family="'DejaVu Sans','Inter','Segoe UI',Helvetica,Arial,sans-serif" font-size="16" font-weight="400" text-anchor="start" fill="#655C72">build prompt</text>
 </g>
-<g data-node="Self-check" data-role="step" data-focal="true">
+<g data-node="Review" data-role="step" data-focal="true">
 <rect x="880" y="216" width="216" height="104" rx="6" fill="#FFFFFF" stroke="none" stroke-width="1.5"/>
 <rect x="880" y="216" width="216" height="104" rx="6" fill="#E8913F" stroke="none" stroke-width="1.5" fill-opacity="0.10"/>
 <rect x="880" y="216" width="216" height="104" rx="6" fill="none" stroke="#975119" stroke-width="1.5"/>
 <text x="900" y="238" font-family="'DejaVu Sans','Inter','Segoe UI',Helvetica,Arial,sans-serif" font-size="12" font-weight="600" text-anchor="start" fill="#655C72">04</text>
-<text x="900" y="264" font-family="'DejaVu Sans','Inter','Segoe UI',Helvetica,Arial,sans-serif" font-size="20" font-weight="600" text-anchor="start" fill="#975119">Self-check</text>
-<text x="900" y="289" font-family="'DejaVu Sans','Inter','Segoe UI',Helvetica,Arial,sans-serif" font-size="16" font-weight="400" text-anchor="start" fill="#655C72">rule fit · grounding</text>
+<text x="900" y="264" font-family="'DejaVu Sans','Inter','Segoe UI',Helvetica,Arial,sans-serif" font-size="20" font-weight="600" text-anchor="start" fill="#975119">Review</text>
+<text x="900" y="289" font-family="'DejaVu Sans','Inter','Segoe UI',Helvetica,Arial,sans-serif" font-size="16" font-weight="400" text-anchor="start" fill="#655C72">structure · model review</text>
 </g>
 <g data-node="Per-turn updates" data-role="step" data-focal="false">
 <rect x="1120" y="216" width="232" height="104" rx="6" fill="#FFFFFF" stroke="none" stroke-width="1.5"/>
@@ -55,20 +55,20 @@
 <text x="48" y="436" font-family="'DejaVu Sans','Inter','Segoe UI',Helvetica,Arial,sans-serif" font-size="14" font-weight="400" text-anchor="start" fill="#655C72">call sites</text>
 <circle cx="168" cy="406" r="5" fill="#FFFFFF" stroke="#655C72" stroke-width="1.5" data-call="Appraisal"/>
 <text x="184" y="412" font-family="'DejaVu Sans','Inter','Segoe UI',Helvetica,Arial,sans-serif" font-size="18" font-weight="400" text-anchor="start" fill="#1F1830">Appraisal</text>
-<circle cx="408" cy="406" r="5" fill="#FFFFFF" stroke="#655C72" stroke-width="1.5" data-call="Inner dialogue"/>
-<text x="424" y="412" font-family="'DejaVu Sans','Inter','Segoe UI',Helvetica,Arial,sans-serif" font-size="18" font-weight="400" text-anchor="start" fill="#1F1830">Inner dialogue</text>
+<circle cx="408" cy="406" r="5" fill="#FFFFFF" stroke="#655C72" stroke-width="1.5" data-call="Private thought"/>
+<text x="424" y="412" font-family="'DejaVu Sans','Inter','Segoe UI',Helvetica,Arial,sans-serif" font-size="18" font-weight="400" text-anchor="start" fill="#1F1830">Private thought</text>
 <circle cx="408" cy="446" r="5" fill="#FFFFFF" stroke="#655C72" stroke-width="1.5" data-call="Tool selection"/>
 <text x="424" y="452" font-family="'DejaVu Sans','Inter','Segoe UI',Helvetica,Arial,sans-serif" font-size="18" font-weight="400" text-anchor="start" fill="#1F1830">Tool selection</text>
 <circle cx="648" cy="406" r="5" fill="#655C72" stroke="#655C72" stroke-width="1.5" data-call="Generation"/>
 <text x="664" y="412" font-family="'DejaVu Sans','Inter','Segoe UI',Helvetica,Arial,sans-serif" font-size="18" font-weight="400" text-anchor="start" fill="#1F1830">Generation</text>
-<circle cx="888" cy="406" r="5" fill="#FFFFFF" stroke="#655C72" stroke-width="1.5" data-call="LLM self-check"/>
-<text x="904" y="412" font-family="'DejaVu Sans','Inter','Segoe UI',Helvetica,Arial,sans-serif" font-size="18" font-weight="400" text-anchor="start" fill="#1F1830">LLM self-check</text>
+<circle cx="888" cy="406" r="5" fill="#FFFFFF" stroke="#655C72" stroke-width="1.5" data-call="Draft review"/>
+<text x="904" y="412" font-family="'DejaVu Sans','Inter','Segoe UI',Helvetica,Arial,sans-serif" font-size="18" font-weight="400" text-anchor="start" fill="#1F1830">Draft review</text>
 <circle cx="888" cy="446" r="5" fill="#FFFFFF" stroke="#655C72" stroke-width="1.5" data-call="Regenerate"/>
 <text x="904" y="452" font-family="'DejaVu Sans','Inter','Segoe UI',Helvetica,Arial,sans-serif" font-size="18" font-weight="400" text-anchor="start" fill="#1F1830">Regenerate</text>
 <text x="640" y="444" font-family="'DejaVu Sans','Inter','Segoe UI',Helvetica,Arial,sans-serif" font-size="15" font-weight="400" text-anchor="start" fill="#655C72">one if reached</text>
 <text x="1120" y="412" font-family="'DejaVu Sans','Inter','Segoe UI',Helvetica,Arial,sans-serif" font-size="18" font-weight="400" text-anchor="start" fill="#655C72">No model call</text>
-<text x="160" y="550" font-family="'DejaVu Sans','Inter','Segoe UI',Helvetica,Arial,sans-serif" font-size="18" font-weight="400" text-anchor="start" fill="#975119">LLM self-check is selected by intensity &gt; 0.85, contradictions, or dialogue deadlock.</text>
-<text x="160" y="580" font-family="'DejaVu Sans','Inter','Segoe UI',Helvetica,Arial,sans-serif" font-size="16" font-weight="400" text-anchor="start" fill="#655C72">Regeneration is conditional on a failed check or the configured low-coherence path.</text>
+<text x="160" y="550" font-family="'DejaVu Sans','Inter','Segoe UI',Helvetica,Arial,sans-serif" font-size="18" font-weight="400" text-anchor="start" fill="#975119">The model reviews every draft that could be delivered; the reading is required.</text>
+<text x="160" y="580" font-family="'DejaVu Sans','Inter','Segoe UI',Helvetica,Arial,sans-serif" font-size="16" font-weight="400" text-anchor="start" fill="#655C72">Regeneration follows a review finding or an ineligible draft.</text>
 <text x="48" y="650" font-family="'DejaVu Sans','Inter','Segoe UI',Helvetica,Arial,sans-serif" font-size="13" font-weight="600" text-anchor="start" fill="#655C72">SEPARATE</text>
 <text x="48" y="674" font-family="'DejaVu Sans','Inter','Segoe UI',Helvetica,Arial,sans-serif" font-size="14" font-weight="400" text-anchor="start" fill="#655C72">at session</text>
 <text x="48" y="698" font-family="'DejaVu Sans','Inter','Segoe UI',Helvetica,Arial,sans-serif" font-size="14" font-weight="400" text-anchor="start" fill="#655C72">end</text>
@@ -88,5 +88,5 @@
 </g>
 <path d="M48,752 H1352" fill="none" stroke="#D8D1E0" stroke-width="1"/>
 <text x="48" y="780" font-family="'DejaVu Sans','Inter','Segoe UI',Helvetica,Arial,sans-serif" font-size="16" font-weight="400" text-anchor="start" fill="#655C72">○  may call model     ●  ordinary generation when reached</text>
-<text x="48" y="806" font-family="'DejaVu Sans','Inter','Segoe UI',Helvetica,Arial,sans-serif" font-size="16" font-weight="400" text-anchor="start" fill="#655C72">No fixed aggregate ceiling: enabled branches, dialogue/tool rounds, retries and regeneration change cost.</text>
+<text x="48" y="806" font-family="'DejaVu Sans','Inter','Segoe UI',Helvetica,Arial,sans-serif" font-size="16" font-weight="400" text-anchor="start" fill="#655C72">No fixed aggregate ceiling: enabled branches, tool rounds, retries and regeneration change cost.</text>
 </svg>

@@ -109,21 +109,25 @@ class TestConfigFromYaml:
             assert config.max_active_sessions == 10  # default
             assert config.console_enabled is True     # default
 
-    def test_legacy_proactive_keys_are_loaded_as_recovery_density_aliases(self):
+    def test_retired_proactive_keys_still_load_and_are_dropped(self):
         with tempfile.TemporaryDirectory() as tmpdir:
             path = os.path.join(tmpdir, "config.yaml")
             with open(path, "w") as f:
                 f.write(
+                    "proactive_idle_threshold: 600.0\n"
+                    "proactive_density_reference: 7\n"
+                    "proactive_recovery_seconds: 42.0\n"
                     "proactive_max_per_session: 7\n"
                     "proactive_cooldown: 42.0\n"
+                    "proactive_check_interval: 90.0\n"
                 )
             config = RuntimeConfig.from_yaml(path)
             public = config.to_public_dict()
 
-            assert config.proactive_density_reference == 7
-            assert config.proactive_recovery_seconds == 42.0
-            assert "proactive_max_per_session" not in public
-            assert "proactive_cooldown" not in public
+            assert config.proactive_check_interval == 90.0
+            for retired in ("proactive_idle_threshold", "proactive_density_reference",
+                            "proactive_recovery_seconds", "proactive_max_per_session", "proactive_cooldown"):
+                assert not hasattr(config, retired) and retired not in public
 
     def test_allowlist_converts_to_set_of_strings(self):
         with tempfile.TemporaryDirectory() as tmpdir:

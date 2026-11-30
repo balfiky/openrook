@@ -402,9 +402,6 @@ class ConfigUpdateRequest(BaseModel):
     debug_host: str | None = None
     debug_port: int | None = Field(default=None, ge=1, le=65535)
     proactive_enabled: bool | None = None
-    proactive_idle_threshold: float | None = Field(default=None, ge=0)
-    proactive_density_reference: int | None = Field(default=None, ge=0)
-    proactive_recovery_seconds: float | None = Field(default=None, ge=0)
     proactive_check_interval: float | None = Field(default=None, ge=1)
     life_enabled: bool | None = None
     life_wake_interval_seconds: float | None = Field(default=None, ge=10)
@@ -777,9 +774,6 @@ async def update_config(req: ConfigUpdateRequest) -> dict:
         debug_host=_keep_str(req.debug_host, existing.debug_host, fallback="127.0.0.1"),
         debug_port=_keep(req.debug_port, existing.debug_port),
         proactive_enabled=_keep(req.proactive_enabled, existing.proactive_enabled),
-        proactive_idle_threshold=_keep(req.proactive_idle_threshold, existing.proactive_idle_threshold),
-        proactive_density_reference=_keep(req.proactive_density_reference, existing.proactive_density_reference),
-        proactive_recovery_seconds=_keep(req.proactive_recovery_seconds, existing.proactive_recovery_seconds),
         proactive_check_interval=_keep(req.proactive_check_interval, existing.proactive_check_interval),
         life_enabled=_keep(req.life_enabled, existing.life_enabled),
         life_wake_interval_seconds=_keep(req.life_wake_interval_seconds, existing.life_wake_interval_seconds),

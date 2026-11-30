@@ -47,10 +47,14 @@ the model:
 - **Memory** — short-term, long-term (valence-weighted), relational arc
   (rupture, repair, commitments, open loops), semantic (preferences,
   decisions, facts).
-- **Identity** — optional operator-set constitution, belief ledger with
-  confidence and decay, motivational drives that drift, self-traits
-  observed through behavior. Ordinary mode uses `soul.yaml`; research mode can
-  start uncommitted. Explicit and autobiographical experiences change the ledger.
+- **Identity** — a personality authored once at setup and frozen as the
+  character's birth, then one developing self (traits, dispositions, values,
+  opinions with reasons, interests, tastes, attitudes toward people), a belief
+  ledger with confidence and decay, and drives that drift. A research run starts
+  from the same setup personality; a blank start is an explicit option (a study
+  protocol or baseline that states no start still runs blank). The
+  owner's constitution is a letter the character reads and forms its own view of.
+  Experiences it takes in change the ledger through grounded, bounded steps.
 - **Self-evolution** — wall-clock metabolism that decays weak beliefs,
   promotes recurring themes to beliefs, and emits open-question rows
   for unresolved gaps; a daily LearningBudget governs how often the
@@ -64,8 +68,21 @@ the model:
 - **Commitments and outcomes** — durable goals, revisions, action receipts,
   forecasts, learned procedures, and social expectations in research mode.
 
-Plus explicit decision points — appraisal, strategy, deliberation,
-defense, self-check — each testable in isolation.
+Plus explicit decision points — the model's reading of each message, one frozen
+willingness decision, expression, and a model review of the draft — each testable in
+isolation. The earlier inner dialogue, defense and self-check stages were removed.
+
+**A character with a will of its own.** The character's choices come from its own
+personality, mood, relationships, history and goals, with some spontaneity; nothing
+about how it reacts is scripted, and no reply is replaced by a canned one. The owner
+is one influence among others: what the owner writes or uploads reaches it as
+experience it may take or leave. It develops over time. Between conversations it has a
+life of its own: it wakes at the owner's interval and decides whether to rest, reflect,
+pursue something with its own tools or write to someone first. It may keep things to
+itself or say what is not so about itself, but never misreport work it did. What it
+truly thought and why it chose is recorded in an owner-only study log. The only fixed
+limits are no unsolicited sexual attention, the owner's tool permissions, truthful
+reports of executed work, and hidden instructions kept private in chat.
 
 This is not "more memory features piled on top of a chatbot." It is an
 attempt to define what stateful cognitive context for an LLM agent
@@ -281,8 +298,8 @@ The honest reading:
 - **Longitudinal arcs have focused regression coverage.** Warm rupture/repair,
   recurring tension, commitment resolution, LifeInfluence relationship
   tie-breaks, and preference-plus-loop retrieval are tested over multiple turns.
-- **Inner dialogue and defense are present but not falsifiable by this
-  suite.** Phase 11 scenarios grade structural assertions (strategy
+- **Inner dialogue and defense were not falsifiable by this suite, and have
+  since been removed.** Phase 11 scenarios grade structural assertions (strategy
   selection, modulator direction, memory writes); these components
   primarily affect wording or deliberation rounds that those assertions
   do not see.

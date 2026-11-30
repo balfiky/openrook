@@ -55,7 +55,6 @@ def test_graph_resource_signal_propagates(resource_signal, structured_fallback):
             user_message="read test data",
             state=engine.state,
             person=None,
-            defense_active=False,
             engine=engine,
             autonomy_level="high_risk",
         )

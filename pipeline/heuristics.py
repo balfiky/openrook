@@ -15,7 +15,7 @@ from core.types import ToolResult
 
 # Hot transcript bound. Every reader uses a recent window (generator: last
 # 10 turns, digestion summary: last 20 messages, the reading and the review:
-# last 6, anticipation: last 5 user messages, relationship digestion: bounded
+# last 6, relationship digestion: bounded
 # by the 200-entry short-term memory), so trimming to the newest 400 entries
 # (~200 turns) cannot change any consumer's observable behavior.
 _CONVERSATION_HISTORY_MAX = 400

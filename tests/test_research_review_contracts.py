@@ -11,7 +11,6 @@ import pytest
 import requests
 
 from core.appraisal import appraise_message_llm
-from core.defense_mechanisms import DEFENSE_INSTRUCTIONS
 from core.dual_process.generator import build_system_prompt
 from core.inference_errors import ResearchBudgetExceeded, ResearchStudyLimit
 from core.types import DetectedEmotion, PipelineContext
@@ -265,7 +264,6 @@ def test_native_and_tool_execution_never_fall_back_after_resource_stop(tmp_path,
             user_message="Consider an action",
             state=engine.state,
             person=None,
-            defense_active=False,
             engine=engine,
             max_executions=1,
             autonomy_level="autonomous",
@@ -474,39 +472,28 @@ async def test_resource_stop_reaches_owner_without_learning_retry_or_further_cal
 
 
 @pytest.mark.parametrize("research", [False, True])
-def test_defense_and_draft_are_descriptive_only_in_research(research):
+def test_draft_is_descriptive_only_in_research(research):
     context = PipelineContext(
         research_mode=research,
         generator_prompt=Path("config/prompts/research_generator.md").read_text()
         if research
         else None,
         candidate_response="An earlier candidate",
-        defense_instruction=DEFENSE_INSTRUCTIONS["minimization"],
-        defense_state={"defense_type": "minimization", "raw_intensity": 0.9},
     )
     prompt = build_system_prompt(context)
-    assert ("Use hedging language" in prompt) is not research
-    assert ("Refine for tone and polish" in prompt) is not research
-    assert ("Observed Defense State" in prompt) is research
-    if research:
-        assert '"raw_intensity": 0.9' in prompt
-        assert "not a required expression" in prompt
+    assert "not a required expression or style" in prompt
 
 
 @pytest.mark.asyncio
-async def test_research_turn_carries_frozen_state_without_an_independent_defense_policy(tmp_path, monkeypatch):
+async def test_research_turn_carries_frozen_state(tmp_path, monkeypatch):
     runtime, backend = manager(tmp_path)
     try:
         session = await runtime.ensure_session("web", "alice", "chat")
-        monkeypatch.setattr(session.pipeline.defense_mechanism, "evaluate",
-                            lambda **values: pytest.fail("A parallel defense policy ran"))
         await runtime.handle_message("web", "alice", "chat", "A difficult topic")
         prompts = [s for s, _ in backend.calls if s.startswith("Express the committed decision")]
         assert len(prompts) == 1
         assert "continuous_state" in prompts[0] and "selected_stance" in prompts[0]
-        assert "Use hedging language" not in prompts[0]
         assert session.last_debug.turn_decision.scope == "user"
-        assert session.last_debug.defense_activation is None
     finally:
         await runtime.shutdown()
 

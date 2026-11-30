@@ -127,9 +127,9 @@ def build_single_turn_flow(theme: Theme = LIGHT) -> Canvas:
     c.text(48, 316, "operations", size=14, fill=theme.muted)
     stages = [
         ("State + context", "decay · retrieve"),
-        ("Deliberation", "defense · tool policy"),
+        ("Deliberation", "tool policy · grants"),
         ("Generate", "build prompt"),
-        ("Self-check", "rule fit · grounding"),
+        ("Review", "structure · model review"),
         ("Per-turn updates", "save · drain energy"),
     ]
     for i, (x, (name, sub)) in enumerate(zip(columns, stages)):
@@ -137,17 +137,17 @@ def build_single_turn_flow(theme: Theme = LIGHT) -> Canvas:
                focal=i == 3, number=f"0{i + 1}", size=20)
     c.text(48, 412, "MODEL", size=13, weight=600, fill=theme.muted)
     c.text(48, 436, "call sites", size=14, fill=theme.muted)
-    calls = [(160, 412, "Appraisal", False), (400, 412, "Inner dialogue", False),
+    calls = [(160, 412, "Appraisal", False), (400, 412, "Private thought", False),
              (400, 452, "Tool selection", False), (640, 412, "Generation", True),
-             (880, 412, "LLM self-check", False), (880, 452, "Regenerate", False)]
+             (880, 412, "Draft review", False), (880, 452, "Regenerate", False)]
     for x, y, name, ordinary in calls:
         c.add(f'<circle cx="{x + 8}" cy="{y - 6}" r="5" fill="{theme.muted if ordinary else theme.page}" stroke="{theme.muted}" stroke-width="1.5" data-call="{name}"/>')
         c.text(x + 24, y, name, size=18)
     c.text(640, 444, "one if reached", size=15, fill=theme.muted)
     c.text(1120, 412, "No model call", size=18, fill=theme.muted)
-    c.text(160, 550, "LLM self-check is selected by intensity > 0.85, contradictions, or dialogue deadlock.", size=18,
+    c.text(160, 550, "The model reviews every draft that could be delivered; the reading is required.", size=18,
            fill=theme.amber_ink)
-    c.text(160, 580, "Regeneration is conditional on a failed check or the configured low-coherence path.", size=16, fill=theme.muted)
+    c.text(160, 580, "Regeneration follows a review finding or an ineligible draft.", size=16, fill=theme.muted)
     c.text(48, 650, "SEPARATE", size=13, weight=600, fill=theme.muted)
     c.text(48, 674, "at session", size=14, fill=theme.muted)
     c.text(48, 698, "end", size=14, fill=theme.muted)
@@ -155,7 +155,7 @@ def build_single_turn_flow(theme: Theme = LIGHT) -> Canvas:
     c.node(160, 636, 272, 88, "end_session()", "explicit consolidation path", role="input", mono=True, size=20)
     c.node(504, 636, 592, 88, "Consolidate memory", "digestion / autobiographical ingestion may call a model", role="store")
     c.footer("○  may call model     ●  ordinary generation when reached",
-             second="No fixed aggregate ceiling: enabled branches, dialogue/tool rounds, retries and regeneration change cost.")
+             second="No fixed aggregate ceiling: enabled branches, tool rounds, retries and regeneration change cost.")
     return c
 
 

@@ -267,7 +267,6 @@ class TestToolLoop:
             requested_intent=_intent("fs.read_file", path=str(f)),
             state=engine.state,
             person=None,
-            defense_active=False,
             executor=exe,
             engine=engine,
         )
@@ -284,7 +283,6 @@ class TestToolLoop:
             requested_intent=_intent("shell.run_command", cmd="printf tool-visible"),
             state=engine.state,
             person=None,
-            defense_active=False,
             executor=exe,
             engine=engine,
             autonomy_level="high_risk",
@@ -300,7 +298,6 @@ class TestToolLoop:
             requested_intent=_intent("web.search", query="what is the latest news about openai"),
             state=engine.state,
             person=None,
-            defense_active=False,
             executor=exe,
             engine=engine,
         )
@@ -317,7 +314,6 @@ class TestToolLoop:
             requested_intent=_intent("web.extract_text", url="https://example.com/article"),
             state=engine.state,
             person=None,
-            defense_active=False,
             executor=exe,
             engine=engine,
         )
@@ -333,7 +329,6 @@ class TestToolLoop:
             requested_intent=_intent("fs.read_file", path="/nonexistent_xyz_42"),
             state=engine.state,
             person=None,
-            defense_active=False,
             executor=exe,
             engine=engine,
         )
@@ -349,7 +344,6 @@ class TestToolLoop:
             requested_intent=_intent("fs.read_file", path="/nonexistent_xyz_42"),
             state=engine.state,
             person=None,
-            defense_active=False,
             executor=exe,
             engine=engine,
         )
@@ -368,7 +362,6 @@ class TestToolLoop:
             requested_intent=_intent("fs.delete_path", path="/tmp/important.dat"),
             state=engine.state,
             person=person,
-            defense_active=True,
             executor=exe,
             engine=engine,
             agency_decision=agency_summary(frozen()),
@@ -386,7 +379,6 @@ class TestToolLoop:
             requested_intent=_intent("fs.read_file", path="/nonexistent_xyz_42"),
             state=engine.state,
             person=None,
-            defense_active=False,
             executor=exe,
             engine=engine,
             max_executions=2,
@@ -405,7 +397,6 @@ class TestToolLoop:
             requested_intent=_intent("fs.read_file", path=str(f)),
             state=engine.state,
             person=None,
-            defense_active=False,
             executor=exe,
             engine=engine,
         )
@@ -568,4 +559,3 @@ class TestGeneratorToolContext:
         prompt = build_system_prompt(ctx)
         assert "## Tool Execution Results" in prompt
         assert "fs.read_file: success" in prompt
-        assert "If the user explicitly asks for raw output" in prompt

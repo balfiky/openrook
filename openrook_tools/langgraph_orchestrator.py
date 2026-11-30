@@ -179,7 +179,6 @@ class LangGraphToolRunner:
         user_message: str,
         state: ModulatorState,
         person: PersonProfile | None,
-        defense_active: bool,
         engine: Any,
         max_executions: int = DEFAULT_MAX_EXECUTIONS,
         hard_cap: int = HARD_CAP_EXECUTIONS,
@@ -199,7 +198,7 @@ class LangGraphToolRunner:
         """
         trust = person.trust if person else 0.5
         action_vars = derive_action_variables(
-            state, trust=trust, defense_active=defense_active,
+            state, trust=trust,
         )
         effective_action_vars = action_vars
         life_effects: dict[str, float] = {}

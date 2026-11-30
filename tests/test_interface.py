@@ -207,15 +207,6 @@ class TestRestEndpoint:
 class TestV2DebugFields:
     """Verify v2 debug fields are present in chat and debug endpoints."""
 
-    async def test_chat_has_anticipation(self):
-        debug = (await _chat("Hello")).debug
-        assert "anticipation" in debug
-        ant = debug["anticipation"]
-        assert ant is not None
-        assert "predicted_topics" in ant
-        assert "confidence" in ant
-        assert "basis" in ant
-
     async def test_chat_has_dialogue_trace(self):
         debug = (await _chat("Hello")).debug
         assert "dialogue_trace" in debug
@@ -227,12 +218,6 @@ class TestV2DebugFields:
         assert "tension_level" in trace
         assert "dominant_path" in trace
         assert "total_llm_calls" in trace
-
-    async def test_chat_has_defense_field(self):
-        debug = (await _chat("Hello")).debug
-        assert "defense_activation" in debug
-        # Calm message — defense should be None
-        assert debug["defense_activation"] is None
 
     async def test_chat_has_unresolved_count(self):
         debug = (await _chat("Hello")).debug
@@ -307,7 +292,8 @@ class TestIndexPage:
         assert "/admin/sessions/reset" not in js and "/admin/users/delete" not in js
         assert "Agentic Tools" in html
         assert "cfg-autonomy_level" in html
-        assert "cfg-character_independence" in html
+        assert "cfg-pending_intake_ttl_turns" in html
+        assert "cfg-character_independence" not in html
         assert "wiz-character_independence" not in html
         assert "wiz-character_independence" not in js
         assert "High-risk local" in html
@@ -1341,14 +1327,6 @@ class TestAgentNamePropagation:
             "generator.md first line must use {agent_name} placeholder, not hardcode the name"
         )
 
-    def test_self_check_prompt_uses_placeholder(self):
-        from config.loader import get_config, reset_config
-
-        reset_config()
-        template = get_config().self_check_prompt
-        assert "{agent_name}" in template
-        # And must not hardcode "OpenRook" next to "quality checker"
-        assert "quality checker for OpenRook" not in template
 
     def test_digestion_prompt_uses_placeholder(self):
         from config.loader import get_config, reset_config

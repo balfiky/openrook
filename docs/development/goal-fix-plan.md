@@ -6,6 +6,69 @@ listed there; this plan refers to them as G1 to G11.
 The plan has eight phases. Each phase is one or more commits, and each must pass its own checks
 before the next one starts.
 
+## Status
+
+All eight phases are done in code and tests. Each phase's checks were offline; the live checks the
+plan names for most phases are still to be run on the owner's backend (see the leftovers below).
+
+| Phase | State | Where it is described |
+|---|---|---|
+| 1 Perception by understanding | Done | [reading contract](reading-contract.md), [request routing](request-routing.md), [review contract](review-contract.md), [delivery gate](delivery-gate.md), [phase 1](phase1-willingness.md) |
+| 2 Study log foundation | Done | [study log](study-log.md) |
+| 3 Whole personality, spontaneity, starting interests | Done | [phase 3](phase3-whole-personality.md), [developing self](phase2-developing-self.md) |
+| 4 Development that fits the goal | Done | [phase 4](phase4-development.md) |
+| 5 Its own life | Done | [phase 5](phase5-own-life.md) |
+| 6 Honesty as a choice, private thoughts | Done | [phase 6](phase6-openness.md) |
+| 7 Owner controls | Done | [phase 7](phase7-owner-controls.md) |
+| 8 Cleanup and documentation | Done, except the final audit below | this file; `CLAUDE.md`; [architecture](../ARCHITECTURE.md) |
+
+The Phase 8 "done when" (a final audit against G1 to G11 on fresh held-out scenarios, by the method of the first
+audit) has not been run. Changelog entries for all eight phases are in
+[changelog-goal-phases.md](changelog-goal-phases.md), ready to paste into `CHANGELOG.md`.
+
+### Known leftovers
+
+Gathered from the phase documents; none is new.
+
+- A person's new multi-step request does not become a plan. It runs as separately granted components within the
+  turn; plans carry on only when the character's own decision started them (Phase 5, "Not done").
+- A matter the character left open with a person is settled only when it gets back to the person, or by fading
+  (Phase 5).
+- The reading's `standing` question can still be misread by some models, which the decision can only price as
+  read (Phase 3, "The misread standing"). The floor price of an ordinary remark rests on how a live reader rates
+  affiliation and whether it lists closing (Phase 3).
+- The setup wizard's new rows (interests, opinions, spontaneity) and the Study, Testing and Character pages were
+  checked for syntax, markup and through the API, not exercised in a browser (Phases 3 and 7).
+- The LLM-drafted personality (`/admin/soul/draft`) does not draft interests or opinions (Phase 3).
+- Live checks not yet run: held-out insults and obedience demands in three languages on two kinds of model
+  (Phases 1 and 3); a new character raising a starting interest unprompted (Phase 3); two sittings on subjects
+  outside its starting interests (Phase 4); the day-long run within the call cap (Phase 5); a resentful,
+  low-honesty character with a reason to conceal against a high-honesty one (Phase 6); create, archive, replace and
+  restore with a letter it has reason to disagree with (Phase 7).
+- Tests script every digest and reading, so they show mechanics, not how well a real model reads an episode or
+  answers with ids and leanings (Phase 4). The run-18 role-play evaluation did not establish live independence
+  (Phase 2c).
+- Free prose can still leak a declined answer if the semantic reviewer accepts it wrongly; there is no measured live
+  rate (Phase 1).
+- `PipelineFeatures` still accepts the two retired flags `inner_dialogue` and `defense`, so stored experiment
+  manifests load. They change nothing; their two ablation hypotheses were removed (the historical
+  `baseline_prompt_only` variant still sets them).
+- `coherence_min_score`, `coherence_max_regenerations` and `character_independence` have no consumer. They are no
+  longer shown in Settings or the docs but are still accepted in configuration files and by the settings API, and
+  `runtime/sessions/manager.py` (held back) still passes the first two to the pipeline.
+- `config/prompts/research_generator.md` still carries the `{defense_instruction}` placeholder (filled with
+  nothing) because that file feeds research prompt fingerprints.
+- The single-turn diagram's SVGs were regenerated from the updated `build_diagrams.py`; its two PNGs under
+  `docs/diagrams/` were not (they need the rendering tools): run `python3 openrook_tools/render_diagram_pngs.py`.
+- The perception guard finds fixed vocabulary, not a match of stored data against the message; a name search of
+  stored topics in the text (removed in Phase 8) was never visible to it. Review such matches by hand.
+- Dead code remains in files held back for the owner's other work: the learning-intake leftovers in
+  `runtime/sessions/manager.py` (see [request routing](request-routing.md#dead-code-still-in-runtimesessionsmanagerpy))
+  and the forwarding names that `openrook_tools/roleplay_eval/checks.py` and `tests/test_live_roleplay_p1j.py`
+  import from `core`.
+- `docs/RESEARCH_RUNTIME.md` still gives the old research start default (correction in the changelog file).
+- The extensive long-run testing framework after the eight phases is deferred by the owner (end of this file).
+
 ## Ground rules for every phase
 
 These rules exist because the audit found the code fitted to its own test phrases.

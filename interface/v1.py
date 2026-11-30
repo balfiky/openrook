@@ -312,7 +312,7 @@ def build_v1_router(
 
         Explicitly preserved:
           * ``data/shared/self_model.db`` — contains only rows for entity
-            ``__self__`` and a defense log with no per-user column. Wiping
+            ``__self__`` and has no per-user column. Wiping
             it on every user delete would throw away the assistant's
             accumulated self-model, which is not what "delete user X" means.
 
@@ -500,7 +500,6 @@ def build_v1_router(
             "triggers": profile.triggers,
             "dissonance": profile.dissonance,
             "maturity_score": profile.maturity_score,
-            "defense_events_logged": len(profile.defense_log),
             "trait_scores": session.pipeline.self_profile.get_trait_scores(),
         }
 

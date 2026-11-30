@@ -662,9 +662,6 @@ class TestAdminEndpoints:
             coherence_max_regenerations=4,
             pending_intake_ttl_turns=6,
             proactive_enabled=True,
-            proactive_idle_threshold=600.0,
-            proactive_density_reference=5,
-            proactive_recovery_seconds=900.0,
             proactive_check_interval=120.0,
             cors_origins=["https://app.example.com"],
             tools_enabled=True,
@@ -700,9 +697,6 @@ class TestAdminEndpoints:
         assert saved.coherence_max_regenerations == 4
         assert saved.pending_intake_ttl_turns == 6
         assert saved.proactive_enabled is True
-        assert saved.proactive_idle_threshold == 600.0
-        assert saved.proactive_density_reference == 5
-        assert saved.proactive_recovery_seconds == 900.0
         assert saved.proactive_check_interval == 120.0
         assert saved.cors_origins == ["https://app.example.com"]
         assert saved.tools_enabled is True
@@ -792,9 +786,6 @@ class TestAdminEndpoints:
             ("dedupe_ttl", -1),
             ("debug_port", 0),
             ("debug_port", 65536),
-            ("proactive_idle_threshold", -1),
-            ("proactive_density_reference", -1),
-            ("proactive_recovery_seconds", -1),
             ("proactive_check_interval", 0),
         ],
     )

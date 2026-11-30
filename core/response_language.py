@@ -3,7 +3,8 @@
 The delivery gate no longer compares the script of a reply with the script of
 the user's message: the only way that check could tell a requested change of
 language from a drift was a set of English request patterns. The reply prompt
-still asks for the user's language (pending removal). The evaluation's
+no longer asks for the user's language: which language it replies in is the
+character's own choice. The evaluation's
 deterministic checks import the former function from here; it lives with the
 harness in ``openrook_tools/roleplay_eval/legacy_claims.py``.
 """

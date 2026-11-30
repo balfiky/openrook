@@ -154,7 +154,6 @@ class TestLoadConfig:
         # not a hardcoded "OpenRook" string. Tests in test_interface.py cover the
         # full substitution path.
         assert "{agent_name}" in cfg.generator_prompt
-        assert "Tone Fit" in cfg.self_check_prompt
         assert "Digestion" in cfg.digestion_prompt
 
 class TestLoadConfigCustomDir:
@@ -316,11 +315,6 @@ class TestPromptTemplates:
         # The template uses {agent_name} now; the actual name is filled from
         # soul.name at request time via build_system_prompt.
         assert "{agent_name}" in cfg.generator_prompt
-
-    def test_self_check_prompt_exists(self):
-        cfg = load_config()
-        assert len(cfg.self_check_prompt) > 50
-        assert "Tone Fit" in cfg.self_check_prompt
 
     def test_digestion_prompt_exists(self):
         cfg = load_config()

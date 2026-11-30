@@ -2,11 +2,11 @@
 
 These tests verify the fixes for confirmed implementation issues:
 1. Inner dialogue candidate affects final response
-2. Defense affects final response
+2. (removed with the defense mechanisms)
 3. Context shift doesn't compound across repeated turns
 4. Elapsed time decays state during normal process()
 5. Partial self_model config without negative_traits doesn't crash
-6. Defense history persists across profile reload
+6. (removed with the defense mechanisms)
 """
 
 from __future__ import annotations
@@ -20,7 +20,6 @@ from core.dual_process.generator import build_system_prompt
 from tests._fakes import MockLLMBackend
 from core.types import (
     BaselineShift,
-    ModulatorState,
     PipelineContext,
 )
 from pipeline import CognitivePipeline
@@ -67,30 +66,7 @@ class TestInnerDialogueCandidateAffectsResponse:
         assert result.debug.turn_decision.state.resolution > 0
         assert '"seed": ' + str(result.debug.turn_decision.seed) in backend.last_system_prompt
         assert "selected_stance" in backend.last_system_prompt
-        assert "Draft Response" not in backend.last_system_prompt
-
-
-# ---------------------------------------------------------------------------
-# 2. Defense affects final response
-# ---------------------------------------------------------------------------
-
-class TestDefenseAffectsResponse:
-    """When a defense fires, the defense instruction must appear in the
-    generator's system prompt — not just in debug metadata."""
-
-    def test_defense_instruction_in_system_prompt(self):
-        """PipelineContext.defense_instruction is injected into the prompt."""
-        ctx = PipelineContext(
-            defense_instruction="Reduce the expressed intensity. Use hedging language.",
-        )
-        prompt = build_system_prompt(ctx)
-        assert "Reduce the expressed intensity" in prompt
-
-    def test_no_defense_no_instruction(self):
-        """Without a defense, no defense instruction appears."""
-        ctx = PipelineContext(defense_instruction="")
-        prompt = build_system_prompt(ctx)
-        assert "Defense filter" not in prompt
+        assert "Earlier Candidate" not in backend.last_system_prompt
 
 
 # ---------------------------------------------------------------------------
@@ -185,38 +161,12 @@ class TestPartialSelfModelConfig:
 
 
 # ---------------------------------------------------------------------------
-# 6. Defense history persists across profile reload
-# ---------------------------------------------------------------------------
-
-class TestDefenseHistoryPersists:
-    """Defense events must survive a profile reload, not vanish."""
-
-    def test_observed_defense_events_survive_reload(self, tmp_path):
-        from core.profiles.self_model import SelfProfileManager
-        from core.profiles.base import ProfileStore
-        from core.types import DefenseEvent
-        path = str(tmp_path / "self.db")
-        store = ProfileStore(db_path=path)
-        profile = SelfProfileManager(store)
-        event = DefenseEvent(timestamp=1000, defense_type="deflection", raw_intensity=0.8,
-                             expressed_intensity=0.5, suppression_delta=0.3)
-        profile.persist_defense_event(event)
-        first = profile.get_profile()
-        store.close()
-        restored_store = ProfileStore(db_path=path)
-        restored = SelfProfileManager(restored_store)
-        assert restored._load_defense_log() == [event]
-        assert restored.get_profile().maturity_score == first.maturity_score
-        restored_store.close()
-
-
-# ---------------------------------------------------------------------------
 # 7. Self-check retry preserves v2 steering
 # ---------------------------------------------------------------------------
 
 class TestRetryPreservesV2Context:
     """When self-check fails and regeneration occurs, the retry path must
-    still include candidate_response and defense_instruction."""
+    still carry the committed decision."""
 
     def test_retry_preserves_the_committed_decision(self):
         from tests.policy_fakes import ExpressionBackend
@@ -270,32 +220,6 @@ class TestContradictionDedup:
 
 
 # ---------------------------------------------------------------------------
-# 10. Round-1 approval dominant_path is always "fast"
-# ---------------------------------------------------------------------------
-
-class TestRound1DominantPath:
-    """When slow path approves in round 1, dominant_path should be 'fast'
-    because the final candidate is the unmodified fast-path output."""
-
-    def test_approved_with_reason_still_fast(self):
-        from core.dual_process.inner_dialogue import InnerDialogue
-
-        class ApprovalBackend:
-            def generate(self, system_prompt: str, user_message: str) -> str:
-                if "Evaluate this response" in system_prompt:
-                    return "APPROVED: the tone is appropriate and empathetic"
-                return "I hear you and I'm here for you."
-
-        from core.dual_process.inner_dialogue import RESOLUTION_INSIST_THRESHOLD
-        charged = ModulatorState(resolution=RESOLUTION_INSIST_THRESHOLD + 0.1)
-        dialogue = InnerDialogue(backend=ApprovalBackend())
-        trace = dialogue.deliberate("I'm feeling down", state=charged, current_event_intensity=0.5)
-        assert trace.dominant_path == "fast", (
-            f"dominant_path={trace.dominant_path} — round-1 approval should be 'fast'"
-        )
-
-
-# ---------------------------------------------------------------------------
 # 11. Primacy weighting makes early observations count more
 # ---------------------------------------------------------------------------
 
@@ -333,67 +257,11 @@ class TestPrimacyWeighting:
 
 
 # ---------------------------------------------------------------------------
-# 12. Self-check LLM correction_note propagation
-# ---------------------------------------------------------------------------
-
-class TestSelfCheckCorrectionNote:
-    """LLM's correction_note should be preserved, not replaced by generic synthesis."""
-
-    def test_llm_correction_note_preserved(self):
-        """When LLM returns a correction_note, it should be the one in the result."""
-        import json
-        from core.dual_process.self_check import SelfChecker
-
-        class CorrectionBackend:
-            def generate(self, system_prompt: str, user_message: str) -> str:
-                return json.dumps({
-                    "passed": False,
-                    "issues": ["Tone mismatch"],
-                    "correction_note": "Dampen enthusiasm. Current mood is negative.",
-                })
-
-        checker = SelfChecker(llm_client=CorrectionBackend())
-        ctx = PipelineContext(modulator_snapshot={"valence": 0.1, "certainty": 0.5, "energy": 1.0})
-        result = checker.check("Great! Wonderful! Amazing!", ctx)
-        assert result.failed
-        assert result.correction_note == "Dampen enthusiasm. Current mood is negative."
-
-    def test_generic_correction_when_no_llm_note(self):
-        """Without LLM correction_note, the generic synthesis is used."""
-        import json
-        from core.dual_process.self_check import SelfChecker
-
-        class NoNoteBackend:
-            def generate(self, system_prompt: str, user_message: str) -> str:
-                return json.dumps({
-                    "passed": False,
-                    "issues": ["Too verbose"],
-                })
-
-        checker = SelfChecker(llm_client=NoNoteBackend())
-        ctx = PipelineContext(modulator_snapshot={"valence": 0.5, "certainty": 0.5, "energy": 0.1})
-        result = checker.check("x" * 600, ctx)
-        assert result.failed
-        assert "Please adjust" in result.correction_note
-
-    def test_rule_only_correction_without_llm(self):
-        """Rule-based-only checker still synthesizes correction."""
-        from core.dual_process.self_check import SelfChecker
-
-        checker = SelfChecker(llm_client=None)
-        ctx = PipelineContext(modulator_snapshot={"valence": 0.1, "certainty": 0.5, "energy": 1.0})
-        result = checker.check("Great! Wonderful! Amazing! Fantastic!", ctx)
-        if result.failed:
-            assert "Please adjust" in result.correction_note
-
-
-# ---------------------------------------------------------------------------
-# 13. LLM call reduction — contagion, classify, topics, self-check rule-based
+# 13. LLM call budget — the reading, one expression and its review
 # ---------------------------------------------------------------------------
 
 class TestLLMCallReduction:
-    """Pipeline should use rule-based paths for contagion, event classification,
-    topic detection, and self-check unless the turn is truly high-risk."""
+    """A routine turn costs the reading, one expression and its review."""
 
     def test_calm_message_is_read_once_and_expressed_once(self):
         """Calm message: the reading and the master call (inner dialogue skipped entirely)."""
@@ -427,28 +295,6 @@ class TestLLMCallReduction:
                 "Contagion LLM call detected — should be rule-based"
             )
 
-    def test_self_check_llm_only_on_high_intensity(self):
-        """LLM self-check is reserved for truly high-risk turns."""
-        from tests.test_pipeline_v2 import CountingLLMBackend
-
-        # Low intensity message
-        backend_low = CountingLLMBackend()
-        pipe_low = CognitivePipeline(llm_backend=backend_low)
-        pipe_low.process("Hello", user_id="alice")
-        calls_low = backend_low.call_count
-
-        # High intensity message (betrayal keywords → high intensity rule-based)
-        backend_high = CountingLLMBackend()
-        pipe_high = CognitivePipeline(llm_backend=backend_high)
-        pipe_high.process("You betrayed and deceived me completely!", user_id="alice")
-        calls_high = backend_high.call_count
-
-        # High-risk intensity should have at least as many calls, since the
-        # LLM self-check may activate there.
-        assert calls_high >= calls_low, (
-            f"High intensity ({calls_high}) should have >= calls than low ({calls_low})"
-        )
-
     def test_pipeline_latency_under_50ms_without_llm(self):
         """Pipeline processing (excluding LLM) completes fast.
 
@@ -472,7 +318,7 @@ class TestLLMCallReduction:
 
 
 # ---------------------------------------------------------------------------
-# 14. Sticky inner-dialogue / self-check after spike + timing instrumentation
+# 14. No deliberation after a spike + timing instrumentation
 # ---------------------------------------------------------------------------
 
 class TestStickyDialogueAndTimings:
@@ -517,13 +363,6 @@ class TestStickyDialogueAndTimings:
         assert len(backend.calls) == 3
         assert result.debug.turn_decision.relationship.h > 0
 
-    def test_extreme_turn_may_still_use_llm_self_check(self):
-        """More extreme hostile turns may still pay the extra check."""
-        backend = self._CountingBackend()
-        pipe = CognitivePipeline(llm_backend=backend)
-        pipe.process("You betrayed and deceived me completely!", user_id="alice")
-        assert backend.call_count >= 1
-
     def test_calm_after_injury_retains_state_without_extra_deliberation(self):
         backend = self._reading_backend()
         pipe = CognitivePipeline(llm_backend=backend)
@@ -533,7 +372,6 @@ class TestStickyDialogueAndTimings:
         assert result.debug.turn_decision.relationship.r > 0
         assert result.debug.turn_decision.relationship.r <= first.relationship.r
         assert result.debug.dialogue_trace.total_llm_calls == 0
-        assert result.debug.defense_activation is None
         assert [c["phase"] for c in result.debug.llm_calls] == ["appraisal", "generation", "expression_review"]
         assert len(backend.calls) - before == 3
 
@@ -559,7 +397,7 @@ class TestStickyDialogueAndTimings:
         timings = result.debug.stage_timings_ms
         assert isinstance(timings, dict)
         required_keys = {
-            "anticipation", "contagion", "event_classification",
+            "contagion", "event_classification",
             "memory_retrieval", "affect_agency", "generator",
             "self_check", "total",
         }

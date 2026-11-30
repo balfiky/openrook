@@ -14,7 +14,6 @@ import pytest
 
 
 from tests._fakes import MockLLMBackend
-from core.dual_process.self_check import SelfCheckResult
 from evals.instrumented_backend import BackendCounter, InstrumentedBackend
 from evals.runner import run_scenario
 from evals.types import EvalScenario, EvalTurn
@@ -135,8 +134,6 @@ class TestRunnerSelfCheckRegression:
 
         def make_with_passing_check(scenario, factory):
             pipeline = original_make(scenario, factory)
-            pipeline.self_checker.check = lambda response, ctx: SelfCheckResult(passed=True)
-            pipeline._self_check_llm = pipeline.self_checker
             return pipeline
 
         monkeypatch.setattr(runner_mod, "_make_pipeline", make_with_passing_check)

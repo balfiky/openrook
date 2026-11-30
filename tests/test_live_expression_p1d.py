@@ -158,7 +158,7 @@ def test_generation_prompt_treats_controls_as_private_and_includes_the_rejected_
     ctx = PipelineContext(soul_profile=config.soul, turn_decision=decision)
     ResponseGenerator(backend).generate(ctx, MESSAGES[7])
     system, current = backend.calls[0]
-    assert "Private delivery guidance" in system
+    assert "Private identity guidance" in system
     assert "Private expression controls" in system
     # The decision is the character's own, and the prompt only restates it: no wording is prescribed.
     assert "it is the character's own" in system

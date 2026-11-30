@@ -172,9 +172,7 @@ class TestPerUserDebug:
                 last_turn = (await session_debug("console:user:direct"))["last_turn"]
                 assert "appraisal_frame" in last_turn
                 assert "relationship_context" in last_turn
-                assert "anticipation" in last_turn
                 assert "dialogue_trace" in last_turn
-                assert "defense_activation" in last_turn
                 assert "unresolved_count" in last_turn
                 assert "unresolved_items" in last_turn
                 assert "affect_state" in last_turn

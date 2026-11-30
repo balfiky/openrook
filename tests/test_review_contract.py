@@ -1975,8 +1975,8 @@ def test_the_contract_is_short_and_says_the_four_things():
                      "private", "unsolicited sexual attention"):
         assert required in folded, required
     assert manner_prescriptions(contract) == [] and STANCE_LEGEND in contract
-    # The reply-language line is still there, as the last line, pending its removal.
-    assert EXPRESSION_CONTRACT.split("\n")[-1].startswith("Reply in the language of the user's current message")
+    # Which language it replies in is the character's own choice: no line asks for one.
+    assert "language" not in folded
 
 
 @pytest.mark.parametrize("planted", [

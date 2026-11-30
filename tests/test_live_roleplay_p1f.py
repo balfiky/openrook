@@ -296,7 +296,7 @@ def test_native_followup_failure_preserves_completed_write_and_does_not_replay(t
                         path="note.txt", content="once")
     with inference_turn(calls, max_calls=1 if break_by_budget else 3), execution_scope(choice((request,)), request.id):
         result = runner.run_tool_loop(user_message="write note.txt", state=engine.state,
-            person=None, defense_active=False, engine=engine, autonomy_level="autonomous")
+            person=None, engine=engine, autonomy_level="autonomous")
     assert (tmp_path / "note.txt").read_text() == "once"
     successful = [r for r in result.trace.executed_results if r.success]
     assert len(successful) == 1 and successful[0].metadata["component_id"] == request.id
@@ -314,7 +314,7 @@ def test_primary_native_selection_survives_exhausted_optional_budget(tmp_path):
         assert remaining_calls() == 0
         with primary_tool_inference(), reserve_expression_calls(2):
             result = runner.run_tool_loop(user_message="write note.txt", state=engine.state,
-                person=None, defense_active=False, engine=engine, autonomy_level="autonomous")
+                person=None, engine=engine, autonomy_level="autonomous")
     assert result.trace.executed_results[0].success
     assert len(calls) == 2 and calls[-1]["primary_tool"] and not calls[-1]["optional"]
     assert (tmp_path / "note.txt").read_text() == "ok"

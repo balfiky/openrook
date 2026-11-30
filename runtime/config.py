@@ -13,11 +13,6 @@ _SECRET_FIELDS = {
     "api_key",
     "owner_token",
 }
-_LEGACY_FIELD_ALIASES = {
-    "proactive_max_per_session": "proactive_density_reference",
-    "proactive_cooldown": "proactive_recovery_seconds",
-}
-
 # Valid values for mcp_tool_categories entries. "cognitive" is reserved for
 # OpenRook-internal tools and may not be assigned to MCP tools by operators.
 VALID_MCP_TOOL_CATEGORIES = ("read_only", "write", "destructive", "external_action")
@@ -99,14 +94,11 @@ class RuntimeConfig:
     debug_host: str = "127.0.0.1"
     debug_port: int = 8077
 
-    # Proactive behavior (Phase 8)
+    # Proactive behavior
     proactive_enabled: bool = False
-    proactive_idle_threshold: float = 300.0    # seconds idle before proactive check
-    proactive_density_reference: int = 3       # action density reference for recovery pressure
-    proactive_recovery_seconds: float = 300.0  # recovery curve after proactive actions
     proactive_check_interval: float = 60.0     # how often the research activity loop runs
-    # The three fields above it are without effect: no threshold decides whether the character
-    # does something of its own. They stay so existing configuration files keep loading.
+    # Old configuration files may still name the retired idle, density and recovery thresholds;
+    # unknown keys are dropped on load, so such files keep loading.
 
     # Its own life (docs/development/phase5-own-life.md). Between conversations the character
     # wakes now and then and decides for itself what to do with the moment. On by default.
@@ -200,7 +192,7 @@ class RuntimeConfig:
     metabolism_min_elapsed_days: float = 1.0
 
     # Self-action layer (v0.30). The pipeline runs a self-intent proposer
-    # between the user-driven tool loop and the defense stage so OpenRook can
+    # after the user-driven tool loop so OpenRook can
     # invoke any registered tool for its own reasons. There is no catalog
     # restriction and no per-turn cap. ``owner_chat_id`` is the Telegram
     # chat used by ``self.alert_owner`` when OpenRook chooses to reach out
@@ -321,9 +313,6 @@ class RuntimeConfig:
         mtc = data.get("mcp_tool_categories")
         if mtc is not None:
             data["mcp_tool_categories"] = normalize_mcp_tool_categories(mtc)
-        for legacy_key, current_key in _LEGACY_FIELD_ALIASES.items():
-            if current_key not in data and legacy_key in data:
-                data[current_key] = data[legacy_key]
         # Drop unknown keys so __init__ doesn't blow up
         known = {f.name for f in dc_fields(cls)}
         filtered = {k: v for k, v in data.items() if k in known}

@@ -11,7 +11,19 @@
 
 An open-source runtime for LLM agents with persistent memory, relationship history, modeled mood, and evolving identity. OpenRook carries that state across conversations into prompts for supported LLM backends.
 
-Character choice now belongs to the runtime's versioned willingness policy.
+OpenRook aims at a character with a will of its own. Its choices come from its own
+personality, mood, relationships, history and goals, with some spontaneity, and nothing
+about how it reacts is scripted. The owner has the same standing as anyone else in a
+conversation: normal social influence, no commands. The personality is authored once
+(at setup) and then develops from what the character lives through. Between
+conversations it has a life of its own. It may hide things or say what is not so about
+itself; it may not misreport work it did. The owner studies what it truly thought in an
+owner-only study log. Owner controls sit in a separate Testing area. The only fixed limits
+are no unsolicited sexual attention, the owner's tool permissions, truthful reports of
+executed work, and private hidden instructions in chat. Nothing depends on a particular
+model.
+
+Character choice belongs to the runtime's versioned willingness policy (`willingness-1.6`).
 Perception estimates meaning and request consequences; a pure utility calculation
 uses authored dispositions, values, resources, trust and relationship history to
 commit a continuous stance and separate grants for each request component.
@@ -70,10 +82,9 @@ remain independent. The call that reads each message has its own output-token
 limit, 4096 by default; set `llm_reading_max_output_tokens` (256 to 32768) if a
 model that reasons at length has its readings cut off (`null` restores the
 default). The character's private thought, kept in the owner's study log,
-has its own limit in the same way (`llm_thought_max_output_tokens`). Ordinary conversation uses two calls: one that reads the message
-(two if its first answer cannot be used) and one expression call. Constrained
-expression adds a review;
-ordinary correction adds generation and review. Critical assent or uniformly stale drafts can use the last
+has its own limit in the same way (`llm_thought_max_output_tokens`). Ordinary conversation uses four calls: one that reads the message
+(two if its first answer cannot be used), the private thought, one expression call and its review
+(the thought is not asked for in research mode). Correction adds generation and review. Critical assent or uniformly stale drafts can use the last
 call for a second rewrite with local review and explicit semantic uncertainty.
 Apart from the reading, conversational turns have a five-call base budget,
 including supplemental tool inference, with calls reserved for expression. Each granted atomic task also has
@@ -94,11 +105,28 @@ depending on the server and its template. Separate reasoning fields and complete
 or truncated thinking blocks are excluded from reply text and reply checks;
 provider token usage still includes any reasoning the server performed.
 
-Try sharing a preference, then choose **End Session** to consolidate the
-conversation and clear short-term context. Stored memories and preferences
-remain available when you ask “What do you remember about me?” later. The UI
-confirms whether new summary memories were written; it does not retain the
-visible transcript after a page reload.
+Try sharing a preference. Idle conversations are digested into memory
+automatically; **Settings > Testing** also has End session, Rest, Reset session and
+Memory wipe for the owner (the chat bar has none of them). Stored memories and
+preferences remain available when you ask “What do you remember about me?” later. The
+UI does not retain the visible transcript after a page reload.
+
+### The owner's side
+
+- **Settings > Character** shows the living character read-only (born as, and now).
+  **Create a new character** replaces it after a warning; the current one is archived
+  first and can be restored. A personality is authored once and is not edited in place.
+- **Study** (`/settings#study`) is the owner-only study log: every turn's reading,
+  decision, private thought, how open it chose to be, what random element was involved,
+  and what was said. Set `owner_token` to separate this area from the chat token.
+- **Its own life** (`life_enabled`, `life_wake_interval_seconds`, `life_calls_per_hour`,
+  `life_actions_per_wake`): between conversations it wakes at that interval and decides for
+  itself whether to rest, reflect, pursue something with its own tools, or write to a
+  person first. The hourly call cap is hard.
+- **Letter, skills and documents** reach it as offers it decides about. The constitution is
+  a letter it may read, form its own view of and disagree with; skills are know-how it may
+  use; uploaded documents are read only if it chooses to.
+- **Research** starts from the setup personality; a blank start is an explicit option. A study protocol or baseline that does not state a start still runs blank (`uncommitted`), as it was written for.
 
 For terminal chat, run `openrook`; `/help` lists local commands immediately.
 
@@ -235,8 +263,9 @@ OpenRook:  A belief I formed Monday is shaping how I read this. Want to see it?
 The LLM writes language and helps digest experiences and classify evidence for
 belief revision. Storage, retrieval, bounded update arithmetic, decay, and safety
 gates live outside the model. In ordinary mode, elapsed metabolism is applied
-when a session opens or an operator requests a tick; unattended activity belongs
-to the opt-in research runtime. The assistant's stance accumulates instead of resetting.
+when a session opens or an operator requests a tick. Between conversations the
+character's own life wakes it at the owner's interval; the opt-in research runtime runs
+its own persistent subject. The assistant's stance accumulates instead of resetting.
 
 ## Runtime Layers
 
@@ -247,7 +276,9 @@ to the opt-in research runtime. The assistant's stance accumulates instead of re
 | **Relationship arc** | Rupture, repair, recurring tension, commitments, open loops; cross-session | `data/<user>/openrook.db` |
 | **Semantic memory** | Preferences, decisions, facts; topic-scoped retrieval | `data/<user>/openrook.db` |
 | **Life History** | Identity-level experience ledger; beliefs, drives, evolution events, themes | `data/shared/life_history.db` |
-| **Constitution** | Configured-mode stable orientation rendered above evolving beliefs | `data/shared/life_history.db` |
+| **Owner's letter** | A letter the character may read and form its own view of; shown only once read | `data/shared/life_history.db` |
+| **Study log** | Owner-only record of each turn's reading, decision, private thought and delivery | `data/shared/study_log.db` |
+| **Own life** | Wakes between chats; decides nothing, rest, reflect, pursue or contact | `runtime/own_life.py` |
 | **Self-evolution** | Wall-clock metabolism: belief decay, theme→belief promotion, drive-gap detection | `runtime/life_history.py` |
 | **Open questions** | Reflection-emitted queue (contradiction / low-confidence / drive-gap) with operator lifecycle | `data/shared/life_history.db` |
 | **Ask-user surfacing** | Drive-gated mid-conversation question with daily budget (LearningBudget) | `runtime/learning/surface.py` |
@@ -268,7 +299,7 @@ OpenRook is in the **cognitive runtime / agent memory** reference class, not the
 | LangGraph (with persistence) | turn-graph state · scratchpad | ✓ via session state + per-turn debug trace |
 | **OpenRook — the additional layers** | | |
 | Relational continuity | | rupture · repair · commitments · open loops |
-| Identity continuity | | constitution · beliefs · drives · self-traits |
+| Identity continuity | | authored birth · developing self · beliefs · drives · self-traits |
 | Self-evolution | | wall-clock decay · theme→belief promotion · drive-gap detection |
 | Affective state | | six modulators with deterministic decay · valence-weighted retrieval |
 | Open-question lifecycle | | epistemic gaps surfaced for operator review |
@@ -363,6 +394,10 @@ more than just you on it, or to the public internet), set
 then send `Authorization: Bearer <api_key>` against `/chat`, `/admin/*`,
 `/v1/*`, `/ws`, and other protected endpoints. The `/admin → API Token`
 button stores the token in the browser session.
+
+To keep the owner area (Study, Settings, `/admin/*`, `/debug`, the internal `/v1` routes) apart
+from chat, also set `owner_token`. Where it is set, the owner area needs it and the chat token
+alone is refused there; with none set, the owner area follows `api_key`.
 
 To remove a local OpenRook workspace:
 
@@ -502,19 +537,19 @@ and [deployment](docs/DEPLOYMENT_AND_ADMIN.md) for channel configuration.
 
 Modeled mood uses six numeric modulators. Memory includes short-term, long-term,
 relationship, and semantic stores, alongside the identity-level Life History
-ledger. Identity includes constitution, beliefs, drives, and self-traits;
-evolution includes metabolism, open questions, and skill-to-Life-History migration.
+ledger. Identity includes the authored birth, the developing self, beliefs, drives and
+self-traits; evolution includes metabolism and open questions.
 These mechanisms model state and behavior, not experienced emotion.
 
 A conversation turn observes meaning and request components, updates continuous
 relationship state, commits one willingness decision, executes granted work,
-then generates and reviews expression. Inner dialogue and defense filters do
-not make a second conversational choice. CPU/RAM/disk requests have deterministic
-tool routing; their grants, shell allowlist and operator autonomy still apply,
-and verified results reach the character's expression through receipts.
+then generates and reviews expression. There is no second conversational choice.
+A request for host information is an ordinary task the reading names a capability for;
+its grant, the shell allowlist and operator autonomy still apply, and verified results
+reach the character's expression through receipts.
 
-Ordinary conversation uses one expression call, or two with semantic appraisal.
-Constrained expression adds review; correction uses the remaining budget, with
+Ordinary conversation uses the reading, the private thought, one expression call and its review.
+Correction uses the remaining budget, with
 up to two rewrites for critical role assent or persistently stale candidates and
 local review of every candidate. The base budget is five calls, including
 supplemental tool-selection and learning inference; each granted task also has
@@ -554,7 +589,7 @@ OpenAPI docs at http://127.0.0.1:8000/docs when the server is running.
 
 Before exposing OpenRook beyond localhost:
 
-- Set `api_key` so admin and chat endpoints require bearer auth
+- Set `api_key` so admin and chat endpoints require bearer auth, and `owner_token` so a chat user cannot reach the owner area or the study log
 - Keep `tools_enabled: false` and `shell_tool_enabled: false` unless explicitly needed
 - Use first-class read-only tools for routine host facts; shell is a separate local-command surface
 - Set Telegram allowlists before enabling a bot
@@ -603,8 +638,7 @@ performing that live acceptance check; see [docs/UAT.md](docs/UAT.md).
 
 ### Known Gaps
 
-- `character_independence` alone does not freeze administrative identity edits.
-  The implemented unattended-subject and read-only-observation behavior is
+- The implemented unattended-subject and read-only-observation behavior is
   selected by `research_mode`; see [research configuration](docs/RESEARCH_RUNTIME.md).
 - No skill-from-URL download. Skills are imported via paste, file path, or zip upload only.
 - Autobiographical learning is opt-in for ordinary chat and enabled in research

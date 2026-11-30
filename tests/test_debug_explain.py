@@ -255,14 +255,11 @@ def test_unknown_strategy_rule_does_not_leak_identifier():
     assert "future_internal_rule" not in explain_turn(debug)["strategy"]
 
 
-def test_safeguard_explanation_keeps_raw_identifiers_in_debug_only():
+def test_self_check_explanation_keeps_raw_identifiers_in_debug_only():
     debug = DebugState(
-        defense_activation=SimpleNamespace(defense_type="internal_defense"),
         self_check_issues=["claims_durable_change_without_ledger_evidence"],
     )
     explanation = explain_turn(debug)["limits"]
-    assert "response safeguard" in explanation
     assert "1 concern" in explanation
-    assert "internal_defense" not in explanation
     assert "claims_durable_change_without_ledger_evidence" not in explanation
     assert debug.self_check_issues == ["claims_durable_change_without_ledger_evidence"]

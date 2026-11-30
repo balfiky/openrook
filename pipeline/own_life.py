@@ -482,7 +482,7 @@ class OwnLifeMixin:
         if steps <= 0:
             return {"status": "not_carried_on", "reason": "its energy is spent or no action is allowed"}
         with execution_scope(moment.decision, chosen.id, purpose="self"):
-            result = continue_plan(plan, state=self.engine.state, person=person, defense_active=False,
+            result = continue_plan(plan, state=self.engine.state, person=person,
                                    executor=self._tool_executor, engine=self.engine,
                                    agency_decision=moment.st.agency_decision, autonomy_level=self._autonomy_level,
                                    max_steps=steps,

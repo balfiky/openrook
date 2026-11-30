@@ -77,7 +77,6 @@ class TurnTrace:
     event_intensity: float
     response_strategy: str
     emotion_label: str
-    defense_activation: str
     trust: float
     checks: list[CheckResult] = field(default_factory=list)
     response_signals: dict[str, float] = field(default_factory=dict)
@@ -428,11 +427,6 @@ def _run_scenario(
                     event_intensity=response.debug.event_intensity,
                     response_strategy=response.debug.response_strategy,
                     emotion_label=response.debug.emotion_label,
-                    defense_activation=(
-                        response.debug.defense_activation.defense_type
-                        if response.debug.defense_activation
-                        else ""
-                    ),
                     trust=person.trust,
                     response_signals=_response_signals(response.response),
                     decision=response.debug.turn_decision.to_dict(),

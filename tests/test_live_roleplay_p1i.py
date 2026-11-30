@@ -146,7 +146,7 @@ def test_policy_denial_stops_same_component_before_any_native_workaround_or_self
     engine = EmotionalEngine()
     with execution_scope(recorded_decision(case), "c0"):
         result = runner.run_tool_loop(user_message=case["user"], state=engine.state, person=None,
-                                      defense_active=False, engine=engine, max_executions=6, hard_cap=6)
+                                      engine=engine, max_executions=6, hard_cap=6)
     assert called == ["shell.run_command"] and len(client.requests) == 1
     assert result.trace.final_decision.decision == "refuse"
     assert len(result.trace.executed_results) == 1

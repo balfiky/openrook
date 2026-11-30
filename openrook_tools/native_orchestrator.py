@@ -191,7 +191,6 @@ class NativeToolCallRunner:
         user_message: str,
         state: ModulatorState,
         person: PersonProfile | None,
-        defense_active: bool,
         engine: Any,
         max_executions: int | None = None,
         hard_cap: int | None = None,
@@ -220,7 +219,7 @@ class NativeToolCallRunner:
                 hard_cap = budget_cap
         trust = person.trust if person else 0.5
         action_vars = derive_action_variables(
-            state, trust=trust, defense_active=defense_active,
+            state, trust=trust,
         )
         effective_action_vars = action_vars
         life_effects: dict[str, float] = {}

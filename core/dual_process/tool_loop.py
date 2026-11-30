@@ -301,7 +301,6 @@ def _build_step_gate(
 def run_tool_loop(
     state: ModulatorState,
     person: PersonProfile | None,
-    defense_active: bool,
     executor: ToolExecutor,
     engine: Any,  # EmotionalEngine — avoid circular import
     requested_intent: ToolIntent,
@@ -332,7 +331,7 @@ def run_tool_loop(
     intent = requested_intent
 
     # 1. Action arbiter, with the action variables the character's state gives
-    base_vars = derive_action_variables(state, trust=trust, defense_active=defense_active)
+    base_vars = derive_action_variables(state, trust=trust)
     capability = executor.registry.get(intent.tool_name)
     category = capability.category if capability else ToolCategory.READ_ONLY
     action_vars = _with_character_state(
@@ -432,7 +431,6 @@ def continue_plan(
     plan: TaskPlan,
     state: ModulatorState,
     person: PersonProfile | None,
-    defense_active: bool,
     executor: ToolExecutor,
     engine: Any,
     agency_decision: AgencyDecision | None = None,
@@ -450,7 +448,7 @@ def continue_plan(
     each step to what its own activity may use (``step_allowed``).
     """
     trust = person.trust if person else 0.5
-    action_vars = derive_action_variables(state, trust=trust, defense_active=defense_active)
+    action_vars = derive_action_variables(state, trust=trust)
     gate = _build_step_gate(action_vars, trust, agency_decision, autonomy_level)
     if step_allowed is not None:
         arbiter = gate

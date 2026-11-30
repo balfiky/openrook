@@ -6,7 +6,7 @@ import pytest
 from datetime import datetime, timezone
 
 from tests._fakes import MockLLMBackend
-from core.types import Anticipation, InnerDialogueTrace, DefenseActivation, UnresolvedItem
+from core.types import InnerDialogueTrace, UnresolvedItem
 from pipeline import CognitivePipeline, PipelineResponse
 from tests.support.readings import ReadingBackend, plain
 
@@ -67,12 +67,6 @@ class TestV2EndToEnd:
         assert result.response == "I understand."
         assert result.debug.user_message == "Hello there"
 
-    def test_debug_payload_has_anticipation(self):
-        pipe = self._make_pipeline()
-        result = pipe.process("How are you?", user_id="bob")
-        assert result.debug.anticipation is not None
-        assert isinstance(result.debug.anticipation, Anticipation)
-
     def test_debug_payload_has_dialogue_trace(self):
         pipe = self._make_pipeline()
         result = pipe.process("Tell me something", user_id="alice")
@@ -80,16 +74,6 @@ class TestV2EndToEnd:
         assert isinstance(result.debug.dialogue_trace, InnerDialogueTrace)
         # Calm messages skip inner dialogue (0 calls), charged messages get 1+
         assert result.debug.dialogue_trace.total_llm_calls >= 0
-
-    def test_debug_payload_has_defense(self):
-        """Defense may or may not activate, but the field should exist."""
-        pipe = self._make_pipeline()
-        result = pipe.process("Hello", user_id="alice")
-        # For a calm message, defense likely doesn't fire
-        # Field is None when no defense, DefenseActivation when it fires
-        assert result.debug.defense_activation is None or isinstance(
-            result.debug.defense_activation, DefenseActivation
-        )
 
     def test_debug_payload_has_unresolved_count(self):
         pipe = self._make_pipeline()
@@ -102,9 +86,7 @@ class TestV2EndToEnd:
         pipe = self._make_pipeline()
         result = pipe.process("test message", user_id="alice")
         d = result.debug
-        assert hasattr(d, "anticipation")
         assert hasattr(d, "dialogue_trace")
-        assert hasattr(d, "defense_activation")
         assert hasattr(d, "unresolved_count")
         # v1 fields still present
         assert hasattr(d, "detected_emotion")
@@ -328,35 +310,7 @@ class TestResolutionIntegration:
 
 
 # ---------------------------------------------------------------------------
-# Anticipation integration
-# ---------------------------------------------------------------------------
-
-class TestAnticipationIntegration:
-    def test_anticipation_runs_on_every_message(self):
-        pipe = CognitivePipeline(llm_backend=MockLLMBackend())
-        result = pipe.process("Hello", user_id="alice")
-        assert result.debug.anticipation is not None
-
-    def test_anticipation_uses_conversation_history(self):
-        """After building history, anticipation has recent messages to work with."""
-        pipe = CognitivePipeline(llm_backend=MockLLMBackend())
-        pipe.topic_profiles.get_or_create("breakup")
-        # Need emotional_charge >= 0.5 for sensitive topic detection.
-        # CHARGE_NEGATIVE_DELTA=0.10, so 6 calls at intensity 1.0 → charge 0.60.
-        for _ in range(6):
-            pipe.topic_profiles.record_negative("breakup", 1.0)
-
-        pipe.process("thinking about the breakup", user_id="alice")
-        pipe.process("the breakup was hard", user_id="alice")
-        result = pipe.process("still hurting from breakup", user_id="alice")
-        # With sensitive topic mentioned 2+ times, anticipation should fire
-        ant = result.debug.anticipation
-        assert ant is not None
-        assert ant.confidence > 0 or len(ant.predicted_topics) > 0
-
-
-# ---------------------------------------------------------------------------
-# Inner dialogue integration
+# The trace a turn carries (no deliberation runs)
 # ---------------------------------------------------------------------------
 
 class TestInnerDialogueIntegration:
@@ -385,43 +339,6 @@ class TestInnerDialogueIntegration:
 
 
 # ---------------------------------------------------------------------------
-# Defense integration
-# ---------------------------------------------------------------------------
-
-class TestDefenseIntegration:
-    def test_defense_does_not_fire_on_calm(self):
-        """Calm message → no defense activation."""
-        pipe = CognitivePipeline(llm_backend=MockLLMBackend())
-        result = pipe.process("Hello, how are you?", user_id="alice")
-        assert result.debug.defense_activation is None
-
-    def test_defense_fires_on_extreme_state(self):
-        """Push engine to extreme state, then process → defense should fire."""
-        pipe = CognitivePipeline(llm_backend=MockLLMBackend())
-        pipe.engine.state.arousal = 0.95
-        pipe.engine.state.valence = 0.05
-        # Need to keep arousal below bypass threshold so inner dialogue runs
-        # Actually with arousal 0.95 it will bypass, and defense checks state
-        # after all updates. Let's set a state that exceeds comfort but
-        # doesn't bypass dialogue.
-        pipe.engine.state.arousal = 0.75
-        pipe.engine.state.valence = 0.1
-        # Lower trust so comfort threshold is low
-        person = pipe.person_profiles.get_or_create("alice")
-        person.trust = 0.2
-        pipe.person_profiles.save(person)
-
-        result = pipe.process("This is frustrating", user_id="alice")
-        # Defense may or may not fire depending on exact intensity after updates
-        # At minimum, verify the field is populated correctly
-        if result.debug.defense_activation is not None:
-            assert isinstance(result.debug.defense_activation, DefenseActivation)
-            assert result.debug.defense_activation.defense_type in [
-                "rationalization", "deflection", "minimization", "projection"
-            ]
-
-
-# ---------------------------------------------------------------------------
 # Full v2 arc
 # ---------------------------------------------------------------------------
 
@@ -431,7 +348,7 @@ class TestFullV2Arc:
         """Greeting, evidence, attempted repair and session segmentation stay distinct."""
         pipe = CognitivePipeline(llm_backend=MockLLMBackend())
         greeting = pipe.process("Hey there!", "alice")
-        assert greeting.debug.turn_decision and greeting.debug.anticipation
+        assert greeting.debug.turn_decision
         warm = pipe.process("I'm grateful for your help, thank you", "alice")
         assert warm.debug.event_classified == "positive_feedback"
         injured = pipe.process("You are a useless idiot!", "alice")

@@ -23,7 +23,8 @@ model. Five state categories plus deliberation and safety:
   to the character as know-how it may use, with the offer and the use recorded
 - **affective state** — six emotion modulators with deterministic decay,
   feeding appraisal and memory retrieval
-- bounded deliberation and self-check gates
+- one frozen decision per turn, and a model review of every draft that could be delivered
+- a life of its own between conversations, an owner-only study log, and owner controls kept apart from chat
 - runtime/session safety boundaries
 - opt-in persistent research subjects, self-selected commitments, evidence-backed
   outcome learning, and recorded transition replay
@@ -73,7 +74,8 @@ use the same owner lock and background lifecycle; only one owner may drive a
 data directory. The manifest fixes birth conditions, not future preferences.
 A research run starts from the personality set up for the character
 (`research_birth_policy: configured`, the default). A blank start
-(`uncommitted`: no assistant role, values or loyalty) is an explicit option. The
+(`uncommitted`: no assistant role, values or loyalty) is an explicit option, and a study protocol
+or baseline that states no start runs `uncommitted` (`evals/research.py`), as it was written for. The
 manifest records which start was used (`birth_start`). Existing manifests remain
 authoritative after upgrades.
 
@@ -98,9 +100,9 @@ interventions, and provider/tool records remain distinguishable. See
   <img src="diagrams/single-turn-cognitive-flow-light.svg" alt="Five conversation stages with a separate lane for possible model calls and a separate session-end consolidation path." width="100%">
 </picture>
 
-The active conversational policy is `willingness-1`. The diagram above records
-an earlier flow; inner dialogue, defense filtering and threshold agency no longer
-select conversational behavior. The current path is:
+The active conversational policy is `willingness-1.6`. The diagram above records
+an earlier flow; inner dialogue, defense filtering, anticipation and threshold agency
+were removed and select nothing. The current path is:
 
 ```text
 message + context -> uncertain perception, request components and grounded self proposals
@@ -138,8 +140,8 @@ first and last words and taken from the message itself. Work that no offered
 capability does is reported as unavailable: it cannot be granted, and it is kept
 as a capability gap. For a role the reading also answers two closed questions,
 where taking it on would put the character with the speaker and whose decision
-would then settle what it does, and those set a floor under the role's autonomy
-cost until the decision prices them itself
+would then settle what it does; the decision prices the two separately, pride the
+standing and the autonomy value the say
 ([reading contract](development/reading-contract.md)). No turn recognises a
 request, a tool, a plan follow-up or a context by its wording, and nothing a
 turn keeps as memory is picked by wording either.
@@ -469,7 +471,7 @@ boundary and may retain user-derived material.
 
 Within `openrook.db`, memory and semantic records sit alongside relationship
 events, open loops, and person/topic profiles. The shared self-model retains
-assistant observations, extracted traits, and defense events; Life History
+assistant observations and extracted traits; Life History
 retains formative experiences and belief/drive revisions. Research storage
 additionally holds goals, actions, outcomes, learning, and checkpoints.
 Global configuration is read at startup; ordinary-mode admin configuration
@@ -579,8 +581,8 @@ Declines withhold their component's work/operands while preserving unrelated
 memory, Life History and dialogue. Schema 3 migrates the genesis soul, retained
 beliefs/drives and bounded numeric trait evidence once, with provenance for
 missing birth evidence. See [Phase 2a/2b](development/phase2-developing-self.md) for
-the contract and causal offline tests. Constitution, skills, uploads and the
-research start were reworked in [Phase 7](development/phase7-owner-controls.md).
+the contract and causal offline tests. The owner's letter, skills, uploads and the
+research start are described under [Owner controls](#owner-controls).
 
 Life History supplies factual context and numeric active commitments to the
 frozen willingness decision. `LifeInfluence` remains a compatibility description
@@ -661,10 +663,9 @@ something the character knows how to do. After delivery one optional call record
 which offered skills the reply drew on (`pipeline/skill_use.py`, in the turn record
 as `skills`). The old skill-to-identity migration (`operator_directive`) is gone.
 
-**Scope.** Birth and the developing self are persisted regardless of the legacy
-`character_independence` toggle. Setup edits do not overwrite them. Constitution,
-skills and operator-material entry paths retain their existing behavior pending
-owner decisions; Phase 2a does not reroute those channels into learning.
+**Scope.** Birth and the developing self are persisted. Setup edits do not overwrite them. The owner's
+letter, skills and uploaded documents reach the character as offers it decides
+about ([Owner controls](#owner-controls)); none writes to its beliefs directly.
 
 ## Debug Presentation Surfaces
 
@@ -851,7 +852,9 @@ These artifacts validate deterministic internal behavior. They do not
 constitute a blinded human-likeness or user-experience study.
 The recorded `baseline_prompt_only` variant switches off all five feature
 toggles listed in that historical report: relationship memory, inner dialogue,
-defense, semantic memory, and Life History context. The emotional engine still
+defense, semantic memory, and Life History context. Inner dialogue and defense
+no longer exist; their two flags are still accepted so stored manifests load, and
+change nothing. The emotional engine still
 runs. This historical all-features-off structural control is not an independent
 prompt-only agent comparison. The current variant also leaves the later
 `self_intent` toggle enabled, so its name does not mean every current
@@ -920,11 +923,42 @@ Diagrams regenerate with `python3 openrook_tools/render_diagram_pngs.py` after
 editing `openrook_tools/build_diagrams.py`. See
 [CONTRIBUTING.md](../CONTRIBUTING.md) for rendering dependencies and fonts.
 
-## Owner controls (Phase 7)
+## Owner controls
 
-The personality is authored once. `runtime/character_archive.py` archives a whole character (everything in the
-data directory except `archives`, `backups`, `workspace`, `skills` and `admin_state.json`) under
-`<data_dir>/archives/<id>/` and restores one by copying. `interface/routes_character.py` serves the owner-only
-`/admin/character` routes; Settings shows the character read-only, Settings > Testing holds Rest, End session,
-reset and memory wipe, and mood and energy appear only there. See
-[Phase 7](development/phase7-owner-controls.md).
+The owner differs from other people only by owning settings and tool permissions. What the owner
+writes or uploads reaches the character as experience it may take or leave. Detail:
+[owner controls](development/phase7-owner-controls.md).
+
+- **A character is authored once.** `runtime/character_archive.py` archives a whole character
+  (everything in the data directory except `archives`, `backups`, `workspace`, `skills` and
+  `admin_state.json`) under `<data_dir>/archives/<id>/` and restores one by copying.
+  `interface/routes_character.py` serves the owner-only `/admin/character` routes
+  (`replace` needs the confirmation `REPLACE`, a restore `RESTORE`); `interface/character_gate.py` holds
+  every request but the page shells and health while files move. Settings shows the living character
+  read-only (born as, and now). "Create a new character" opens setup with a warning that it replaces the
+  current one, which is archived first. `POST /admin/soul` refuses with 409 once the character has lived.
+  Terminal setup asks the same question.
+- **Testing area.** Settings > Testing holds Rest, End session, Reset session and Memory wipe, and is the one
+  place that shows modelled mood and energy. The chat bar has none of them. Rest needs the owner token; Telegram
+  `/new` and `/reset` are owner-only. An idle session is digested before it is evicted.
+- **The letter.** The owner's constitution is a letter (`identity_state`). A changed letter is an offer of kind
+  `letter`; the character decides in its own scope (`pipeline/offers.py`, one request component priced by
+  `core.willingness.decide`) whether to read it, forms its own view (`stance`) and may disagree. The prompt shows
+  only a letter it has read, with that stance, and no sentence tells it to follow the letter.
+- **Skills** are know-how: the prompt says what it knows how to do and that nothing has run. Which offered skills a
+  reply drew on is recorded in the turn record (`skills`). No source gets a privileged weight.
+- **Uploads are offered.** The three upload routes keep the document (`document_offers`) and ask the character; a
+  declined one stays and can be offered again. Nothing is written to its beliefs from the owner's material; only
+  grounded `self_updates` of a digest can change it.
+- **Research** starts from the setup personality (`research_birth_policy: configured`); `uncommitted` is a blank
+  start chosen on purpose (stored protocols and baselines that state no start run it), and a run keeps the start recorded in its manifest.
+- **Study log and the owner token.** `owner_token` (optional) opens the owner area; where it is set the chat token
+  alone is refused there. See [Study log](#study-log).
+
+## Its own life
+
+Between conversations the character wakes at the owner's interval and decides for itself among nothing, rest,
+reflect, pursue and contact (see the single-turn section and [its own life](development/phase5-own-life.md)). The
+runtime decides only when it may wake and how many model calls it may spend: `life_enabled`,
+`life_wake_interval_seconds`, `life_calls_per_hour` and `life_actions_per_wake`. Mood and energy are one per
+character. The old idle, density and recovery thresholds are gone; configuration files that name them still load.

@@ -35,15 +35,7 @@ FINGERPRINT_FILES: list[str] = [
     "config/soul.yaml",
     "config/semantic_memory.yaml",
     "config/prompts/generator.md",
-    "config/prompts/self_check.md",
     "config/prompts/digestion.md",
-    "config/prompts/fast_path.md",
-    "config/prompts/slow_path.md",
-    "config/prompts/arbiter.md",
-    "config/prompts/classify_event.md",
-    "config/prompts/contagion.md",
-    "config/prompts/detect_topics.md",
-    "config/prompts/fast_path_revision.md",
 ]
 
 

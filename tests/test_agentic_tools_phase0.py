@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import pytest
 from datetime import datetime, timezone
 
 from core.types import (
@@ -274,28 +273,13 @@ class TestDeriveActionVariables:
         high_trust = derive_action_variables(ModulatorState(), trust=0.9)
         assert high_trust.autonomy_bias > low_trust.autonomy_bias
 
-    def test_defense_lowers_risk_tolerance(self):
-        no_def = derive_action_variables(ModulatorState())
-        with_def = derive_action_variables(ModulatorState(), defense_active=True)
-        assert with_def.risk_tolerance < no_def.risk_tolerance
-
-    def test_defense_lowers_autonomy(self):
-        no_def = derive_action_variables(ModulatorState())
-        with_def = derive_action_variables(ModulatorState(), defense_active=True)
-        assert with_def.autonomy_bias < no_def.autonomy_bias
-
-    def test_defense_lowers_persistence(self):
-        no_def = derive_action_variables(ModulatorState())
-        with_def = derive_action_variables(ModulatorState(), defense_active=True)
-        assert with_def.persistence_drive < no_def.persistence_drive
-
     def test_all_values_clamped(self):
         """Extreme inputs still produce values in [0, 1]."""
         extreme = ModulatorState(
             arousal=1.0, valence=0.0, certainty=0.0,
             bonding=0.0, energy=0.0, resolution=1.0,
         )
-        av = derive_action_variables(extreme, trust=0.0, defense_active=True)
+        av = derive_action_variables(extreme, trust=0.0)
         for attr in (
             "risk_tolerance", "action_urgency", "clarification_threshold",
             "persistence_drive", "autonomy_bias",
@@ -308,7 +292,7 @@ class TestDeriveActionVariables:
             arousal=0.0, valence=1.0, certainty=1.0,
             bonding=1.0, energy=1.0, resolution=0.0,
         )
-        av = derive_action_variables(extreme, trust=1.0, defense_active=False)
+        av = derive_action_variables(extreme, trust=1.0)
         for attr in (
             "risk_tolerance", "action_urgency", "clarification_threshold",
             "persistence_drive", "autonomy_bias",
@@ -400,9 +384,7 @@ class TestDebugStateToolTrace:
     def test_existing_fields_unchanged(self):
         """DebugState still has all v2 fields with defaults."""
         debug = DebugState()
-        assert debug.anticipation is None
         assert debug.dialogue_trace is None
-        assert debug.defense_activation is None
         assert debug.unresolved_count == 0
         assert debug.stage_timings_ms == {}
 
@@ -430,12 +412,7 @@ class TestToolsTypesReexport:
     def test_imports(self):
         from openrook_tools.types import (
             ActionVariables,
-            ToolCapability,
             ToolCategory,
-            ToolDecision,
-            ToolIntent,
-            ToolObservation,
-            ToolResult,
             ToolTrace,
         )
         # Verify they are the same objects as core.types

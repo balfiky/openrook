@@ -96,7 +96,7 @@ if (scenario === 'tool_inventory_error') {
     renderConfigForm('characterForm', fieldSections.character);
   `, admin);
   assert.equal(form.innerHTML.match(/Reloads active runtime manager on save\./g).length, 1);
-  assert.match(form.innerHTML, /An informational flag; does not change behavior/);
+  assert.doesNotMatch(form.innerHTML, /character_independence|coherence/);
   assert.doesNotMatch(form.innerHTML, /<details/);
 } else if (scenario === 'advanced_payload') {
   const {admin, elements} = setupAdmin();

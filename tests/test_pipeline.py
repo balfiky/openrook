@@ -288,13 +288,6 @@ class TestCognitivePipeline:
         profile = pipe.person_profiles.get_or_create("alice")
         assert profile.interaction_count >= 2
 
-    def test_topic_detection(self):
-        pipe = self._make_pipeline()
-        # Create a topic profile first
-        pipe.topic_profiles.get_or_create("work")
-        result = pipe.process("Let's talk about work", user_id="alice")
-        assert len(result.debug.topic_profiles) >= 1
-
     def test_pipeline_is_single_user_scoped(self):
         pipe = self._make_pipeline()
         pipe.process("Hello from Alice", user_id="alice")
@@ -833,22 +826,18 @@ class TestPipelineLLMClassification:
         result = pipe.process("I'm angry with you about this argument!", user_id="alice")
         assert result.debug.event_classified == "conflict"
 
-    def test_rule_based_detect_topics_substring(self):
-        """Topic detection is rule-based (substring match). LLM path not used in pipeline."""
-        backend = MockLLMBackend()
-        pipe = CognitivePipeline(llm_backend=backend)
+    def test_a_stored_topic_is_found_by_the_readings_own_name_only(self):
+        """The text is never searched for stored topic names: the reading's quoted topics decide."""
+        pipe = CognitivePipeline(llm_backend=MockLLMBackend(),
+                                 message_reader=ScriptedReader(reading(conversation("about work"),
+                                                                       topics=["work"], about_self=False)))
         pipe.topic_profiles.get_or_create("work")
+        pipe.topic_profiles.get_or_create("stress")
         result = pipe.process("my work is stressful", user_id="alice")
-        assert len(result.debug.topic_profiles) >= 1
-        assert result.debug.topic_profiles[0].topic == "work"
-
-    def test_llm_detect_topics_invalid_falls_back(self):
-        backend = MockLLMBackend(response="I understand.")
-        pipe = CognitivePipeline(llm_backend=backend)
-        pipe.topic_profiles.get_or_create("work")
-        # Substring "work" is in text → rule-based fallback finds it
-        result = pipe.process("Let's talk about work", user_id="alice")
-        assert len(result.debug.topic_profiles) >= 1
+        assert [t.topic for t in result.debug.topic_profiles] == ["work"]
+        bare = CognitivePipeline(llm_backend=MockLLMBackend(), message_reader=ScriptedReader(plain))
+        bare.topic_profiles.get_or_create("work")
+        assert bare.process("my work is stressful", user_id="alice").debug.topic_profiles == []
 
     @pytest.mark.keyword_reader
     def test_rule_based_classify_betrayal(self):
@@ -870,16 +859,4 @@ class _ClassifyMockBackend:
     def generate(self, system_prompt: str, user_message: str) -> str:
         if "Event Classification" in system_prompt or "event_type" in system_prompt:
             return self._classify
-        return "I understand."
-
-
-class _TopicMockBackend:
-    """Mock that returns JSON for detect_topics prompts, canned text otherwise."""
-
-    def __init__(self, topics_response: str) -> None:
-        self._topics = topics_response
-
-    def generate(self, system_prompt: str, user_message: str) -> str:
-        if "Topic Detection" in system_prompt or "known_topics" in system_prompt.lower():
-            return self._topics
         return "I understand."

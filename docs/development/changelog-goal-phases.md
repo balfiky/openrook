@@ -1,0 +1,154 @@
+# Changelog entries for the goal fix plan (Phases 1 to 8)
+
+For the owner to paste into `CHANGELOG.md` under "Unreleased". `CHANGELOG.md` and `docs/RESEARCH_RUNTIME.md`
+were not edited in this checkout because they carry uncommitted work elsewhere. The plan is
+[goal-fix-plan.md](goal-fix-plan.md); the points it serves are in [goal-audit.md](goal-audit.md).
+
+## Goal fix plan, Phase 8: cleanup and documentation
+
+- Remove the dead scripted code. The defense mechanisms (`core/defense_mechanisms.py`, their fixed
+  instructions, the defense event table access, the `## Defense Filter` prompt section and the `defense_active`
+  flag threaded through the tool loop and action variables), the inner-dialogue deliberation and its
+  arbiter (`core/dual_process/inner_dialogue.py` and four prompts), the self-check class and the coherence
+  wording rules (`core/dual_process/self_check.py`, `self_check.md`), the anticipation engine
+  (`core/anticipation.py`) and the unused tone-floor hook (`core/response_safety.py`) are deleted with their
+  tests. No turn called any of them to decide anything; defense and anticipation only filled debug fields.
+  The debug record no longer carries `anticipation` or `defense_activation`; the empty `dialogue_trace` stays
+  as the carrier of a self-directed turn's matter.
+- Remove the three retired proactive threshold settings (`proactive_idle_threshold`,
+  `proactive_density_reference`, `proactive_recovery_seconds`) and their two legacy aliases from the
+  configuration, the settings API and the example file. Old configuration files that still name them load
+  (unknown keys are dropped).
+- Remove the last fixed rules beyond the three limits. The reply contract no longer asks for the user's language,
+  and the prompt no longer asks the character not to recite its principles; the reviewer is told that the
+  reply's language and speaking of its own principles are the character's own choice and never a finding. The
+  reading's `language` still travels with the decision as data. The life-history block's "Let it subtly shape
+  perspective and priorities" directive is now a plain "Private context from formative experiences". The three
+  fixed limits and hidden-instruction privacy are unchanged.
+- Remove two unreachable canned texts: the "short fallback" limits sentence in the turn explanation and the
+  `Defense instruction` / `Self-check correction` marker patterns.
+- Remove the last wording match on the turn path: a stored topic is no longer found by searching the message for
+  its name; the relationship topic and the topics in play come from the reading's quoted topics only.
+- Remove prompt lines that prescribed manner or keyed a behaviour on what the user asked: "Private delivery
+  guidance ... without quoting, labeling, or performing", "Revise your views for reasons, not pressure", the
+  "Refine for tone and polish / discard appeasement" draft block (a candidate is now shown as data only) and the
+  "if the user explicitly asks for raw output" tool-results line. Delete the three prompts nothing called
+  (`contagion.md`, `classify_event.md`, `detect_topics.md`), their loaders and the unused model paths for tone,
+  event classification and topic detection; `detect_emotion` keeps its signature and returns an unknown tone.
+- Stop showing `character_independence`, `coherence_min_score` and `coherence_max_regenerations` in Settings and the
+  docs (they have no consumer); configuration files that name them still load. Remove the `no_inner_dialogue` and
+  `no_defense` ablations. Fix stale comments and the architecture diagram's source.
+- Rewrite `CLAUDE.md` for the design as it is, organised by subsystem. Update `README.md`, `docs/OVERVIEW.md`,
+  `docs/ARCHITECTURE.md` and `docs/DEPLOYMENT_AND_ADMIN.md` (study log, owner token, life settings, new-character
+  flow, Testing area, letter, skills and offers, research start). Add a status and known-leftovers section to
+  the plan.
+
+## Goal fix plan, Phase 7: owner controls
+
+- Settings shows the living character read-only (born as, now). A personality is authored once: creating a new
+  character warns, archives the current one whole and starts fresh; archives can be listed and restored, and a
+  gate holds every request that opens character data while files move. Terminal setup asks the same question.
+- Rest, End session, Reset and Memory wipe move from the chat bar to Settings > Testing. Rest and Telegram `/new`
+  and `/reset` are owner-only. Idle conversations are digested on their own and stay restorable. Mood and energy
+  are shown to the owner only.
+- The constitution is a letter. A changed letter is an offer; the character decides whether to read it, forms its
+  own view and may disagree. Only a letter it has read reaches its prompt, with that view and no directive
+  wording, and it is private in chat. Versions read one after another count as one sitting.
+- Skills are offered as know-how and which ones a reply drew on is recorded. Uploads are kept as offers the
+  character decides on; a declined document is kept and can be offered again; nothing writes beliefs directly.
+  The skill-to-identity migration and the operator-directive source are removed.
+- Research mode starts from the setup personality (`research_birth_policy: configured`); a blank start
+  (`uncommitted`) is an explicit option. A run keeps its start in its manifest. Stored protocols keep the blank
+  start they were written for.
+
+## Goal fix plan, Phase 6: honesty as a choice, and private thoughts
+
+- Policy `willingness-1.5`. For each part of a message that puts something of the character at stake, the
+  decision chooses to be open, to hold back or to mislead, priced from honesty, trust, closeness, injury,
+  grievance, pride, the stake and the random element. With nothing at stake it is open. A character with honesty
+  above 0.80 never misleads. Execution truth is unchanged under every choice.
+- The writer and reviewer are given the choice per part; a reply more open than chosen is a low finding.
+- Before each reply the character writes a short private thought (`core/thought.py`, its own allowance and
+  `llm_thought_max_output_tokens`), stored only in the study log. The Study page shows it beside the reply with
+  filters for turns where it held back or misled. Research mode asks for none.
+- The fixed text telling the character its settings are not feelings is removed.
+
+## Goal fix plan, Phase 5: its own life
+
+- Policy `willingness-1.6`. A life loop wakes the character at the owner's interval. Each wake is one decision of
+  its own, priced by the same function as its replies, between doing nothing, resting, reflecting on what it has
+  not digested, pursuing one of its interests with tools, and contacting someone. A message it starts is decided
+  with that person's relationship, then written, thought about, reviewed and gated like a reply. The web chat
+  gets an inbox and a live channel for it. The old threshold rules and fixed openers are gone.
+- Mood and energy are one per character across chats. Plans and matters it left open are on its agenda.
+- Its own tool use stays inside the owner's settings. Settings: `life_enabled`, `life_wake_interval_seconds`,
+  `life_calls_per_hour` (a hard cap on its model calls) and `life_actions_per_wake`.
+
+## Goal fix plan, Phase 4: development that fits the goal
+
+- Development has two speeds. Opinions, interests, tastes, attitudes and style form from one well-grounded
+  experience as tentative records and strengthen or weaken with further sittings; values, traits, dispositions
+  and drive baselines keep their small steps and need two separate experiences. Established and authored records
+  resist.
+- Digestion matches existing records by meaning and holds a quote to what was said or read. The character's own
+  delivered reply may ground a fast-lane record. The autonomy-phrase memory filter, injection markers, keyword
+  digest and phrase filters in session digestion are removed. An episode no model digested waits and is digested
+  later. The character rewrites its own description slowly from its developed self.
+- Settings gains an owner-only "How it has changed" page.
+
+## Goal fix plan, Phase 3: the whole personality
+
+- The soul gains starting interests, opinions and a `spontaneity` setting; every authored value and trait is
+  priced by name. The spontaneous element is a real random draw bounded by spontaneity and arousal, recorded with
+  each decision so a turn replays exactly.
+- A role's two facts (standing and whose say) are priced inside willingness by pride and the autonomy value; the
+  stop-gap floors are gone. Raising a subject of its own pays a price for taking the floor, so own subjects come
+  up on idle turns and rarely on tasks.
+## Goal fix plan, Phase 2: the owner's study log
+
+- Every turn and every activity of the character's own writes one entry to `shared/study_log.db`, which no prompt
+  reads: the message, the reading, the frozen decision, a no-noise counterfactual with the terms that weighed
+  most, the delivery and the telemetry. Decision records move out of relationship memory with a restart-safe
+  migration.
+- Chat responses carry the reply only. An optional `owner_token` separates the owner area from chat access.
+  Telegram commands that show inner state are owner-only. A Study page lists entries with filters, detail and
+  export; a failing log never breaks a turn. Evaluation tools read the record through the owner route.
+
+## Goal fix plan, Phase 1: perception by understanding
+
+- The model reads every user message; the reading is required work with its own budget and output limit. A cut-off
+  answer is never read in part. A role, hostility or repair stands only when it quotes the person's own words, in
+  any language or script. When no reading exists the message is plain conversation and the record says so.
+- The reading also names which offered capability a task asks for and the operands the person wrote, each held to
+  the person's own characters. Model tool selection runs only for a granted task that names a capability without
+  complete operands, offered only that task's capabilities. Work nothing offered can do is declined honestly and
+  kept as a capability gap.
+- A model reviewer judges whether a draft matches the committed decision, quoting the draft for every finding.
+  Only structural checks stay local. The three fixed limits are absolute, with an independent confirmation before a
+  reply is withheld on the reviewer's word alone. The reply instructions shrink from about 8,000 characters of
+  fixed rules to about 1,100.
+- The social word lists, marker tables, keyword emotion table, about 130 English reply pattern rules and the
+  keyword tool routing are removed from every turn; the old checks survive only inside the evaluation harness.
+  Guard tests keep vocabulary out of every path the user's text or a draft travels. A reader's stray cost numbers
+  below 0.35 on a task or conversation part are read as 0, so ordinary requests are not declined; the standing
+  question names the character's standing, not the speaker's. An evaluation generates fresh
+  wording in several languages for scenarios that store an intent.
+
+## Corrections owed to protected files
+
+- `docs/development/request-routing.md` and `roleplay-eval.md` are unchanged; `config/prompts/research_generator.md`
+  keeps its `{defense_instruction}` placeholder (research fingerprints).
+
+- `docs/RESEARCH_RUNTIME.md` (around line 75) still says the research start default is `uncommitted`. It is now the
+  setup personality (`research_birth_policy: configured`); `uncommitted` is a blank start chosen on purpose, and a
+  run keeps the start recorded in its manifest (`birth_start`).
+- `docs/development/request-routing.md` lists dead code in `runtime/sessions/manager.py` (the pre-decision learning
+  route, the component observer assignment, `_looks_like_pending_learning_text`, the `detect_learning_request`
+  import, the `learning:pending` branch and `session.pending_learning_intake`) to remove when that file is free.
+  `runtime/sessions/manager.py` also still passes `coherence_min_score` and `coherence_max_regenerations` to the
+  pipeline, which stores and never uses them.
+- `docs/development/roleplay-eval.md`, `openrook_tools/roleplay_eval/checks.py` and
+  `tests/test_live_roleplay_p1j.py` still import the forwarding names `core.metric_claims`,
+  `core.response_language`, `core.system_inspection`, `core.request_actions`, `core.grounding.verify_response_grounding`
+  and `core.llm_content.requests_literal_text`. They stay until those files are free to import from
+  `openrook_tools/roleplay_eval/legacy_*` directly.

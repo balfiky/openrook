@@ -187,7 +187,7 @@ def test_telegram_introspection_and_generation_without_model(tmp_path):
 
 
 def test_proactive_missing_model_records_diagnostic_without_traceback(tmp_path, monkeypatch, caplog):
-    config = _config(tmp_path, proactive_idle_threshold=0)
+    config = _config(tmp_path)
     factory = Mock(side_effect=lambda: create_llm_backend(config))
     manager = SessionManager(config, backend_factory=factory)
 
