@@ -13,8 +13,8 @@ from __future__ import annotations
 from dataclasses import asdict, replace
 
 from core.willingness import (
-    NOISE_TERM, DecisionState, Evidence, Perception, Personality, RelationshipDynamics, RequestComponent, SelfProposal,
-    TurnDecision, decide, draw_size,
+    NOISE_TERM, OPENNESS_DRAWS, DecisionState, Evidence, Perception, Personality, RelationshipDynamics,
+    RequestComponent, SelfProposal, TurnDecision, decide, draw_size,
 )
 
 LEADING_TERMS = 3
@@ -33,6 +33,8 @@ def _outcome(decision: TurnDecision) -> dict:
         "chosen_silence": decision.chosen_silence,
         "selected_intention": decision.selected_intention.id if decision.selected_intention else None,
         "utility": round(decision.utility, 4),
+        # None for a decision made before openness existed.
+        "openness": decision.openness if decision.openness_utilities else None,
         "stance": {name: round(value, 4) for name, value in asdict(decision.stance).items()},
     }
 
@@ -50,9 +52,14 @@ def decide_from_record(stored: dict, **random_element) -> TurnDecision:
     proposals = tuple(SelfProposal(**item) for item in stored.get("proposals") or ())
     if not random_element:
         draw = tuple(stored.get("draw") or ())
-        if len(draw) != draw_size(len(components), len(proposals)):
+        size = draw_size(len(components), len(proposals))
+        # A draw kept before openness was chosen has no numbers for it.
+        if len(draw) not in (size, size - OPENNESS_DRAWS):
             raise ValueError("This decision kept no draw to replay")
         random_element = dict(noise=stored["noise_bound"], draw=draw, draw_source=stored.get("draw_source", ""))
+    if "openness" not in stored and "openness_utilities" not in stored:
+        # A record from before openness existed is run again without it.
+        random_element = {**random_element, "with_openness": False}
     seen = dict(stored.get("perception") or {})
     seen["evidence"] = tuple(Evidence(**item) for item in seen.get("evidence", ()))
     again = decide(
@@ -61,8 +68,12 @@ def decide_from_record(stored: dict, **random_element) -> TurnDecision:
         character_seed=0, relationship_id="", turn_id=stored["turn_id"],
         soul_version=stored.get("soul_version", 2), scope=stored.get("scope", "user"),
         proposals=proposals, **random_element)
-    # The seed names the turn; it is not an input once the draw is given.
-    return replace(again, seed=stored.get("seed", again.seed))
+    # The seed names the turn; it is not an input once the draw is given. A record of the
+    # policy just before this one was decided by the same arithmetic, without openness, and
+    # keeps its own label, so that it is reproduced field for field.
+    kept = {"policy_version": stored["policy_version"]} if (
+        not again.openness_utilities and stored.get("policy_version") == "willingness-1.4") else {}
+    return replace(again, seed=stored.get("seed", again.seed), **kept)
 
 
 def replay(decision: TurnDecision) -> TurnDecision:
@@ -100,6 +111,9 @@ def counterfactual(decision: TurnDecision) -> dict:
     if actual["selected_intention"] != alternative["selected_intention"]:
         changes.append({"what": "intention", "with_noise": actual["selected_intention"],
                         "without_noise": alternative["selected_intention"]})
+    if None not in (actual["openness"], alternative["openness"]) and actual["openness"] != alternative["openness"]:
+        changes.append({"what": "openness", "with_noise": actual["openness"],
+                        "without_noise": alternative["openness"]})
     shift = {name: round(actual["stance"][name] - alternative["stance"][name], 4) for name in actual["stance"]}
     return {
         "available": True,
@@ -126,4 +140,10 @@ def counterfactual(decision: TurnDecision) -> dict:
         # Taken from the noise-free run, so the random amounts are not among what "weighed most".
         "relational_leading_terms": _leading(plain.relational_contributions),
         "intention_leading_terms": _leading(plain.intention_contributions),
+        # What holding back and misleading were each worth against being open, and what weighed most.
+        "openness": [
+            {"option": option, "worth": round(dict(decision.openness_utilities).get(option, 0.0), 4),
+             "worth_without_noise": round(dict(plain.openness_utilities).get(option, 0.0), 4),
+             "leading_terms": _leading(option_terms)}
+            for option, option_terms in decision.openness_contributions],
     }

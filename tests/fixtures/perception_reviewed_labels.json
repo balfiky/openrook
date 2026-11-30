@@ -141,6 +141,7 @@
   "chosen_silence",
   "declined",
   "grants",
+  "openness",
   "selected_intention",
   "stance",
   "utility"
@@ -163,6 +164,8 @@
   "noise_bound",
   "noise_changed_outcome",
   "noise_changed_stance",
+  "openness",
+  "option",
   "relational_leading_terms",
   "replay_matches",
   "stance_shift",
@@ -170,7 +173,14 @@
   "what",
   "willingness",
   "with_noise",
-  "without_noise"
+  "without_noise",
+  "worth",
+  "worth_without_noise"
+ ],
+ "core/study_record.py::decide_from_record": [
+  "openness",
+  "openness_utilities",
+  "willingness-1.4"
  ],
  "core/task_planning.py": [
   "[BLOCK]",
@@ -181,6 +191,33 @@
   "[BLOCK]",
   "[FAIL]",
   "[done]"
+ ],
+ "core/thought.py::thought_evidence": [
+  "chat_turn",
+  "choice",
+  "chosen_silence",
+  "components",
+  "grievance",
+  "injury",
+  "message",
+  "moment",
+  "openness",
+  "openness_covers",
+  "openness_weighed_most",
+  "own_activity",
+  "purpose",
+  "read",
+  "relationship",
+  "selected_intention",
+  "stance",
+  "state",
+  "text",
+  "weighed_most"
+ ],
+ "core/thought.py::write_thought": [
+  "missing",
+  "not_due",
+  "written"
  ],
  "core/tool_appraisal.py::_appraise_read_success": [
   "energy"
@@ -242,7 +279,10 @@
   "calm",
   "curiosity",
   "forgiveness",
+  "hold_back",
   "listener_room",
+  "mislead",
+  "open",
   "patience",
   "pride",
   "taking_the_floor"

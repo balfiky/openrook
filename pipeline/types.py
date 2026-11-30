@@ -189,6 +189,9 @@ class _TurnState:
     turn_decision: TurnDecision | None = None
     turn_id: str = ""
     study_entry: str = ""
+    # The private thought of this moment (``core.thought.Thought``). It is kept here and in the
+    # study log only: never in the debug record, the conversation or any prompt.
+    thought: Any = None
     elapsed: float = 0.0
     trust_delta: float = 0.0
     short_replies: bool = False

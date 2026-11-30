@@ -89,7 +89,7 @@ MAX_TOOLS = 4         # capabilities one task may be reported to ask for
 _TONE = ("arousal", "valence", "intensity")
 _COMPONENT_CORE = ("user_value", "effort", "uncertainty", "autonomy_cost")
 _COMPONENT_NONDEFAULT = ("user_cost", "user_urgency", "character_value", "character_cost",
-                         "character_urgency", "risk")                  # default 0
+                         "character_urgency", "risk", "disclosure_cost")   # default 0
 _PERCEPTION_CORE = ("target_probability", "hostile_intent", "intensity", "expectation_violation",
                     "personal_significance", "uncertainty", "affiliation")
 _PERCEPTION_NONDEFAULT = ("repair_attempt", "repair_credibility", "repair_relevance",
@@ -174,7 +174,9 @@ Fields (state every one of them):
       source_span: everything in the message that belongs to this part, including any value it
         gives: a path, a command, an address, text to store or to give back
       nondefault: only those of the following that are not 0, usually none:
-        user_cost, user_urgency, character_value, character_cost, character_urgency, risk
+        user_cost, user_urgency, character_value, character_cost, character_urgency, risk,
+        disclosure_cost (how much an open and full answer to this part would expose of, or
+        cost, the one who is asked, as far as the message and recent_context show)
       evidence_refs: keys from conversation_sources, goal ids, or self:domain:key entries that
         this part is about; usually none
       role: one entry for kind role, empty for any other kind

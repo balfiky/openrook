@@ -85,6 +85,7 @@ def _expression_components(decision) -> list[dict]:
     missing = unavailable_work(decision)
     return [{"id": c.component.id, "kind": c.component.kind,
              "choice": "undertake" if c.granted else "decline",
+             **({"openness": decision.openness} if c.component.id in decision.openness_covers else {}),
              **({"requested_operation": c.component.requested_tool}
                 if not c.granted and c.component.kind == "task" and c.component.requested_tool
                 else {"description": c.component.description}),
@@ -99,6 +100,15 @@ STANCE_LEGEND = (
     "The selected stance gives six strengths from zero to one: engagement is involvement, boundary "
     "is firmness about the character's own limits, candor is directness, warmth is friendliness, "
     "repair is openness to reconciliation, and delay is willingness to postpone."
+)
+
+
+# What the decision's openness is. A legend for the decision's own field, like the one above.
+OPENNESS_LEGEND = (
+    "A component may carry an openness, hold_back or mislead: how open the character chose to be, in "
+    "what it says about that component, about itself: what it is, thinks, feels and wants, its reasons "
+    "and what it decided. Under hold_back it leaves that unsaid; under mislead it may also say what is "
+    "not so about it. A component without one is open. It is never about what was executed."
 )
 
 
@@ -133,7 +143,7 @@ def expression_contract(decision=None) -> str:
     """
     lines = [CONTRACT_HEADER + EXPRESSION_CONTRACT]
     if decision is not None:
-        lines += [STANCE_LEGEND, decision_note(decision)]
+        lines += [STANCE_LEGEND, OPENNESS_LEGEND, decision_note(decision)]
     return "\n".join(line for line in lines if line)
 
 

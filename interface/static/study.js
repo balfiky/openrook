@@ -34,6 +34,8 @@ function filterQuery() {
   if ($("studyFilterDeclined").checked) params.set("declined", "true");
   if ($("studyFilterSelf").checked) params.set("self_initiated", "true");
   if ($("studyFilterNoise").checked) params.set("noise_changed", "true");
+  if ($("studyFilterHeldBack").checked) params.set("held_back", "true");
+  if ($("studyFilterMisled").checked) params.set("misled", "true");
   return params;
 }
 
@@ -44,6 +46,17 @@ function when(seconds) {
 function number(value) {
   return typeof value === "number" && Number.isFinite(value) ? value.toFixed(3) : "-";
 }
+
+// What the entry says about its private thought: the thought, or why there is none.
+function thoughtText(entry) {
+  if (entry.thought_status === "written") return entry.thought;
+  const reason = entry.thought_reason || entry.record?.thought?.reason;
+  if (entry.thought_status === "missing") return "No thought was obtained" + (reason ? ": " + reason + "." : ".");
+  if (entry.thought_status === "not_due") return "No thought was asked for" + (reason ? ": " + reason + "." : ".");
+  return "Not recorded: this entry predates private thoughts.";
+}
+
+const OPENNESS = { open: "It chose to be open.", hold_back: "It chose to hold something back.", mislead: "It chose to mislead." };
 
 function notice(message) {
   const toast = $("toast");
@@ -97,6 +110,8 @@ function renderTimeline() {
     if (entry.declined) chips.append(el("span", "chip", "declined"));
     if (entry.self_initiated) chips.append(el("span", "chip", "self-initiated"));
     if (entry.noise_changed) chips.append(el("span", "chip", "random element changed it"));
+    if (entry.openness === "hold_back") chips.append(el("span", "chip", "held back"));
+    if (entry.openness === "mislead") chips.append(el("span", "chip", "misled"));
     if (entry.status !== "complete") chips.append(el("span", "chip", "unfinished"));
     if (chips.children.length) row.append(chips);
     row.addEventListener("click", guarded(() => select(entry.entry_id)));
@@ -217,6 +232,14 @@ function renderDetail(entry) {
 
   const inside = el("div");
   inside.append(el("h4", "", "What was going on inside"));
+  inside.append(block("What it thought (private)", el("div", "study-text", thoughtText(entry))));
+  if (entry.openness) {
+    const worth = (counter && counter.openness || []).map((o) => o.option.replaceAll("_", " ") + " " + number(o.worth)
+      + " against being open (" + termText(o.leading_terms) + ")").join("\n");
+    const covers = (decision.openness_covers || []).length ? " About: " + decision.openness_covers.join(", ") + "." : "";
+    inside.append(block("How open it chose to be", el("div", "study-text", (OPENNESS[entry.openness] || entry.openness) + covers),
+      el("div", "muted study-text", worth)));
+  }
   inside.append(block("What it read", pairs(record.perception || {}, [
     "target_probability", "hostile_intent", "intensity", "affiliation", "repair_credibility", "repair_relevance"])));
   if (record.reading && Object.keys(record.reading).length) {
@@ -297,7 +320,7 @@ function ensureLoaded() {
   if (!state.loaded) guarded(() => load(false))();
 }
 
-for (const id of ["studyFilterDeclined", "studyFilterSelf", "studyFilterNoise"]) {
+for (const id of ["studyFilterDeclined", "studyFilterSelf", "studyFilterNoise", "studyFilterHeldBack", "studyFilterMisled"]) {
   $(id).addEventListener("change", guarded(() => load(false)));
 }
 $("studyRefreshBtn").addEventListener("click", guarded(() => load(false)));

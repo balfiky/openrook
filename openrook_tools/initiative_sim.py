@@ -96,7 +96,8 @@ def converse(draws, *, own: bool = True) -> list[dict]:
 
     turns = iter(draws)
     pipe = CognitivePipeline(_Backend(), message_reader=_reader, expression_reviewer=_reviewer,
-                             features=PipelineFeatures(self_intent=own), draw_source=lambda size: next(turns)(size))
+                             features=PipelineFeatures(self_intent=own), draw_source=lambda size: next(turns)(size),
+                             thought_writer=False)   # the stand-in backend has no thoughts to give
     rows = []
     try:
         for kind, message, *_ in CONVERSATION:

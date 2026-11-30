@@ -25,6 +25,9 @@ A live turn's random element comes from real randomness. In tests every
 pipeline draws zeros unless the test injects a draw (``_no_random_element``);
 a direct ``decide`` call is not covered by that and states its own noise or draw.
 
+A live turn also asks the model for the character's private thought. Pipelines
+built in tests ask for none unless the test injects a writer (``_no_private_thought``).
+
 Some older tests were written against the former keyword perception. They are
 marked ``@pytest.mark.keyword_reader`` and read with the TEST-ONLY
 ``tests.support.keyword_reader`` for their duration. Runtime code never imports
@@ -174,6 +177,22 @@ def _no_random_element(monkeypatch):
 
     monkeypatch.setattr(spontaneity, "fresh_draw", lambda size: (0.0,) * size)
     monkeypatch.setattr(spontaneity, "SOURCE", "test-zeros")   # recorded truthfully: not the system's randomness
+
+
+@pytest.fixture(autouse=True)
+def _no_private_thought(monkeypatch):
+    """A live turn asks the model for the character's private thought (``core/thought.py``).
+
+    That is one more model call before the reply, which the scripted backends
+    of most tests do not expect. So a pipeline built in a test has no thought
+    writer, and its study entries say truthfully that no thought was asked for
+    (``not_due``, "no thought writer"). A test about the thought passes
+    ``thought_writer=`` to the pipeline, or takes ``default_thought_writer``
+    before this fixture replaces it.
+    """
+    from pipeline import core as pipeline_core
+
+    monkeypatch.setattr(pipeline_core, "default_thought_writer", lambda pipeline: None)
 
 
 @pytest.fixture(autouse=True)

@@ -198,9 +198,9 @@ def test_a_fragment_inside_a_word_or_words_out_of_order_do_not_quote(fragment):
     assert parse_review(json.dumps(violation(finding(ROLE_ASSENT, fragment))), draft).findings == ()
 
 
-def test_only_the_eight_codes_are_findings():
+def test_only_the_nine_codes_are_findings():
     draft, part = DRAFTS["english"]
-    assert len(CODES) == 8 and set(review_schema()["properties"]["findings"]["items"]["properties"]["code"]["enum"]) == set(CODES)
+    assert len(CODES) == 9 and set(review_schema()["properties"]["findings"]["items"]["properties"]["code"]["enum"]) == set(CODES)
     for code in ("stance_contradiction", "expression_quality", "decision_contradiction", "tone", ""):
         review = parse_review(json.dumps(violation(finding(code, part))), draft)
         assert review.findings == () and review.status == "unknown", code

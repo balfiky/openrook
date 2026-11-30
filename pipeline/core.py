@@ -79,6 +79,8 @@ from core.memory.digestion import digest_session, DigestedSession
 from core.memory.relationship import NullRelationshipMemory, RelationshipMemory
 from core.memory.study_log import DEVELOPMENT, StudyLog, study_log_path
 from core.study_record import counterfactual
+from core.thought import ThoughtWriter, missing as thought_missing, not_due as thought_not_due
+from core.thought import thought_evidence, write_thought
 from core.memory.semantic import (
     BRIEF_REPLIES_TAG,
     NullSemanticMemory,
@@ -172,6 +174,16 @@ def default_expression_reviewer(pipeline: "CognitivePipeline") -> ExpressionRevi
     return review_draft
 
 
+def default_thought_writer(pipeline: "CognitivePipeline") -> ThoughtWriter | None:
+    """The writer of the private thought when none is injected: the model's.
+
+    This is the single place it is chosen. A pipeline without a writer asks
+    for no thought and its study entries say so.
+    """
+    del pipeline
+    return write_thought
+
+
 # ---------------------------------------------------------------------------
 # CognitivePipeline
 # ---------------------------------------------------------------------------
@@ -198,6 +210,7 @@ class CognitivePipeline:
         message_reader: MessageReader | None = None,
         expression_reviewer: ExpressionReviewer | None = None,
         draw_source: Callable[[int], tuple[float, ...]] | None = None,
+        thought_writer: ThoughtWriter | None | bool = None,
     ) -> None:
         """Create a cognitive pipeline.
 
@@ -233,6 +246,11 @@ class CognitivePipeline:
                                  (``core.review.ExpressionReviewer``). Defaults
                                  to the model reviewer; every draft that could
                                  be delivered is reviewed by it.
+            thought_writer: Optional writer of the private thought of each
+                            turn and own activity (``core.thought.ThoughtWriter``).
+                            Defaults to the model's. The thought goes to the
+                            study log only. ``False`` asks for none, as an
+                            offline tool with a stand-in backend does.
         """
         self._features = features or PipelineFeatures()
         if llm_backend is None:
@@ -342,6 +360,9 @@ class CognitivePipeline:
         # decision by the model. That review is required work too, and nothing
         # about a draft's wording decides whether it happens.
         self._expression_reviewer: ExpressionReviewer = expression_reviewer or default_expression_reviewer(self)
+        # The private thought of each turn and own activity, for the owner's study log only.
+        self._thought_writer: ThoughtWriter | None = (
+            default_thought_writer(self) if thought_writer is None else thought_writer or None)
         # Consolidate ordinary episodes; the store bounds identity development.
         self._autobiographical_learning = bool(
             getattr(runtime_config, "autobiographical_learning", False)
@@ -560,7 +581,8 @@ class CognitivePipeline:
                             request_timeout_seconds=getattr(self._runtime_config, "llm_request_timeout_seconds", None),
                             auxiliary_timeout_seconds=getattr(self._runtime_config, "llm_auxiliary_timeout_seconds", None),
                             auxiliary_cooldown_seconds=getattr(self._runtime_config, "llm_auxiliary_cooldown_seconds", 30.0),
-                            reading_output_tokens=getattr(self._runtime_config, "llm_reading_max_output_tokens", None)):
+                            reading_output_tokens=getattr(self._runtime_config, "llm_reading_max_output_tokens", None),
+                            thought_output_tokens=getattr(self._runtime_config, "llm_thought_max_output_tokens", None)):
             result = self._process_turn(user_message, user_id)
             result.debug.llm_calls = calls
             return result
@@ -916,7 +938,8 @@ class CognitivePipeline:
         debug.affect_state = affect_state
         self._commit_turn_decision(st)
         debug.autonomy_level = self._autonomy_level
-        timings["affect_agency"] = (time.perf_counter() - _ts) * 1000
+        # The private thought is written inside the commit and has its own entry.
+        timings["affect_agency"] = (time.perf_counter() - _ts) * 1000 - timings.get("private_thought", 0.0)
 
         return None
 
@@ -1843,6 +1866,8 @@ class CognitivePipeline:
                   "self_development": st.debug.self_development,
                   "stage_timings_ms": {**st.timings, "elapsed": (time.perf_counter() - st.t_total) * 1000},
                   "state_after": self.engine.snapshot()}
+        if st.thought is not None:
+            record["thought"] = st.thought.to_dict()
         self._study_complete(st, record)
         self.relationship_memory.record_action_decision(st.user_id, st.turn_id, record["decision"])
         st.debug.relationship_context_after_turn = self.relationship_memory.build_context(st.user_id)
@@ -1901,6 +1926,38 @@ class CognitivePipeline:
         st.debug.decision_snapshots.append({"stage": "committed_before_execution", **decision.to_dict()})
         self.relationship_memory.save_dynamics(st.user_id, commit_relationship(decision), self._turn_index)
         self._study_begin(st, decision)
+        self._think(st, own_activity=scope == "self")
+
+    def _think(self, st: _TurnState, *, own_activity: bool) -> None:
+        """The private thought of this moment, written from the frozen decision before anything is said.
+
+        It goes to the study log and stays on the turn state for the final
+        record. It is never part of the debug record, the conversation, a
+        memory or a prompt. One call with its own allowance; when it cannot be
+        had the turn goes on and the log says the thought is missing. Research
+        keeps its bounded calls and asks for none.
+        """
+        started = time.perf_counter()
+        try:
+            if self._research_mode:
+                thought = thought_not_due("research keeps its bounded calls")
+            elif self._thought_writer is None:
+                thought = thought_not_due("no thought writer")
+            else:
+                thought = self._thought_writer(backend=self._llm_backend_fast, evidence=thought_evidence(
+                    decision=st.turn_decision, name=self.soul.name, message=st.user_message,
+                    recent_context=self._conversation_history, own_activity=own_activity))
+        except (ResearchBudgetExceeded, ResearchStudyLimit):
+            raise
+        except Exception as error:
+            logging.getLogger("openrook.study_log").exception("Private thought failed")
+            thought = thought_missing(type(error).__name__)
+        st.thought = thought
+        st.timings["private_thought"] = (time.perf_counter() - started) * 1000
+        try:
+            self.study_log.think(st.study_entry, thought.to_dict())
+        except Exception:
+            logging.getLogger("openrook.study_log").exception("Private thought could not be stored")
 
     def _open_study_log(self, db_path: str, runtime_config) -> tuple[StudyLog, str]:
         """The owner's study log. Persistent only when this pipeline's own stores live under the
@@ -1950,6 +2007,8 @@ class CognitivePipeline:
         """What an independent activity decided and did, for the owner's log."""
         record = {"input": st.user_message, "decision": st.turn_decision.to_dict(), "delivered": delivered,
                   "delivery_outcome": outcome, "generation_attempts": st.debug.generation_attempts}
+        if st.thought is not None:
+            record["thought"] = st.thought.to_dict()
         try:
             trace = st.debug.tool_trace
             record["tool_results"] = [{"tool": r.tool_name, "success": r.success}

@@ -29,12 +29,19 @@ One table, `entries`, one row per turn:
 | `status` | `committed` (decision made, turn not finished) or `complete`. |
 | `user_input`, `reply` | The message and what was delivered (empty until complete). |
 | `declined`, `self_initiated`, `noise_changed` | Filter columns, derived when the entry is written. `noise_changed` is null when no counterfactual exists. |
+| `openness` | How open the character chose to be in what it said: `open`, `hold_back` or `mislead` ([Phase 6](phase6-openness.md)). Empty for an entry written before the choice existed. |
+| `thought`, `thought_status`, `thought_reason` | The character's private thought about the moment, written before the reply (`core/thought.py`); whether there is one: `written`, `missing` (asked for and not obtained) or `not_due` (not asked for, as in research mode); and why not. Empty for an older entry. Written as soon as known, so a turn that failed later still shows them. |
 | `record` | The full turn record (JSON), the same content the old relationship events held: input, perception, reading, frozen decision, delivery outcome, attempts, reviews, model-call telemetry, timings, state after. |
 | `counterfactual` | See below (JSON, null for migrated entries). |
 | `source_key` | Unique key of entries moved from relationship memory; null for live entries. |
 
 An entry is written when the decision is committed, before any work runs, so a turn that fails midway
-still leaves what was decided. It is completed after delivery.
+still leaves what was decided. The thought is added as soon as it is known. The entry is completed after
+delivery.
+
+The thought is stored here and nowhere else: not in a reply, a chat response, the debug record, the
+conversation, a memory or a prompt. The four newest columns are added to an older file when it is
+opened; its entries stay readable.
 
 ## Development
 
@@ -71,7 +78,10 @@ records:
   gave the identical decision (null for a turn stored without a draw);
 - the outcome with and without the random element (grants, declines, silence, selected intention,
   utility, stance) and the stance shift;
-- `noise_changed_outcome` and `changes`: which grants, silence or intention the random element flipped;
+- `noise_changed_outcome` and `changes`: which grants, silence, intention or openness the random element
+  flipped;
+- `openness`: what holding back and misleading were each worth against being open, with and without the
+  random element, and the terms that weighed most;
 - per request: willingness, margin with and without noise, the random amount, and the three terms
   that weighed most (by absolute value, noise excluded);
 - `noise_changed_stance` and `stance_shift_max`, apart from the grant/silence/intention flag: the
@@ -110,8 +120,12 @@ open when that is empty too, as before.
 
 The owner area:
 
+<<<<<<< HEAD
 - `/study/development`: how the character has changed (born as, now, each change with its experience).
 - `/study/*`: `entries` (filters `declined`, `self_initiated`, `noise_changed`, `kind`, `person`, a
+=======
+- `/study/*`: `entries` (filters `declined`, `self_initiated`, `noise_changed`, `held_back`, `misled`, `kind`, `person`, a
+>>>>>>> goal-phase-6
   `before_time`/`before_row` cursor), `entries/{id}`, `export` (streamed JSON download) and
   `last-turn`. The Study page is part of Settings (`/settings#study`; `/study` redirects there).
 - `/admin/*`, `/debug`, `/config`, and the evaluation, backup, skills, life and research routes.

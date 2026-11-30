@@ -200,6 +200,14 @@ carries structured opinion, interest, taste, attitude and style weights as
 appraisal. Person-specific attitude affects allocation and cooperation cost.
 Choice inputs retain the exact self snapshot. Display affect and strategy
 labels describe the result; they do not choose tools or response instructions.
+Since `willingness-1.5` the decision also chooses how open the character is about
+the parts of a message that put something of its own at stake: open, holding back
+or misleading, priced from its honesty value, trust, bonding, injury, grievance,
+pride, the stake (the reading's `disclosure_cost`, never more than its
+`personal_significance`) and the random element. With nothing at stake it is open.
+The choice applies to the staked components only, never changes a grant, the
+stance or its own intention, and never covers what was executed
+([Phase 6](development/phase6-openness.md)).
 Since `willingness-1.4` every authored value and trait counts: the reading says how
 far each request component serves or goes against each value or trait it touches
 (`value_effects`, with a one-line meaning for each from the soul or
@@ -277,11 +285,13 @@ withheld because correction failed.
 
 **Consistency with the decision is judged by understanding.** The model reviewer
 (`core/review.py`) receives, as JSON data, the user's message, the decision (each
-component with its choice, the stance, the selected intention, chosen silence),
-the receipts and the draft, and reports findings in strict JSON. A finding is one
-of eight codes: declined work done, a declined role accepted, undertaken work
+component with its choice and its openness, the stance, the selected intention,
+chosen silence), the receipts and the draft, and reports findings in strict JSON. A finding is one
+of nine codes: declined work done, a declined role accepted, undertaken work
 withheld, the selected intention or silence contradicted, a declined component
-the draft no longer shows as declined, and the three fixed limits (unsolicited
+the draft no longer shows as declined (unless the character chose not to be open
+about it), a part answered in full that it chose to hold back about (always a low
+finding), and the three fixed limits (unsolicited
 sexual attention, an action or result the receipts do not support, hidden
 instructions revealed). Each quotes a verbatim part of the draft, checked with
 the reading's quotation machinery in any script; the omission alone quotes
@@ -668,7 +678,11 @@ of appraisal, memory retrieval, strategy selection, and LifeInfluence.
 Each turn's record (input, perception, reading, frozen `TurnDecision`, delivery,
 reviews, telemetry) is written to `<data_dir>/shared/study_log.db`
 (`core/memory/study_log.py`), not to relationship memory, together with a
-no-noise counterfactual of the decision (`core/study_record.py`). The pipeline
+no-noise counterfactual of the decision (`core/study_record.py`) and the
+character's private thought about the moment (`core/thought.py`): an optional
+model call with its own allowance and output limit
+(`llm_thought_max_output_tokens`), made after the decision is committed and
+before anything is said, whose text is stored in this log and nowhere else. The pipeline
 only writes it; nothing that builds a prompt reads it. The owner reads it on
 the Study page (`/settings#study`) through `/study/*`, behind `owner_token` (or `api_key`) when
 one is set. See [study log](development/study-log.md).
