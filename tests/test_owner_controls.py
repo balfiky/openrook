@@ -22,6 +22,7 @@ from runtime import character_archive as archive
 from runtime.config import RuntimeConfig
 from runtime.sessions.manager import SessionManager
 from tests._fakes import VaryingMockLLMBackend
+from tests.support.auth import TEST_OWNER_TOKEN, owner_headers
 from tests.test_telegram import _make_channel, _make_update
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -135,7 +136,7 @@ def _soul_body(name: str, **extra) -> dict:
 
 @pytest.fixture
 def served(monkeypatch, tmp_path):
-    def build(api_key: str = "", owner_token: str = ""):
+    def build(api_key: str = "", owner_token: str = TEST_OWNER_TOKEN, *, with_owner_header: bool | None = None):
         config = RuntimeConfig(data_dir=str(tmp_path / "data"), api_key=api_key, owner_token=owner_token)
         path = tmp_path / "runtime_config.yaml"
         config.write_yaml(str(path))
@@ -147,7 +148,9 @@ def served(monkeypatch, tmp_path):
         # Every manager the app builds, also after a character is replaced, answers from the mock.
         monkeypatch.setattr(interface_api, "create_llm_backend", lambda _config: VaryingMockLLMBackend(response="I understand."))
         set_session_manager(None)
-        return TestClient(app)
+        use_header = bool(owner_token and not api_key) if with_owner_header is None else with_owner_header
+        headers = owner_headers(owner_token) if (use_header and owner_token) else {}
+        return TestClient(app, headers=headers)
 
     yield build
     from config.loader import reset_config
@@ -271,14 +274,15 @@ def test_every_new_route_is_owner_only(served, tmp_path):
     assert _call(client, NEW_ROUTES[0], "owner-token").status_code == 200
     assert _call(client, NEW_ROUTES[1], "owner-token").status_code == 200
     assert not (tmp_path / "data" / "archives").exists()                   # refused calls archived nothing
-    # Without an owner token the area follows the chat token, as everywhere else.
-    client = served(api_key="only-token")
+    # Without an owner token the owner area stays closed, even when a chat token is set.
+    client = served(api_key="only-token", owner_token="")
     assert all(_call(client, route, None).status_code == 401 for route in NEW_ROUTES)
+    assert all(_call(client, route, "only-token").status_code == 401 for route in NEW_ROUTES)
 
 
 def test_the_replacement_is_read_only_in_a_research_run(served, monkeypatch, tmp_path):
     client = served()
-    config = RuntimeConfig(data_dir=str(tmp_path / "data"), research_mode=True)
+    config = RuntimeConfig(data_dir=str(tmp_path / "data"), research_mode=True, owner_token=TEST_OWNER_TOKEN)
     monkeypatch.setattr(interface_api, "_load_runtime_config", lambda: config)
     body = {**_soul_body("X"), "confirmation": "REPLACE"}
     assert client.post("/admin/character/replace", json=body).status_code in (409, 403)
@@ -712,7 +716,7 @@ class TestTheGate:
 
 
 def test_a_fresh_install_wizard_save_never_gets_a_409(served, tmp_path):
-    client = served()
+    client = served(owner_token="")
     data = tmp_path / "data"
     data.mkdir()
     (data / ".DS_Store").write_bytes(b"x")

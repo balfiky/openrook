@@ -26,12 +26,15 @@ import sqlite3
 import time
 from typing import Any
 
-from fastapi import APIRouter, Depends, Header, HTTPException, Query, status
+from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request, status
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
 from config.loader import get_config
-from interface.auth import build_require_bearer, build_require_owner, extract_bearer_token, owner_secret, verify_bearer
+from interface.auth import (
+    build_require_bearer,
+    build_require_owner,
+)
 from interface.errors import llm_error_payload, redact_error
 from runtime.debug.api import _debug_to_dict
 from runtime.debug.persona_view import build_persona_view
@@ -94,7 +97,7 @@ class V1ChatRequest(BaseModel):
         max_length=_MAX_ID_CHARS,
         description="Channel tag used for session keying",
     )
-    include_debug: bool = Field(False, description="Owner use: include the full turn record. Needs the owner token when one is configured")
+    include_debug: bool = Field(False, description="Owner use: include the full turn record. Requires the owner token")
 
 
 class V1RestRequest(BaseModel):
@@ -121,6 +124,8 @@ def build_v1_router(
     config_getter,
     serve_started_at: float,
     reload_pending_getter=lambda: False,
+    setup_required_getter=None,
+    on_missing_token_when_closed=None,
 ) -> APIRouter:
     """Create the ``/v1`` router.
 
@@ -138,7 +143,11 @@ def build_v1_router(
     # ------------------------------------------------------------------
 
     require_auth = build_require_bearer(config_getter)
-    require_owner = build_require_owner(config_getter)
+    require_owner = build_require_owner(
+        config_getter,
+        setup_required_getter=setup_required_getter,
+        on_missing_token_when_closed=on_missing_token_when_closed,
+    )
 
     def get_manager() -> SessionManager:
         return session_manager_getter()
@@ -209,10 +218,14 @@ def build_v1_router(
         summary="Process one turn through the cognitive pipeline",
         dependencies=[Depends(require_auth)],
     )
-    async def chat(req: V1ChatRequest, authorization: str | None = Header(default=None)) -> dict[str, Any]:
+    async def chat(
+        req: V1ChatRequest,
+        request: Request,
+        authorization: str | None = Header(default=None),
+    ) -> dict[str, Any]:
         if req.include_debug:
             # The full turn record is the owner's: the chat token alone does not open it.
-            verify_bearer(extract_bearer_token(authorization), owner_secret(config_getter()))
+            await require_owner(request, authorization)
         _validate_path_token("platform", req.platform)
         _validate_path_token("user_id", req.user_id)
         _validate_path_token("chat_id", req.chat_id)
@@ -399,8 +412,8 @@ def build_v1_router(
 
     @router.post(
         "/sessions/end",
-        summary="End a session's current turn without evicting (digest, persist)",
-        dependencies=[Depends(require_auth)],
+        summary="End a session's current turn without evicting (digest, persist); owner only",
+        dependencies=[Depends(require_owner)],
     )
     async def end_session(req: V1EndSessionRequest) -> dict[str, Any]:
         mgr = get_manager()

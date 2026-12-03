@@ -8,7 +8,6 @@ import asyncio
 import json
 import logging
 import os
-import secrets
 import sys
 import time
 
@@ -36,13 +35,20 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import HTMLResponse, RedirectResponse, JSONResponse
 from pydantic import BaseModel, Field, field_validator, model_validator
 
-from interface.auth import build_require_bearer, build_require_owner, verify_bearer
+from interface.auth import (
+    SETUP_ALLOWED_ROUTES,
+    build_require_bearer,
+    build_require_owner,
+    owner_secret,
+    verify_bearer,
+)
 from interface import character_gate
 from interface.errors import llm_error_payload, redact_error
 from interface.v1 import build_v1_router
 from pipeline import CognitivePipeline
 from runtime.config import RuntimeConfig
 from runtime.debug.api import _debug_to_dict as _serialize_debug
+from runtime.security import ensure_owner_token, is_setup_completed, tokens_equal
 # codex_cli_available and list_codex_models are re-exported as patchable
 # module attributes; route modules call them via the interface.api module
 # object so tests can monkeypatch them here.
@@ -62,6 +68,7 @@ _telegram_task: asyncio.Task | None = None
 _telegram_channel = None  # TelegramChannel | None
 _serve_started_at: float = time.time()
 _background_shutdown_tasks: set[asyncio.Task] = set()
+_owner_token_save_failed: set[str] = set()
 
 
 def start_background_work(config: RuntimeConfig) -> None:
@@ -79,8 +86,12 @@ def start_background_work(config: RuntimeConfig) -> None:
 
 @asynccontextmanager
 async def _lifespan(app: FastAPI):
-    # Start Telegram channel if configured
+    # Ensure installs that are already set up, have a character, or are configured
+    # get a persisted owner_token on start (without crashing if the file is unwritable).
     config = _load_runtime_config()
+    if _ensure_owner_token_for_startup(config, RUNTIME_CONFIG_PATH):
+        _sync_owner_token_secrets(config)
+    # Start Telegram channel if configured
     await _restart_telegram_channel(config)
     start_background_work(config)
     yield
@@ -286,13 +297,90 @@ def _verify_bearer(token: str | None) -> None:
     verify_bearer(token, _current_config_for_middleware().api_key)
 
 
-# FastAPI dependency that protects legacy and admin endpoints when api_key is
-# set. Shared with the /v1 router via interface.auth; the config is re-read
+def _resolved_runtime_config_path() -> str:
+    return str(Path(RUNTIME_CONFIG_PATH).expanduser().resolve())
+
+
+def _character_living_or_lived(config: RuntimeConfig) -> bool:
+    """True when a character is living or has lived (including archived) in ``config.data_dir``."""
+    from interface import character_state
+    from runtime import character_archive
+
+    data_dir = config.data_dir
+    return bool(
+        character_archive.is_living(data_dir)
+        or character_state.has_lived(data_dir)
+        or character_archive.list_archives(data_dir)
+    )
+
+
+def _should_generate_owner_token_on_start(config: RuntimeConfig) -> bool:
+    """True when an install without a token should generate one on start."""
+    if owner_secret(config):
+        return False
+    return (
+        is_setup_completed(config.data_dir)
+        or _character_living_or_lived(config)
+        or not _routes_admin._looks_unconfigured(config)
+    )
+
+
+def _ensure_owner_token_for_startup(config: RuntimeConfig, config_path: str) -> bool:
+    """Generate and persist ``owner_token`` on start when needed; record write failures."""
+    resolved = str(Path(config_path).expanduser().resolve())
+    _owner_token_save_failed.discard(resolved)
+    if not _should_generate_owner_token_on_start(config):
+        return False
+    if ensure_owner_token(config, resolved, setup_required=False, logger=_log):
+        return True
+    if not owner_secret(config):
+        _owner_token_save_failed.add(resolved)
+    return False
+
+
+def _ensure_owner_token_when_closed(_config: RuntimeConfig) -> bool:
+    """Generate and save ``owner_token`` on a refused owner request when the setup window is closed."""
+    from runtime.security import _OWNER_TOKEN_LOCK
+
+    resolved = _resolved_runtime_config_path()
+    with _OWNER_TOKEN_LOCK:
+        fresh = _load_runtime_config()
+        if owner_secret(fresh):
+            _owner_token_save_failed.discard(resolved)
+            return False
+        if not ensure_owner_token(
+            fresh,
+            resolved,
+            setup_required=False,
+            logger=_log,
+        ):
+            _owner_token_save_failed.add(resolved)
+            return False
+        _owner_token_save_failed.discard(resolved)
+        _sync_owner_token_secrets(fresh)
+        return True
+
+
+def _is_setup_required(config: RuntimeConfig) -> bool:
+    """True only while first-run setup is open (not complete and no character living/lived)."""
+    if _resolved_runtime_config_path() in _owner_token_save_failed:
+        return False
+    return bool(_routes_admin._admin_setup_status(config)["required"])
+
+
+# FastAPI dependency that protects chat endpoints when api_key is set.
+# Shared with the /v1 router via interface.auth; the config is re-read
 # per request so key rotation takes effect immediately.
 _require_bearer = build_require_bearer(_current_config_for_middleware)
-# The owner area (study log, settings, debug, evaluation) takes ``owner_token`` when
-# one is configured, so the chat token alone never opens it.
-_require_owner = build_require_owner(_current_config_for_middleware)
+# The owner area (study log, settings, debug, evaluation, session end) always
+# requires ``owner_token`` (never falls back to ``api_key``; empty is refused
+# except for the setup wizard's routes while the setup window is open).
+_require_owner = build_require_owner(
+    _current_config_for_middleware,
+    setup_required_getter=_is_setup_required,
+    setup_routes=SETUP_ALLOWED_ROUTES,
+    on_missing_token_when_closed=_ensure_owner_token_when_closed,
+)
 
 
 # CORS — origins are read from runtime_config.yaml at startup. Empty list
@@ -314,6 +402,8 @@ app.include_router(
         config_getter=_current_config_for_middleware,
         serve_started_at=_serve_started_at,
         reload_pending_getter=lambda: any(not t.done() for t in _background_shutdown_tasks),
+        setup_required_getter=_is_setup_required,
+        on_missing_token_when_closed=_ensure_owner_token_when_closed,
     )
 )
 
@@ -451,7 +541,6 @@ class ConfigUpdateRequest(BaseModel):
     clear_telegram_token: bool = False
     clear_llm_api_key: bool = False
     clear_api_key: bool = False
-    clear_owner_token: bool = False
 
 
 class AdminRuntimeRestartRequest(BaseModel):
@@ -620,6 +709,8 @@ def set_session_manager(manager: SessionManager | None) -> None:
     global _session_manager, _pipeline_override
     _session_manager = manager
     _pipeline_override = None
+    if manager is None:
+        _owner_token_save_failed.clear()
 
 
 def set_pipeline(pipeline: CognitivePipeline | None) -> None:
@@ -642,6 +733,27 @@ def _remember_override_turn(user_id: str, debug) -> None:
 @app.get("/favicon.ico", include_in_schema=False)
 async def favicon():
     return brand_asset("openrook-icon.svg")
+
+
+@app.get("/chat/status")
+async def chat_status() -> dict:
+    """Minimal public status for the chat page: character name, readiness, and whether setup is needed.
+
+    Requires no token and exposes no settings, secrets, or personality details.
+    """
+    config = _load_runtime_config()
+    reloading = (
+        character_gate.is_closed()
+        or any(not t.done() for t in _background_shutdown_tasks)
+        or (_session_manager is not None and not _session_manager.accepting_messages)
+    )
+    setup = _routes_admin._admin_setup_status(config)
+    ready = not reloading and _routes_admin._llm_configured(config)
+    return {
+        "name": _routes_admin._read_soul_name(),
+        "ready": bool(ready),
+        "setup_required": bool(setup["required"]),
+    }
 
 
 @app.post("/chat", dependencies=[Depends(_require_bearer)])
@@ -867,9 +979,7 @@ async def update_config(req: ConfigUpdateRequest) -> dict:
         config.api_key = ""
     elif req.api_key.strip():
         config.api_key = req.api_key.strip()
-    if req.clear_owner_token:
-        config.owner_token = ""
-    elif req.owner_token.strip():
+    if req.owner_token.strip():
         config.owner_token = req.owner_token.strip()
 
     changed_fields = _changed_config_fields(existing, config)
@@ -964,9 +1074,9 @@ async def _rest_result(req: RestRequest) -> dict:
     return {"hours": req.hours, "energy_before": energy_before, "energy_after": pipeline.engine.state.energy}
 
 
-@app.post("/session/end", dependencies=[Depends(_require_bearer)])
+@app.post("/session/end", dependencies=[Depends(_require_owner)])
 async def end_session(req: EndSessionRequest) -> dict:
-    """End the conversation and report its total saved memory records, nothing about the inside."""
+    """End the conversation and report its total saved memory records. Owner only."""
     return _digested_for_chat(await _end_session_result(req))
 
 
@@ -1000,7 +1110,7 @@ async def websocket_chat(ws: WebSocket) -> None:
         auth_header = ws.headers.get("authorization")
         if auth_header and auth_header.lower().startswith("bearer "):
             header_token = auth_header.split(" ", 1)[1].strip()
-        authed = bool(header_token and secrets.compare_digest(header_token, expected))
+        authed = bool(header_token and tokens_equal(header_token, expected))
         if header_token and not authed:
             await ws.close(code=status.WS_1008_POLICY_VIOLATION)
             return
@@ -1029,7 +1139,7 @@ async def websocket_chat(ws: WebSocket) -> None:
             auth_value = str(pending_msg.pop("authorization", "") or "")
             if not supplied and auth_value.lower().startswith("bearer "):
                 supplied = auth_value.split(" ", 1)[1].strip()
-            if not secrets.compare_digest(supplied, expected):
+            if not tokens_equal(supplied, expected):
                 await ws.close(code=status.WS_1008_POLICY_VIOLATION)
                 return
             if not pending_msg.get("message"):
@@ -1258,6 +1368,53 @@ def _digested_to_dict(result) -> dict:
         "energy_drain": result.energy_drain,
         "unresolved_flags": result.unresolved_flags,
     }
+
+
+def _sync_owner_token_secrets(config: RuntimeConfig) -> None:
+    """Update live session managers, own-life/background pipelines, overrides, and tool executors."""
+    error_secrets = [
+        config.api_key,
+        config.owner_token,
+        config.effective_llm_api_key,
+        config.telegram_token,
+    ]
+    pipelines: list[object] = []
+    if _pipeline_override is not None:
+        pipelines.append(_pipeline_override)
+
+    manager = _session_manager
+    if manager is not None:
+        manager.config.owner_token = config.owner_token
+        for session in list(manager.active_sessions.values()):
+            pipeline = getattr(session, "pipeline", None)
+            if pipeline is not None:
+                pipelines.append(pipeline)
+        life = getattr(manager, "_life", None)
+        if life is not None:
+            if getattr(life, "config", None) is not None:
+                life.config.owner_token = config.owner_token
+            life_session = getattr(life, "_session", None)
+            life_pipeline = getattr(life_session, "pipeline", None)
+            if life_pipeline is not None:
+                pipelines.append(life_pipeline)
+        agent = getattr(manager, "_agent", None)
+        if agent is not None:
+            if getattr(agent, "config", None) is not None:
+                agent.config.owner_token = config.owner_token
+            background = getattr(agent, "_background", None)
+            if background is not None:
+                pipelines.append(getattr(background, "pipeline", background))
+
+    seen_executors: set[int] = set()
+    for pipeline in pipelines:
+        executor = getattr(pipeline, "tool_executor", None) or getattr(pipeline, "_tool_executor", None)
+        if (
+            executor is not None
+            and id(executor) not in seen_executors
+            and hasattr(executor, "set_error_secrets")
+        ):
+            seen_executors.add(id(executor))
+            executor.set_error_secrets(error_secrets)
 
 
 def _load_runtime_config() -> RuntimeConfig:
@@ -1570,32 +1727,36 @@ def main() -> None:
     shell off, no Telegram) and binds. The browser setup wizard at ``/``
     walks the operator through model, identity, and tool settings.
 
-    Authentication is **opt-in**. If the operator sets ``api_key`` in
-    ``runtime_config.yaml``, protected endpoints (``/chat``, ``/admin/*``,
-    ``/v1/*``, ``/ws``, ...) require ``Authorization: Bearer <api_key>``.
-    Otherwise they are open — matching the convention of other local-LLM
-    tools (Ollama, LM Studio, Jupyter). When binding to a non-loopback
-    host without ``api_key`` set, ``openrook-web`` prints a one-screen
-    warning to stderr so the operator knows the surface is reachable
-    from the network.
+    Owner routes (``/admin/*``, ``/study/*``, ``/config``, ``/debug``, session
+    end/rest, and owner ``/v1/*`` endpoints) always require ``owner_token``
+    (generated at setup or on first start for an already-set-up install); only
+    the routes needed by the first-run wizard are reachable without a token
+    before setup is completed. Chat routes (``/chat``, ``/v1/chat``, ``/ws``,
+    ``/session/history``) keep opt-in ``api_key`` auth (open when empty). When
+    binding to a non-loopback host without ``api_key`` set, ``openrook-web``
+    prints a one-screen warning to stderr so the operator knows chat is
+    reachable from the network.
     """
     import uvicorn
 
     args = _parse_web_args()
+    config_path = str(Path(args.config).expanduser().resolve())
     global RUNTIME_CONFIG_PATH
-    RUNTIME_CONFIG_PATH = args.config
-    os.environ["OPENROOK_RUNTIME_CONFIG"] = args.config
+    RUNTIME_CONFIG_PATH = config_path
+    os.environ["OPENROOK_RUNTIME_CONFIG"] = config_path
     from config.loader import reset_config
     reset_config()
 
     try:
-        cfg = _bootstrap_runtime_config(args.config)
+        cfg = _bootstrap_runtime_config(config_path)
     except Exception as exc:
         print(
-            f"failed to read or create runtime config at {args.config!r}: {exc}",
+            f"failed to read or create runtime config at {config_path!r}: {exc}",
             file=sys.stderr,
         )
         sys.exit(2)
+
+    _ensure_owner_token_for_startup(cfg, config_path)
 
     # The CORS middleware captured ``cors_origins`` at module import, before
     # ``--config`` was parsed — so origins from a non-CWD config file were
@@ -1611,10 +1772,10 @@ def main() -> None:
             "=" * 72,
             f"WARNING: OpenRook is binding to {args.host!r} with no api_key set.",
             "",
-            "Anyone who can reach this host on the network can talk to OpenRook,",
-            "read your memory, change config, and (if tools are on) run shell",
-            "commands. If that is not what you want, stop the server, set",
-            f"`api_key: <a-strong-token>` in {args.config!r}, and restart.",
+            "Anyone who can reach this host on the network can talk to OpenRook",
+            "and (if tools are on) trigger chat tool calls. If that is not what",
+            "you want, stop the server, set `api_key: <a-strong-token>` in",
+            f"{config_path!r}, and restart.",
             "=" * 72,
             "",
             sep="\n",
@@ -1660,6 +1821,7 @@ from interface.routes_admin import (  # noqa: E402,F401
     admin_reload_runtime,
     admin_reset_session,
     admin_restart_runtime,
+    admin_rotate_owner_token,
     admin_status,
     admin_test_llm,
     admin_test_storage,

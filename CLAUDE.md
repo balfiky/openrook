@@ -389,13 +389,28 @@ something only makes it worth less, and that fades over real time. Do not retune
   whole under `<data_dir>/archives/` first and archives can be restored (`RESTORE`); nothing is deleted.
   `POST /admin/soul` is refused with 409 once the character has lived. Nothing may run while files move
   (`interface/character_gate.py`). Terminal setup asks the same question.
-- Rest, End session, Reset session and Memory wipe live in Settings > Testing, not the chat bar; the rest routes
-  need the owner token; Telegram `/new`, `/reset` and the commands that show inner state (`/why`, `/state`,
-  `/debug` and the rest) run only for `owner_chat_id`.
+- Rest, End session, Reset session and Memory wipe live in Settings > Testing, not the chat bar; `/rest`,
+  `/v1/sessions/rest`, `/session/end`, and `/v1/sessions/end` all require `owner_token`; Telegram `/new`,
+  `/reset` and the commands that show inner state (`/why`, `/state`, `/debug` and the rest) run only in
+  the owner's private chat (`owner_chat_id`), never in groups, and help lists them only to the owner in private.
   Idle conversations are digested before eviction. Mood and energy are shown to the owner only.
-- `owner_token` (optional) opens the owner area (Study, Settings, `/admin/*`, `/debug`, the internal `/v1`
-  routes); where set, the chat `api_key` alone is refused there. Where it is not set the owner area follows
-  `api_key`, and is open when that is empty too.
+- `owner_token` is required for the entire owner area (Study, Settings, `/admin/*`, `/debug`, `/config`,
+  session end/rest, the standalone debug port, and the internal `/v1` routes); it never falls back to chat
+  `api_key` and an empty `owner_token` never leaves the owner area open. Both setup paths generate one and
+  show it once; an install without one generates and persists it on start when setup is marked complete, a
+  character is living or has lived, or the configuration is no longer the untouched default (logging only
+  where to find it, never the token itself; leaving `owner_token` empty and the owner area closed if the
+  file cannot be written; scrubbing it from every live tool executor and error text, and omitting it from
+  research manifests, comparison configs, and exports). The setup window is open only while setup is not
+  marked complete and no character is living or has lived, and only for the wizard's own routes; if a
+  running install reaches a closed window with no token, the first refused owner request generates and saves
+  one and refuses with 401 naming the configuration file. `owner_token` can be rotated
+  (`POST /admin/owner-token/rotate`, keeping the old token if saving fails) or replaced, never cleared.
+  Token comparisons compare UTF-8 bytes in constant time. The chat page loads `GET /chat/status` (name,
+  readiness, whether setup is needed) instead of owner routes. Chat routes keep opt-in `api_key` auth (open
+  when empty), and clients never send `api_key` to owner routes.
+- When `owner_chat_id` and `telegram_token` are configured, `OwnLife.people()` includes the owner from day
+  one without waiting for them to chat first (whether the character ever writes is still decided as before).
 - The constitution is a letter. A changed letter is an offer; the character decides in its own scope
   (`pipeline/offers.py`, one request component priced by `decide`) whether to read it, forms its own view and
   may disagree. Only a letter it has read reaches the prompt, with that view; it is private like the controls.

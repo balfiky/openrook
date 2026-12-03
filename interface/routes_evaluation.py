@@ -39,7 +39,7 @@ async def evaluation_judge(req: EvaluationJudgeRequest) -> dict:
         set_limit = getattr(backend, "set_output_token_limit", None)
         if set_limit is not None:
             set_limit(4096)
-        redactor = Redactor(config.llm_api_key, config.api_key, config.telegram_token,
+        redactor = Redactor(config.llm_api_key, config.api_key, config.owner_token, config.telegram_token,
                             config.llm_model, config.llm_base_url)
         failures, floor_fallback = [], None
         system, user = judge_prompt(req.evidence), json.dumps(req.evidence, ensure_ascii=False)

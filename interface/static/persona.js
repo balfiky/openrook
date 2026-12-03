@@ -39,12 +39,12 @@ const state = createSurfaceState({
   };
 
   function getApiToken() {
-    return sessionStorage.getItem("openrook_api_token") || "";
+    return sessionStorage.getItem("openrook_owner_token") || "";
   }
 
   function setApiToken(token) {
-    if (token) sessionStorage.setItem("openrook_api_token", token);
-    else sessionStorage.removeItem("openrook_api_token");
+    if (token) sessionStorage.setItem("openrook_owner_token", token);
+    else sessionStorage.removeItem("openrook_owner_token");
   }
 
   async function authedFetch(url, opts) {
@@ -55,7 +55,7 @@ const state = createSurfaceState({
     const res = await fetch(url, next);
     if (res.status === 401) {
       openTokenDialog();
-      throw new Error("Unauthorized. Set the API token for this browser session.");
+      throw new Error("Unauthorized. Set the owner token for this browser session.");
     }
     return res;
   }

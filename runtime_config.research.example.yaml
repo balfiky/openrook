@@ -24,3 +24,5 @@ research_calls_per_day: 1000
 research_episode_idle_seconds: 300
 research_episode_max_turns: 50
 research_reflection_interval: 3600
+# Owner token for Study, Settings, /v1/research/*, and debug routes (generated on start if set up without one).
+owner_token: ''

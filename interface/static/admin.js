@@ -138,10 +138,9 @@ const state = createSurfaceState({
     toast: document.getElementById("toast"),
   };
 
-  // The owner area takes the owner token when the server has one, else the chat token.
-  // It is kept apart from the chat page's token.
+  // The owner area requires the owner token and never falls back to the chat token.
   function getApiToken() {
-    return sessionStorage.getItem("openrook_owner_token") || sessionStorage.getItem("openrook_api_token") || "";
+    return sessionStorage.getItem("openrook_owner_token") || "";
   }
 
   function setApiToken(token) {
@@ -157,7 +156,7 @@ const state = createSurfaceState({
     const res = await fetch(url, next);
     if (res.status === 401) {
       openTokenDialog();
-      throw new Error("Unauthorized. Set the API token for this browser session.");
+      throw new Error("Unauthorized. Set the owner token for this browser session.");
     }
     return res;
   }
@@ -277,6 +276,15 @@ const state = createSurfaceState({
     }
     if (type === "secret") {
       const configured = fieldMeta.secret_status && fieldMeta.secret_status.configured;
+      if (name === "owner_token") {
+        return `
+          <input id="cfg-${name}" data-config-field="${name}" type="password" autocomplete="off" placeholder="${configured ? "Configured - leave blank to keep" : "Enter a new owner token"}">
+          <div class="button-row">
+            <button class="secondary" id="rotateOwnerTokenBtn" type="button">Generate new owner token</button>
+          </div>
+          <pre class="output" id="ownerTokenOutput" role="status" hidden></pre>
+        `;
+      }
       return `
         <input id="cfg-${name}" data-config-field="${name}" type="password" autocomplete="off" placeholder="${configured ? "Configured - leave blank to keep" : "Unset"}">
         <label class="checkbox-row">
@@ -381,7 +389,7 @@ const state = createSurfaceState({
       </article>
     `).join("");
     if (els.tokenBtn) {
-      els.tokenBtn.hidden = !status.auth_enabled;
+      els.tokenBtn.hidden = false;
     }
     renderOverviewPersona();
     renderPersonaAdminPage();
@@ -1400,8 +1408,10 @@ const state = createSurfaceState({
       }
       if (secretFields.has(name)) {
         payload[name] = el.value;
-        const clear = document.querySelector(`[data-clear-secret="${CSS.escape(name)}"]`);
-        payload["clear_" + name] = !!(clear && clear.checked);
+        if (name !== "owner_token") {
+          const clear = document.querySelector(`[data-clear-secret="${CSS.escape(name)}"]`);
+          payload["clear_" + name] = !!(clear && clear.checked);
+        }
       } else if (listFields.has(name)) {
         payload[name] = splitList(el.value);
       } else if (el.type === "checkbox") {
@@ -1437,6 +1447,9 @@ const state = createSurfaceState({
       });
       const data = await readJsonResponse(res);
       if (!res.ok) throw new Error(data.detail || "HTTP " + res.status);
+      if (payload.owner_token && payload.owner_token.trim()) {
+        setApiToken(payload.owner_token.trim());
+      }
       state.config = data.config || {};
       state.metadata = data.field_metadata || [];
 
@@ -1658,12 +1671,28 @@ const state = createSurfaceState({
     openPage((location.hash || "#overview").slice(1) || "overview");
   }
 
+  async function rotateOwnerToken() {
+    if (!window.confirm("Generate a new owner token? The current owner token will stop working right away.")) return;
+    const res = await authedFetch("/admin/owner-token/rotate", { method: "POST" });
+    const data = await readJsonResponse(res);
+    if (!res.ok) throw new Error(responseErrorMessage(data, "Could not generate a new owner token"));
+    if (data.owner_token) {
+      setApiToken(data.owner_token);
+      const out = document.getElementById("ownerTokenOutput");
+      if (out) {
+        out.hidden = false;
+        out.textContent = "New owner token (shown once; saved to " + (data.config_path || "runtime_config.yaml") + "):\n" + data.owner_token;
+      }
+      showToast("New owner token generated and saved for this session.");
+    }
+  }
+
   function openTokenDialog() {
     els.apiTokenInput.value = getApiToken();
     if (typeof els.tokenDialog.showModal === "function") {
       els.tokenDialog.showModal();
     } else {
-      const token = window.prompt("API token", getApiToken());
+      const token = window.prompt("Owner token", getApiToken());
       if (token !== null) setApiToken(token.trim());
     }
   }
@@ -1711,6 +1740,11 @@ const state = createSurfaceState({
         setStatus("Error", "error");
         showToast(err.message || String(err), "error");
       });
+    });
+    document.getElementById("accessForm").addEventListener("click", (event) => {
+      if (event.target?.id === "rotateOwnerTokenBtn") {
+        rotateOwnerToken().catch((err) => showToast(err.message || String(err), "error"));
+      }
     });
     document.getElementById("modelsForm").addEventListener("input", (event) => {
       if (['cfg-llm_base_url', 'cfg-llm_api_key'].includes(event.target?.id)) {

@@ -55,7 +55,7 @@ def create_tool_executor(
     registry = ToolRegistry()
     executor = ToolExecutor(registry)
     executor.set_error_secrets(
-        [config.api_key, config.effective_llm_api_key, config.telegram_token]
+        [config.api_key, config.owner_token, config.effective_llm_api_key, config.telegram_token]
     )
 
     if not config.tools_enabled:

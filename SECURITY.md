@@ -144,35 +144,60 @@ When you turn external tools on:
   `api_key` and keep `shell_tool_enabled: false` unless you trust every
   caller.
 
-Bearer auth on `openrook-web` is **opt-in**, matching the convention of
-other local-LLM tools (Ollama, LM Studio, Jupyter). With no `api_key`
-set in `runtime_config.yaml`, the HTTP surface is open. On a non-loopback
-bind (`--host 0.0.0.0` or any non-`127.0.0.1`/`localhost`/`::1` value)
-the launcher prints a one-screen warning to stderr so the operator
-knows the surface is reachable from the network.
+OpenRook separates **owner** authentication (`owner_token`) from **chat**
+authentication (`api_key`):
 
-Set `api_key: <a-strong-token>` in `runtime_config.yaml` and restart to
-require bearer auth on `/chat`, `/debug`, `/config`, `/session/end`,
-`/rest`, `/ws`, every `/admin/*` JSON endpoint, and every `/v1/*`
-endpoint except `/v1/health` and `/v1/ready`. This is recommended any
-time more than one person can reach the host (multi-user tailnet,
-shared LAN, public IP).
+- **Owner routes always require `owner_token`.** Both setup paths (`openrook-setup`
+  and the browser setup wizard) generate a strong random `owner_token` and show it
+  once. An install with no `owner_token` generates one on start whenever setup is
+  marked complete, a character is living or has lived, or the configuration is not
+  the untouched default — saving it to the loaded configuration file and logging
+  one line stating where to find it (never logging the token itself). If the
+  configuration file cannot be written, an error naming the file (not the token)
+  is logged, `owner_token` stays empty, and the app starts with the owner area
+  closed. Owner routes — `/admin/*`, `/study/*`,
+  `/debug`, `/config` (GET and POST), `/session/end`, `/rest`, `/v1/sessions/*`
+  (including `end` and `rest`), `/v1/owner/*`, `/v1/profiles/*`, `/v1/memory/*`,
+  `/v1/config`, `/v1/tools`, `/v1/soul`, `/v1/persona/state`, `/v1/users/*`,
+  `/v1/research/*`, `include_debug` on `/v1/chat`, and the standalone debug port
+  (`debug_host:debug_port`) — refuse requests without a valid `owner_token`, never
+  fall back to `api_key`, and are never open when `owner_token` is empty. The only
+  exception is a brand-new install where setup is not yet complete and no character
+  is living or has lived, where only the routes needed by the setup wizard are
+  reachable without a token. When a running install has the setup window closed
+  and still has no `owner_token`, the first refused owner request generates and
+  saves one and refuses that request with 401 pointing to the configuration file.
+  The owner token can be rotated (`POST /admin/owner-token/rotate`, leaving the
+  old token active if saving fails) or replaced with a typed value, and cannot be
+  cleared; token comparisons are constant-time over UTF-8 bytes, and `owner_token`
+  is scrubbed from error text and omitted from exports and research records.
+- **Chat routes use opt-in `api_key` auth.** With no `api_key` set in
+  `runtime_config.yaml`, chat routes (`/chat`, `/v1/chat`, `/ws`,
+  `/session/history`, `/chat/inbox`, `/chat/inbox/ack`) stay open — matching local
+  LLM tool conventions. On a non-loopback bind (`--host 0.0.0.0` or any
+  non-`127.0.0.1`/`localhost`/`::1` value), `openrook-web` prints a warning to
+  stderr when `api_key` is empty. Set `api_key: <a-strong-token>` to require
+  `Authorization: Bearer <api_key>` on chat routes whenever more than one person
+  can reach the host. The chat token is never accepted on owner routes, and the
+  owner token is not accepted on chat routes when `api_key` is set.
+- **Public bootstrap endpoints** are static HTML/assets (`GET /`, `GET /settings`),
+  `GET /chat/status` (which returns only the character's name, readiness, and
+  whether setup is needed — no settings, secrets, or personality), `/v1/health`,
+  and `/v1/ready`.
+- **Debug port binding:** starting the standalone debug server on a non-loopback
+  `debug_host` is refused unless `owner_token` is configured.
+- **Telegram owner commands** (`/why`, `/state`, `/debug`, `/status`, `/mental`,
+  `/mood`, `/persona`, `/memory`, `/loops`, `/repair`, `/new`, `/reset`) run only
+  in the owner's private chat (`owner_chat_id`). In groups they produce no inner
+  state, even when sent by the owner, and help text lists them only to the owner
+  in private.
 
-On first run the launcher also auto-creates `runtime_config.yaml` with
-safe defaults (no LLM configured yet, tools off, shell off, no Telegram) if
-the file does not already exist, so a clean `pip install` → `openrook-web`
-flow works without a separate `openrook-setup` step. The browser setup
-wizard at `/` walks the operator through model, identity, and tool
-settings.
-
-When `api_key` is set, every mutating and data-bearing endpoint on the
-standalone web server requires `Authorization: Bearer <api_key>`:
-`/chat`, `/debug`, `/config` (GET and POST), `/session/end`, `/rest`,
-`/ws`, every `/admin/*` JSON endpoint (status, config, test, diagnostics,
-export, backup, sessions/reset, users/delete), and every `/v1/*`
-endpoint except `/v1/health` and `/v1/ready`. Static assets (`GET /`,
-`GET /admin` HTML shell) remain open so the bundled UI can bootstrap and
-prompt for the bearer token client-side.
+On first run the launcher auto-creates `runtime_config.yaml` with safe defaults
+(no LLM configured yet, tools off, shell off, no Telegram) if the file does not
+already exist, so a clean `pip install` → `openrook-web` flow works without a
+separate `openrook-setup` step. The browser setup wizard at `/` walks the operator
+through model, identity, and tool settings and finishes by generating the owner
+token.
 
 ## Responsible Use
 

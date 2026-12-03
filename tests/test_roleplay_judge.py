@@ -89,7 +89,7 @@ def runtime_app(monkeypatch, outputs):
         def close(self):
             closed.append(True)
 
-    config = RuntimeConfig(llm_api_key="provider_secret_sentinel", api_key="auth_secret_sentinel",
+    config = RuntimeConfig(llm_api_key="provider_secret_sentinel", owner_token="auth_secret_sentinel",
                            llm_model="private_model_sentinel", llm_base_url="http://private.invalid/v1")
     config.write_yaml(api.RUNTIME_CONFIG_PATH)
     monkeypatch.setattr(api, "_load_runtime_config", lambda: config)
@@ -146,7 +146,7 @@ def test_runtime_exhaustion_records_bounded_redacted_text_and_client_does_not_re
     app, calls, closed = runtime_app(monkeypatch, [invalid])
 
     async def exercise():
-        api = PublicAPI("http://runtime.invalid", key="auth_secret_sentinel", transport=httpx.ASGITransport(app=app))
+        api = PublicAPI("http://runtime.invalid", owner_key="auth_secret_sentinel", transport=httpx.ASGITransport(app=app))
         try:
             result = await Judge(api, Redactor()).evaluate({"reply": "hello"}, [])
         finally:

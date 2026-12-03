@@ -113,7 +113,7 @@ def test_exact_previously_rejected_judgments_validate_and_pass_without_rejudging
 
     async def exercise():
         api = PublicAPI("http://judge.invalid", transport=transport,
-                        key="" if external else "auth_secret_sentinel")
+                        owner_key="" if external else "auth_secret_sentinel")
         try:
             return await Judge(api, Redactor(), external=external).evaluate(record, [])
         finally:

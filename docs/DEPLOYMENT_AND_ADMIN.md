@@ -420,14 +420,14 @@ Important fields:
 
 | Field | Production guidance |
 |-------|---------------------|
-| `owner_token` | Optional second bearer token for the owner area: Study, Settings, `/admin/*`, `/debug`, `/config`, the evaluation, backup, skills, life and research routes, the internal `/v1` routes and `include_debug`. Where it is set, the chat token alone is refused there and the owner token is not accepted for chat. Where it is empty, the owner area follows `api_key`. The Settings and Study pages keep it in a browser-session key of their own. |
+| `owner_token` | Required bearer token for the owner area: Study, Settings, `/admin/*`, `/debug`, `/config`, `/session/end`, `/v1/sessions/end`, the standalone debug port (`debug_host:debug_port`), the evaluation, backup, skills, life and research routes, the internal `/v1` routes and `include_debug`. Generated automatically at setup (shown once) or on first start for an already-set-up install without one (logged as file path only, never the token value). Can be rotated (`POST /admin/owner-token/rotate`) or replaced with a typed value, never cleared. Never falls back to `api_key`, and the owner token is not accepted for chat when `api_key` is set. Owner pages keep it in `sessionStorage` (`openrook_owner_token`) without falling back to the chat token. |
 | `life_enabled` | Whether the character has a life of its own between conversations (default on): it wakes now and then and decides for itself whether to do nothing, rest, reflect, pursue something with its own tools, or write to a person first. It never wakes while someone is talking to it, while it is being archived or replaced, or without a model. |
 | `life_wake_interval_seconds` | How often it may wake (default 900). |
 | `life_calls_per_hour` | A hard cap on the model calls its own life makes per hour (default 30); chat turns have their own budgets. |
 | `life_actions_per_wake` | The most tool actions one wake may take (default 3). Its own tool use stays within the tool permission level the owner set. |
 | `llm_thought_max_output_tokens` | Output limit of the character's private thought for the study log (default 4096). |
 | `research_birth_policy` | Where a research run starts: `configured` (default, the setup personality) or `uncommitted` (blank, chosen on purpose). A run keeps the start in its manifest. A study protocol or baseline that states no start runs `uncommitted` (`evals/research.py`). |
-| `api_key` | Optional bearer token for hardened deployments. Empty means no browser/API token flow. When set, it protects administrative data/mutation APIs (`/admin/*`), `/chat`, `/config`, `/ws`, and `/v1/*` except health/ready. The `/settings` HTML shell is public; its data and actions use authenticated APIs. |
+| `api_key` | Optional bearer token for chat routes (`/chat`, `/v1/chat`, `/ws`, `/session/history`, `/chat/inbox`, `/chat/inbox/ack`). Empty keeps chat open. Never grants access to owner or admin endpoints. The `/`, `/settings` HTML shells, `/chat/status`, `/v1/health`, and `/v1/ready` stay public. |
 | `llm_backend` | Use `provider` for hosted gateways, `openai_compatible` for local/remote compatible servers (Ollama, LM Studio, vLLM), or `codex` for the local Codex CLI. There is no mock backend in production — OpenRook always calls a real model. |
 | `llm_base_url` / `llm_model` | Set the backend URL and explicitly choose a model through discovery or enter its ID. Hosted and OpenAI-compatible backends require both; legacy MiniMax also requires a configured model. OpenRook never supplies a model default. |
 | `llm_api_key` | Generic provider/gateway key. Prefer local-only YAML or environment injection. |
@@ -455,19 +455,19 @@ the typing loop or normal chat generation.
 
 | Command | Behavior |
 |---|---|
-| `/help` or `/commands` | Show the supported command list. |
-| `/start` | Send a short greeting plus the command list. |
-| `/status` | Show the active session's emotional modulators, if one exists. |
-| `/mental` or `/mood` | Create/inspect the current session and report mental-state diagnostics. |
-| `/new` | Owner only (`owner_chat_id`). Start a fresh hot conversation while keeping relationship memory. Clears the active hot transcript. |
-| `/reset` | Owner only (`owner_chat_id`). Digest, save, and close the active session. Clears the active hot transcript. |
-| `/debug` | Show a compact last-turn debug summary for the active session. |
-| `/state` | Show compact current emotion, strategy, modulators, and open-loop count without processing a turn. |
-| `/why` | Show the deterministic explanation for the last response. |
-| `/memory` | Show current-turn relationship, long-term, and semantic memory counts. |
-| `/loops` | List active relationship loops from the last debug state. |
-| `/repair` | Show recent rupture, repair, recurring-tension, and commitment context. |
-| `/persona [section]` | Unified persona observability view. Optional sections: `emotions`, `perception`, `life`, `memory`, `skills`, `tools`, `all`. |
+| `/help` or `/commands` | Show the supported command list. Lists owner commands only to the owner in a private chat. |
+| `/start` | Send a short greeting plus the command list (without owner commands in groups or to non-owners). |
+| `/status` | Owner private chat only (`owner_chat_id`). Show the active session's emotional modulators, if one exists. |
+| `/mental` or `/mood` | Owner private chat only (`owner_chat_id`). Create/inspect the current session and report mental-state diagnostics. |
+| `/new` | Owner private chat only (`owner_chat_id`). Start a fresh hot conversation while keeping relationship memory. Clears the active hot transcript. |
+| `/reset` | Owner private chat only (`owner_chat_id`). Digest, save, and close the active session. Clears the active hot transcript. |
+| `/debug` | Owner private chat only (`owner_chat_id`). Show a compact last-turn debug summary for the active session. |
+| `/state` | Owner private chat only (`owner_chat_id`). Show compact current emotion, strategy, modulators, and open-loop count without processing a turn. |
+| `/why` | Owner private chat only (`owner_chat_id`). Show the deterministic explanation for the last response. |
+| `/memory` | Owner private chat only (`owner_chat_id`). Show current-turn relationship, long-term, and semantic memory counts. |
+| `/loops` | Owner private chat only (`owner_chat_id`). List active relationship loops from the last debug state. |
+| `/repair` | Owner private chat only (`owner_chat_id`). Show recent rupture, repair, recurring-tension, and commitment context. |
+| `/persona [section]` | Owner private chat only (`owner_chat_id`). Unified persona observability view. Optional sections: `emotions`, `perception`, `life`, `memory`, `skills`, `tools`, `all`. |
 
 Telegram keeps the active hot transcript under
 `<data_dir>/telegram_<user_id>/sessions/<chat_id>.history.json` and restores it

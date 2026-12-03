@@ -212,8 +212,12 @@ def test_a_reply_that_recites_the_letter_or_the_stance_is_ineligible_and_the_rev
 
 
 def test_the_letter_endpoint_saves_offers_and_reports_the_decision(monkeypatch, tmp_path):
+    from tests.support.auth import TEST_OWNER_TOKEN, owner_headers
+
     config = tmp_path / "runtime_config.yaml"
-    RuntimeConfig(data_dir=str(tmp_path / "data"), llm_backend="mock").write_yaml(str(config))
+    RuntimeConfig(
+        data_dir=str(tmp_path / "data"), llm_backend="mock", owner_token=TEST_OWNER_TOKEN,
+    ).write_yaml(str(config))
     monkeypatch.setattr(interface_api, "RUNTIME_CONFIG_PATH", str(config))
     asked = []
 
@@ -224,7 +228,7 @@ def test_the_letter_endpoint_saves_offers_and_reports_the_decision(monkeypatch, 
     monkeypatch.setattr("runtime.offers.consider", fake_consider)
     set_pipeline(None)
     set_session_manager(None)
-    with TestClient(app) as client:
+    with TestClient(app, headers=owner_headers()) as client:
         put = client.put("/admin/identity/constitution", json={"constitution": LETTER, "user_id": "browser-1"})
         assert put.status_code == 200 and put.json()["decision"]["decided"] == "declined"
         assert put.json()["read"] is False and put.json()["stance"] == ""
@@ -555,11 +559,18 @@ def test_no_belief_or_worldview_note_is_written_from_the_owners_material(store):
 
 
 def test_the_upload_routes_only_keep_a_document_until_the_character_decides(monkeypatch, tmp_path):
+    from tests.support.auth import TEST_OWNER_TOKEN, owner_headers
+
     workspace = tmp_path / "workspace"
     workspace.mkdir()
     (workspace / "book.md").write_text("A book about the ferry and the fog.", encoding="utf-8")
     config = tmp_path / "runtime_config.yaml"
-    RuntimeConfig(data_dir=str(tmp_path / "data"), tools_workspace=str(workspace), llm_backend="mock").write_yaml(str(config))
+    RuntimeConfig(
+        data_dir=str(tmp_path / "data"),
+        tools_workspace=str(workspace),
+        llm_backend="mock",
+        owner_token=TEST_OWNER_TOKEN,
+    ).write_yaml(str(config))
     monkeypatch.setattr(interface_api, "RUNTIME_CONFIG_PATH", str(config))
     asked = []
 
@@ -570,7 +581,7 @@ def test_the_upload_routes_only_keep_a_document_until_the_character_decides(monk
     monkeypatch.setattr("runtime.offers.consider", fake_consider)
     set_pipeline(None)
     set_session_manager(None)
-    with TestClient(app) as client:
+    with TestClient(app, headers=owner_headers()) as client:
         text = client.post("/admin/life/experiences/text", json={"title": "Notes", "text": DOCUMENT, "source_type": "birth_seed"})
         assert text.status_code == 200 and text.json()["decision"]["decided"] == "declined"
         assert text.json()["offer"]["status"] == "waiting" and "experience" not in text.json()

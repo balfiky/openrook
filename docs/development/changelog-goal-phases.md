@@ -4,6 +4,37 @@ For the owner to paste into `CHANGELOG.md` under "Unreleased". `CHANGELOG.md` an
 were not edited in this checkout because they carry uncommitted work elsewhere. The plan is
 [goal-fix-plan.md](goal-fix-plan.md); the points it serves are in [goal-audit.md](goal-audit.md).
 
+## Follow-up plan, Task A1: owner key and route boundaries (Round A items 2, 3, 4, 5, 6, 12)
+
+- **Owner token generated and enforced (A.2).** Both setup paths (`interface/setup.py` and the browser wizard)
+  generate a strong random `owner_token` when none exists and show it once; the browser wizard stores it in
+  `sessionStorage` (`openrook_owner_token`). An install with no `owner_token` generates and persists one on
+  start (`runtime/security.py::ensure_owner_token`) whenever setup is marked complete, a character is living
+  or has lived, or the configuration is not the untouched default — logging one line naming only the config
+  file path (never the token itself), and leaving `owner_token` empty and the owner area closed if the file
+  cannot be written. The setup window stays open only while setup is incomplete and no character is living or
+  has lived; when a running install has the window closed and no token, the first refused owner request
+  generates and saves one and returns 401 pointing to the configuration file. Token comparisons compare UTF-8
+  bytes in constant time. `owner_token` is scrubbed from every live tool executor (chat sessions, own-life,
+  background agent, pipeline override) and API/LLM error text, and stripped from config exports, research
+  manifests, and comparison configs. Owner routes no longer fall back to chat `api_key` and clients never
+  send `api_key` to owner routes. `clear_owner_token` is removed and replaced by rotation
+  (`POST /admin/owner-token/rotate`, showing the new token once and keeping the old token on write failure);
+  owner pages no longer fall back to `openrook_api_token`.
+- **Chat page stops calling owner routes (A.3).** Added public `GET /chat/status` returning only the
+  character's name, readiness, and whether setup is needed (no settings, secrets, or personality). `chat.js`
+  loads `/chat/status` on boot instead of `/admin/config` and `/admin/soul`.
+- **Debug port requires `owner_token` (A.4).** `runtime/app.py` and `runtime/debug/api.py` now require
+  `owner_token` (never `api_key`, never open when empty) and refuse non-loopback binds without `owner_token`.
+- **Session-end routes require `owner_token` (A.5).** `POST /session/end` and `POST /v1/sessions/end` now
+  require `owner_token` instead of the chat token.
+- **Telegram owner commands private-only (A.6).** Owner commands in `runtime/channels/telegram.py` run only
+  in the owner's private chat (producing no inner state in groups even from the owner); `/help`, `/commands`,
+  `/start`, and unknown-command replies list owner commands only to the owner in private.
+- **Owner reachable from day one (A.12).** `runtime/own_life.py::OwnLife.people()` includes the configured
+  Telegram owner (`owner_chat_id` + `telegram_token`) before they have chatted first; whether the character
+  ever writes is still decided as before.
+
 ## Goal fix plan, Phase 8: cleanup and documentation
 
 - Remove the dead scripted code. The defense mechanisms (`core/defense_mechanisms.py`, their fixed

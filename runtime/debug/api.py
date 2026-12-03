@@ -11,7 +11,6 @@ Endpoints:
 
 from __future__ import annotations
 
-import secrets
 import time
 from collections.abc import Callable
 
@@ -20,21 +19,30 @@ from fastapi import Depends, FastAPI, Header, HTTPException, status
 from runtime.debug.explain import explain_turn
 from runtime.debug.persona_view import build_persona_view
 from runtime.debug.relationship_view import build_relationship_view
+from runtime.security import tokens_equal
 from runtime.sessions.manager import SessionManager
 
 
 def create_debug_app(
     session_manager: SessionManager,
-    api_key_getter: Callable[[], str] | None = None,
+    owner_token_getter: Callable[[], str] | None = None,
 ) -> FastAPI:
     """Build a FastAPI application wired to a live SessionManager."""
 
     app = FastAPI(title="OpenRook Runtime Debug", version="0.9.0")
 
     async def require_auth(authorization: str | None = Header(default=None)) -> None:
-        expected = str(api_key_getter() if api_key_getter is not None else "")
+        expected = str(
+            owner_token_getter()
+            if owner_token_getter is not None
+            else getattr(session_manager.config, "owner_token", "")
+        ).strip()
         if not expected:
-            return
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="Owner token is not configured",
+                headers={"WWW-Authenticate": "Bearer"},
+            )
         if not authorization or not authorization.lower().startswith("bearer "):
             raise HTTPException(
                 status_code=status.HTTP_401_UNAUTHORIZED,
@@ -42,7 +50,7 @@ def create_debug_app(
                 headers={"WWW-Authenticate": "Bearer"},
             )
         token = authorization.split(" ", 1)[1].strip()
-        if not secrets.compare_digest(token, expected):
+        if not tokens_equal(token, expected):
             raise HTTPException(
                 status_code=status.HTTP_401_UNAUTHORIZED,
                 detail="Invalid bearer token",

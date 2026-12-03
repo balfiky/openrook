@@ -33,6 +33,7 @@ def redact_llm_detail(message: str, config) -> str:
     for secret in (
         config.llm_api_key,
         config.api_key,
+        getattr(config, "owner_token", ""),
         config.telegram_token,
         os.environ.get("LLM_API_KEY", ""),
     ):

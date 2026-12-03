@@ -565,15 +565,14 @@
   <form method="dialog">
     <h2>Owner Token</h2>
     <p>
-      Settings, Study and the other owner pages need the
-      <code>owner_token</code> set in <code>runtime_config.yaml</code>
-      (or the <code>api_key</code> when no owner token is set). Paste it
-      below to use this browser session. It is stored in
+      Settings, Study and the other owner pages require the
+      <code>owner_token</code> set in <code>runtime_config.yaml</code>.
+      Paste it below to use this browser session. It is stored in
       <code>sessionStorage</code> and cleared when you close the tab.
     </p>
     <label class="field">
-      <span>Token</span>
-      <input id="apiTokenInput" type="password" autocomplete="off" placeholder="Paste your bearer token here">
+      <span>Owner Token</span>
+      <input id="apiTokenInput" type="password" autocomplete="off" placeholder="Paste your owner token here">
     </label>
     <div class="button-row end">
       <button class="secondary" value="cancel">Cancel</button>

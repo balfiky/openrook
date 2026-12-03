@@ -370,19 +370,24 @@ async def test_a_pursuit_stops_at_the_owners_limit_and_when_its_energy_is_spent(
         await manager.shutdown()
 
 
-def test_the_most_actions_per_wake_is_an_owner_setting(tmp_path):
+def test_the_most_actions_per_wake_is_an_owner_setting(tmp_path, monkeypatch):
     from fastapi.testclient import TestClient
 
     from interface import api
+    from tests.support.auth import TEST_OWNER_TOKEN, owner_headers
 
     assert RuntimeConfig().life_actions_per_wake == 3
     for bad in (-1, 1.5, True):
         with pytest.raises(ValueError):
             RuntimeConfig(life_actions_per_wake=bad)
+    cfg_path = tmp_path / "runtime_config.yaml"
+    RuntimeConfig(data_dir=str(tmp_path / "data"), owner_token=TEST_OWNER_TOKEN).write_yaml(str(cfg_path))
+    monkeypatch.setattr(api, "RUNTIME_CONFIG_PATH", str(cfg_path))
+    headers = owner_headers()
     with TestClient(api.app) as client:
-        assert client.post("/config", json={"life_actions_per_wake": 5}).status_code == 200
-        assert client.get("/config").json()["config"]["life_actions_per_wake"] == 5
-        assert client.post("/config", json={"life_actions_per_wake": -1}).status_code == 422
+        assert client.post("/config", json={"life_actions_per_wake": 5}, headers=headers).status_code == 200
+        assert client.get("/config", headers=headers).json()["config"]["life_actions_per_wake"] == 5
+        assert client.post("/config", json={"life_actions_per_wake": -1}, headers=headers).status_code == 422
     page = (ROOT / "interface/static/index.html").read_text(encoding="utf-8")
     assert "cfg-life_actions_per_wake" in page
     assert "life_actions_per_wake" in (ROOT / "interface/static/admin.js").read_text(encoding="utf-8")

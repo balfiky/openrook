@@ -4,6 +4,7 @@ import httpx
 import pytest
 
 from interface import api
+from tests.support.auth import TEST_OWNER_TOKEN, owner_headers
 from tests.test_research_runtime import manager
 
 
@@ -12,13 +13,17 @@ async def test_research_observation_is_passive_and_admin_mutation_is_rejected(
     tmp_path, monkeypatch
 ):
     runtime, _ = manager(tmp_path)
+    runtime.config.owner_token = TEST_OWNER_TOKEN
+    runtime.config.write_yaml(api.RUNTIME_CONFIG_PATH)
     monkeypatch.setattr(api, "_session_manager", runtime)
     monkeypatch.setattr(api, "_load_runtime_config", lambda: runtime.config)
     store = runtime._agent.store
     before = store.observations(limit=1000)
     try:
         async with httpx.AsyncClient(
-            transport=httpx.ASGITransport(app=api.app), base_url="http://test"
+            transport=httpx.ASGITransport(app=api.app),
+            base_url="http://test",
+            headers=owner_headers(),
         ) as client:
             for path in ("manifest", "state", "events"):
                 response = await client.get("/v1/research/" + path)

@@ -54,6 +54,7 @@ from interface.routes_admin_config import (  # noqa: F401
     admin_codex_models,
     admin_get_config,
     admin_llm_models,
+    admin_rotate_owner_token,
     admin_status,
     admin_test_llm,
     admin_test_storage,

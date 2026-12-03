@@ -54,12 +54,22 @@ function setApiToken(tok) {
   if (tok) sessionStorage.setItem('openrook_api_token', tok);
   else sessionStorage.removeItem('openrook_api_token');
 }
-// The owner area (settings, setup, debug, study) takes its own token when the server has an
-// `owner_token`; without one it takes the chat token. Chat routes never get the owner token.
-const OWNER_PREFIXES = ['/admin', '/config', '/debug', '/study', '/v1/'];
+// Only explicit chat/public routes use the chat token; everything else (settings,
+// setup, debug, study, session-management, and internal /v1 routes) requires the
+// owner token and never falls back to the chat token.
+const CHAT_ROUTES = new Set([
+  '/chat',
+  '/chat/status',
+  '/chat/inbox',
+  '/chat/inbox/ack',
+  '/session/history',
+  '/v1/health',
+  '/v1/ready',
+  '/v1/chat',
+]);
 function isOwnerUrl(url) {
-  const path = String(url).split('?')[0];
-  return OWNER_PREFIXES.some(prefix => path.startsWith(prefix));
+  const path = String(url || '').split('?')[0].replace(/\/+$/, '') || '/';
+  return !CHAT_ROUTES.has(path);
 }
 function getOwnerToken() { return sessionStorage.getItem('openrook_owner_token') || ''; }
 function setOwnerToken(tok) {
@@ -68,7 +78,7 @@ function setOwnerToken(tok) {
 }
 function authHeaders(extra, url = '') {
   const h = extra ? Object.assign({}, extra) : {};
-  const t = isOwnerUrl(url) ? (getOwnerToken() || getApiToken()) : getApiToken();
+  const t = isOwnerUrl(url) ? getOwnerToken() : getApiToken();
   if (t) h['Authorization'] = 'Bearer ' + t;
   return h;
 }
@@ -77,8 +87,7 @@ async function authedFetch(url, opts) {
   o.headers = authHeaders(o.headers || {}, url);
   let res = await fetch(url, o);
   if (res.status === 401 && isOwnerUrl(url)) {
-    const tok = window.prompt('This area needs the owner token (owner_token in runtime_config.yaml; ' +
-      'the chat token if no owner token is set).', '');
+    const tok = window.prompt('This area needs the owner token (owner_token in runtime_config.yaml).', '');
     if (tok && tok.trim()) {
       setOwnerToken(tok.trim());
       o.headers = authHeaders(opts && opts.headers || {}, url);
@@ -137,8 +146,30 @@ document.addEventListener('change', e => {
     if (btn) btn.disabled = !e.target.checked;
   }
 });
+async function loadChatStatus() {
+  const res = await fetch('/chat/status');
+  const data = await readJsonResponse(res);
+  if (!res.ok) throw new Error(connectionSummary(data));
+  if (data.name) applyAgentName(data.name);
+  const backendStatus = document.getElementById('chatBackendStatus');
+  if (backendStatus) {
+    backendStatus.textContent = data.setup_required
+      ? 'Setup required'
+      : (data.ready ? 'Ready' : 'Not ready — check Settings');
+  }
+  if (
+    data.setup_required
+    && !sessionStorage.getItem('openrook_wizard_dismissed')
+    && !wizardOverlay.classList.contains('open')
+    && !settingsOverlay.classList.contains('open')
+    && (window.location || {}).pathname !== '/admin'
+  ) {
+    openWizard();
+  }
+}
+
 settingsOverlay.addEventListener('click', closeSettingsIfBackdrop);
-const settingsReady = loadSettings().catch(() => {
+const settingsReady = loadChatStatus().catch(() => {
   const status = document.getElementById('chatBackendStatus');
   if (status) status.textContent = 'Model status unavailable — check Settings';
 });
@@ -174,6 +205,7 @@ function handleModuleAction(event) {
     'wizard-skip-life': wizardSkipLife,
     'wizard-save-life': wizardSaveLife,
     'wizard-finish': wizardFinish,
+    'wizard-copy-token': wizardCopyOwnerToken,
     'test-storage': testStorage,
     'test-llm': testLLM,
     'test-telegram': testTelegram,
@@ -437,7 +469,7 @@ function applySettings(payload) {
     && !sessionStorage.getItem('openrook_wizard_dismissed')
     && !wizardOverlay.classList.contains('open')
     && !settingsOverlay.classList.contains('open')
-    && location.pathname !== '/admin'
+    && (window.location || {}).pathname !== '/admin'
   ) {
     openWizard();
   }
@@ -729,6 +761,8 @@ let wizardPreset = null;
 let wizardSoulDraft = null;
 let wizardConfigSnapshot = null;
 let wizardLifeStatus = 'skipped';
+let wizardFinished = false;
+let wizardGeneratedOwnerToken = '';
 let wizardSoulPresets = [];
 let wizardPresetsLoad = null;
 const WIZARD_SOUL_GROUPS = [
@@ -770,6 +804,14 @@ function openWizard() {
   wizardPreset = null;
   wizardSoulDraft = null;
   wizardLifeStatus = 'skipped';
+  wizardFinished = false;
+  wizardGeneratedOwnerToken = '';
+  const tokenBox = document.getElementById('wiz-owner-token-box');
+  if (tokenBox) tokenBox.hidden = true;
+  const tokenCode = document.getElementById('wiz-owner-token');
+  if (tokenCode) tokenCode.textContent = '';
+  const backBtn6 = document.getElementById('wiz-back-6');
+  if (backBtn6) backBtn6.hidden = false;
   // Reset form state so reopening feels fresh, but keep captured config snapshot.
   document.querySelectorAll('.wizard-preset').forEach(el => el.classList.remove('selected'));
   document.getElementById('wizLLMFields').hidden = true;
@@ -1197,6 +1239,10 @@ async function wizardSaveLife() {
     }
     const data = await readJsonResponse(res);
     if (!res.ok) throw new Error((data && data.detail) || 'HTTP ' + res.status);
+    if (data && data.generated_owner_token) {
+      setOwnerToken(data.generated_owner_token);
+      wizardGeneratedOwnerToken = data.generated_owner_token;
+    }
     wizardLifeStatus = 'digested';
     if (uploadInput) uploadInput.value = '';
     wizardShowResult('wiz-life-result', 'ok', 'First document offered. The character decides whether to read it; it is kept either way.');
@@ -1223,7 +1269,26 @@ function wizardRenderSummary() {
     (preset ? '<div>Model: <strong>' + esc(gv('wiz-llm_model') || (preset.backend === 'codex' ? 'Codex default' : 'Not selected')) + '</strong></div>' : '');
 }
 
+async function wizardCopyOwnerToken() {
+  const text = (document.getElementById('wiz-owner-token')?.textContent || '').trim();
+  if (!text) return;
+  try {
+    await navigator.clipboard.writeText(text);
+    wizardShowResult('wiz-finish-result', 'ok', 'Owner token copied to clipboard.');
+  } catch (_) {
+    wizardShowResult('wiz-finish-result', '', 'Select and copy the token shown above.');
+  }
+}
+
 async function wizardFinish() {
+  if (wizardFinished) {
+    const tokenCode = document.getElementById('wiz-owner-token');
+    if (tokenCode) tokenCode.textContent = '';
+    const tokenBox = document.getElementById('wiz-owner-token-box');
+    if (tokenBox) tokenBox.hidden = true;
+    setWizardOpen(false);
+    return;
+  }
   // Mark setup complete. Merge with current snapshot so we don't reset other fields.
   try {
     const cur = await authedFetch('/admin/config');
@@ -1232,7 +1297,7 @@ async function wizardFinish() {
     const payload = Object.assign({}, curJson.config || {}, {
       setup_completed: true,
       consent_acknowledged: true,
-      telegram_token: '', llm_api_key: '', api_key: '',
+      telegram_token: '', llm_api_key: '', api_key: '', owner_token: '',
       clear_telegram_token: false, clear_llm_api_key: false,
       clear_api_key: false,
     });
@@ -1241,7 +1306,22 @@ async function wizardFinish() {
     });
     const data = await readJsonResponse(res);
     if (!res.ok) throw new Error(data.detail || 'HTTP ' + res.status);
-    applySettings(data);
+    const shownToken = data.generated_owner_token || wizardGeneratedOwnerToken;
+    wizardGeneratedOwnerToken = '';
+    if (shownToken) {
+      setOwnerToken(shownToken);
+      wizardFinished = true;
+      const code = document.getElementById('wiz-owner-token');
+      if (code) code.textContent = shownToken;
+      const box = document.getElementById('wiz-owner-token-box');
+      if (box) box.hidden = false;
+      const backBtn = document.getElementById('wiz-back-6');
+      if (backBtn) backBtn.hidden = true;
+      wizardShowResult('wiz-finish-result', 'ok', 'Setup complete. Save your owner token above, then press Start chatting.');
+      loadChatStatus().catch(() => {});
+      return;
+    }
+    loadChatStatus().catch(() => {});
     setWizardOpen(false);
   } catch (err) {
     // Show the error on the summary step itself so the operator notices

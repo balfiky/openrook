@@ -49,7 +49,9 @@ character already has:
 | How it feels about each person | Injury, grievance, trust, its developed attitude, how long since they last talked, messages of its own they have not answered | `contact`, and what it costs |
 
 Each option carries estimates, not a verdict. Listing one neither selects nor permits it. There is
-one `contact` option per person it can reach, for the strongest reason it has to write to them.
+one `contact` option per person it can reach, for the strongest reason it has to write to them. When
+`owner_chat_id` and `telegram_token` are configured, the owner is included among reachable people
+from day one without having chatted first (whether it ever writes is still decided as before).
 
 **How feelings enter.** For each person:
 

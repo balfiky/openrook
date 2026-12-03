@@ -106,7 +106,9 @@ async def test_admin_discovery_route_requires_bearer(
 ):
     path = tmp_path / "runtime_config.yaml"
     RuntimeConfig(
-        data_dir=str(tmp_path / "data"), api_key="discovery-test-key",
+        data_dir=str(tmp_path / "data"),
+        api_key="chat-only-key",
+        owner_token="discovery-test-key",
     ).write_yaml(str(path))
     # Auth captures the config getter at import time, but reads this path per
     # request. Isolate both it and the research middleware from earlier tests.
@@ -124,6 +126,7 @@ async def test_admin_discovery_route_requires_bearer(
         for headers, detail in [
             ({}, "Missing bearer token"),
             ({"Authorization": "Bearer wrong-key"}, "Invalid bearer token"),
+            ({"Authorization": "Bearer chat-only-key"}, "Invalid bearer token"),
         ]:
             response = await client.post("/admin/llm/models", json={}, headers=headers)
             assert response.status_code == 401, response.text
@@ -141,7 +144,7 @@ async def test_admin_discovery_route_requires_bearer(
         assert response.status_code == 200, response.text
         assert response.json() == payload
     discover.assert_called_once()
-    assert discover.call_args.args[0].api_key == "discovery-test-key"
+    assert discover.call_args.args[0].owner_token == "discovery-test-key"
 
 
 def test_legacy_backend_requires_explicit_model_for_setup_readiness(monkeypatch):

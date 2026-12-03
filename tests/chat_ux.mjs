@@ -65,6 +65,7 @@ class Element {
     return this.matches.get(selector);
   }
   setAttribute(name, value) { this.attributes[name] = value; }
+  removeAttribute(name) { delete this.attributes[name]; }
   addEventListener(name, handler) { this.listeners[name] = handler; }
   dispatchEvent(event) { return this.listeners[event.type]?.(event); }
   replaceChildren() { this.children = []; this.value = ""; }
@@ -103,6 +104,7 @@ function setup() {
     return elements.get(id);
   };
   const calls = [];
+  const bootCalls = [];
   const timers = new Map();
   let now = 0;
   let timerId = 0;
@@ -110,6 +112,7 @@ function setup() {
   let initialSettings = true;
   let initialHistory = true;
   const settingsRequest = deferred();
+  const sessionStore = storage();
   const document = {
     getElementById: id => id === "chatBackendStatus" && element("emptyState").removed ? null : element(id),
     createElement: tag => new Element(tag),
@@ -126,9 +129,10 @@ function setup() {
   };
   const context = vm.createContext({
     document, console, URLSearchParams, Event,
-    localStorage: storage(), sessionStorage: storage(),
+    localStorage: storage(), sessionStorage: sessionStore,
     crypto: { randomUUID: () => "test-id" },
-    window: { prompt: () => null },
+    window: { prompt: () => null, location: { pathname: "/", search: "" } },
+    location: { pathname: "/", search: "" },
     MutationObserver: class { observe() {} },
     requestAnimationFrame: callback => callback(),
     setTimeout(callback, delay) {
@@ -139,12 +143,14 @@ function setup() {
     fetch(url, options) {
       if (url.startsWith("/session/history?") && initialHistory) {
         initialHistory = false;
+        bootCalls.push(url);
         return Promise.resolve(response({ history: [] }));
       }
-      // Initial settings hydration is outside these action tests. Keep it
+      // Initial chat status hydration is outside these action tests. Keep it
       // pending, so it cannot race the state transitions under test.
-      if (url === "/admin/config" && initialSettings) {
+      if (url === "/chat/status" && initialSettings) {
         initialSettings = false;
+        bootCalls.push(url);
         return settingsRequest.promise;
       }
       calls.push({ url, options });
@@ -163,18 +169,20 @@ function setup() {
     globalThis.subject = {
       sendMessage, connectionSummary, renderConnectionResult,
       addMessage, restoreConversation, historyReady, settingsReady, applyAgentName,
-      backendLabel, healthLabel,
+      backendLabel, healthLabel, authHeaders, setApiToken, setOwnerToken,
       wizardSelectPreset, wizardSaveLLM, wizardSaveRuntimeChannels, wizardRenderSummary,
-      modelPickerFor,
+      wizardFinish, modelPickerFor,
       stubSettingsHydration() { applySettings = () => {}; },
       selectBackend(name) { currentBackend = name; },
       seedReply() { addMessage("Previous reply", "assistant"); },
     };
   `, context);
   return {
-    ...context.subject, element, calls, timers, root: document.documentElement,
+    ...context.subject, element, calls, bootCalls, timers, sessionStorage: sessionStore,
+    wizardState: context.WizardState, root: document.documentElement,
     respondWith(handler) { respond = handler; },
     promptWith(value) { context.window.prompt = () => value; },
+    resolveStatus(data) { settingsRequest.resolve(response(data)); },
     failSettings(error) { settingsRequest.reject(error); },
     advance(milliseconds) {
       now += milliseconds;
@@ -405,6 +413,55 @@ if (scenario === "history_auth_restore") {
     assert.equal(app.element("wiz-llm_model").value, "", preset);
     assert.ok(!app.element("wiz-llm_model").placeholder.includes("previously-chosen"));
   }
+} else if (scenario === "boot_calls_chat_status_not_admin") {
+  assert.ok(app.bootCalls.includes("/chat/status"));
+  assert.equal(app.calls.some(call => call.url.startsWith("/admin")), false);
+  app.resolveStatus({ name: "Wren", ready: true, setup_required: false });
+  await app.settingsReady;
+  assert.equal(app.element("headerLogo").textContent, "Wren");
+  assert.equal(app.element("chatBackendStatus").textContent, "Ready");
+  assert.equal(app.calls.some(call => call.url.startsWith("/admin")), false);
+} else if (scenario === "wizard_finish_stores_and_shows_owner_token") {
+  app.respondWith(async (url, options) => {
+    if (url === "/admin/config" && (!options || !options.method)) {
+      return response({ config: { llm_backend: "openai_compatible" } });
+    }
+    if (url === "/admin/config" && options?.method === "POST") {
+      const body = JSON.parse(options.body);
+      assert.equal(body.setup_completed, true);
+      return response({ config: body, generated_owner_token: "fresh-owner-secret" });
+    }
+    if (url === "/chat/status") {
+      return response({ name: "OpenRook", ready: true, setup_required: false });
+    }
+    throw new Error("Unexpected request: " + url);
+  });
+  await app.wizardFinish();
+  assert.equal(app.sessionStorage.getItem("openrook_owner_token"), "fresh-owner-secret");
+  assert.equal(app.element("wiz-owner-token").textContent, "fresh-owner-secret");
+  assert.equal(app.element("wiz-owner-token-box").hidden, false);
+  assert.equal(app.element("wiz-back-6").hidden, true);
+  // Second press closes the wizard and clears the displayed token from the DOM.
+  await app.wizardFinish();
+  assert.equal(app.element("wiz-owner-token").textContent, "");
+  assert.equal(app.element("wiz-owner-token-box").hidden, true);
+  assert.equal(app.wizardState.open, false);
+} else if (scenario === "owner_route_never_falls_back_to_chat_token") {
+  app.setApiToken("chat-only-token");
+  app.setOwnerToken("");
+  assert.equal(app.authHeaders({}, "/chat").Authorization, "Bearer chat-only-token");
+  assert.equal(app.authHeaders({}, "/session/history?user_id=a").Authorization, "Bearer chat-only-token");
+  assert.equal(app.authHeaders({}, "/admin/config").Authorization, undefined);
+  assert.equal(app.authHeaders({}, "/study/entries").Authorization, undefined);
+  assert.equal(app.authHeaders({}, "/v1/sessions").Authorization, undefined);
+  assert.equal(app.authHeaders({}, "/session/end").Authorization, undefined);
+  assert.equal(app.authHeaders({}, "/rest").Authorization, undefined);
+  app.setOwnerToken("real-owner-token");
+  assert.equal(app.authHeaders({}, "/admin/config").Authorization, "Bearer real-owner-token");
+  assert.equal(app.authHeaders({}, "/session/end").Authorization, "Bearer real-owner-token");
+  assert.equal(app.authHeaders({}, "/rest").Authorization, "Bearer real-owner-token");
+  assert.equal(app.authHeaders({}, "/chat").Authorization, "Bearer chat-only-token");
+  assert.equal(app.authHeaders({}, "/session/history?user_id=a").Authorization, "Bearer chat-only-token");
 } else {
   throw new Error(`Unknown scenario: ${scenario}`);
 }

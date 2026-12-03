@@ -698,8 +698,8 @@ model call with its own allowance and output limit
 (`llm_thought_max_output_tokens`), made after the decision is committed and
 before anything is said, whose text is stored in this log and nowhere else. The pipeline
 only writes it; nothing that builds a prompt reads it. The owner reads it on
-the Study page (`/settings#study`) through `/study/*`, behind `owner_token` (or `api_key`) when
-one is set. See [study log](development/study-log.md).
+the Study page (`/settings#study`) through `/study/*`, behind `owner_token`.
+See [study log](development/study-log.md).
 
 The `/settings#observability` page uses the same `persona_view` shape through
 `/admin/persona/state`, but it reads the shared runtime session manager instead
@@ -710,9 +710,10 @@ does not create sessions, call the pipeline, or mutate cognition. Legacy
 `/persona` and `/dashboard` browser routes redirect into this page.
 
 Telegram exposes the same boundary through non-mutating introspection commands:
-`/state`, `/why`, `/memory`, `/loops`, `/repair`, and `/persona`. They inspect
-the active session's last debug state only; they do not create sessions, call
-the pipeline, write memory, or change emotional state.
+`/state`, `/why`, `/memory`, `/loops`, `/repair`, and `/persona`, answered only
+in the owner's private chat (`owner_chat_id`). They inspect the active session's
+last debug state only; they do not create sessions, call the pipeline, write
+memory, or change emotional state.
 
 ## LLM Boundary
 
@@ -739,25 +740,27 @@ Independent authentication and tool controls:
 
 | Setting | Controls |
 |---|---|
-| `api_key` | HTTP bearer auth for chat (and, with no `owner_token`, for the owner area) when configured |
-| `owner_token` | optional separate bearer token for the Study, Settings, debug and evaluation routes |
+| `api_key` | optional HTTP bearer auth for chat routes (`/chat`, `/v1/chat`, `/ws`, `/session/history`, `/chat/inbox*`) |
+| `owner_token` | required bearer token for Study, Settings, `/admin/*`, `/debug`, `/config`, session end/rest, the standalone debug port, evaluation and internal `/v1/*` routes |
 | `tools_enabled` | external tool registration; internal skill-registry tools remain available when false |
 | `tools_workspace` | filesystem sandbox root for file tools |
 | `shell_tool_enabled` | second explicit opt-in for shell execution |
 
-Turning on tools does not turn on auth, and setting auth does not turn
-on tools. Production deployments should set `api_key` before exposing
-the server and leave external tools disabled unless needed. Internal skill tools
-can change the registry; disabling external tools does not make the runtime
-read-only. The `/settings` HTML shell is public; its administrative data and
-mutation endpoints enforce configured bearer authentication.
+Turning on tools does not turn on chat auth, and setting auth does not turn
+on tools. Production deployments should keep `owner_token` private, set `api_key`
+before exposing chat beyond localhost, and leave external tools disabled unless
+needed. Internal skill tools can change the registry; disabling external tools
+does not make the runtime read-only. The `/settings` HTML shell is public; its
+administrative data and mutation endpoints always enforce `owner_token` (except
+the setup-wizard routes before first-run setup is completed).
 
-Public surfaces include the `/` and `/admin` HTML shells, `/v1/health`, and
-`/v1/ready`. A configured key protects chat/debug/config, admin APIs, protected
-`/v1/*` routes, and WebSocket access. Missing or invalid bearer tokens receive
-HTTP 401 on protected HTTP routes; WebSocket authentication failures close
-the connection with code 1008. With no key configured, authentication is open.
-A valid token still leaves each endpoint's own checks in force.
+Public surfaces include the `/` and `/settings` HTML shells, `/chat/status`
+(name, readiness, and whether setup is needed — nothing else), `/v1/health`, and
+`/v1/ready`. Missing or invalid bearer tokens receive HTTP 401 on protected HTTP
+routes; WebSocket authentication failures close the connection with code 1008.
+Chat routes are open when `api_key` is empty; owner routes are never open when
+`owner_token` is empty and never fall back to `api_key`. A valid token still
+leaves each endpoint's own checks in force.
 
 Built-in read-only tools cover hostname, OS/kernel facts, disk usage,
 installed package inventory, filesystem reads inside the configured workspace,
@@ -952,8 +955,7 @@ writes or uploads reaches the character as experience it may take or leave. Deta
   grounded `self_updates` of a digest can change it.
 - **Research** starts from the setup personality (`research_birth_policy: configured`); `uncommitted` is a blank
   start chosen on purpose (stored protocols and baselines that state no start run it), and a run keeps the start recorded in its manifest.
-- **Study log and the owner token.** `owner_token` (optional) opens the owner area; where it is set the chat token
-  alone is refused there. See [Study log](#study-log).
+- **Study log and the owner token.** `owner_token` is required for the entire owner area (generated at setup or on first start for an already-set-up install); the chat token is always refused there. See [Study log](#study-log).
 
 ## Its own life
 

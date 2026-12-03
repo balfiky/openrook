@@ -7,6 +7,7 @@ from fastapi.testclient import TestClient
 import interface.api as interface_api
 from interface.api import app, set_pipeline, set_session_manager
 from runtime.config import RuntimeConfig
+from tests.support.auth import TEST_OWNER_TOKEN, owner_headers
 
 
 class FakeDigestLLM:
@@ -48,6 +49,7 @@ def _client(monkeypatch, tmp_path, *, with_digest_llm: bool = False):
         data_dir=str(tmp_path / "data"),
         tools_workspace=str(workspace),
         llm_backend="mock",
+        owner_token=TEST_OWNER_TOKEN,
     ).write_yaml(str(path))
     monkeypatch.setattr(interface_api, "RUNTIME_CONFIG_PATH", str(path))
     if with_digest_llm:
@@ -58,7 +60,7 @@ def _client(monkeypatch, tmp_path, *, with_digest_llm: bool = False):
         )
     set_pipeline(None)
     set_session_manager(None)
-    return TestClient(app), workspace
+    return TestClient(app, headers=owner_headers()), workspace
 
 
 def test_admin_life_text_is_offered_not_digested_and_the_overview_shows_it_waiting(monkeypatch, tmp_path):

@@ -1220,7 +1220,9 @@ def test_a_removed_record_and_a_tentative_one_are_marked_in_the_view(store):
 
 @pytest.fixture
 def served(monkeypatch, tmp_path):
-    def build(api_key: str = "", owner_token: str = ""):
+    from tests.support.auth import TEST_OWNER_TOKEN, owner_headers
+
+    def build(api_key: str = "", owner_token: str = TEST_OWNER_TOKEN, *, with_owner_header: bool | None = None):
         config = RuntimeConfig(data_dir=str(tmp_path / "data"), api_key=api_key, owner_token=owner_token)
         path = tmp_path / "runtime_config.yaml"
         config.write_yaml(str(path))
@@ -1228,7 +1230,9 @@ def served(monkeypatch, tmp_path):
         set_pipeline(None)
         set_session_manager(SessionManager(
             config=config, backend_factory=lambda: VaryingMockLLMBackend(response="I understand.")))
-        return TestClient(app), config
+        use_header = bool(owner_token and not api_key) if with_owner_header is None else with_owner_header
+        headers = owner_headers(owner_token) if (use_header and owner_token) else {}
+        return TestClient(app, headers=headers), config
 
     yield build
     set_session_manager(None)
@@ -1277,7 +1281,9 @@ def test_deleting_a_user_removes_only_that_platforms_waiting_episodes(served):
 
 
 def test_deleting_a_user_does_not_first_digest_their_conversation_into_the_self(monkeypatch, tmp_path, soul):
-    config = RuntimeConfig(data_dir=str(tmp_path / "data"))
+    from tests.support.auth import TEST_OWNER_TOKEN, owner_headers
+
+    config = RuntimeConfig(data_dir=str(tmp_path / "data"), owner_token=TEST_OWNER_TOKEN)
     path = tmp_path / "runtime_config.yaml"
     config.write_yaml(str(path))
     monkeypatch.setattr(interface_api, "RUNTIME_CONFIG_PATH", str(path))
@@ -1291,7 +1297,7 @@ def test_deleting_a_user_does_not_first_digest_their_conversation_into_the_self(
     try:
         with configuration_scope(OpenRookConfig(soul=soul)):
             set_session_manager(SessionManager(config=config, backend_factory=backend))
-            with TestClient(app) as client:
+            with TestClient(app, headers=owner_headers()) as client:
                 client.post("/v1/chat", json={"message": "The lichen on the north wall is a hand wide now.", "user_id": "gone"})
                 result = client.delete("/v1/users/web/gone").json()
                 assert result["deleted"] is True and result["pending_episodes_removed"] == 0
@@ -1304,10 +1310,10 @@ def test_deleting_a_user_does_not_first_digest_their_conversation_into_the_self(
         set_pipeline(None)
 
 
-def test_the_changed_view_is_open_like_the_study_page_when_no_token_is_set(served):
-    client, _ = served()
+def test_the_changed_view_stays_closed_like_the_study_page_when_no_token_is_set(served):
+    client, _ = served(owner_token="", with_owner_header=False)
     with client:
-        assert client.get("/study/development").status_code == 200
+        assert client.get("/study/development").status_code == 401
 
 
 def test_the_changed_page_is_part_of_settings_in_plain_html_and_js(served):

@@ -357,7 +357,7 @@ async def run_comparison(
         preflight = await preflight_environment(config, design["environment"], root / "preflight")
         (root / "preflight.json").write_text(encode(preflight), encoding="utf-8")
         values = config.to_yaml_dict()
-        for secret in ("llm_api_key", "api_key", "telegram_token"):
+        for secret in ("llm_api_key", "api_key", "telegram_token", "owner_token"):
             values[secret] = ""
         (root / "config.yaml").write_text(yaml.safe_dump(values), encoding="utf-8")
         environment = os.environ.copy()

@@ -143,9 +143,10 @@ class RuntimeConfig:
     pending_intake_ttl_turns: int = 3
 
     # Public integration API (standalone web server)
-    api_key: str = ""                          # bearer token; empty = auth disabled
-    # Owner area (study log, settings, debug): when set, only this token opens it and
-    # the chat token (api_key) does not. When empty the owner area follows api_key.
+    api_key: str = ""                          # chat bearer token; empty = chat open
+    # Owner area (Study, Settings, /admin/*, /debug, session-end, debug port):
+    # required for all owner routes; never falls back to api_key and empty is never open.
+    # Generated automatically at setup (or on first start for an already-set-up install).
     owner_token: str = ""
     cors_origins: list[str] = field(default_factory=list)  # CORS allowlist; empty = same-origin only
 

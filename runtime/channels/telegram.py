@@ -252,7 +252,9 @@ class TelegramChannel:
         if from_user is None:
             return
         user_id = str(from_user["id"])
-        chat_id: int = msg["chat"]["id"]
+        chat = msg["chat"]
+        chat_id: int = chat["id"]
+        chat_type: str = str(chat.get("type") or "").strip().lower()
         text: str = msg["text"]
 
         # Allowlist
@@ -262,7 +264,7 @@ class TelegramChannel:
 
         # Commands
         if text.startswith("/"):
-            await self._handle_command(text, user_id, chat_id)
+            await self._handle_command(text, user_id, chat_id, chat_type=chat_type)
             return
 
         # Regular message — process with typing indicator
@@ -314,16 +316,23 @@ class TelegramChannel:
     # ------------------------------------------------------------------
 
     async def _handle_command(
-        self, text: str, user_id: str, chat_id: int,
+        self, text: str, user_id: str, chat_id: int, *, chat_type: str = "",
     ) -> None:
         cmd = text.split()[0].lower().split("@")[0]  # strip @botname suffix
+        is_owner_private = self._is_owner_private_chat(user_id, chat_id, chat_type)
 
-        if cmd in _OWNER_COMMANDS and not self._is_owner(user_id):
-            await self._client.send_message(chat_id, "That command is only for the owner.")
-            return
+        if cmd in _OWNER_COMMANDS:
+            if not self._is_owner(user_id):
+                await self._client.send_message(chat_id, "That command is only for the owner.")
+                return
+            if not is_owner_private:
+                await self._client.send_message(
+                    chat_id, "Owner commands are only available in a private chat.",
+                )
+                return
 
         if cmd in {"/help", "/commands"}:
-            await self._cmd_help(chat_id)
+            await self._cmd_help(chat_id, include_owner=is_owner_private)
         elif cmd == "/status":
             await self._cmd_status(user_id, chat_id)
         elif cmd in {"/mental", "/mood"}:
@@ -349,12 +358,12 @@ class TelegramChannel:
         elif cmd == "/start":
             await self._client.send_message(
                 chat_id,
-                "Hello. Send me a message.\n\n" + _telegram_help_text(),
+                "Hello. Send me a message.\n\n" + _telegram_help_text(include_owner=is_owner_private),
             )
         else:
             await self._client.send_message(
                 chat_id,
-                f"Unknown command: {cmd}\n\n" + _telegram_help_text(),
+                f"Unknown command: {cmd}\n\n" + _telegram_help_text(include_owner=is_owner_private),
             )
 
     def _is_owner(self, user_id: str) -> bool:
@@ -362,8 +371,19 @@ class TelegramChannel:
         owner = str(getattr(self._manager.config, "owner_chat_id", "") or "").strip()
         return bool(owner) and user_id == owner
 
-    async def _cmd_help(self, chat_id: int) -> None:
-        await self._client.send_message(chat_id, _telegram_help_text())
+    def _is_owner_private_chat(
+        self, user_id: str, chat_id: int, chat_type: str = "",
+    ) -> bool:
+        """True only when the configured owner writes in their own private chat."""
+        if not self._is_owner(user_id):
+            return False
+        if chat_type and chat_type != "private":
+            return False
+        owner = str(getattr(self._manager.config, "owner_chat_id", "") or "").strip()
+        return str(chat_id) == owner
+
+    async def _cmd_help(self, chat_id: int, *, include_owner: bool = False) -> None:
+        await self._client.send_message(chat_id, _telegram_help_text(include_owner=include_owner))
 
     async def _cmd_status(self, user_id: str, chat_id: int) -> None:
         session_key = f"telegram:{user_id}:{chat_id}"
@@ -654,22 +674,26 @@ _OWNER_COMMANDS = frozenset({"/debug", "/state", "/why", "/status", "/mental", "
                              "/loops", "/repair", "/new", "/reset"})
 
 
-def _telegram_help_text() -> str:
-    return "\n".join([
+def _telegram_help_text(*, include_owner: bool = False) -> str:
+    lines = [
         "Commands:",
         "/help - show this command list",
-        "/status - owner only: show active emotional modulators",
-        "/mental or /mood - owner only: create/inspect current mental state",
-        "/new - owner only: start a fresh hot conversation",
-        "/reset - owner only: digest, save, and close the active session",
-        "/debug - owner only: show last-turn debug summary",
-        "/state - owner only: show compact cognitive state",
-        "/why - owner only: explain the last response",
-        "/memory - owner only: summarize current-turn memory context",
-        "/loops - owner only: list active relationship loops",
-        "/repair - owner only: show recent rupture/repair context",
-        "/persona - owner only: unified persona state; add emotions, perception, life, memory, skills, or all",
-    ])
+    ]
+    if include_owner:
+        lines.extend([
+            "/status - owner only: show active emotional modulators",
+            "/mental or /mood - owner only: create/inspect current mental state",
+            "/new - owner only: start a fresh hot conversation",
+            "/reset - owner only: digest, save, and close the active session",
+            "/debug - owner only: show last-turn debug summary",
+            "/state - owner only: show compact cognitive state",
+            "/why - owner only: explain the last response",
+            "/memory - owner only: summarize current-turn memory context",
+            "/loops - owner only: list active relationship loops",
+            "/repair - owner only: show recent rupture/repair context",
+            "/persona - owner only: unified persona state; add emotions, perception, life, memory, skills, or all",
+        ])
+    return "\n".join(lines)
 
 
 def _format_persona_summary(view: dict) -> str:

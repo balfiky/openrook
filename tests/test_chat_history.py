@@ -8,6 +8,7 @@ from runtime.config import RuntimeConfig
 from runtime.sessions.manager import SessionManager
 from runtime.sessions.persistence import save_conversation_history
 from tests._fakes import MockLLMBackend
+from tests.support.auth import TEST_OWNER_TOKEN, owner_headers
 
 
 pytestmark = pytest.mark.anyio
@@ -20,7 +21,7 @@ def anyio_backend():
 
 @pytest.fixture
 async def history_client(tmp_path, monkeypatch):
-    config = RuntimeConfig(data_dir=str(tmp_path / "data"))
+    config = RuntimeConfig(data_dir=str(tmp_path / "data"), owner_token=TEST_OWNER_TOKEN)
     config_path = tmp_path / "runtime_config.yaml"
     config.write_yaml(str(config_path))
     monkeypatch.setattr(interface_api, "RUNTIME_CONFIG_PATH", str(config_path))
@@ -70,7 +71,7 @@ async def test_end_session_clears_restorable_history_and_new_turn_restarts_it(hi
         {"role": "user", "content": "Please remember this."},
         {"role": "assistant", "content": first.json()["response"]},
     ]
-    assert (await client.post("/session/end", json=identity)).status_code == 200
+    assert (await client.post("/session/end", json=identity, headers=owner_headers())).status_code == 200
     assert (await client.get("/session/history", params=identity)).json() == {"history": []}
     second = await client.post("/chat", json={**identity, "message": "A fresh conversation."})
     assert second.status_code == 200

@@ -161,10 +161,18 @@
       <h2 class="wizard-title">You're all set</h2>
       <p class="wizard-sub">Here's what's configured:</p>
       <div class="wizard-summary" id="wiz-summary"></div>
+      <div class="wizard-owner-token" id="wiz-owner-token-box" hidden>
+        <p><strong>Owner token (shown once):</strong></p>
+        <p>Save this token now. Settings, Study, the debug port, and other owner routes require it. It is also saved under <code>owner_token</code> in your configuration file and kept for this browser session.</p>
+        <div class="wizard-token-row">
+          <code id="wiz-owner-token"></code>
+          <button type="button" class="secondary" data-action="wizard-copy-token">Copy token</button>
+        </div>
+      </div>
       <div class="admin-test-result" id="wiz-finish-result" hidden></div>
       <div class="wizard-actions">
-        <button class="secondary" data-action="wizard-goto" data-step="5">← Back</button>
-        <button class="primary" data-action="wizard-finish">Start chatting</button>
+        <button class="secondary" id="wiz-back-6" data-action="wizard-goto" data-step="5">← Back</button>
+        <button class="primary" id="wiz-finish-btn" data-action="wizard-finish">Start chatting</button>
       </div>
     </div>
   </div>

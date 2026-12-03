@@ -1,7 +1,7 @@
 """Owner-only study log: what went on inside the character, turn by turn.
 
-Every route here needs the owner token (the configured ``api_key``) when one
-is set, and stays open when none is, like the Settings and Testing routes.
+Every route here requires ``owner_token``; the chat ``api_key`` is never
+accepted and an empty ``owner_token`` is never open.
 Chat responses never carry this record; ``/study/last-turn`` is how an
 evaluation tool gets the record of the turn it just ran.
 """

@@ -43,6 +43,8 @@ llm_auxiliary_cooldown_seconds: 30.0
 # are reported as truncated.
 llm_reading_max_output_tokens: null
 
+# Standalone runtime debug server. Binding debug_host off localhost is refused
+# unless owner_token is set.
 debug_host: 127.0.0.1
 debug_port: 8077
 
@@ -62,11 +64,15 @@ coherence_min_score: 0.6
 coherence_max_regenerations: 2
 pending_intake_ttl_turns: 3
 
-# Leave api_key empty to keep the standalone web API open on localhost.
-# When this is set, /chat, /config, /debug, /session/end, /rest, /ws, and
-# every /v1/* endpoint except /v1/health and /v1/ready require
-# `Authorization: Bearer <api_key>`.
+# Leave api_key empty to keep chat routes (/chat, /v1/chat, /ws, /session/history)
+# open on localhost. When api_key is set, those chat routes require
+# `Authorization: Bearer <api_key>`. The chat token never opens owner routes.
 api_key: ''
+# Required bearer token for the owner area (Settings, Study, /admin/*, /debug,
+# /config, /session/end, /v1/sessions/end, /rest, the debug port, and internal
+# /v1/* routes). Generated automatically during setup or on first start for an
+# already-set-up install; never falls back to api_key and cannot be cleared.
+owner_token: ''
 cors_origins: []
 
 # Agentic tools. OFF by default: the chat layer can match user text to

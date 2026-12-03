@@ -65,7 +65,7 @@ already a whole copy and zipping them would make every backup grow without limit
 folder beside the live data first, then archives the character living now, then swaps the copy in with renames.
 Any failure puts the live folder back exactly as it was (the archive made a moment earlier is undone and removed,
 the staging copy is dropped), and the restored archive is never marked incomplete, so it can be restored again. Listing is
-`GET /admin/character/archives`. All of these routes are owner-only (`owner_token`, else `api_key`, else open),
+`GET /admin/character/archives`. All of these routes require `owner_token`,
 and are read-only in a research run.
 
 Other processes (a terminal chat, a separate Telegram bot) hold their own database handles and cannot be
@@ -79,10 +79,10 @@ Settings > Testing holds Rest (one hour), End session, Reset session (typed conf
 modelled mood and energy. The chat bar has none of these buttons, and the old, unreachable drawer in the chat
 page (personality text, reset and wipe) is gone.
 
-- `/rest` and `/v1/sessions/rest` now need the owner token: rest changes modelled mood and energy, so a chat
-  user cannot use it. `/session/end` and `/v1/sessions/end` stay on the chat token (an integration may close its
-  own conversation) and return only `memories_written`.
-- Telegram `/new` and `/reset` run only for the user whose id is `owner_chat_id`; with none set, nobody.
+- `/rest`, `/v1/sessions/rest`, `/session/end`, and `/v1/sessions/end` all require `owner_token`: chat over
+  HTTP has no per-user identity of its own, so ending or resting any user's session is owner-only.
+- Telegram `/new`, `/reset`, and all introspection commands run only in the owner's private chat
+  (`owner_chat_id`), never in groups; with no owner set, nobody may use them.
 
 ## Digestion without the button
 

@@ -146,14 +146,14 @@ class OpenRookApp:
         """Start the debug API server (runs as a background task)."""
         import uvicorn
 
-        if public_bind_requires_auth(self.config.debug_host, self.config.api_key):
+        if public_bind_requires_auth(self.config.debug_host, self.config.owner_token):
             raise RuntimeError(
-                "Refusing to start debug API on a non-loopback host without api_key"
+                "Refusing to start debug API on a non-loopback host without owner_token"
             )
 
         debug_app = create_debug_app(
             self.session_manager,
-            api_key_getter=lambda: self.config.api_key,
+            owner_token_getter=lambda: self.config.owner_token,
         )
         config = uvicorn.Config(
             debug_app,

@@ -40,6 +40,7 @@ class OpenRookClient:
         base_url: str = "http://localhost:8000",
         *,
         api_key: str | None = None,
+        owner_token: str | None = None,
         timeout: float = 60.0,
         user_id: str = "default",
         chat_id: str = "default",
@@ -50,16 +51,21 @@ class OpenRookClient:
         self._default_user = user_id
         self._default_chat = chat_id
         self._default_platform = platform
+        self._chat_headers = {"Authorization": f"Bearer {api_key}"} if api_key else {}
+        self._owner_headers = {"Authorization": f"Bearer {owner_token}"} if owner_token else {}
         self._session = requests.Session()
-        if api_key:
-            self._session.headers["Authorization"] = f"Bearer {api_key}"
 
     # ------------------------------------------------------------------
     # Core HTTP helper
     # ------------------------------------------------------------------
 
-    def _request(self, method: str, path: str, **kwargs: Any) -> Any:
+    def _request(self, method: str, path: str, *, owner: bool = False, **kwargs: Any) -> Any:
         url = f"{self._base_url}{path}"
+        auth_headers = self._owner_headers if owner else self._chat_headers
+        extra_headers = kwargs.get("headers") or {}
+        merged = {**auth_headers, **extra_headers}
+        if merged:
+            kwargs["headers"] = merged
         resp = self._session.request(method, url, timeout=self._timeout, **kwargs)
         if resp.status_code >= 400:
             raise OpenRookAPIError(resp.status_code, resp.text)
@@ -115,13 +121,13 @@ class OpenRookClient:
     # ------------------------------------------------------------------
 
     def list_sessions(self) -> dict[str, Any]:
-        return self._request("GET", "/v1/sessions")
+        return self._request("GET", "/v1/sessions", owner=True)
 
     def get_session(self, session_key: str) -> dict[str, Any]:
-        return self._request("GET", f"/v1/sessions/{session_key}")
+        return self._request("GET", f"/v1/sessions/{session_key}", owner=True)
 
     def reset_session(self, session_key: str) -> dict[str, Any]:
-        return self._request("POST", f"/v1/sessions/{session_key}/reset")
+        return self._request("POST", f"/v1/sessions/{session_key}/reset", owner=True)
 
     def delete_user(
         self,
@@ -135,7 +141,7 @@ class OpenRookClient:
         and leaves the shared self-model DB untouched.
         """
         plat = platform or self._default_platform
-        return self._request("DELETE", f"/v1/users/{plat}/{user_id}")
+        return self._request("DELETE", f"/v1/users/{plat}/{user_id}", owner=True)
 
     def end_session(
         self,
@@ -149,7 +155,7 @@ class OpenRookClient:
             "chat_id": chat_id or self._default_chat,
             "platform": platform or self._default_platform,
         }
-        return self._request("POST", "/v1/sessions/end", json=body)
+        return self._request("POST", "/v1/sessions/end", json=body, owner=True)
 
     def rest_session(
         self,
@@ -165,7 +171,7 @@ class OpenRookClient:
             "chat_id": chat_id or self._default_chat,
             "platform": platform or self._default_platform,
         }
-        return self._request("POST", "/v1/sessions/rest", json=body)
+        return self._request("POST", "/v1/sessions/rest", json=body, owner=True)
 
     # ------------------------------------------------------------------
     # Profiles
@@ -183,7 +189,7 @@ class OpenRookClient:
             "chat_id": chat_id or self._default_chat,
             "platform": platform or self._default_platform,
         }
-        return self._request("GET", "/v1/profiles/self", params=params)
+        return self._request("GET", "/v1/profiles/self", params=params, owner=True)
 
     def person_profile(
         self,
@@ -197,7 +203,7 @@ class OpenRookClient:
             "chat_id": chat_id or self._default_chat,
             "platform": platform or self._default_platform,
         }
-        return self._request("GET", "/v1/profiles/person", params=params)
+        return self._request("GET", "/v1/profiles/person", params=params, owner=True)
 
     # ------------------------------------------------------------------
     # Memory
@@ -217,7 +223,7 @@ class OpenRookClient:
             "platform": platform or self._default_platform,
             "limit": limit,
         }
-        return self._request("GET", "/v1/memory/long_term", params=params)
+        return self._request("GET", "/v1/memory/long_term", params=params, owner=True)
 
     def relationship_memory(
         self,
@@ -237,7 +243,7 @@ class OpenRookClient:
             "event_limit": event_limit,
             "loop_limit": loop_limit,
         }
-        return self._request("GET", "/v1/memory/relationship", params=params)
+        return self._request("GET", "/v1/memory/relationship", params=params, owner=True)
 
     # ------------------------------------------------------------------
     # Tools
@@ -255,11 +261,11 @@ class OpenRookClient:
             "chat_id": chat_id or self._default_chat,
             "platform": platform or self._default_platform,
         }
-        return self._request("GET", "/v1/tools", params=params)
+        return self._request("GET", "/v1/tools", params=params, owner=True)
 
     # ------------------------------------------------------------------
     # Config
     # ------------------------------------------------------------------
 
     def get_config(self) -> dict[str, Any]:
-        return self._request("GET", "/v1/config")
+        return self._request("GET", "/v1/config", owner=True)

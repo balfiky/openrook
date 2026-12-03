@@ -28,6 +28,7 @@ from runtime.channels.telegram import TelegramChannel, TelegramConfig
 from runtime.config import RuntimeConfig
 from runtime.sessions.manager import SessionManager
 from tests._fakes import MockLLMBackend, VaryingMockLLMBackend
+from tests.support.auth import TEST_OWNER_TOKEN, mark_setup_complete, owner_headers
 from tests.support.readings import ReadingBackend, conversation, reading
 from tests.support.reviews import ScriptedReviewer, passed
 
@@ -319,7 +320,7 @@ class TestMigration:
 @pytest.fixture
 def served(monkeypatch, tmp_path):
     """The real app on a real SessionManager, optionally with an owner token."""
-    def build(api_key: str = "", owner_token: str = ""):
+    def build(api_key: str = "", owner_token: str = TEST_OWNER_TOKEN, *, with_owner_header: bool | None = None):
         config = RuntimeConfig(data_dir=str(tmp_path / "data"), api_key=api_key, owner_token=owner_token)
         path = tmp_path / "runtime_config.yaml"
         config.write_yaml(str(path))
@@ -327,7 +328,9 @@ def served(monkeypatch, tmp_path):
         set_pipeline(None)
         set_session_manager(SessionManager(
             config=config, backend_factory=lambda: VaryingMockLLMBackend(response="I understand.")))
-        return TestClient(app)
+        use_header = bool(owner_token and not api_key) if with_owner_header is None else with_owner_header
+        headers = owner_headers(owner_token) if (use_header and owner_token) else {}
+        return TestClient(app, headers=headers)
 
     yield build
     set_session_manager(None)
@@ -340,7 +343,7 @@ OWNER_PATHS = ["/study/entries", "/study/export", "/study/last-turn", "/study/en
 
 class TestOwnerAccess:
     def test_owner_area_requires_the_token_when_one_is_configured(self, served):
-        with served("owner-token") as client:
+        with served(owner_token="owner-token", with_owner_header=False) as client:
             for path in OWNER_PATHS:
                 assert client.get(path).status_code == 401, path
                 assert client.get(path, headers={"Authorization": "Bearer wrong"}).status_code == 401, path
@@ -349,31 +352,32 @@ class TestOwnerAccess:
             assert client.get("/study/export", headers=good).status_code == 200
             assert client.get("/study/entries/missing", headers=good).status_code == 404
 
-    def test_owner_area_stays_open_without_a_token(self, served):
-        with served("") as client:
+    def test_owner_area_refuses_access_when_no_owner_token_is_set(self, served, tmp_path):
+        mark_setup_complete(tmp_path / "data")
+        with served(owner_token="", with_owner_header=False) as client:
             for path in ("/study/entries", "/study/export", "/admin/status", "/admin/config"):
-                assert client.get(path).status_code == 200, path
+                assert client.get(path).status_code == 401, path
 
     def test_chat_response_is_the_reply_only(self, served):
-        with served("") as client:
+        with served(owner_token="", with_owner_header=False) as client:
             body = client.post("/chat", json={"message": "Hello", "user_id": "u", "chat_id": "c"}).json()
         assert set(body) == {"response"} and body["response"]
 
     def test_v1_chat_response_has_no_mood_or_debug_by_default(self, served):
-        with served("") as client:
+        with served(owner_token="", with_owner_header=False) as client:
             body = client.post("/v1/chat", json={"message": "Hello", "user_id": "u"}).json()
         assert set(body) == {"response", "session_key", "user_id"}
 
     def test_websocket_chat_carries_the_reply_only(self, served):
-        with served("") as client, client.websocket_connect("/ws") as ws:
+        with served(owner_token="", with_owner_header=False) as client, client.websocket_connect("/ws") as ws:
             ws.send_text(json.dumps({"message": "Hello", "user_id": "u", "chat_id": "c"}))
             assert set(json.loads(ws.receive_text())) == {"response"}
 
     def test_owner_reads_the_turn_the_chat_response_left_out(self, served):
-        with served("owner-token") as client:
+        with served(owner_token="owner-token", with_owner_header=False) as client:
             owner = {"Authorization": "Bearer owner-token"}
             ids = {"user_id": "u", "chat_id": "c"}
-            reply = client.post("/chat", json={"message": "Hello", **ids}, headers=owner).json()
+            reply = client.post("/chat", json={"message": "Hello", **ids}).json()
             assert set(reply) == {"response"}
             record = client.get("/study/last-turn", params=ids, headers=owner).json()
             assert record["debug"]["turn_decision"] and record["debug"]["user_message"] == "Hello"
@@ -387,7 +391,7 @@ class TestOwnerAccess:
             assert len(export.json()["entries"]) == 1
 
     def test_the_pages_are_served_and_the_study_page_is_part_of_settings(self, served):
-        with served("owner-token") as client:
+        with served(owner_token="owner-token", with_owner_header=False) as client:
             assert client.get("/study", follow_redirects=False).headers["location"] == "/settings#study"
             html = client.get("/settings").text
             assert 'id="page-study"' in html and "/admin/assets/study.js" in html
@@ -440,13 +444,18 @@ class TestTelegramOwnerCommands:
         asyncio.run(channel.handle_update(_update(1, 100, command)))
         assert client.sent == [(100, "That command is only for the owner.")]
 
-    def test_ordinary_commands_stay_open_and_help_names_the_owner_ones(self, tmp_path):
-        channel, client = _telegram(tmp_path, owner="")
+    def test_ordinary_commands_stay_open_and_help_lists_owner_commands_only_to_owner_in_private(self, tmp_path):
+        channel, client = _telegram(tmp_path, owner="100")
         for command in ("/help", "/start"):
-            asyncio.run(channel.handle_update(_update(len(client.sent) + 1, 100, command)))
+            asyncio.run(channel.handle_update(_update(len(client.sent) + 1, 200, command)))
         assert all(text != "That command is only for the owner." for _, text in client.sent)
+        for _, text in client.sent:
+            for command in (*INSIDE_COMMANDS, "/new", "/reset"):
+                assert command not in text, (command, text)
+        client.sent.clear()
+        asyncio.run(channel.handle_update(_update(10, 100, "/help")))
         lines = client.sent[0][1].splitlines()
-        for command in INSIDE_COMMANDS:
+        for command in (*INSIDE_COMMANDS, "/new", "/reset"):
             assert any(command in line and "owner only" in line for line in lines), command
 
 
@@ -576,7 +585,7 @@ class TestEvaluationToolsReadOwnerRecords:
     def test_heldout_runner_reads_the_record_from_the_owner_endpoint(self, served):
         from openrook_tools.heldout_eval.runner import ServerConfig, call_server
 
-        with served("owner-token") as client:
+        with served(api_key="chat-token", owner_token="owner-token", with_owner_header=False) as client:
             class Session:
                 def post(self, url, **kwargs):
                     return self._wrap(client.post(url.removeprefix("http://runtime.invalid"),
@@ -592,8 +601,15 @@ class TestEvaluationToolsReadOwnerRecords:
                     return response
 
             outcome = call_server(
-                ServerConfig(base_url="http://runtime.invalid", api_key="owner-token", timeout=30),
-                "Hello there", session=Session())
+                ServerConfig(
+                    base_url="http://runtime.invalid",
+                    api_key="chat-token",
+                    owner_key="owner-token",
+                    timeout=30,
+                ),
+                "Hello there",
+                session=Session(),
+            )
         assert "error" not in outcome, outcome
         assert outcome["payload"]["response"]
         assert outcome["payload"]["debug"]["turn_decision"]
@@ -697,11 +713,11 @@ class TestFailuresNeverBreakATurn:
 
 CHAT_ROUTES = [("post", "/chat", {"message": "hi", "user_id": "u", "chat_id": "c"}),
                ("post", "/v1/chat", {"message": "hi", "user_id": "u"}),
-               ("get", "/session/history?user_id=u&chat_id=c", None),
-               ("post", "/session/end", {"user_id": "u", "chat_id": "c"}),
-               ("post", "/v1/sessions/end", {"user_id": "u"})]
+               ("get", "/session/history?user_id=u&chat_id=c", None)]
 OWNER_ROUTES = [("post", "/rest", {"hours": 1.0, "user_id": "u", "chat_id": "c"}),
                 ("post", "/v1/sessions/rest", {"hours": 1.0, "user_id": "u"}),
+                ("post", "/session/end", {"user_id": "u", "chat_id": "c"}),
+                ("post", "/v1/sessions/end", {"user_id": "u"}),
                 ("get", "/study/entries", None), ("get", "/study/export", None),
                 ("get", "/study/last-turn?user_id=u&chat_id=c", None), ("get", "/study/entries/x", None),
                 ("get", "/admin/status", None), ("get", "/admin/config", None), ("get", "/admin/persona/state", None),
@@ -725,49 +741,57 @@ def _call(client, route, token):
 
 class TestOwnerToken:
     def test_the_chat_token_is_refused_everywhere_in_the_owner_area(self, served):
-        with served(api_key="chat-token", owner_token="owner-token") as client:
+        with served(api_key="chat-token", owner_token="owner-token", with_owner_header=False) as client:
             for route in OWNER_ROUTES:
                 assert _call(client, route, "chat-token").status_code == 401, route
                 assert _call(client, route, None).status_code == 401, route
+                assert _call(client, route, "wrong-token").status_code == 401, route
 
     def test_the_owner_token_is_accepted_in_the_owner_area_and_refused_for_chat(self, served):
-        with served(api_key="chat-token", owner_token="owner-token") as client:
+        with served(api_key="chat-token", owner_token="owner-token", with_owner_header=False) as client:
             for route in OWNER_ROUTES:
                 assert _call(client, route, "owner-token").status_code != 401, route
             for route in CHAT_ROUTES:
                 assert _call(client, route, "owner-token").status_code == 401, route
 
     def test_chat_keeps_using_the_chat_token(self, served):
-        with served(api_key="chat-token", owner_token="owner-token") as client:
+        with served(api_key="chat-token", owner_token="owner-token", with_owner_header=False) as client:
             for route in CHAT_ROUTES:
                 assert _call(client, route, "chat-token").status_code != 401, route
                 assert _call(client, route, None).status_code == 401, route
 
-    def test_without_an_owner_token_the_owner_area_follows_the_chat_token(self, served):
-        with served(api_key="chat-token") as client:
+    def test_without_an_owner_token_the_owner_area_refuses_even_the_chat_token(self, served, tmp_path):
+        mark_setup_complete(tmp_path / "data")
+        with served(api_key="chat-token", owner_token="", with_owner_header=False) as client:
             for route in OWNER_ROUTES:
                 assert _call(client, route, None).status_code == 401, route
-                assert _call(client, route, "chat-token").status_code != 401, route
+                assert _call(client, route, "chat-token").status_code == 401, route
 
-    def test_with_nothing_set_everything_is_open(self, served):
-        with served() as client:
-            for route in OWNER_ROUTES + CHAT_ROUTES:
+    def test_with_nothing_set_chat_is_open_and_owner_area_is_closed(self, served, tmp_path):
+        mark_setup_complete(tmp_path / "data")
+        with served(api_key="", owner_token="", with_owner_header=False) as client:
+            for route in CHAT_ROUTES:
                 assert _call(client, route, None).status_code != 401, route
+            for route in OWNER_ROUTES:
+                assert _call(client, route, None).status_code == 401, route
 
-    def test_include_debug_needs_the_owner_token(self, served):
+    def test_include_debug_needs_the_owner_token(self, served, tmp_path):
         body = {"message": "hello", "user_id": "u", "include_debug": True}
-        with served(api_key="chat-token", owner_token="owner-token") as client:
+        with served(api_key="chat-token", owner_token="owner-token", with_owner_header=False) as client:
             assert client.post("/v1/chat", json=body, headers={"Authorization": "Bearer chat-token"}).status_code == 401
             reply = client.post("/v1/chat", json=body, headers={"Authorization": "Bearer owner-token"})
             assert reply.status_code == 401  # the chat route itself still wants the chat token
             plain = client.post("/v1/chat", json={**body, "include_debug": False},
                                 headers={"Authorization": "Bearer chat-token"})
             assert plain.status_code == 200 and "debug" not in plain.json()
-        with served(api_key="chat-token") as client:
-            ok = client.post("/v1/chat", json=body, headers={"Authorization": "Bearer chat-token"})
+        mark_setup_complete(tmp_path / "data")
+        with served(api_key="chat-token", owner_token="", with_owner_header=False) as client:
+            assert client.post("/v1/chat", json=body, headers={"Authorization": "Bearer chat-token"}).status_code == 401
+        with served(api_key="", owner_token="", with_owner_header=False) as client:
+            assert client.post("/v1/chat", json=body).status_code == 401
+        with served(api_key="", owner_token="owner-token", with_owner_header=False) as client:
+            ok = client.post("/v1/chat", json=body, headers={"Authorization": "Bearer owner-token"})
             assert ok.status_code == 200 and "debug" in ok.json()
-        with served() as client:
-            assert "debug" in client.post("/v1/chat", json=body).json()
 
     def test_the_owner_token_is_a_secret_in_the_config(self):
         config = RuntimeConfig(owner_token="owner-token")
@@ -796,7 +820,7 @@ class TestOwnerToken:
 
         asyncio.run(run())
         assert seen == {"/chat": "Bearer chat-token", "/admin/config": "Bearer owner-token",
-                        "/v1/sessions/web:u:c": "Bearer owner-token", "/v1/sessions/end": "Bearer chat-token"}
+                        "/v1/sessions/web:u:c": "Bearer owner-token", "/v1/sessions/end": "Bearer owner-token"}
 
 
 # ---------------------------------------------------------------------------

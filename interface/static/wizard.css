@@ -70,3 +70,8 @@
 .wizard-consent-label input[type="checkbox"] { margin-top: 0.125rem; accent-color: var(--primary); flex-shrink: 0; }
 
 .wizard-warning { background: var(--surface-2); border: 1px solid var(--border-strong, var(--border)); border-left: 3px solid var(--primary); border-radius: var(--radius-sm); padding: 0.75rem 1rem; margin: 0.75rem 0; font-size: 0.8125rem; line-height: 1.55; color: var(--text); }
+.wizard-owner-token { background: var(--surface-2); border: 1px solid var(--border); border-left: 3px solid var(--primary); border-radius: var(--radius-sm); padding: 0.875rem 1rem; margin-top: 0.875rem; font-size: 0.8125rem; line-height: 1.55; color: var(--text-dim); }
+.wizard-owner-token p { margin: 0 0 0.5rem; }
+.wizard-owner-token strong { color: var(--text); }
+.wizard-token-row { display: flex; align-items: center; gap: 0.5rem; flex-wrap: wrap; }
+.wizard-token-row code { flex: 1 1 auto; background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius-sm); padding: 0.4375rem 0.625rem; color: var(--text); overflow-wrap: anywhere; user-select: all; }

@@ -12,6 +12,7 @@ from runtime.config import RuntimeConfig
 from runtime.learning_budget import LocalBudget
 from runtime.learning.surface import should_surface_question
 from runtime.life_history import LifeHistoryStore
+from tests.support.auth import TEST_OWNER_TOKEN, owner_headers
 
 
 def _config(tmp_path):
@@ -31,11 +32,12 @@ def _http_client(monkeypatch, tmp_path):
         data_dir=str(tmp_path / "data"),
         tools_workspace=str(workspace),
         llm_backend="mock",
+        owner_token=TEST_OWNER_TOKEN,
     ).write_yaml(str(path))
     monkeypatch.setattr(interface_api, "RUNTIME_CONFIG_PATH", str(path))
     set_pipeline(None)
     set_session_manager(None)
-    return TestClient(app), tmp_path / "data"
+    return TestClient(app, headers=owner_headers()), tmp_path / "data"
 
 
 # ---------------------------------------------------------------------------

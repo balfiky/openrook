@@ -9,6 +9,7 @@ from fastapi.testclient import TestClient
 import interface.api as interface_api
 from interface.api import app, set_pipeline, set_session_manager
 from runtime.config import RuntimeConfig
+from tests.support.auth import TEST_OWNER_TOKEN, owner_headers
 
 
 SKILL_MD = """---
@@ -23,11 +24,11 @@ Read files, write files, and search the web.
 @pytest.fixture
 def client(monkeypatch, tmp_path):
     path = tmp_path / "runtime_config.yaml"
-    RuntimeConfig(data_dir=str(tmp_path / "data")).write_yaml(str(path))
+    RuntimeConfig(data_dir=str(tmp_path / "data"), owner_token=TEST_OWNER_TOKEN).write_yaml(str(path))
     monkeypatch.setattr(interface_api, "RUNTIME_CONFIG_PATH", str(path))
     set_pipeline(None)
     set_session_manager(None)
-    with TestClient(app) as c:
+    with TestClient(app, headers=owner_headers()) as c:
         yield c
     set_pipeline(None)
     set_session_manager(None)

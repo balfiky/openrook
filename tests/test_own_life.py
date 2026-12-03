@@ -1064,12 +1064,16 @@ def test_the_web_chat_reads_its_inbox_and_the_page_listens(tmp_path):
     assert "life_actions_per_wake" in chat and "chatId, historyReady" in chat
 
 
-def test_the_owner_sets_how_often_it_wakes_and_the_cap(tmp_path):
+def test_the_owner_sets_how_often_it_wakes_and_the_cap(tmp_path, monkeypatch):
     from fastapi.testclient import TestClient
 
     from interface import api
+    from tests.support.auth import TEST_OWNER_TOKEN, owner_headers
 
-    with TestClient(api.app) as client:
+    cfg_path = tmp_path / "runtime_config.yaml"
+    RuntimeConfig(data_dir=str(tmp_path / "data"), owner_token=TEST_OWNER_TOKEN).write_yaml(str(cfg_path))
+    monkeypatch.setattr(api, "RUNTIME_CONFIG_PATH", str(cfg_path))
+    with TestClient(api.app, headers=owner_headers()) as client:
         saved = client.post("/config", json={"life_wake_interval_seconds": 120, "life_calls_per_hour": 7,
                                              "life_enabled": False})
         assert saved.status_code == 200, saved.text

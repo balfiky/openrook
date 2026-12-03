@@ -12,6 +12,7 @@ from interface import api
 from runtime.config import RuntimeConfig
 from runtime.llm.backend import create_llm_backend
 from runtime.sessions.user_session import UserSession
+from tests.support.auth import TEST_OWNER_TOKEN, owner_headers
 
 
 @pytest.fixture
@@ -21,6 +22,7 @@ def unconfigured_runtime(tmp_path, monkeypatch):
         llm_backend="openai_compatible",
         llm_base_url="http://localhost:11434/v1",
         llm_model="",
+        owner_token=TEST_OWNER_TOKEN,
         tools_enabled=True,
         tools_workspace=str(tmp_path),
     )
@@ -67,9 +69,11 @@ async def unconfigured_client(unconfigured_runtime):
 @pytest.mark.asyncio
 async def test_inspection_never_constructs_backend(unconfigured_client, path):
     client, factory = unconfigured_client
-    result = await client.get(path, params={
-        "platform": "web", "user_id": "admin", "chat_id": "admin",
-    })
+    result = await client.get(
+        path,
+        params={"platform": "web", "user_id": "admin", "chat_id": "admin"},
+        headers={} if path == "/v1/ready" else owner_headers(),
+    )
     assert result.status_code == 200, result.text
     assert isinstance(result.json(), dict)
     if path == "/v1/tools":
@@ -81,9 +85,11 @@ async def test_inspection_never_constructs_backend(unconfigured_client, path):
 @pytest.mark.asyncio
 async def test_idle_session_actions_need_no_backend(unconfigured_client, path):
     client, factory = unconfigured_client
-    result = await client.post(path, json={
-        "platform": "web", "user_id": "admin", "chat_id": "admin", "hours": 1,
-    })
+    result = await client.post(
+        path,
+        json={"platform": "web", "user_id": "admin", "chat_id": "admin", "hours": 1},
+        headers=owner_headers(),
+    )
     assert result.status_code == 200, result.text
     factory.assert_not_called()
 
@@ -92,9 +98,11 @@ async def test_idle_session_actions_need_no_backend(unconfigured_client, path):
 @pytest.mark.asyncio
 async def test_generation_returns_missing_model_diagnostic(unconfigured_client, path, caplog):
     client, factory = unconfigured_client
-    result = await client.post(path, json={
-        "message": "Hello", "description": "A calm assistant who values clarity.",
-    })
+    result = await client.post(
+        path,
+        json={"message": "Hello", "description": "A calm assistant who values clarity."},
+        headers=owner_headers() if path.startswith("/admin/") else {},
+    )
     assert result.status_code == 503, result.text
     payload = result.json()
     assert payload["llm_error"]["message"] == "No model is selected."
@@ -114,7 +122,11 @@ async def test_consolidation_backend_failure_uses_json_diagnostic(
         raise requests.Timeout("backend timed out")
 
     monkeypatch.setattr(UserSession, "end_session", fail)
-    result = await client.post(path, json={"user_id": "admin", "chat_id": "admin"})
+    result = await client.post(
+        path,
+        json={"user_id": "admin", "chat_id": "admin"},
+        headers=owner_headers(),
+    )
     assert result.status_code == 503, result.text
     assert result.json()["llm_error"]["code"] == "timeout"
     assert result.json()["settings_url"] == "/settings"

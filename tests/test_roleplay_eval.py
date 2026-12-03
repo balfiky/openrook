@@ -786,7 +786,7 @@ def test_authenticated_runtime_judge_fixed_rubric_without_sessions(monkeypatch):
         def close(self):
             backend_calls.append("closed")
 
-    config = RuntimeConfig(api_key="runtime_auth_sentinel")
+    config = RuntimeConfig(owner_token="runtime_auth_sentinel")
     config.write_yaml(api_mod.RUNTIME_CONFIG_PATH)
     monkeypatch.setattr(api_mod, "_session_manager", None)
     monkeypatch.setattr(api_mod, "_load_runtime_config", lambda: config)

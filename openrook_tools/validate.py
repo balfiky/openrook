@@ -337,7 +337,7 @@ def _check_runtime_safe_defaults(root: Path) -> str:
         cfg = RuntimeConfig.from_yaml(str(path))
         if cfg.llm_backend == "mock":
             failures.append(f"{filename}: llm_backend must not be 'mock'")
-        for field in ("llm_model", "api_key", "llm_api_key", "telegram_token"):
+        for field in ("llm_model", "api_key", "owner_token", "llm_api_key", "telegram_token"):
             if getattr(cfg, field):
                 failures.append(f"{filename}: {field} must be empty")
     cfg = RuntimeConfig.from_yaml(str(root / "runtime_config.example.yaml"))

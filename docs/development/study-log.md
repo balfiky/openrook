@@ -113,10 +113,15 @@ database.
 
 ## Who can read it
 
-There are two tokens. `api_key` is the chat token. `owner_token` (optional) opens the owner area.
-Where `owner_token` is set, the owner area requires it and the chat token alone is refused there (and
-the owner token is not accepted for chat). Where it is not set, the owner area follows `api_key`, and is
-open when that is empty too, as before.
+There are two tokens. `api_key` is the optional chat token (open when empty). `owner_token` is required
+for the owner area: it is generated during setup (shown once), on start for any install without one where
+setup is complete, a character is living or has lived, or the configuration is not the untouched default,
+or on the first refused owner request if a running install has the setup window closed with no token. It
+never falls back to `api_key`, and an empty `owner_token` never opens the owner area. The chat token is
+always refused in the owner area, and the owner token is not accepted for chat when `api_key` is set.
+Only while setup is not marked complete and no character is living or has lived are the routes needed by
+the browser setup wizard reachable without a token. The owner token can be rotated
+(`POST /admin/owner-token/rotate`) or replaced in Settings, never cleared.
 
 The owner area:
 
@@ -124,23 +129,22 @@ The owner area:
 - `/study/*`: `entries` (filters `declined`, `self_initiated`, `noise_changed`, `held_back`, `misled`, `kind`, `person`, a
   `before_time`/`before_row` cursor), `entries/{id}`, `export` (streamed JSON download) and
   `last-turn`. The Study page is part of Settings (`/settings#study`; `/study` redirects there).
-- `/admin/*`, `/debug`, `/config`, and the evaluation, backup, skills, life and research routes.
-- `/v1` routes that expose internal state: sessions list, snapshot and reset, persona, profiles, memory,
-  soul, tools, config and user deletion; and `include_debug` on `/v1/chat`.
+- `/admin/*`, `/debug`, `/config`, `/session/end`, `/rest`, the standalone debug port, and the evaluation, backup, skills, life and research routes.
+- `/v1` routes that expose internal state or manage sessions: sessions list, snapshot, reset, end and rest,
+  persona, profiles, memory, soul, tools, config and user deletion; and `include_debug` on `/v1/chat`.
 - `/admin/session/end`, `/admin/rest`, `/v1/owner/sessions/end` and `/v1/owner/sessions/rest` return the
-  full digest and the modelled energy figures that the chat routes no longer return.
+  full digest and the modelled energy figures.
 
-Chat routes use `api_key`: `/chat`, `/ws`, `/v1/chat`, `/session/history`, `/session/end`,
-`/v1/sessions/end`. They return the reply only. `/rest` and `/v1/sessions/rest` are owner routes since Phase 7
-(see [Phase 7](phase7-owner-controls.md)). `/session/end` and
-`/v1/sessions/end` return `memories_written`.
-The pages' HTML shells are static; their data needs a token. The Settings and Study pages keep the owner
-token in its own browser-session key, apart from the chat page's token (which falls back to the chat
-token when no owner token exists).
+Chat routes use `api_key` (open when empty): `/chat`, `/ws`, `/v1/chat`, `/session/history`, `/chat/inbox`,
+and `/chat/inbox/ack`. They return the reply only. The chat page loads `GET /chat/status` (character name,
+readiness, whether setup is needed — no auth, nothing else) instead of owner routes.
+The pages' HTML shells are static; their data needs a token. Owner pages keep `owner_token` in
+`sessionStorage` (`openrook_owner_token`) and never fall back to the chat token.
 
-Telegram: `/why`, `/state`, `/debug`, `/status`, `/mental`, `/mood`, `/persona`, `/memory`, `/loops`
-and `/repair` run only for the user whose id equals `owner_chat_id`; with none configured nobody can use
-them. `/new` and `/reset` are owner-only too (Phase 7). `/help` and `/start` stay open.
+Telegram: `/why`, `/state`, `/debug`, `/status`, `/mental`, `/mood`, `/persona`, `/memory`, `/loops`,
+`/repair`, `/new`, and `/reset` run only in the owner's private chat (`owner_chat_id`). In groups they
+produce no inner state even when sent by the owner, and `/help` / `/start` list owner commands only to
+the owner in private.
 
 ## How evaluation tools read records
 

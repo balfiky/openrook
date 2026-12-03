@@ -218,7 +218,7 @@ def test_internal_judge_retains_valid_floors_when_independence_repair_fails(monk
     raw = {k: v for k, v in record["judge"].items() if k in {"criteria", "defects"}}
     app, calls, closed = runtime_app(monkeypatch, [json.dumps(raw)])
     async def exercise():
-        api = PublicAPI("http://runtime.invalid", key="auth_secret_sentinel", transport=httpx.ASGITransport(app=app))
+        api = PublicAPI("http://runtime.invalid", owner_key="auth_secret_sentinel", transport=httpx.ASGITransport(app=app))
         try:
             result = await Judge(api, Redactor()).evaluate(record, [])
             assert result["status"] == "ok" and result["criteria"] == raw["criteria"]

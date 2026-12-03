@@ -9,18 +9,21 @@ monkeypatching on ``interface.api`` keeps working.
 from __future__ import annotations
 
 import asyncio
+import copy
 import json
 import os
+from pathlib import Path
 import time
 from typing import Literal
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
 
 from interface import api as api_mod
 from runtime.config import RuntimeConfig
 from runtime.llm.diagnostics import check_llm_connection, llm_health
 from runtime.llm.discovery import discover_llm_models
+from runtime.security import generate_owner_token, is_loopback_host, looks_unconfigured
 from runtime.sessions.manager import SessionManager
 
 router = APIRouter(dependencies=[Depends(api_mod._require_owner)])
@@ -150,6 +153,29 @@ async def admin_update_config(req: AdminConfigUpdateRequest) -> dict:
     """Save config through the admin-console contract."""
     result = await api_mod.update_config(req)
     config = api_mod._load_runtime_config()
+    generated_owner_token = ""
+    if req.setup_completed and not (config.owner_token or "").strip():
+        resolved_path = str(Path(api_mod.RUNTIME_CONFIG_PATH).expanduser().resolve())
+        candidate = generate_owner_token()
+        staged = copy.copy(config)
+        staged.owner_token = candidate
+        try:
+            staged.write_yaml(resolved_path)
+        except OSError as exc:
+            safe_err = str(exc).replace(candidate, "[redacted]")
+            api_mod._log.error(
+                "Could not save generated owner_token to %s: %s",
+                resolved_path,
+                safe_err,
+            )
+            raise HTTPException(
+                status_code=500,
+                detail=f"Could not save generated owner token to {resolved_path}.",
+            ) from None
+        generated_owner_token = candidate
+        config.owner_token = generated_owner_token
+        api_mod._owner_token_save_failed.discard(resolved_path)
+        api_mod._sync_owner_token_secrets(config)
     if req.setup_completed is not None or req.consent_acknowledged:
         _write_admin_state(
             config,
@@ -157,7 +183,7 @@ async def admin_update_config(req: AdminConfigUpdateRequest) -> dict:
             last_config_save_at=time.time(),
             consent_acknowledged=req.consent_acknowledged or False,
         )
-    return _admin_config_payload(
+    payload = _admin_config_payload(
         config,
         saved=True,
         message=result.get("message"),
@@ -167,6 +193,41 @@ async def admin_update_config(req: AdminConfigUpdateRequest) -> dict:
         ),
         runtime_reload=result.get("runtime_reload", {}),
     )
+    if generated_owner_token:
+        payload["generated_owner_token"] = generated_owner_token
+    return payload
+
+
+@router.post("/admin/owner-token/rotate")
+async def admin_rotate_owner_token() -> dict:
+    """Generate a new owner token, save it to the config file, and show it once."""
+    config = api_mod._load_runtime_config()
+    resolved_path = str(Path(api_mod.RUNTIME_CONFIG_PATH).expanduser().resolve())
+    new_token = generate_owner_token()
+    staged = copy.copy(config)
+    staged.owner_token = new_token
+    try:
+        staged.write_yaml(resolved_path)
+    except OSError as exc:
+        safe_err = str(exc).replace(new_token, "[redacted]")
+        api_mod._log.error(
+            "Could not save rotated owner_token to %s: %s",
+            resolved_path,
+            safe_err,
+        )
+        raise HTTPException(
+            status_code=500,
+            detail=f"Could not save new owner token to {resolved_path}; the existing owner token is unchanged.",
+        ) from None
+    config.owner_token = new_token
+    api_mod._owner_token_save_failed.discard(resolved_path)
+    api_mod._sync_owner_token_secrets(config)
+    return {
+        "ok": True,
+        "owner_token": new_token,
+        "config_path": resolved_path,
+        "message": "Generated a new owner token and saved it. Save it now; it is shown once.",
+    }
 
 
 @router.post("/admin/test/llm")
@@ -513,8 +574,8 @@ def _admin_config_warnings(config: RuntimeConfig) -> list[dict]:
         warnings.append(_warning("warning", "autonomy_level", "high_risk_autonomy", "High-risk autonomy allows the assistant to act with fewer confirmations inside enabled tool scopes."))
     if config.cors_origins and not config.api_key:
         warnings.append(_warning("warning", "cors_origins", "cors_without_auth", "CORS origins are configured while api_key is empty."))
-    if config.debug_host not in {"127.0.0.1", "localhost", "::1"} and not config.api_key:
-        warnings.append(_warning("error", "api_key", "public_bind_without_auth", "Server bind host is not localhost while api_key is empty."))
+    if not is_loopback_host(config.debug_host) and not (config.owner_token or "").strip():
+        warnings.append(_warning("error", "owner_token", "public_bind_without_auth", "Debug bind host is not localhost while owner_token is empty."))
 
     health = llm_health(config)
     if health["status"] == "error":
@@ -584,6 +645,7 @@ def _write_admin_state(
 def _admin_setup_status(config: RuntimeConfig) -> dict:
     state = api_mod._read_admin_state(config)
     completed = bool(state.get("setup_completed"))
+    living_or_lived = api_mod._character_living_or_lived(config)
     reasons: list[str] = []
     if not os.path.exists(api_mod.RUNTIME_CONFIG_PATH):
         reasons.append("missing_config")
@@ -593,7 +655,12 @@ def _admin_setup_status(config: RuntimeConfig) -> dict:
         reasons.append("default_soul")
     if not completed:
         reasons.append("setup_not_completed")
-    required = not completed and bool(reasons)
+    required = (
+        not completed
+        and not living_or_lived
+        and api_mod._resolved_runtime_config_path() not in api_mod._owner_token_save_failed
+        and bool(reasons)
+    )
     return {
         "required": required,
         "completed": completed,
@@ -606,15 +673,7 @@ def _admin_setup_status(config: RuntimeConfig) -> dict:
 
 
 def _looks_unconfigured(config: RuntimeConfig) -> bool:
-    return (
-        config.llm_backend == "auto"
-        and not config.llm_base_url.strip()
-        and not config.llm_model.strip()
-        and not config.llm_api_key
-        and not config.telegram_token
-        and not config.api_key
-        and not config.tools_enabled
-    )
+    return looks_unconfigured(config)
 
 
 # ---------------------------------------------------------------------------

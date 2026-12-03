@@ -309,8 +309,10 @@ async def test_delete_endpoint_removes_both_names_sidecars_and_unreadable_legacy
         if path.exists():
             for suffix in ("-wal", "-shm"):
                 Path(str(path) + suffix).touch()
+    from tests.support.auth import TEST_OWNER_TOKEN, owner_headers
+
     untouched = seed_legacy(tmp_path / "web_other")
-    config = RuntimeConfig(data_dir=str(tmp_path))
+    config = RuntimeConfig(data_dir=str(tmp_path), owner_token=TEST_OWNER_TOKEN)
     manager = SessionManager(config, backend_factory=MockLLMBackend)
     app = FastAPI()
     app.include_router(build_v1_router(
@@ -322,7 +324,7 @@ async def test_delete_endpoint_removes_both_names_sidecars_and_unreadable_legacy
         async with httpx.AsyncClient(
             transport=httpx.ASGITransport(app=app), base_url="http://testserver",
         ) as client:
-            response = await client.delete("/v1/users/web/alice")
+            response = await client.delete("/v1/users/web/alice", headers=owner_headers())
         assert response.status_code == 200, response.text
         assert response.json()["deleted"] is True
         assert not legacy.parent.exists()

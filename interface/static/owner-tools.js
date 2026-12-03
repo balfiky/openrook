@@ -6,7 +6,7 @@ export const $ = (id) => document.getElementById(id);
 
 export function token() {
   try {
-    return sessionStorage.getItem("openrook_owner_token") || sessionStorage.getItem("openrook_api_token") || "";
+    return sessionStorage.getItem("openrook_owner_token") || "";
   } catch { return ""; }
 }
 

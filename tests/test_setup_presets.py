@@ -26,7 +26,7 @@ BANNED = re.compile(
 
 def _fetch_presets(tmp_path, monkeypatch, auth=True):
     runtime_path = tmp_path / "runtime_config.yaml"
-    RuntimeConfig(data_dir=str(tmp_path / "data"), api_key="tok").write_yaml(str(runtime_path))
+    RuntimeConfig(data_dir=str(tmp_path / "data"), owner_token="tok").write_yaml(str(runtime_path))
     monkeypatch.setenv("OPENROOK_RUNTIME_CONFIG", str(runtime_path))
     monkeypatch.setattr(api_mod, "RUNTIME_CONFIG_PATH", str(runtime_path))
     app = FastAPI()
@@ -202,7 +202,7 @@ def test_terminal_setup_edits_spontaneity_starting_interests_and_opinions(tmp_pa
 
 def _identity_client(tmp_path, monkeypatch):
     runtime_path = tmp_path / "runtime_config.yaml"
-    RuntimeConfig(data_dir=str(tmp_path / "data"), api_key="tok").write_yaml(str(runtime_path))
+    RuntimeConfig(data_dir=str(tmp_path / "data"), owner_token="tok").write_yaml(str(runtime_path))
     monkeypatch.setenv("OPENROOK_RUNTIME_CONFIG", str(runtime_path))
     monkeypatch.setattr(api_mod, "RUNTIME_CONFIG_PATH", str(runtime_path))
     monkeypatch.setattr(api_mod, "_detach_session_manager_for_reload", lambda reason="": (False, None))

@@ -216,8 +216,7 @@ def call_server(server: ServerConfig, message: str, *, session: Any = None) -> d
         return {"error": "invalid_json"}
     if isinstance(payload, dict) and "debug" not in payload:
         # Chat replies carry only the reply; the turn's record is read as the owner.
-        owner = {"Authorization": f"Bearer {server.owner_key or server.api_key}"} \
-            if (server.owner_key or server.api_key) else {}
+        owner = {"Authorization": f"Bearer {server.owner_key}"} if server.owner_key else {}
         try:
             record = http.get(server.base_url.rstrip("/") + "/study/last-turn", headers=owner,
                               params={"user_id": body["user_id"], "chat_id": body["chat_id"]},

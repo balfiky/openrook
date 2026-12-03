@@ -168,6 +168,12 @@ def test_browser_identity_and_token_keys_use_current_names():
     chat = (static / "chat.js").read_text(encoding="utf-8")
     for key in ("openrook_user_id", "openrook_chat_id", "openrook_wizard_dismissed"):
         assert key in chat
-    for filename in ("chat.js", "admin.js", "persona.js", "lib/shared.js"):
+    for filename in ("chat.js", "lib/shared.js"):
         content = (static / filename).read_text(encoding="utf-8")
         assert "openrook_api_token" in content
+    for filename in ("chat.js", "admin.js", "persona.js", "study.js", "changes.js", "owner-tools.js"):
+        content = (static / filename).read_text(encoding="utf-8")
+        assert "openrook_owner_token" in content
+    for filename in ("admin.js", "persona.js", "study.js", "changes.js", "owner-tools.js", "testing.js", "character.js"):
+        content = (static / filename).read_text(encoding="utf-8")
+        assert "openrook_api_token" not in content, filename

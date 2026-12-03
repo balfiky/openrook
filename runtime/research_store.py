@@ -157,7 +157,7 @@ class ResearchStore:
             return existing
         runtime = config.to_yaml_dict()
         credentials = {
-            key: runtime.pop(key, "") for key in ("llm_api_key", "api_key", "telegram_token")
+            key: runtime.pop(key, "") for key in ("llm_api_key", "api_key", "telegram_token", "owner_token")
         }
         credentials["llm_api_key"] = config.effective_llm_api_key
         birth = research_configuration(config.research_birth_policy)

@@ -386,6 +386,23 @@ class OwnLife:
             known = latest.get(record["rel_key"])
             if known is None or record.get("last_exchange_at", 0) >= known.get("last_exchange_at", 0):
                 latest[record["rel_key"]] = record
+        # When an owner Telegram chat is configured, the owner can be reached from day one
+        # without having chatted first. Whether it ever writes is still decided as before.
+        owner_chat_id = str(getattr(self.config, "owner_chat_id", "") or "").strip()
+        telegram_token = str(getattr(self.config, "telegram_token", "") or "").strip()
+        if owner_chat_id and telegram_token:
+            owner_rel = f"telegram:{owner_chat_id}"
+            if owner_rel not in latest:
+                latest[owner_rel] = {
+                    "key": f"telegram:{owner_chat_id}:{owner_chat_id}",
+                    "rel_key": owner_rel,
+                    "user_id": owner_chat_id,
+                    "dynamics": {},
+                    "trust": 0.5,
+                    "last_exchange_at": now,
+                    "unanswered": 0,
+                    "matters": [],
+                }
         state = DecisionState()
         try:
             neutral = Personality.from_soul(self._life_pipeline().soul)   # how fast it lets go is its own

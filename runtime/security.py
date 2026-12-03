@@ -2,12 +2,126 @@
 
 from __future__ import annotations
 
+import copy
 import ipaddress
+import json
+import logging
 import os
+from pathlib import Path
+import secrets
 import socket
+import threading
 from urllib.parse import urlparse
 
+_log = logging.getLogger(__name__)
 _LOOPBACK_HOSTS = {"localhost", "127.0.0.1", "::1"}
+_OWNER_TOKEN_LOCK = threading.RLock()
+
+
+def generate_owner_token() -> str:
+    """Generate a strong random bearer token for the owner area."""
+    return secrets.token_urlsafe(32)
+
+
+def tokens_equal(supplied: str, expected: str) -> bool:
+    """Constant-time token comparison over UTF-8 bytes (safe for non-ASCII strings)."""
+    return secrets.compare_digest(
+        supplied.encode("utf-8", errors="surrogatepass"),
+        expected.encode("utf-8", errors="surrogatepass"),
+    )
+
+
+def looks_unconfigured(config) -> bool:
+    """True when the runtime configuration is still the untouched default."""
+    return (
+        getattr(config, "llm_backend", "auto") == "auto"
+        and not str(getattr(config, "llm_base_url", "") or "").strip()
+        and not str(getattr(config, "llm_model", "") or "").strip()
+        and not getattr(config, "llm_api_key", "")
+        and not getattr(config, "telegram_token", "")
+        and not getattr(config, "api_key", "")
+        and not getattr(config, "tools_enabled", False)
+    )
+
+
+def character_living_or_lived(data_dir: str) -> bool:
+    """True when a character is living or has lived (including archived) in ``data_dir``."""
+    from runtime.character_archive import is_living, list_archives
+
+    return bool(is_living(data_dir) or list_archives(data_dir))
+
+
+def is_setup_completed(data_dir: str) -> bool:
+    """True when first-run setup has been recorded complete in ``<data_dir>/admin_state.json``."""
+    path = os.path.join(data_dir, "admin_state.json")
+    try:
+        with open(path, encoding="utf-8") as f:
+            data = json.load(f)
+    except (FileNotFoundError, json.JSONDecodeError, OSError):
+        return False
+    return bool(isinstance(data, dict) and data.get("setup_completed"))
+
+
+def should_generate_owner_token_on_start(config) -> bool:
+    """True when an install without an owner token should generate one on start.
+
+    Generates a token when setup is marked complete, a character is living or
+    has lived, or the configuration is no longer the untouched default.
+    """
+    if str(getattr(config, "owner_token", "") or "").strip():
+        return False
+    data_dir = str(getattr(config, "data_dir", "") or "")
+    return (
+        is_setup_completed(data_dir)
+        or character_living_or_lived(data_dir)
+        or not looks_unconfigured(config)
+    )
+
+
+def ensure_owner_token(
+    config,
+    config_path: str,
+    *,
+    setup_required: bool | None = None,
+    logger: logging.Logger | None = None,
+) -> bool:
+    """Generate and persist ``owner_token`` when an install has none and needs one.
+
+    Returns True when a token was generated and written to ``config_path``.
+    If writing fails with ``OSError``, logs a clear error naming the file
+    (never the token), leaves ``config.owner_token`` unchanged, and returns False.
+    Never logs the token itself.
+    """
+    with _OWNER_TOKEN_LOCK:
+        if str(getattr(config, "owner_token", "") or "").strip():
+            return False
+        if setup_required is None:
+            if not should_generate_owner_token_on_start(config):
+                return False
+        elif setup_required:
+            return False
+
+        resolved_path = str(Path(config_path).expanduser().resolve())
+        candidate = generate_owner_token()
+        staged = copy.copy(config)
+        staged.owner_token = candidate
+        try:
+            staged.write_yaml(resolved_path)
+        except OSError as exc:
+            safe_err = str(exc).replace(candidate, "[redacted]")
+            (logger or _log).error(
+                "Could not save generated owner_token to %s: %s",
+                resolved_path,
+                safe_err,
+            )
+            return False
+
+        config.owner_token = candidate
+        (logger or _log).warning(
+            "Generated an owner token and saved it under owner_token in %s",
+            resolved_path,
+        )
+        return True
 
 
 def is_loopback_host(host: str) -> bool:

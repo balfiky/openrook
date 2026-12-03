@@ -22,6 +22,7 @@ from runtime.config import RuntimeConfig
 from runtime.llm.backend import list_codex_models
 from runtime.llm.diagnostics import check_llm_connection
 from runtime.llm.discovery import discover_llm_models
+from runtime.security import generate_owner_token
 
 InputFn = Callable[[str], str]
 OutputFn = Callable[[str], None]
@@ -151,6 +152,10 @@ def _run_terminal_setup(
             reason="replaced by a new character (terminal setup)"
             if character_state.has_lived(config.data_dir) else "born but never lived, replaced by terminal setup",
         )
+    generated_owner_token = ""
+    if not (config.owner_token or "").strip():
+        generated_owner_token = generate_owner_token()
+        config.owner_token = generated_owner_token
     config.write_yaml(str(config_path))
     _create_runtime_dirs(config)
     _write_soul_yaml(soul, soul_path)
@@ -160,6 +165,11 @@ def _run_terminal_setup(
     output_fn(f"Saved config: {config_path}")
     output_fn(f"Data directory: {Path(config.data_dir).expanduser().resolve()}")
     output_fn(f"Identity file: {soul_path}")
+    if generated_owner_token:
+        output_fn("")
+        output_fn("Owner token (shown once; also saved under owner_token in the config file above):")
+        output_fn(f"  {generated_owner_token}")
+        output_fn("Use this token for Settings, Study, the debug port, and other owner routes.")
     if archived:
         output_fn(f"The previous character is archived as {archived['id']} under {character_archive.archive_root(config.data_dir)}")
     output_fn("")

@@ -155,7 +155,7 @@ def test_structural_not_applicable_contract_round_trips_through_both_judges(monk
 
     async def exercise():
         api = PublicAPI("http://judge.invalid", transport=transport,
-            key="" if external else "auth_secret_sentinel")
+            owner_key="" if external else "auth_secret_sentinel")
         try:
             return await Judge(api, Redactor(), external=external).evaluate(record, [])
         finally:

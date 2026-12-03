@@ -34,7 +34,7 @@ ORIGINAL = (
 @pytest.fixture
 def soul_runtime(tmp_path, monkeypatch):
     runtime_path = tmp_path / "external" / "runtime_config.yaml"
-    RuntimeConfig(data_dir=str(tmp_path / "original-data")).write_yaml(str(runtime_path))
+    RuntimeConfig(data_dir=str(tmp_path / "original-data"), owner_token="test-owner-token").write_yaml(str(runtime_path))
     packaged = tmp_path / "package" / "config"
     packaged.mkdir(parents=True)
     (packaged / "soul.yaml").write_bytes(ORIGINAL)
@@ -88,7 +88,7 @@ def test_staging_and_resumed_restoration_preserve_exact_source_bytes(
     expected_digest = hashlib.sha256(ORIGINAL).hexdigest()
 
     async def exercise():
-        api = PublicAPI("http://runtime.invalid", transport=httpx.ASGITransport(app=soul_runtime.app))
+        api = PublicAPI("http://runtime.invalid", owner_key="test-owner-token", transport=httpx.ASGITransport(app=soul_runtime.app))
         scenarios = [Scenario("first", "F", (Turn("hello"),), personality="proud"),
                      Scenario("second", "F", (Turn("hello"),), personality="patient")]
         out, data_root = tmp_path / "report", str(tmp_path / "run-data")
@@ -138,7 +138,9 @@ def test_staging_and_resumed_restoration_preserve_exact_source_bytes(
 def test_external_runtime_config_scopes_saves_and_loader_without_env_override(soul_runtime):
     async def exercise():
         async with httpx.AsyncClient(
-            transport=httpx.ASGITransport(app=soul_runtime.app), base_url="http://runtime.invalid",
+            transport=httpx.ASGITransport(app=soul_runtime.app),
+            base_url="http://runtime.invalid",
+            headers={"Authorization": "Bearer test-owner-token"},
         ) as client:
             response = await client.post("/admin/soul", json={"name": "Workspace identity"})
             assert response.status_code == 200
@@ -156,7 +158,7 @@ def test_external_runtime_config_scopes_saves_and_loader_without_env_override(so
 
 def test_raw_soul_snapshot_requires_configured_bearer(soul_runtime):
     runtime = RuntimeConfig.from_yaml(str(soul_runtime.path))
-    runtime.api_key = "test-bearer"
+    runtime.owner_token = "test-bearer"
     runtime.write_yaml(str(soul_runtime.path))
 
     async def exercise():
@@ -177,7 +179,7 @@ def test_missing_original_soul_is_restored_as_absence(soul_runtime, tmp_path):
     original_path.unlink()
 
     async def exercise():
-        api = PublicAPI("http://runtime.invalid", transport=httpx.ASGITransport(app=soul_runtime.app))
+        api = PublicAPI("http://runtime.invalid", owner_key="test-owner-token", transport=httpx.ASGITransport(app=soul_runtime.app))
         evaluation = Evaluation(api, [], Options(tmp_path / "report"), Redactor())
         try:
             await evaluation._capture_original()

@@ -25,13 +25,21 @@ from runtime.config import RuntimeConfig
 from runtime.sessions.manager import SessionManager
 from runtime.storage import LEGACY_USER_DB_NAME
 from runtime.tools import create_tool_executor
+from tests.support.auth import TEST_OWNER_TOKEN, owner_headers
+
+
+def _write_cfg(path, **kwargs) -> RuntimeConfig:
+    kwargs.setdefault("owner_token", TEST_OWNER_TOKEN)
+    cfg = RuntimeConfig(**kwargs)
+    cfg.write_yaml(str(path))
+    return cfg
 
 
 @pytest.fixture
 def temp_config(monkeypatch, tmp_path):
     """Point the v1 auth/cors reader at a tmp-dir runtime_config.yaml."""
     path = tmp_path / "runtime_config.yaml"
-    RuntimeConfig(data_dir=str(tmp_path / "data")).write_yaml(str(path))
+    _write_cfg(path, data_dir=str(tmp_path / "data"))
     monkeypatch.setattr(interface_api, "RUNTIME_CONFIG_PATH", str(path))
     return path
 
@@ -43,13 +51,13 @@ def client(temp_config, tmp_path):
     interface_api._telegram_channel = None
     set_pipeline(None)
 
-    cfg = RuntimeConfig(data_dir=str(tmp_path / "data"))
+    cfg = RuntimeConfig(data_dir=str(tmp_path / "data"), owner_token=TEST_OWNER_TOKEN)
     manager = SessionManager(
         config=cfg,
         backend_factory=lambda: MockLLMBackend(response="I understand."),
     )
     set_session_manager(manager)
-    with TestClient(app) as c:
+    with TestClient(app, headers=owner_headers()) as c:
         yield c
     set_session_manager(None)
     interface_api._telegram_task = None
@@ -58,7 +66,7 @@ def client(temp_config, tmp_path):
 
 @pytest.fixture
 def authed_client(monkeypatch, tmp_path):
-    """App wired with an api_key so auth is enforced."""
+    """App wired with separate chat api_key and owner_token so auth is enforced."""
     interface_api._telegram_task = None
     interface_api._telegram_channel = None
     set_pipeline(None)
@@ -67,10 +75,15 @@ def authed_client(monkeypatch, tmp_path):
     RuntimeConfig(
         data_dir=str(tmp_path / "data"),
         api_key="test-token-abc",
+        owner_token="test-owner-abc",
     ).write_yaml(str(path))
     monkeypatch.setattr(interface_api, "RUNTIME_CONFIG_PATH", str(path))
 
-    cfg = RuntimeConfig(data_dir=str(tmp_path / "data"))
+    cfg = RuntimeConfig(
+        data_dir=str(tmp_path / "data"),
+        api_key="test-token-abc",
+        owner_token="test-owner-abc",
+    )
     manager = SessionManager(
         config=cfg,
         backend_factory=lambda: MockLLMBackend(response="I understand."),
@@ -138,12 +151,13 @@ class TestChatEndpoint:
     def test_missing_model_returns_actionable_503_and_updates_health(
         self, client, temp_config, tmp_path, monkeypatch, caplog, path,
     ):
-        RuntimeConfig(
+        _write_cfg(
+            temp_config,
             data_dir=str(tmp_path / "data"),
             llm_backend="openai_compatible",
             llm_base_url="http://localhost:11434/v1",
             llm_model="llama3.2",
-        ).write_yaml(str(temp_config))
+        )
         response = requests.Response()
         response.status_code = 404
         response.url = "http://localhost:11434/v1/chat/completions"
@@ -187,12 +201,13 @@ class TestChatEndpoint:
     def test_websocket_backend_error_keeps_connection_open(
         self, client, temp_config, tmp_path, monkeypatch,
     ):
-        RuntimeConfig(
+        _write_cfg(
+            temp_config,
             data_dir=str(tmp_path / "data"),
             llm_backend="openai_compatible",
             llm_base_url="http://localhost:11434/v1",
             llm_model="llama3.2",
-        ).write_yaml(str(temp_config))
+        )
 
         async def fail(*args, **kwargs):
             raise requests.ConnectionError("refused")
@@ -455,9 +470,13 @@ class TestToolsEndpoint:
         data = resp.json()
         assert data["count"] == 0
 
-    def test_tools_disabled_still_lists_internal_skill_registry(self, tmp_path):
+    def test_tools_disabled_still_lists_internal_skill_registry(self, temp_config, tmp_path):
         set_pipeline(None)
-        cfg = RuntimeConfig(data_dir=str(tmp_path / "data"), tools_enabled=False)
+        cfg = RuntimeConfig(
+            data_dir=str(tmp_path / "data"),
+            tools_enabled=False,
+            owner_token=TEST_OWNER_TOKEN,
+        )
         manager = SessionManager(
             config=cfg,
             backend_factory=lambda: MockLLMBackend(response="I understand."),
@@ -465,7 +484,7 @@ class TestToolsEndpoint:
         )
         set_session_manager(manager)
         try:
-            with TestClient(app) as c:
+            with TestClient(app, headers=owner_headers()) as c:
                 resp = c.get("/v1/tools", params={"user_id": "mira"})
         finally:
             set_session_manager(None)
@@ -491,13 +510,14 @@ class TestAdminEndpoints:
     def test_admin_config_redacts_secrets_and_reports_metadata(
         self, client, temp_config, tmp_path,
     ):
-        RuntimeConfig(
+        _write_cfg(
+            temp_config,
             data_dir=str(tmp_path / "data"),
             llm_backend="provider",
             llm_base_url="https://provider.example/v1",
             llm_model="demo-model",
             llm_api_key="secret-key",
-        ).write_yaml(str(temp_config))
+        )
 
         resp = client.get("/admin/config")
 
@@ -517,12 +537,13 @@ class TestAdminEndpoints:
     def test_admin_status_reports_validation_warnings(
         self, client, temp_config, tmp_path,
     ):
-        RuntimeConfig(
+        _write_cfg(
+            temp_config,
             data_dir=str(tmp_path / "data"),
             llm_backend="provider",
             tools_enabled=True,
             cors_origins=["https://example.test"],
-        ).write_yaml(str(temp_config))
+        )
 
         resp = client.get("/admin/status")
 
@@ -560,11 +581,12 @@ class TestAdminEndpoints:
     def test_admin_config_preserves_secret_when_blank(
         self, client, temp_config, tmp_path,
     ):
-        RuntimeConfig(
+        _write_cfg(
+            temp_config,
             data_dir=str(tmp_path / "data"),
             llm_backend="mock",
             llm_api_key="keep-me",
-        ).write_yaml(str(temp_config))
+        )
 
         resp = client.post(
             "/admin/config",
@@ -579,11 +601,12 @@ class TestAdminEndpoints:
     def test_admin_config_clear_secret_removes_stored_value(
         self, client, temp_config, tmp_path,
     ):
-        RuntimeConfig(
+        _write_cfg(
+            temp_config,
             data_dir=str(tmp_path / "data"),
             llm_backend="mock",
             llm_api_key="remove-me",
-        ).write_yaml(str(temp_config))
+        )
 
         resp = client.post(
             "/admin/config",
@@ -602,10 +625,11 @@ class TestAdminEndpoints:
     def test_admin_config_sets_owner_chat_id(
         self, client, temp_config, tmp_path,
     ):
-        RuntimeConfig(
+        _write_cfg(
+            temp_config,
             data_dir=str(tmp_path / "data"),
             owner_chat_id="",
-        ).write_yaml(str(temp_config))
+        )
 
         resp = client.post(
             "/admin/config", json={"owner_chat_id": "123456789"},
@@ -628,11 +652,12 @@ class TestAdminEndpoints:
     ):
         # owner_chat_id starts populated; we POST a payload that doesn't
         # mention it — it must NOT get cleared to defaults.
-        RuntimeConfig(
+        _write_cfg(
+            temp_config,
             data_dir=str(tmp_path / "data"),
             llm_backend="mock",
             owner_chat_id="9999",
-        ).write_yaml(str(temp_config))
+        )
 
         resp = client.post(
             "/admin/config",
@@ -648,7 +673,8 @@ class TestAdminEndpoints:
         """The original bug: POSTing one field used to wipe everything else
         to schema defaults (e.g. llm_base_url -> empty, allowlist -> []).
         After the leave-unchanged refactor, partial POSTs are safe."""
-        RuntimeConfig(
+        _write_cfg(
+            temp_config,
             data_dir=str(tmp_path / "data"),
             llm_backend="openai_compatible",
             llm_base_url="http://prod-llm/v1",
@@ -672,7 +698,7 @@ class TestAdminEndpoints:
             learning_max_seconds_per_day=3600.0,
             metabolism_min_elapsed_days=2.0,
             owner_chat_id="123456789",
-        ).write_yaml(str(temp_config))
+        )
 
         # Partial POST: change exactly one knob.
         resp = client.post(
@@ -711,7 +737,8 @@ class TestAdminEndpoints:
         self, client, temp_config, tmp_path,
     ):
         """POSTing ``{}`` should be a complete no-op — nothing changes."""
-        RuntimeConfig(
+        _write_cfg(
+            temp_config,
             data_dir=str(tmp_path / "data"),
             llm_backend="openai_compatible",
             llm_base_url="http://prod-llm/v1",
@@ -720,7 +747,7 @@ class TestAdminEndpoints:
             character_independence=True,
             tools_enabled=True,
             owner_chat_id="123456789",
-        ).write_yaml(str(temp_config))
+        )
 
         resp = client.post("/admin/config", json={})
         assert resp.status_code == 200
@@ -734,32 +761,33 @@ class TestAdminEndpoints:
         assert saved.owner_chat_id == "123456789"
 
     def test_admin_routes_require_auth_when_key_configured(self, authed_client):
+        chat_headers = {"Authorization": "Bearer test-token-abc"}
+        owner_auth = {"Authorization": "Bearer test-owner-abc"}
         assert authed_client.get("/admin/status").status_code == 401
         assert authed_client.get("/admin/config").status_code == 401
         assert authed_client.get("/admin/persona/state").status_code == 401
+        assert authed_client.get("/admin/status", headers=chat_headers).status_code == 401
         assert authed_client.post(
             "/admin/config", json={"clear_api_key": True},
         ).status_code == 401
+        assert authed_client.post(
+            "/admin/config", json={"clear_api_key": True}, headers=chat_headers,
+        ).status_code == 401
 
-        ok = authed_client.get(
-            "/admin/status",
-            headers={"Authorization": "Bearer test-token-abc"},
-        )
+        ok = authed_client.get("/admin/status", headers=owner_auth)
         assert ok.status_code == 200
 
-        persona = authed_client.get(
-            "/admin/persona/state",
-            headers={"Authorization": "Bearer test-token-abc"},
-        )
+        persona = authed_client.get("/admin/persona/state", headers=owner_auth)
         assert persona.status_code == 200
 
     def test_admin_setup_state_can_be_completed(
         self, client, temp_config, tmp_path,
     ):
-        RuntimeConfig(
+        _write_cfg(
+            temp_config,
             data_dir=str(tmp_path / "data"),
             llm_backend="mock",
-        ).write_yaml(str(temp_config))
+        )
 
         before = client.get("/admin/status").json()["setup"]
         assert before["completed"] is False
@@ -800,10 +828,11 @@ class TestAdminEndpoints:
     def test_admin_test_llm_reports_missing_provider_config(
         self, client, temp_config, tmp_path,
     ):
-        RuntimeConfig(
+        _write_cfg(
+            temp_config,
             data_dir=str(tmp_path / "data"),
             llm_backend="provider",
-        ).write_yaml(str(temp_config))
+        )
 
         resp = client.post("/admin/test/llm", json={})
 
@@ -818,10 +847,11 @@ class TestAdminEndpoints:
     def test_admin_test_llm_requires_live_roundtrip_for_draft_openai_config(
         self, client, temp_config, tmp_path,
     ):
-        RuntimeConfig(
+        _write_cfg(
+            temp_config,
             data_dir=str(tmp_path / "data"),
             llm_backend="mock",
-        ).write_yaml(str(temp_config))
+        )
 
         resp = client.post(
             "/admin/test/llm",
@@ -842,10 +872,11 @@ class TestAdminEndpoints:
     def test_admin_test_llm_openai_compatible_no_key_can_run_live(
         self, client, temp_config, tmp_path, monkeypatch,
     ):
-        RuntimeConfig(
+        _write_cfg(
+            temp_config,
             data_dir=str(tmp_path / "data"),
             llm_backend="mock",
-        ).write_yaml(str(temp_config))
+        )
 
         class _FakeBackend:
             def generate(self, system, user):
@@ -881,10 +912,11 @@ class TestAdminEndpoints:
     def test_admin_test_llm_codex_reports_missing_cli(
         self, client, temp_config, tmp_path, monkeypatch,
     ):
-        RuntimeConfig(
+        _write_cfg(
+            temp_config,
             data_dir=str(tmp_path / "data"),
             llm_backend="codex",
-        ).write_yaml(str(temp_config))
+        )
         monkeypatch.setattr(interface_api, "codex_cli_available", lambda: False)
 
         resp = client.post("/admin/test/llm", json={})
@@ -898,10 +930,11 @@ class TestAdminEndpoints:
     def test_admin_live_llm_error_explains_recovery_and_test_clears_warning(
         self, client, temp_config, tmp_path, monkeypatch,
     ):
-        RuntimeConfig(
+        _write_cfg(
+            temp_config,
             data_dir=str(tmp_path / "data"),
             llm_backend="codex",
-        ).write_yaml(str(temp_config))
+        )
         monkeypatch.setattr(interface_api, "codex_cli_available", lambda: True)
 
         class Backend:
@@ -931,11 +964,12 @@ class TestAdminEndpoints:
     def test_admin_codex_models_returns_cli_catalog(
         self, client, temp_config, tmp_path, monkeypatch,
     ):
-        RuntimeConfig(
+        _write_cfg(
+            temp_config,
             data_dir=str(tmp_path / "data"),
             llm_backend="codex",
             llm_model="gpt-test",
-        ).write_yaml(str(temp_config))
+        )
         monkeypatch.setattr(interface_api, "codex_cli_available", lambda: True)
         monkeypatch.setattr(
             interface_api,
@@ -955,10 +989,11 @@ class TestAdminEndpoints:
     def test_admin_codex_models_reports_missing_cli(
         self, client, temp_config, tmp_path, monkeypatch,
     ):
-        RuntimeConfig(
+        _write_cfg(
+            temp_config,
             data_dir=str(tmp_path / "data"),
             llm_backend="codex",
-        ).write_yaml(str(temp_config))
+        )
         monkeypatch.setattr(interface_api, "codex_cli_available", lambda: False)
 
         resp = client.get("/admin/codex/models")
@@ -973,10 +1008,11 @@ class TestAdminEndpoints:
     def test_admin_test_llm_rejects_mock_backend(
         self, client, temp_config, tmp_path,
     ):
-        RuntimeConfig(
+        _write_cfg(
+            temp_config,
             data_dir=str(tmp_path / "data"),
             llm_backend="mock",
-        ).write_yaml(str(temp_config))
+        )
 
         resp = client.post("/admin/test/llm", json={})
 
@@ -987,10 +1023,11 @@ class TestAdminEndpoints:
     def test_admin_test_telegram_reports_missing_token(
         self, client, temp_config, tmp_path,
     ):
-        RuntimeConfig(
+        _write_cfg(
+            temp_config,
             data_dir=str(tmp_path / "data"),
             telegram_token="",
-        ).write_yaml(str(temp_config))
+        )
 
         resp = client.post("/admin/test/telegram", json={})
 
@@ -1003,7 +1040,7 @@ class TestAdminEndpoints:
     def test_admin_test_telegram_validates_draft_allowlist(
         self, client, temp_config, tmp_path,
     ):
-        RuntimeConfig(data_dir=str(tmp_path / "data")).write_yaml(str(temp_config))
+        _write_cfg(temp_config, data_dir=str(tmp_path / "data"))
 
         resp = client.post(
             "/admin/test/telegram",
@@ -1025,7 +1062,7 @@ class TestAdminEndpoints:
     ):
         data_dir = tmp_path / "custom-data"
         workspace = tmp_path / "workspace"
-        RuntimeConfig(data_dir=str(data_dir)).write_yaml(str(temp_config))
+        _write_cfg(temp_config, data_dir=str(data_dir))
 
         resp = client.post(
             "/admin/test/storage",
@@ -1046,7 +1083,7 @@ class TestAdminEndpoints:
         self, client, temp_config, tmp_path,
     ):
         missing_dir = tmp_path / "missing-data"
-        RuntimeConfig(data_dir=str(missing_dir)).write_yaml(str(temp_config))
+        _write_cfg(temp_config, data_dir=str(missing_dir))
 
         resp = client.post(
             "/admin/test/storage",
@@ -1066,9 +1103,7 @@ class TestAdminEndpoints:
         data_dir = tmp_path / "data"
         data_dir.mkdir(exist_ok=True)
         (data_dir / "note.txt").write_text("hello")
-        RuntimeConfig(data_dir=str(data_dir), llm_backend="mock").write_yaml(
-            str(temp_config)
-        )
+        _write_cfg(temp_config, data_dir=str(data_dir), llm_backend="mock")
 
         resp = client.get("/admin/diagnostics")
 
@@ -1084,11 +1119,12 @@ class TestAdminEndpoints:
     def test_admin_export_config_redacts_secrets(
         self, client, temp_config, tmp_path,
     ):
-        RuntimeConfig(
+        _write_cfg(
+            temp_config,
             data_dir=str(tmp_path / "data"),
             llm_backend="provider",
             llm_api_key="secret-key",
-        ).write_yaml(str(temp_config))
+        )
 
         resp = client.get("/admin/export/config")
 
@@ -1106,11 +1142,12 @@ class TestAdminEndpoints:
         data_dir = tmp_path / "data"
         data_dir.mkdir()
         (data_dir / "memory.txt").write_text("private memory")
-        RuntimeConfig(
+        _write_cfg(
+            temp_config,
             data_dir=str(data_dir),
             llm_backend="mock",
             llm_api_key="secret-key",
-        ).write_yaml(str(temp_config))
+        )
 
         resp = client.post("/admin/backup", json={"include_data": True})
 
@@ -1198,9 +1235,7 @@ class TestAdminEndpoints:
         self, client, temp_config, tmp_path,
     ):
         data_dir = tmp_path / "data"
-        RuntimeConfig(data_dir=str(data_dir), llm_backend="mock").write_yaml(
-            str(temp_config)
-        )
+        _write_cfg(temp_config, data_dir=str(data_dir), llm_backend="mock")
         created = client.post("/admin/backup", json={"include_data": False}).json()
         filename = created["filename"]
 
@@ -1227,9 +1262,7 @@ class TestAdminEndpoints:
     def test_admin_backup_delete_rejects_path_input(
         self, client, temp_config, tmp_path,
     ):
-        RuntimeConfig(data_dir=str(tmp_path / "data"), llm_backend="mock").write_yaml(
-            str(temp_config)
-        )
+        _write_cfg(temp_config, data_dir=str(tmp_path / "data"), llm_backend="mock")
 
         resp = client.post(
             "/admin/backups/delete",
@@ -1244,9 +1277,7 @@ class TestAdminEndpoints:
     def test_admin_delete_skill_removes_imported_skill(
         self, client, temp_config, tmp_path,
     ):
-        RuntimeConfig(data_dir=str(tmp_path / "data"), llm_backend="mock").write_yaml(
-            str(temp_config)
-        )
+        _write_cfg(temp_config, data_dir=str(tmp_path / "data"), llm_backend="mock")
         imported = client.post(
             "/admin/skills/import",
             json={
@@ -1304,9 +1335,7 @@ class TestAdminEndpoints:
         self, client, temp_config, tmp_path,
     ):
         data_dir = tmp_path / "data"
-        RuntimeConfig(data_dir=str(data_dir), llm_backend="mock").write_yaml(
-            str(temp_config)
-        )
+        _write_cfg(temp_config, data_dir=str(data_dir), llm_backend="mock")
         client.post(
             "/v1/chat",
             json={"message": "hello", "user_id": "alice", "chat_id": "default"},
@@ -1360,6 +1389,8 @@ class TestAdminEndpoints:
         assert resp.status_code == 400
 
     def test_admin_test_routes_require_auth_when_key_configured(self, authed_client):
+        chat_headers = {"Authorization": "Bearer test-token-abc"}
+        owner_auth = {"Authorization": "Bearer test-owner-abc"}
         for path in (
             "/admin/test/llm",
             "/admin/test/telegram",
@@ -1367,16 +1398,15 @@ class TestAdminEndpoints:
             "/admin/backup",
         ):
             assert authed_client.post(path, json={}).status_code == 401
-            ok = authed_client.post(
-                path,
-                json={},
-                headers={"Authorization": "Bearer test-token-abc"},
-            )
+            assert authed_client.post(path, json={}, headers=chat_headers).status_code == 401
+            ok = authed_client.post(path, json={}, headers=owner_auth)
             assert ok.status_code == 200
 
     def test_admin_destructive_routes_require_auth_when_key_configured(
         self, authed_client,
     ):
+        chat_headers = {"Authorization": "Bearer test-token-abc"}
+        owner_auth = {"Authorization": "Bearer test-owner-abc"}
         reset_payload = {
             "session_key": "web:alice:default",
             "confirmation": "RESET web:alice:default",
@@ -1387,32 +1417,28 @@ class TestAdminEndpoints:
             "confirmation": "DELETE web:alice",
         }
 
+        assert authed_client.post("/admin/sessions/reset", json=reset_payload).status_code == 401
+        assert authed_client.post("/admin/users/delete", json=delete_payload).status_code == 401
         assert authed_client.post(
-            "/admin/sessions/reset", json=reset_payload,
+            "/admin/sessions/reset", json=reset_payload, headers=chat_headers,
         ).status_code == 401
         assert authed_client.post(
-            "/admin/users/delete", json=delete_payload,
+            "/admin/users/delete", json=delete_payload, headers=chat_headers,
         ).status_code == 401
 
         reset_authed = authed_client.post(
-            "/admin/sessions/reset",
-            json=reset_payload,
-            headers={"Authorization": "Bearer test-token-abc"},
+            "/admin/sessions/reset", json=reset_payload, headers=owner_auth,
         )
         delete_authed = authed_client.post(
-            "/admin/users/delete",
-            json=delete_payload,
-            headers={"Authorization": "Bearer test-token-abc"},
+            "/admin/users/delete", json=delete_payload, headers=owner_auth,
         )
         assert reset_authed.status_code == 404
         assert delete_authed.status_code == 404
 
         for path in ("/admin/diagnostics", "/admin/export/config"):
             assert authed_client.get(path).status_code == 401
-            ok = authed_client.get(
-                path,
-                headers={"Authorization": "Bearer test-token-abc"},
-            )
+            assert authed_client.get(path, headers=chat_headers).status_code == 401
+            ok = authed_client.get(path, headers=owner_auth)
             assert ok.status_code == 200
 
 
@@ -1672,7 +1698,7 @@ class TestDeleteUser:
 
     def test_openrook_client_delete_user_helper(self, client):
         self._chat_once(client, user_id="gary")
-        sdk = OpenRookClient(base_url="http://testserver")
+        sdk = OpenRookClient(base_url="http://testserver", owner_token=TEST_OWNER_TOKEN)
         sdk._session = client  # reuse TestClient for in-process request
         body = sdk.delete_user("gary")
         assert body["deleted"] is True

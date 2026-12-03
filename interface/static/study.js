@@ -8,7 +8,7 @@ const $ = (id) => document.getElementById(id);
 
 function token() {
   try {
-    return sessionStorage.getItem("openrook_owner_token") || sessionStorage.getItem("openrook_api_token") || "";
+    return sessionStorage.getItem("openrook_owner_token") || "";
   } catch { return ""; }
 }
 
@@ -17,7 +17,7 @@ async function ownerFetch(url) {
   const res = await fetch(url, { headers });
   if (res.status === 401) {
     $("tokenBtn")?.click();
-    throw new Error("Unauthorized. Set the API token for this browser session.");
+    throw new Error("Unauthorized. Set the owner token for this browser session.");
   }
   return res;
 }

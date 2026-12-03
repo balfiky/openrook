@@ -12,6 +12,7 @@ from pathlib import Path
 from config.environment import project_env
 from runtime.app import OpenRookApp
 from runtime.config import RuntimeConfig
+from runtime.security import ensure_owner_token
 
 
 def _get_version() -> str:
@@ -51,7 +52,7 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
 
 def main() -> None:
     args = _parse_args()
-    config_path = Path(args.config).expanduser()
+    config_path = Path(args.config).expanduser().resolve()
     if not config_path.is_file():
         raise SystemExit(
             f"Runtime config not found: {config_path}. "
@@ -59,7 +60,7 @@ def main() -> None:
             "(use --config for a custom path)."
         )
     config = RuntimeConfig.from_yaml(str(config_path))
-    os.environ["OPENROOK_RUNTIME_CONFIG"] = str(config_path.resolve())
+    os.environ["OPENROOK_RUNTIME_CONFIG"] = str(config_path)
     from config.loader import reset_config
     reset_config()
     if config.llm_backend != "codex" and not (config.llm_model or "").strip():
@@ -73,6 +74,7 @@ def main() -> None:
         level=logging.INFO if args.verbose or not config.console_enabled else logging.WARNING,
         format="%(asctime)s %(name)s %(levelname)s %(message)s",
     )
+    ensure_owner_token(config, str(config_path))
     app = OpenRookApp(config)
     asyncio.run(app.run())
 

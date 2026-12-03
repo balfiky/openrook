@@ -992,9 +992,14 @@ def test_the_study_log_filters_what_was_held_back_and_what_misled(served):
     assert done["status"] == "complete" and done["thought"] == THOUGHT and done["openness"] == "mislead"
     log.think("", {"status": WRITTEN, "text": "x"})          # no entry: nothing happens
     # The routes offer the same two filters.
+    from tests.support.auth import TEST_OWNER_TOKEN, owner_headers
+
+    cfg = RuntimeConfig.from_yaml(interface_api.RUNTIME_CONFIG_PATH)
+    cfg.owner_token = TEST_OWNER_TOKEN
+    cfg.write_yaml(interface_api.RUNTIME_CONFIG_PATH)
     set_pipeline(SimpleNamespace(study_log=log, close=lambda: None))
     try:
-        with TestClient(app) as client:
+        with TestClient(app, headers=owner_headers()) as client:
             assert [e["turn_id"] for e in client.get("/study/entries", params={"held_back": "true"}).json()["entries"]] == ["hold_back"]
             body = client.get("/study/entries", params={"misled": "true"}).json()
             assert body["total"] == 1 and body["entries"][0]["thought"] == THOUGHT
@@ -1005,13 +1010,18 @@ def test_the_study_log_filters_what_was_held_back_and_what_misled(served):
 
 
 def test_a_long_thought_is_shortened_in_the_list_and_whole_in_the_entry():
+    from tests.support.auth import TEST_OWNER_TOKEN, owner_headers
+
     log = StudyLog()
     decision = choose(person(0.9))
     entry_id = log.begin(person="alice", turn_id="1", user_input="hi", decision=decision.to_dict(), counterfactual=None)
     log.think(entry_id, {"status": WRITTEN, "text": "word " * 200})
+    cfg = RuntimeConfig.from_yaml(interface_api.RUNTIME_CONFIG_PATH)
+    cfg.owner_token = TEST_OWNER_TOKEN
+    cfg.write_yaml(interface_api.RUNTIME_CONFIG_PATH)
     set_pipeline(SimpleNamespace(study_log=log, close=lambda: None))
     try:
-        with TestClient(app) as client:
+        with TestClient(app, headers=owner_headers()) as client:
             listed = client.get("/study/entries").json()["entries"][0]["thought"]
             assert len(listed) < 300 and listed.endswith("...")
             assert client.get(f"/study/entries/{entry_id}").json()["thought"] == "word " * 200

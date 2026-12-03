@@ -8,12 +8,14 @@ on ``interface.api`` keeps working.
 
 from __future__ import annotations
 
+import copy
 from pathlib import Path
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
 from pydantic import BaseModel, Field
 
 from interface import api as api_mod
+from runtime.security import generate_owner_token
 
 router = APIRouter(dependencies=[Depends(api_mod._require_owner)])
 
@@ -82,9 +84,33 @@ async def _offered(offer: dict, consider: bool, user_id: str = "") -> dict:
     decision = await _consider(offer["id"], user_id) if consider else None
     from runtime.life_history import LifeHistoryStore
 
-    with LifeHistoryStore(api_mod._load_runtime_config()) as store:
+    config = api_mod._load_runtime_config()
+    with LifeHistoryStore(config) as store:
         offer = store.get_offer(offer["id"], with_text=False)
-    return {"ok": True, "offer": offer, "decision": decision}
+    payload: dict = {"ok": True, "offer": offer, "decision": decision}
+    # Offering the first document during setup creates character state (closing the
+    # setup window), so generate and save the owner token now so step 6 can finish.
+    if not (config.owner_token or "").strip():
+        resolved_path = str(Path(api_mod.RUNTIME_CONFIG_PATH).expanduser().resolve())
+        candidate = generate_owner_token()
+        staged = copy.copy(config)
+        staged.owner_token = candidate
+        try:
+            staged.write_yaml(resolved_path)
+        except OSError as exc:
+            safe_err = str(exc).replace(candidate, "[redacted]")
+            api_mod._log.error(
+                "Could not save generated owner_token to %s: %s",
+                resolved_path,
+                safe_err,
+            )
+            api_mod._owner_token_save_failed.add(resolved_path)
+        else:
+            config.owner_token = candidate
+            api_mod._owner_token_save_failed.discard(resolved_path)
+            api_mod._sync_owner_token_secrets(config)
+            payload["generated_owner_token"] = candidate
+    return payload
 
 
 @router.post("/admin/life/experiences/file")

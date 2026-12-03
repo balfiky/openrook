@@ -118,7 +118,7 @@ UI does not retain the visible transcript after a page reload.
   first and can be restored. A personality is authored once and is not edited in place.
 - **Study** (`/settings#study`) is the owner-only study log: every turn's reading,
   decision, private thought, how open it chose to be, what random element was involved,
-  and what was said. Set `owner_token` to separate this area from the chat token.
+  and what was said. Access requires `owner_token`.
 - **Its own life** (`life_enabled`, `life_wake_interval_seconds`, `life_calls_per_hour`,
   `life_actions_per_wake`): between conversations it wakes at that interval and decides for
   itself whether to rest, reflect, pursue something with its own tools, or write to a
@@ -382,22 +382,22 @@ For a LAN/public bind, point `openrook-web` at a public host:
 openrook-web --host 0.0.0.0 --port 8000 --config runtime_config.yaml
 ```
 
-Authentication is opt-in. With no `api_key` set in `runtime_config.yaml`,
-the surface is open — same convention as Ollama, LM Studio, and Jupyter
-defaults. `openrook-web` prints a one-screen warning to stderr when binding
-to a non-loopback host without a token, so you know the surface is
-reachable from the network.
+The owner area (Study, Settings, `/admin/*`, `/debug`, `/config`, session end/rest, the debug
+port, and the internal `/v1` routes) always requires `owner_token`. Both setup paths
+(`openrook-setup` and the browser wizard) generate a strong random `owner_token` and show it
+once; an install without one generates and saves one on start whenever setup is complete, a
+character is living or has lived, or the configuration is not the untouched default (logging
+where to find it, never the token itself), and on the first refused owner request if a running
+install closes the setup window without a token. The owner token can be replaced or rotated in
+Settings, and cannot be cleared. Only the routes needed by the first-run wizard are reachable
+without a token while setup is incomplete and no character is living or has lived.
 
-If you want bearer-token auth (e.g., when exposing to a tailnet that has
-more than just you on it, or to the public internet), set
-`api_key: <a-strong-token>` in `runtime_config.yaml` and restart. Clients
-then send `Authorization: Bearer <api_key>` against `/chat`, `/admin/*`,
-`/v1/*`, `/ws`, and other protected endpoints. The `/admin → API Token`
-button stores the token in the browser session.
-
-To keep the owner area (Study, Settings, `/admin/*`, `/debug`, the internal `/v1` routes) apart
-from chat, also set `owner_token`. Where it is set, the owner area needs it and the chat token
-alone is refused there; with none set, the owner area follows `api_key`.
+Chat authentication (`api_key`) remains opt-in: with no `api_key` set in `runtime_config.yaml`,
+chat routes (`/chat`, `/v1/chat`, `/ws`, `/session/history`) stay open — same convention as
+Ollama, LM Studio, and Jupyter defaults. `openrook-web` prints a one-screen warning to stderr
+when binding to a non-loopback host without `api_key`. Setting `api_key: <a-strong-token>`
+protects chat routes with `Authorization: Bearer <api_key>`, and the chat token is never
+accepted in the owner area.
 
 To remove a local OpenRook workspace:
 
@@ -589,7 +589,7 @@ OpenAPI docs at http://127.0.0.1:8000/docs when the server is running.
 
 Before exposing OpenRook beyond localhost:
 
-- Set `api_key` so admin and chat endpoints require bearer auth, and `owner_token` so a chat user cannot reach the owner area or the study log
+- Keep your generated `owner_token` private (it protects Settings, Study, debug, and session-management endpoints), and set `api_key` if chat endpoints should also require bearer auth
 - Keep `tools_enabled: false` and `shell_tool_enabled: false` unless explicitly needed
 - Use first-class read-only tools for routine host facts; shell is a separate local-command surface
 - Set Telegram allowlists before enabling a bot

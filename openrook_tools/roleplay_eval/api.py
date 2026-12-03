@@ -16,8 +16,8 @@ import httpx
 
 REDACTED = "[redacted]"
 # Routes behind the owner token; everything else (chat) uses the chat key.
-_OWNER_AREAS = {"/admin", "/study", "/debug", "/config"}
-_OWNER_V1 = {"profiles", "memory", "persona", "tools", "config", "soul", "users"}
+_OWNER_AREAS = {"/admin", "/study", "/debug", "/config", "/rest"}
+_OWNER_V1 = {"profiles", "memory", "persona", "tools", "config", "soul", "users", "sessions", "owner", "research"}
 _SECRET_FIELD = re.compile(
     r"authorization|api[_-]?key|password|secret|credentials|cookie|(?:^|_)token$", re.I
 )
@@ -111,11 +111,11 @@ class PublicAPI:
         transport: httpx.AsyncBaseTransport | None = None,
     ):
         self.base_url = validate_destination(base_url)
-        self._owner_headers = {"Authorization": f"Bearer {owner_key or key}"} if (owner_key or key) else {}
+        self._chat_headers = {"Authorization": f"Bearer {key}"} if key else {}
+        self._owner_headers = {"Authorization": f"Bearer {owner_key}"} if owner_key else {}
         self.client = httpx.AsyncClient(
             base_url=self.base_url + "/",
             timeout=httpx.Timeout(timeout),
-            headers={"Authorization": f"Bearer {key}"} if key else {},
             transport=transport,
             follow_redirects=False,
             trust_env=False,
@@ -123,16 +123,21 @@ class PublicAPI:
 
     @staticmethod
     def _is_owner_path(path: str) -> bool:
-        parts = path.strip("/").split("?", 1)[0].split("/")
+        clean = path.split("?", 1)[0].strip("/")
+        if clean == "session/end":
+            return True
+        parts = clean.split("/")
         if parts[0] == "v1":
-            return len(parts) > 1 and (parts[1] in _OWNER_V1 or (
-                parts[1] == "sessions" and (len(parts) < 3 or parts[2] not in {"end", "rest"})))
+            return len(parts) > 1 and parts[1] in _OWNER_V1
         return "/" + parts[0] in _OWNER_AREAS
 
     async def request(self, method: str, path: str, **kwargs) -> Response:
         started = time.monotonic()
-        if self._is_owner_path(path) and self._owner_headers:
-            kwargs["headers"] = {**self._owner_headers, **kwargs.get("headers", {})}
+        auth_headers = self._owner_headers if self._is_owner_path(path) else self._chat_headers
+        extra_headers = kwargs.get("headers") or {}
+        merged = {**auth_headers, **extra_headers}
+        if merged:
+            kwargs["headers"] = merged
         try:
             response = await self.client.request(method, path.lstrip("/"), **kwargs)
             try:
