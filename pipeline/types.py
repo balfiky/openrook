@@ -260,6 +260,10 @@ class _TurnState:
     matched_lies: dict[str, list[Any]] = field(default_factory=dict)
     standing_lies: list[dict[str, Any]] = field(default_factory=list)
     lies_marked_known: list[dict[str, Any]] = field(default_factory=list)
+    # In-conversation self-action proposal, permission/execution record, and receipt (non-research only).
+    self_action_proposal: Any = None
+    self_action_record: dict[str, Any] | None = None
+    self_action_receipt: Any = None
     elapsed: float = 0.0
     trust_delta: float = 0.0
     short_replies: bool = False

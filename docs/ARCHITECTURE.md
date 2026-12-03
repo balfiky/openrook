@@ -100,7 +100,7 @@ interventions, and provider/tool records remain distinguishable. See
   <img src="diagrams/single-turn-cognitive-flow-light.svg" alt="Five conversation stages with a separate lane for possible model calls and a separate session-end consolidation path." width="100%">
 </picture>
 
-The active conversational policy is `willingness-1.8` (research mode keeps `willingness-1.6`). The diagram above records
+The active conversational policy is `willingness-1.9` (research mode keeps `willingness-1.6`). The diagram above records
 an earlier flow; inner dialogue, defense filtering, anticipation and threshold agency
 were removed and select nothing. The current path is:
 
@@ -118,8 +118,8 @@ Code entry point: `pipeline/core.py::CognitivePipeline.process`.
 
 | Stage | Work | Model calls |
 |---|---|---|
-| `_stage_pre_pass` | The model's reading of the message, including what each task asks a capability for; context retrieval, relationship integration and pure utility choice; persist grants before execution | 1 for the reading (2 with its one retry) |
-| `_stage_deliberation` | Carry out granted components as the reading reported them: a committed operation directly, a plan continuation, learning intake, a generated file, or model tool selection for an open request; shared executor, operator gates and scoped receipts | None for a committed operation or a task that names no capability; otherwise tool selection, a file draft or a learning digest |
+| `_stage_pre_pass` | The model's reading of the message, including what each task asks a capability for; optional state-gated action proposal (`ACTION_PROPOSAL_CALLS = 1`, non-research only); context retrieval, relationship integration and pure utility choice; persist grants before execution | 1 for the reading (2 with its one retry), plus 0–1 optional action proposal |
+| `_stage_deliberation` | Carry out granted components as the reading reported them (committed operation, plan continuation, learning intake, generated file, or model tool selection) and, separately in a `self` execution scope, any selected `act` intention gated by `own_tool_permission` without chat confirmation; shared executor and scoped receipts | None for a committed operation, an own `act`, or a task that names no capability; otherwise tool selection, a file draft or a learning digest |
 | `_stage_generate` | Express the committed continuous stance and grants; chosen silence skips generation | 0–1 |
 | `_stage_self_check` | Structural checks and the model's review of each draft against the frozen decision; severity ranking; bounded rewrites, quoted-span excision and one protected final delivery attempt | 1 for the review (up to 6), plus 0–4 rewrites |
 | `_stage_post_process` | Actual input/decision/delivery records, resource drain, bounded trust update, optional ordinary self-development and debug; chat turn's pre-reply private thought snapshot is queued to run after the reply returns (`pipeline/pending_thought.py`) | 0–1 (plus deferred private thought after reply return) |
@@ -225,9 +225,10 @@ carries structured opinion, interest, taste, attitude and style weights as
 appraisal. Person-specific attitude affects allocation and cooperation cost.
 Choice inputs retain the exact self snapshot. Display affect and strategy
 labels describe the result; they do not choose tools or response instructions.
-Since `willingness-1.5` (revised in `willingness-1.7` / `willingness-1.8`, [Round E1](development/round-e1-openness.md))
-the decision also chooses how open the character is per request component: `open`,
-`hold_back`, or `mislead`. Honesty is a steep, finite additive price (`honesty_price`,
+Since `willingness-1.5` (revised in `willingness-1.7` / `willingness-1.8` / `willingness-1.9`, [Round E1](development/round-e1-openness.md), [Round F1](development/round-f1-self-actions.md))
+the decision also chooses how open the character is per request component (`open`,
+`hold_back`, or `mislead`) and for any selected in-conversation `act` intention (`open` or
+`hold_back` only — never `mislead`). Honesty is a steep, finite additive price (`honesty_price`,
 with no wall), weighed against six named reasons (`fear_of_consequences`, `self_image`,
 `kindness`, `gain`, `loyalty`, `survival`), distrust stake, resentment, closeness,
 per-part `claim_checkability`, per-person `RelationshipDynamics.scrutiny` (`STATE_VERSION = 3`,

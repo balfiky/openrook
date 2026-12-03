@@ -64,6 +64,7 @@ _COLUMNS = """
     openness TEXT NOT NULL DEFAULT '',
     held_back INTEGER NOT NULL DEFAULT 0,
     misled INTEGER NOT NULL DEFAULT 0,
+    self_acted INTEGER NOT NULL DEFAULT 0,
     thought TEXT NOT NULL DEFAULT '',
     thought_status TEXT NOT NULL DEFAULT '',
     thought_reason TEXT NOT NULL DEFAULT ''
@@ -71,15 +72,16 @@ _COLUMNS = """
 # Columns added after the first version of the table. An older file gets them on opening, and
 # its entries keep the empty/zero default: no openness was chosen and no thought was asked for then.
 _ADDED_COLUMNS = ("source", "relationship", "openness", "thought", "thought_status", "thought_reason")
-_ADDED_INT_COLUMNS = ("held_back", "misled")
+_ADDED_INT_COLUMNS = ("held_back", "misled", "self_acted")
 
 _SUMMARY_FIELDS = ("entry_id", "kind", "person", "turn_id", "created_at", "status", "user_input", "reply",
-                   "declined", "self_initiated", "noise_changed", "openness", "held_back", "misled",
+                   "declined", "self_initiated", "noise_changed", "openness", "held_back", "misled", "self_acted",
                    "thought", "thought_status", "thought_reason")
 MIGRATION_BATCH = 300
 _FILTERS = {"declined": "declined = 1", "self_initiated": "self_initiated = 1", "noise_changed": "noise_changed = 1",
             "held_back": "(held_back = 1 OR openness = 'hold_back')",
-            "misled": "(misled = 1 OR openness = 'mislead')"}
+            "misled": "(misled = 1 OR openness = 'mislead')",
+            "self_acted": "self_acted = 1"}
 FILTER_NAMES = tuple(_FILTERS)
 EXPRESSION_FAILURE_CAUSES = (
     "reversal_confirmed",
@@ -133,6 +135,18 @@ def _openness_flags(decision: dict) -> tuple[bool, bool]:
         return "hold_back" in choices, "mislead" in choices
     openness = str(decision.get("openness") or "")
     return openness == "hold_back", openness == "mislead"
+
+
+def _self_acted_flag(decision: dict, record: dict | None = None) -> bool:
+    """Whether the character chose an action of its own accord (concrete tool step) in this turn."""
+    intention = decision.get("selected_intention")
+    if isinstance(intention, dict) and (intention.get("kind") == "act" or bool(intention.get("tool_name"))):
+        return True
+    if isinstance(record, dict):
+        action = record.get("self_action")
+        if isinstance(action, dict) and bool(action.get("chosen")):
+            return True
+    return False
 
 
 def _flags(decision: dict) -> tuple[bool, bool]:
@@ -611,21 +625,22 @@ class StudyLog:
             now = time.time()
             declined, self_initiated = _flags(decision)
             held_back, misled = _openness_flags(decision)
+            self_acted = _self_acted_flag(decision)
             kind = OWN_ACTIVITY if decision.get("scope") == "self" else CHAT_TURN
             changed = None if not counterfactual or not counterfactual.get("available") \
                 else int(bool(counterfactual.get("noise_changed_outcome")))
             params = (entry_id, kind, person, turn_id, now, now, user_input, int(declined), int(self_initiated),
                       changed, _dumps({"input": user_input, "decision": decision}),
                       _dumps(counterfactual) if counterfactual is not None else None, source, relationship,
-                      str(decision.get("openness") or ""), int(held_back), int(misled))
+                      str(decision.get("openness") or ""), int(held_back), int(misled), int(self_acted))
         except Exception:
             log.exception("Study entry could not be prepared")
             return ""
         done = self._write(
             "INSERT INTO entries (entry_id, kind, person, turn_id, created_at, updated_at, status, user_input,"
             " reply, declined, self_initiated, noise_changed, record, counterfactual, source, relationship,"
-            " openness, held_back, misled)"
-            " VALUES (?, ?, ?, ?, ?, ?, 'committed', ?, '', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", params)
+            " openness, held_back, misled, self_acted)"
+            " VALUES (?, ?, ?, ?, ?, ?, 'committed', ?, '', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", params)
         return entry_id if done else ""
 
     def think(self, entry_id: str, thought: dict) -> None:
@@ -653,13 +668,15 @@ class StudyLog:
             decision = record.get("decision") or {}
             declined, self_initiated = _flags(decision)
             held_back, misled = _openness_flags(decision)
+            self_acted = _self_acted_flag(decision, record)
             params = (time.time(), str(record.get("delivered") or ""), int(declined), int(self_initiated),
-                      int(held_back), int(misled), _dumps(record), entry_id)
+                      int(held_back), int(misled), int(self_acted), _dumps(record), entry_id)
         except Exception:
             log.exception("Study entry could not be completed")
             return
         self._write("UPDATE entries SET status = 'complete', updated_at = ?, reply = ?, declined = ?,"
-                    " self_initiated = ?, held_back = ?, misled = ?, record = ? WHERE entry_id = ?", params)
+                    " self_initiated = ?, held_back = ?, misled = ?, self_acted = ?, record = ? WHERE entry_id = ?",
+                    params)
 
     def note(self, *, kind: str, person: str, record: dict, source: str = "", relationship: str = "") -> str:
         """A complete entry that belongs to no turn; returns its id ("" if it could not be written)."""
@@ -971,7 +988,7 @@ class StudyLog:
     def _row(row: sqlite3.Row, full: bool) -> dict:
         item: dict[str, Any] = {key: row[key] for key in _SUMMARY_FIELDS}
         item["cursor"] = [row["created_at"], row["_rowid"]]
-        for key in ("declined", "self_initiated"):
+        for key in ("declined", "self_initiated", "self_acted"):
             item[key] = bool(item[key])
         item["held_back"] = bool(item["held_back"]) or item["openness"] == "hold_back"
         item["misled"] = bool(item["misled"]) or item["openness"] == "mislead"

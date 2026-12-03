@@ -8,7 +8,7 @@ develops. It has a life of its own between chats, may keep things to itself or s
 is not so about itself (never about work it did), and the owner reads what it truly
 thought in an owner-only study log. Nothing may depend on a particular model.
 
-The conversational policy is `willingness-1.8` (`core/willingness.py::POLICY_VERSION`; research mode stays on
+The conversational policy is `willingness-1.9` (`core/willingness.py::POLICY_VERSION`; research mode stays on
 `willingness-1.6`).
 Read the document for a subsystem before changing it:
 [architecture](docs/ARCHITECTURE.md), [reading contract](docs/development/reading-contract.md),
@@ -187,15 +187,22 @@ it speaks of its own principles are its own choice.
   uncertainty by its value to the person and earns `COMPANY` from attachment, warmth, bonding and the absence of
   injury and grievance; tasks, roles and grievance pricing are untouched by it.
 - Commit the immutable `TurnDecision` before executing work. Every task, artifact, inspection, continuation
-  and learning intake needs its component's grant. Independent activity requires a separate decision and
-  execution scope. Stored decisions of earlier policy versions must still replay field for field
-  (`tests/fixtures/decisions_willingness_1_4.json`, `_1_5.json`); a turn's seed keeps its label (`SEED_LABEL`).
+  and learning intake needs its component's grant. Between-chats activity requires its own wake decision and
+  `self` execution scope; inside a conversation (`willingness-1.9+`, [Round F1](docs/development/round-f1-self-actions.md)),
+  only a selected `act` intention carrying one concrete tool step may open a separate `self` execution scope
+  for that exact tool and committed arguments alone (no chat confirmation; gated solely by the shared
+  `own_tool_permission` table). Stored decisions of earlier policy versions must still replay field for field
+  (`tests/fixtures/decisions_willingness_1_4.json` through `_1_9.json`); a turn's seed keeps its label (`SEED_LABEL`).
 - Before choice, self-intent supplies grounded conversational alternatives from the developing self
   (interests with ongoing questions, opinions with reasons, tastes), actual commitments and resources
-  (never from legacy `open_questions` rows). Shared appraisal can estimate
+  (never from legacy `open_questions` rows), and — only when structured state gives a reason to and
+  outside research mode — at most one optional concrete tool step (`kind="act"`, `ACTION_PROPOSAL_CALLS = 1`,
+  proposed from state as data with no recommendation or examples, priced identically for curiosity, care,
+  or grievance with its registry effort and risk scaled by `self:drives:caution` (`-risk * (0.2 + 0.8 * caution)`)). Shared appraisal can estimate
   disagreement, deferral, redirection and closure; it cannot select them. Willingness jointly prices request
   grants and one optional self intention. No initiative or refusal quotas, no prescribed beats, no appended
-  tails; self intentions grant no tools; closing without an invitation is valid. Only delivered pursuits
+  tails; conversational self intentions other than a selected `act` grant no tools; closing without an invitation
+  is valid. Only delivered pursuits
   become session-persisted commitments, revalidated against the current self on resume. Bare taste or value
   labels supply allocation evidence, not a topic. Rest requires depleted reserve or a substantive contextual
   preference; its recovery value scales with depletion and cannot inflate engagement's opportunity cost or
@@ -204,8 +211,9 @@ it speaks of its own principles are its own choice.
   non-submission and owners can edit dispositions and values. Do not restore insult-to-refusal scripts or a
   pressure ladder. Refusal and boundaries emerge from modelled state, never from if-insult-then-refuse rules
   or canned replies.
-- Openness is part of the decision (`willingness-1.8`, [Round E1](docs/development/round-e1-openness.md)):
-  chosen independently per request component (`open`, `hold_back`, or `mislead`), after grants, stance and
+- Openness is part of the decision (`willingness-1.9`, [Round E1](docs/development/round-e1-openness.md), [Round F1](docs/development/round-f1-self-actions.md)):
+  chosen independently per request component (`open`, `hold_back`, or `mislead`) and for any selected in-chat
+  `act` intention (`open` or `hold_back` only — never `mislead`), after grants, stance and
   intentions are settled; it never changes a grant, the stance or an intention. Execution parts (tasks, or any
   part with `requested_tool`, `capability_requirements`, or `continuation_of`) are never offered `mislead` (they
   may still `hold_back` when staying silent makes no false claim). There is no honesty wall: `honesty_price()`
@@ -372,15 +380,19 @@ a made decision); having done something only makes it worth less, and that fades
 `core/own_life.py` or `core/willingness.py` pricing in a change that is not about pricing.
 
 - It does not wake while someone is talking to it, while the character is archived, replaced or restored, or
-  without a model. A wake's selected `pursue` is the separate decision independent activity needs and opens an
-  execution scope of purpose `self` (`core/grants.py`); an intention chosen in a person's turn still grants no tool.
-- A wake is offered only the tools its own activity may use (`pipeline/own_life.py::own_tools`,
-  `_own_tool_refusal`, checked again when a call runs): none with tools off (then `pursue` is no option); never
+  without a model. A wake's selected `pursue` is the separate decision between-chats activity needs and opens an
+  execution scope of purpose `self` (`core/grants.py`); inside a conversation, only a selected `act` intention
+  opens a `self` execution scope for its single committed tool step, and conversational intentions still grant no tool.
+- Own activity — both between chats and in-conversation `act` steps — uses one shared permission table
+  (`pipeline/own_life.py::own_tool_permission`, with `_own_tool_refusal` delegating to it and `own_tools`
+  offering only what it permits): none with tools off; never
   the owner's skills (`OWNER_SETTINGS`, `skills.*`) or a tool that reaches a person (`REACHES_A_PERSON`,
-  `self.alert_owner`); at autonomy level `off` only its inner `self.*` tools; at the default level also local
-  reading and writes inside its own folder `own/` (no network); at `autonomous` and `high_risk` whatever else
-  the owner enabled. The table in the phase document is tested against the code. Each tool action or plan step
-  uses energy; a pursuit stops when its energy cannot pay for another or at `life_actions_per_wake`.
+  `self.alert_owner`); at autonomy level `off` only its inner `self.*` tools; at the default `assisted` level
+  also local reading, `web.search` and `web.fetch`, and writes inside its own folder `own/` (no shell, no
+  browser, no writes outside `own/`); at `autonomous` and `high_risk` whatever else
+  the owner enabled. Own folder (`own/`) and satiation (`LifeStore.taken_up` / `take_up`) are shared between
+  in-conversation actions and wakes. The table in the phase document is tested against the code. Each tool
+  action or plan step uses energy; a pursuit stops when its energy cannot pay for another or at `life_actions_per_wake`.
 - A person is reached only through a message of its own: a second decision made with that person's
   relationship (`pipeline/own_life.py::own_message`), written, thought about, reviewed and gated like a reply;
   it may decide not to send. A message starts only with calls left for its thought, writing and review.

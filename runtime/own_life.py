@@ -202,12 +202,14 @@ class LifeStore:
                 exact_legacy = {
                     f"person:{rel_key}",
                     f"grievance:{rel_key}",
+                    f"care:{rel_key}",
                     f"backlog:session:{rel_key}",
                     f"follow_up:{rel_key}",
                 }
                 prefix_legacy = (
                     f"person:{rel_key}:",
                     f"grievance:{rel_key}:",
+                    f"care:{rel_key}:",
                     f"backlog:session:{rel_key}:",
                     f"follow_up:{rel_key}:",
                 )
@@ -391,7 +393,10 @@ class OwnLife:
     def attach(self, pipeline: Any, session_key: str, rel_key: str, user_id: str) -> None:
         pipeline.engine = self.mood.adopt(pipeline.engine)
         pipeline._shared_mood = self.mood
+        pipeline._own_life_store = self.store
         if session_key != LIFE_SESSION[0]:
+            pipeline._own_life_rel_key = rel_key
+            pipeline._own_life_session_key = session_key
             pipeline._life_observer = partial(self._observe_turn, session_key, rel_key)
             pipeline._known_people_provider = partial(self.other_known_people, rel_key, user_id, pipeline)
         if self._loop is None and _has_loop():

@@ -150,9 +150,12 @@ now supply character benefits/dislike costs, while unsupported benefits remain z
 The empty allocation remains available. Resource-backed rest can select silence.
 
 The frozen decision retains proposals, selected intention, topic/evidence references,
-alternative utilities and contributions. Self intentions are conversational only;
-their IDs cannot grant tools or repurpose a declined user task. Independent external
-execution still needs its own decision/scope and operator permission.
+alternative utilities and contributions. Conversational self intentions cannot grant
+tools or repurpose a declined user task. Since Round F1 (`willingness-1.9`,
+[Round F1](round-f1-self-actions.md)), a self intention of kind `act` may carry one
+concrete tool step proposed from state, which runs in its own `self` execution scope
+covering only that committed tool and arguments under the owner's own-activity
+permission table (never widening permissions or repurposing a user grant).
 
 ## Continuity, expression and review
 

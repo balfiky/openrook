@@ -202,7 +202,20 @@ def _summarize_for_generator(observations: list[ToolObservation], results: list[
     return "\n".join(parts)
 
 
-def _format_result_output(result: ToolResult, limit: int = 1200) -> str:
+OUTPUT_SUMMARY_CHARS = 1200
+
+
+def bound_tool_output(raw: str | None, limit: int = OUTPUT_SUMMARY_CHARS) -> str:
+    """Trim and bound raw tool output to ``limit`` characters for prompt summaries."""
+    text = str(raw or "").strip()
+    if not text:
+        return ""
+    if len(text) > limit:
+        return text[:limit].rstrip() + "..."
+    return text
+
+
+def _format_result_output(result: ToolResult, limit: int = OUTPUT_SUMMARY_CHARS) -> str:
     if result.tool_name not in {
         "shell.run_command",
         "system.hostname",
@@ -218,11 +231,9 @@ def _format_result_output(result: ToolResult, limit: int = 1200) -> str:
         "skills.import_markdown",
     } or not result.output:
         return ""
-    text = result.output.strip()
+    text = bound_tool_output(result.output, limit=limit)
     if not text:
         return ""
-    if len(text) > limit:
-        text = text[:limit].rstrip() + "..."
     return f"output={text!r}"
 
 

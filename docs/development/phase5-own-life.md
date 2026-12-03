@@ -177,15 +177,18 @@ What the table shows:
 
 All of it is in `pipeline/own_life.py`.
 
-**One decision, one scope.** The wake's decision is the "separate decision" that independent
+**One decision, one scope.** The wake's decision is the "separate decision" that between-chats
 activity needs. Its selected intention is what it may carry out, in an execution scope of purpose
-`self` (`core/grants.py`). Only a `pursue` intention of a decision of scope `self` with no request
-components opens that scope. An intention chosen in a person's turn still grants no tool, and a
+`self` (`core/grants.py`). Between chats, only a `pursue` intention of a decision of scope `self` with no request
+components opens that scope; inside a conversation (`willingness-1.9+`, [Round F1](round-f1-self-actions.md)),
+only a selected `act` intention carrying one concrete tool step opens a separate `self` scope for that
+exact tool and arguments alone. Conversational intentions still grant no tool, and a
 `contact` is a message, never a tool.
 
-**Its own tools.** The model proposes the calls (`config/prompts/autonomous_intent.md`). It is
-offered only the tools its own activity may use (`pipeline/own_life.py::own_tools`), and each call
-is held to the same rule again when it runs (`_own_tool_refusal`):
+**Its own tools.** Between chats the model proposes calls (`config/prompts/autonomous_intent.md`); inside a
+conversation `core/self_intent.py::propose_conversation_action` optionally proposes one concrete step from state.
+Both share the single permission table (`pipeline/own_life.py::own_tool_permission`, with `_own_tool_refusal`
+delegating to it and `own_tools` offering only what it permits):
 
 | Level | Its own activity may |
 |---|---|

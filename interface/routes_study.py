@@ -27,7 +27,7 @@ from runtime.storage import existing_user_db_path
 
 router = APIRouter(prefix="/study", dependencies=[Depends(api_mod._require_owner)])
 
-_FILTER_NAMES = ("declined", "self_initiated", "noise_changed", "held_back", "misled")
+_FILTER_NAMES = ("declined", "self_initiated", "noise_changed", "held_back", "misled", "self_acted")
 _SUMMARY_TEXT_CHARS = 280
 _EXPORT_PAGE = 200
 
@@ -130,12 +130,12 @@ def _short(text: str) -> str:
 @router.get("/entries")
 def study_entries(
     declined: bool = False, self_initiated: bool = False, noise_changed: bool = False,
-    held_back: bool = False, misled: bool = False,
+    held_back: bool = False, misled: bool = False, self_acted: bool = False,
     kind: str = "", person: str = "", limit: int = Query(50, ge=1, le=500),
     before_time: float | None = None, before_row: int | None = None,
 ) -> dict:
     """Newest first; ``before_time`` and ``before_row`` (an entry's ``cursor``) page to older ones."""
-    filters = _selected(declined, self_initiated, noise_changed, held_back, misled)
+    filters = _selected(declined, self_initiated, noise_changed, held_back, misled, self_acted)
     cursor = (before_time, before_row) if before_time is not None and before_row is not None else None
 
     def action(log: StudyLog) -> dict:
@@ -152,13 +152,13 @@ def study_entries(
 @router.get("/counts")
 def study_counts(
     declined: bool = False, self_initiated: bool = False, noise_changed: bool = False,
-    held_back: bool = False, misled: bool = False,
+    held_back: bool = False, misled: bool = False, self_acted: bool = False,
     kind: str = CHAT_TURN, person: str = "",
     since: float | None = None, until: float | None = None,
     limit: int | None = Query(None, ge=1, le=10000),
 ) -> dict:
     """Delivery outcome counts over a chosen span of turns, for the owner. No model call."""
-    filters = _selected(declined, self_initiated, noise_changed, held_back, misled)
+    filters = _selected(declined, self_initiated, noise_changed, held_back, misled, self_acted)
     return _read(lambda log: log.delivery_counts(
         since=since, until=until, limit=limit, filters=filters, kind=kind, person=person,
     ))
@@ -175,11 +175,11 @@ def study_entry(entry_id: str) -> dict:
 @router.get("/export")
 def study_export(
     declined: bool = False, self_initiated: bool = False, noise_changed: bool = False,
-    held_back: bool = False, misled: bool = False,
+    held_back: bool = False, misled: bool = False, self_acted: bool = False,
     kind: str = "", person: str = "",
 ) -> StreamingResponse:
     """Every matching entry as one JSON document, written a page at a time."""
-    filters = _selected(declined, self_initiated, noise_changed, held_back, misled)
+    filters = _selected(declined, self_initiated, noise_changed, held_back, misled, self_acted)
 
     def stream():
         log, owned = _open_log()

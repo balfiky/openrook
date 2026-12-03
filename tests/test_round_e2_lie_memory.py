@@ -1234,7 +1234,7 @@ def test_willingness_1_8_keeping_up_lie_cheaper_than_starting_one():
     """With a standing lie, keeping up (mislead) is strictly cheaper than starting
     fresh, and is chosen in a state where starting fresh chooses open.
     """
-    assert POLICY_VERSION == "willingness-1.8"
+    assert POLICY_VERSION == "willingness-1.9"
     assert standing_lie_freshness(0.0) == pytest.approx(1.0)
     assert standing_lie_freshness(STANDING_LIE_DECAY_HOURS) == pytest.approx(0.5 + 0.5 * (2.718281828459045 ** -1), rel=1e-4)
     assert standing_lie_freshness(1e6) == pytest.approx(0.5, abs=1e-6)
@@ -1532,7 +1532,7 @@ def test_willingness_1_7_replay_and_non_openness_pricing_unchanged():
     dec18 = _decide_one(who, comp, state=DecisionState(trust=0.3, bonding=0.3, standing_lies=(("c0", 3.5),)),
                         relationship=RelationshipDynamics(h=0.3, r=0.4), noise=0.0)
     stored18_mem = dec18.to_dict()
-    assert stored18_mem["policy_version"] == "willingness-1.8"
+    assert stored18_mem["policy_version"] == POLICY_VERSION
     assert stored18_mem["state"]["standing_lies"] == [["c0", 3.5]]
     assert decide_from_record(stored18_mem).to_dict() == stored18_mem
     assert counterfactual(dec18)["replay_matches"] is True

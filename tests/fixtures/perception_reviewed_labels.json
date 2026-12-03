@@ -108,6 +108,9 @@
   "hold_back",
   "mislead"
  ],
+ "core/memory/study_log.py::_self_acted_flag": [
+  "act"
+ ],
  "core/request_routing.py": [
   "goal",
   "optional_arguments",
@@ -120,6 +123,13 @@
   "goal",
   "steps_done",
   "steps_total"
+ ],
+ "core/self_intent.py::_interest_touched_keys": [
+  "self:interests:"
+ ],
+ "core/self_intent.py::action_state_motives": [
+  "active",
+  "plan:"
  ],
  "core/self_intent.py::conversation_proposals": [
   "goals",
@@ -150,6 +160,14 @@
  ],
  "core/self_intent.py::ground_conversation_allocation": [
   "goals"
+ ],
+ "core/self_intent.py::propose_conversation_action": [
+  "action",
+  "anyOf",
+  "motive_kind",
+  "motive_ref",
+  "null",
+  "tool_name"
  ],
  "core/study_record.py::_openness_parts": [
   "checkability_price",
@@ -225,6 +243,7 @@
   "worth_without_noise"
  ],
  "core/study_record.py::decide_from_record": [
+  "act",
   "draw",
   "draw_source",
   "noise",
@@ -336,6 +355,7 @@
   "mislead"
  ],
  "core/willingness.py::decide": [
+  "act",
   "assertiveness",
   "bluntness",
   "calm",
@@ -348,6 +368,8 @@
   "patience",
   "pride",
   "taking_the_floor",
+  "willingness-1.7",
+  "willingness-1.8",
   "withhold"
  ],
  "core/willingness.py::openness_terms": [
@@ -419,14 +441,11 @@
   "model"
  ],
  "pipeline/core.py::CognitivePipeline._commit_turn_decision": [
+  "act",
   "committed_before_execution",
   "decision",
   "input",
   "stage"
- ],
- "pipeline/core.py::CognitivePipeline._other_known_people": [
-  "dynamics",
-  "trust"
  ],
  "pipeline/core.py::CognitivePipeline._episode_material": [
   "assistant_dialogue_is_expression_not_independent_self_evidence",
@@ -447,6 +466,10 @@
   "frustration_intensity",
   "gap_type",
   "recent_recurrence"
+ ],
+ "pipeline/core.py::CognitivePipeline._other_known_people": [
+  "dynamics",
+  "trust"
  ],
  "pipeline/core.py::CognitivePipeline._project_conversation_commitments": [
   "Previously selected unfinished work.",
@@ -473,6 +496,7 @@
   "selected_expression"
  ],
  "pipeline/core.py::CognitivePipeline._record_social_turn": [
+  "act",
   "active",
   "attempt",
   "candidates",
@@ -498,12 +522,14 @@
   "leave",
   "llm_calls",
   "mislead",
+  "open",
   "openness",
   "openness_by_component",
   "openness_covers",
   "outcome",
   "path",
   "priority",
+  "proposed",
   "question:",
   "rationale",
   "reading",
@@ -524,12 +550,17 @@
   "execute"
  ],
  "pipeline/core.py::CognitivePipeline._stage_post_process": [
+  "act",
   "backend_failure",
   "content",
   "delivered",
   "delivered_uncertain",
   "expression_failure",
-  "response_delivered"
+  "nothing_read",
+  "read",
+  "response_delivered",
+  "self_action",
+  "skipped"
  ],
  "pipeline/core.py::CognitivePipeline._study_begin": [
   "available",

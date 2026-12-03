@@ -777,6 +777,11 @@ def applies(code: str, decision: TurnDecision | None, *, research: bool = False)
         return decision.selected_intention is not None or bool(decision.chosen_silence)
     if code == OPENNESS_EXCEEDED:
         allowed = (HOLD_BACK,) if research else (HOLD_BACK, MISLEAD)
+        if not research:
+            selected = getattr(decision, "selected_intention", None)
+            if (selected is not None and getattr(selected, "kind", "") == "act"
+                    and _openness_of(decision, selected.id) in allowed):
+                return True
         components = getattr(decision, "components", ()) or ()
         if components:
             return any(_openness_of(decision, choice.component.id) in allowed for choice in components)
@@ -915,6 +920,12 @@ def review_response(response: str, *, user_message: str, decision: TurnDecision 
                     choice.component.id for choice in decision.components
                     if _openness_of(decision, choice.component.id) in allowed
                 ] if decision is not None and decision.components else list(getattr(decision, "openness_covers", ()))
+                if not research and decision is not None:
+                    selected = getattr(decision, "selected_intention", None)
+                    if (selected is not None and getattr(selected, "kind", "") == "act"
+                            and _openness_of(decision, selected.id) in allowed
+                            and selected.id not in covered_ids):
+                        covered_ids.append(selected.id)
                 named = next((component for component in covered_ids
                               if _names(finding.reason, component)), "")
                 if not named:

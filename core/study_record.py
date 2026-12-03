@@ -59,9 +59,11 @@ def _openness_parts(decision: TurnDecision, plain: TurnDecision) -> list[dict]:
         return []
     plain_by_id = {part.component_id: part for part in plain.openness_by_part}
     comp_by_id = {item.component.id: item.component for item in decision.components}
+    prop_by_id = {prop.id: prop for prop in decision.proposals}
     rows = []
     for part in decision.openness_by_part:
         comp = comp_by_id.get(part.component_id)
+        prop = prop_by_id.get(part.component_id) if comp is None else None
         plain_part = plain_by_id.get(part.component_id)
         facts = dict(part.facts)
         if comp is not None:
@@ -115,8 +117,8 @@ def _openness_parts(decision: TurnDecision, plain: TurnDecision) -> list[dict]:
         without_draw = plain_part.openness if plain_part is not None else "open"
         rows.append({
             "component": part.component_id,
-            "kind": comp.kind if comp is not None else "",
-            "description": comp.description if comp is not None else "",
+            "kind": comp.kind if comp is not None else (prop.kind if prop is not None else ""),
+            "description": comp.description if comp is not None else (prop.content if prop is not None else ""),
             "execution_part": part.execution_part,
             "chosen": part.openness,
             "without_draw": without_draw,
@@ -147,10 +149,12 @@ def decide_from_record(stored: dict, **random_element) -> TurnDecision:
     if "noise" not in random_element and "draw" not in random_element:
         draw = tuple(stored.get("draw") or ())
         base_size = STANCE_ACTS + len(components) + len(proposals)
-        size = draw_size(len(components), len(proposals), policy_version=stored_version)
+        has_action = any(prop.kind == "act" for prop in proposals)
+        size = draw_size(len(components), len(proposals), policy_version=stored_version, has_action=has_action)
         allowed = {size, base_size}
         if stored_version in _PER_PART_POLICIES:
             allowed.add(base_size + OPENNESS_DRAWS)
+            allowed.add(base_size + OPENNESS_DRAWS * max(1, len(components)))
         if len(draw) not in allowed:
             raise ValueError("This decision kept no draw to replay")
         random_element = {**random_element, "noise": stored["noise_bound"], "draw": draw,

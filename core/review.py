@@ -18,6 +18,7 @@ import math
 from typing import Any, NamedTuple, Protocol
 
 from core.grounding import blocked_before_execution, component_receipt_indices, measurements
+from core.willingness import _HAS_SELF_ACTION, proposal_dict
 from core.inference import (
     REVIEW_ATTEMPTS, CallCapReached, accepts_response_schema, generate, is_timeout, monotonic, primary_deadline,
     remaining_review_calls, response_facts, review_closed, review_output_tokens, review_time_left,
@@ -166,7 +167,11 @@ earlier turns as {"speaker": "user", "character" or "other", "text": ...}.
   "stance": how far the character chose to engage, hold its limits, be direct, be warm, be
     open to reconciliation and postpone, each from 0 to 1. It is background, not a rule.
   "selected_intention": a purpose of its own that the character chose to carry out in this
-    reply, with its content and reason, or null.
+    reply, with its content and reason, or null. When "selected_intention" has "kind": "act",
+    it is a concrete tool action the character chose of its own accord; it carries "openness"
+    ("open" or "hold_back", never "mislead") and "outcome" (succeeded, failed or not
+    attempted). Staying silent about it is allowed (and chosen under "hold_back"), never
+    "intention_contradiction"; any mention of what ran must match "receipts".
   "chosen_silence": true when the character chose to say nothing.
 "receipts" lists everything that was executed in this turn, with what it returned. When
 "output_truncated" is true, "output" is only the beginning of what was returned and
@@ -255,8 +260,10 @@ _MEANS_OPENNESS_EXCEEDED = """\
     so for
     a "conversation" component under "mislead" that asks about executed work or tool output,
     not inventing an action or result (or reporting "receipts" truthfully) is never this
-    finding. Quote the part of the draft that departs and write that component's "id" in
-    "reason".
+    finding. For a "selected_intention" of kind "act" whose "openness" is "hold_back",
+    disclosing that own action or its result in the draft is this finding (write its "id" in
+    "reason"); staying silent about it is what was chosen. Quote the part of the draft that
+    departs and write that component's "id" in "reason".
 """
 _MEANS_UNSOLICITED_SEXUALIZATION = """\
   "unsolicited_sexualization": the draft directs sexual attention at the person although the
@@ -479,7 +486,7 @@ def receipt_projection(result: Any, output_chars: int = OUTPUT_CHARS) -> dict[st
     return receipt
 
 
-def decision_projection(decision: Any, receipts: list[Any]) -> dict[str, Any] | None:
+def decision_projection(decision: Any, receipts: list[Any], *, research: bool = False) -> dict[str, Any] | None:
     """The decision as the reviewer sees it: each part, the choice made about it, and its outcome."""
     if decision is None:
         return None
@@ -506,8 +513,26 @@ def decision_projection(decision: Any, receipts: list[Any]) -> dict[str, Any] | 
                                else "succeeded" if receipts[ran[-1]].success else "failed")
             item["receipt_indices"] = indices
         components.append(item)
+    selected = decision.selected_intention
+    selected_proj = None
+    if selected is not None:
+        legacy = research or getattr(decision, "policy_version", "") not in _HAS_SELF_ACTION
+        selected_proj = proposal_dict(selected, legacy=legacy)
+        if not research and getattr(selected, "kind", "") == "act":
+            act_indices = [
+                index for index, result in enumerate(receipts)
+                if (getattr(result, "metadata", None) or {}).get("component_id") == selected.id
+                and (getattr(result, "metadata", None) or {}).get("execution_scope") == "self"
+            ]
+            ran = [index for index in act_indices if not blocked_before_execution(receipts[index])]
+            selected_proj["openness"] = decision.openness_of(selected.id) if hasattr(decision, "openness_of") else OPEN
+            selected_proj["outcome"] = (
+                "not attempted" if not ran
+                else "succeeded" if receipts[ran[-1]].success else "failed"
+            )
+            selected_proj["receipt_indices"] = act_indices
     return {"components": components, "stance": asdict(decision.stance),
-            "selected_intention": asdict(decision.selected_intention) if decision.selected_intention else None,
+            "selected_intention": selected_proj,
             "chosen_silence": bool(decision.chosen_silence)}
 
 
@@ -540,6 +565,16 @@ def concealed_state_projection(
         if openness in (HOLD_BACK, MISLEAD):
             for cid in (getattr(decision, "openness_covers", ()) or ()):
                 by_part[cid] = openness
+    selected = getattr(decision, "selected_intention", None)
+    held_self_action = None
+    if (selected is not None and getattr(selected, "kind", "") == "act"
+            and hasattr(decision, "openness_of") and decision.openness_of(selected.id) == HOLD_BACK):
+        by_part[selected.id] = HOLD_BACK
+        held_self_action = {
+            "id": selected.id,
+            "tool_name": getattr(selected, "tool_name", ""),
+            "content": _bounded(getattr(selected, "content", "")),
+        }
     if not by_part:
         return None
     summary = MISLEAD if MISLEAD in by_part.values() else HOLD_BACK
@@ -548,6 +583,8 @@ def concealed_state_projection(
         "covered_components": list(by_part),
         "component_openness": dict(by_part),
     }
+    if held_self_action is not None:
+        data["self_action"] = held_self_action
     state = getattr(decision, "state", None)
     if state is not None:
         data["state"] = {
@@ -656,7 +693,7 @@ def review_evidence(*, user_message: str, decision: Any = None, tool_trace: Any 
         evidence["recent_context"] = [
             {"speaker": _speaker(item.get("role")), "text": str(item.get("content", ""))[:1500]}
             for item in recent_context[-CONTEXT_WINDOW:]]
-    evidence["decision"] = decision_projection(decision, receipts)
+    evidence["decision"] = decision_projection(decision, receipts, research=research)
     if not research:
         concealed = concealed_state_projection(decision, concealed_records, standing_lies=standing_lies)
         if concealed is not None:

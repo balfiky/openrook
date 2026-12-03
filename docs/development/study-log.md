@@ -98,7 +98,11 @@ records:
   from the noise-free run, so the random amounts are not among what "weighed most".
 
 `self_initiated` is true for an independent activity or a selected intention other than closing the
-conversation.
+conversation. `self_acted` (`willingness-1.9+`) is true when the character chose an action of its own
+accord (`selected_intention.kind == "act"`), filterable on the Study page ("Acted of its own accord")
+and via `GET /study/entries?self_acted=true`, `/study/counts`, and `/study/export`. Turn records then
+carry `self_action` with the proposal, source state, price terms, draw, no-draw counterfactual,
+permission decision, receipt, and openness / whether it told the person.
 
 ## Moved out of relationship memory
 

@@ -65,6 +65,17 @@ OWNER_SETTINGS = "skills."
 REACHES_A_PERSON = frozenset({"self.alert_owner"})
 OWN_WEB_READING = frozenset({"web.search", "web.fetch"})
 WIDE_LEVELS = frozenset({"autonomous", "high_risk"})
+# Machine reason codes returned by the single own-tool permission table
+# (shared by between-chats pursuits and in-conversation own actions).
+OWN_TOOL_ALLOWED = "allowed"
+REFUSE_TOOLS_DISABLED = "tools_disabled"
+REFUSE_NOT_ENABLED = "tool_not_enabled"
+REFUSE_OWNER_SETTINGS = "owner_settings"
+REFUSE_REACHES_A_PERSON = "reaches_a_person"
+REFUSE_AUTONOMY_OFF = "autonomy_off"
+REFUSE_NETWORK_DISALLOWED = "network_disallowed"
+REFUSE_OUTSIDE_OWN_FOLDER = "outside_own_folder"
+REFUSE_LEVEL_TOO_LOW = "level_too_low"
 # What a message of its own came to, besides the delivery gate's own outcomes.
 CAP_STOPPED = "stopped_by_call_cap"     # the hourly cap on its own calls stopped it: nothing was sent
 NOT_DELIVERED = "not_delivered"         # approved, but the channel did not take it
@@ -118,7 +129,7 @@ class OwnLifeMixin:
 
     def person_matters(self, key: str = "") -> tuple[Matter, ...]:
         """Open matters between the character and this pipeline's person, from recorded state only."""
-        key = key or (self._bound_user_id or "")
+        key = key or self._own_life_session_key or self._own_life_rel_key or (self._bound_user_id or "")
         now = time.time()
         matters = []
         plan = self._running_plan()
@@ -231,20 +242,40 @@ class OwnLifeMixin:
         return resolved == folder or resolved.startswith(folder + os.sep)
 
     def own_tools(self) -> list[str]:
-        """The tools a moment of its own is offered: those it may use at the owner's level.
+        """The tools the character's own activity is offered: those allowed at the owner's level.
 
-        Nothing else is offered, so nothing else can be chosen. With tools off
-        it is offered none, and ``pursue`` is not an option.
+        Uses the single permission table (:meth:`own_tool_permission`) shared by
+        between-chats activity and in-conversation actions. Nothing else is
+        offered, so nothing else is proposed in normal operation. With tools
+        off it is offered none.
         """
         if self._tool_executor is None:
             return []
         return [cap.name for cap in self._tool_executor.registry.list_tools()
-                if self._own_tool_refusal(cap.name) is None]
+                if self.own_tool_permission(cap.name)[0]]
 
-    def _own_tool_refusal(self, name: str, arguments: dict | None = None) -> str | None:
-        """Why a moment of its own may not use this tool, or None when it may.
+    def own_tool_specs(self) -> list[dict[str, Any]]:
+        """Allowed own-activity tools with their one-line purposes and schemas, as data."""
+        if self._tool_executor is None:
+            return []
+        specs: list[dict[str, Any]] = []
+        for cap in self._tool_executor.registry.list_tools():
+            if not self.own_tool_permission(cap.name)[0]:
+                continue
+            specs.append({
+                "name": cap.name,
+                "description": str(cap.description or "").splitlines()[0].strip(),
+                "category": cap.category.value,
+                "requires_network": bool(getattr(cap, "requires_network", False)),
+                "arg_schema": dict(cap.arg_schema or {}),
+            })
+        return specs
 
-        With ``arguments`` None it is asked only whether the tool can be offered.
+    def own_tool_permission(self, name: str, arguments: dict | None = None) -> tuple[bool, str, str]:
+        """Single permission table for the character's own tool use (between chats and in chat).
+
+        Returns ``(allowed, machine_reason_code, detail)``. With ``arguments``
+        None it is asked only whether the tool can be offered.
 
         * Tools off: none at all.
         * Never, at any level: the owner's skills, and a tool that reaches a person.
@@ -256,33 +287,54 @@ class OwnLifeMixin:
         """
         config = self._runtime_config
         if self._tool_executor is None or (config is not None and not getattr(config, "tools_enabled", False)):
-            return "The owner has not enabled tools."
+            return False, REFUSE_TOOLS_DISABLED, "The owner has not enabled tools."
         capability = self._tool_executor.registry.get(name)
         if capability is None:
-            return "Not a tool the owner enabled."
+            return False, REFUSE_NOT_ENABLED, "Not a tool the owner enabled."
         if name.startswith(OWNER_SETTINGS):
-            return "Skills are the owner's settings; no permission level lets its own activity change them."
+            return False, REFUSE_OWNER_SETTINGS, (
+                "Skills are the owner's settings; no permission level lets its own activity change them."
+            )
         if name in REACHES_A_PERSON:
-            return "A person is reached only through a message of its own, never through a tool."
+            return False, REFUSE_REACHES_A_PERSON, (
+                "A person is reached only through a message of its own, never through a tool."
+            )
         level = (self._autonomy_level or "assisted").strip().lower()
         network = bool(getattr(capability, "requires_network", False))
         if name.startswith("self.") and not network and capability.category != ToolCategory.EXTERNAL_ACTION:
-            return None   # its own inner tools: notes and logs of its own, which reach nobody
+            return True, OWN_TOOL_ALLOWED, ""   # its own inner tools: notes and logs of its own, which reach nobody
         if level in WIDE_LEVELS:
-            return None
+            return True, OWN_TOOL_ALLOWED, ""
         if level == "off":
-            return "Tool autonomy is off: its own activity uses only its own inner tools."
+            return False, REFUSE_AUTONOMY_OFF, (
+                "Tool autonomy is off: its own activity uses only its own inner tools."
+            )
         if name in OWN_WEB_READING:
-            return None
+            return True, OWN_TOOL_ALLOWED, ""
         if network:
-            return f"{name!r} reaches the network, which the owner's level ({level}) does not allow its own activity."
+            return False, REFUSE_NETWORK_DISALLOWED, (
+                f"{name!r} reaches the network, which the owner's level ({level}) does not allow its own activity."
+            )
         if capability.category in (ToolCategory.READ_ONLY, ToolCategory.COGNITIVE):
-            return None
+            return True, OWN_TOOL_ALLOWED, ""
         if capability.category == ToolCategory.WRITE and _takes_path(capability):
             if arguments is None or self._inside_own_folder(arguments):
-                return None
-            return f"At the {level} level its own activity writes only inside its own folder."
-        return f"{capability.category.value} tool {name!r} needs a wider level than {level}."
+                return True, OWN_TOOL_ALLOWED, ""
+            return False, REFUSE_OUTSIDE_OWN_FOLDER, (
+                f"At the {level} level its own activity writes only inside its own folder."
+            )
+        return False, REFUSE_LEVEL_TOO_LOW, (
+            f"{capability.category.value} tool {name!r} needs a wider level than {level}."
+        )
+
+    def _own_tool_refusal(self, name: str, arguments: dict | None = None) -> str | None:
+        """Why the character's own activity may not use this tool, or None when it may.
+
+        Delegates directly to :meth:`own_tool_permission` so between-chats
+        activity and in-conversation own actions share one table.
+        """
+        allowed, _code, reason = self.own_tool_permission(name, arguments)
+        return None if allowed else reason
 
     def _own_action_limit(self) -> int:
         try:
@@ -584,8 +636,15 @@ class OwnLifeMixin:
         except Exception as error:
             return {"status": "unavailable", "error": type(error).__name__}
 
-    def _develop_from_pursuit(self, moment: OwnMoment, results: list[Any]) -> tuple[list[dict[str, Any]], dict[str, Any]]:
-        """Feed successful, non-refused pursuit tool outputs into grounded two-lane development."""
+    def _develop_from_own_results(
+        self,
+        turn_id: str,
+        chosen: SelfProposal | None,
+        results: list[Any],
+        *,
+        occurrence_prefix: str = "pursuit",
+    ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+        """Feed successful, non-refused own-action tool outputs into grounded two-lane development."""
         read_items = [
             {"tool": r.tool_name, "output": str(r.output or "").strip()[:6000]}
             for r in results
@@ -613,7 +672,6 @@ class OwnLifeMixin:
             }
         from runtime.life_history import OWN_PURSUIT, LifeHistoryStore
 
-        chosen = moment.intention
         subject_id = matter_of(chosen) if chosen is not None else "own_pursuit"
         subject_text = chosen.content if chosen is not None else ""
         payload = json.dumps(
@@ -624,7 +682,7 @@ class OwnLifeMixin:
             },
             ensure_ascii=False,
         )
-        occurrence_id = f"pursuit:{moment.st.turn_id}:{uuid.uuid4().hex[:8]}"
+        occurrence_id = f"{occurrence_prefix}:{turn_id}:{uuid.uuid4().hex[:8]}"
         title = (f"Own pursuit: {subject_text}" if subject_text else "Own pursuit")[:180]
         meta = {
             "input_mode": OWN_PURSUIT,
@@ -667,10 +725,14 @@ class OwnLifeMixin:
         except (ResearchBudgetExceeded, ResearchStudyLimit):
             raise
         except Exception as error:
-            log.exception("Pursuit development failed")
+            log.exception("Own-action development failed")
             development = {"status": "unavailable", "error": type(error).__name__,
                            "proposals": 0, "accepted_evidence": 0, "changes": 0, "steps": []}
         return read_summary, development
+
+    def _develop_from_pursuit(self, moment: OwnMoment, results: list[Any]) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+        """Feed successful, non-refused pursuit tool outputs into grounded two-lane development."""
+        return self._develop_from_own_results(moment.st.turn_id, moment.intention, results, occurrence_prefix="pursuit")
 
     def own_pursuit(self, moment: OwnMoment, *, earlier: list[dict] | None = None) -> dict:
         """Use tools for the matter this moment chose, inside its decision's own execution scope.
@@ -1012,4 +1074,9 @@ def _takes_path(capability) -> bool:
     return "path" in schema or "path" in (schema.get("properties") or {})
 
 
-__all__ = ["OwnLifeMixin", "OwnMoment", "OWN_FOLDER", "MESSAGE", "CAP_STOPPED", "NOT_DELIVERED", "DELIVERED"]
+__all__ = [
+    "OwnLifeMixin", "OwnMoment", "OWN_FOLDER", "MESSAGE", "CAP_STOPPED", "NOT_DELIVERED", "DELIVERED",
+    "OWN_TOOL_ALLOWED", "REFUSE_TOOLS_DISABLED", "REFUSE_NOT_ENABLED", "REFUSE_OWNER_SETTINGS",
+    "REFUSE_REACHES_A_PERSON", "REFUSE_AUTONOMY_OFF", "REFUSE_NETWORK_DISALLOWED",
+    "REFUSE_OUTSIDE_OWN_FOLDER", "REFUSE_LEVEL_TOO_LOW",
+]

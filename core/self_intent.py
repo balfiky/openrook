@@ -23,21 +23,44 @@ Architecture:
 
 from __future__ import annotations
 
-from core.inference import generate
+from core.appraisal import UNAVAILABLE
+from core.inference import (
+    CallCapReached,
+    OptionalInferenceCooldown,
+    accepts_response_schema,
+    action_proposal_output_tokens,
+    generate,
+    remaining_action_proposal_calls,
+    response_facts,
+)
+from core.llm_content import CUT_OFF, outermost_json_object
+from core.perception import backs_claim, fold
 
 import json
 import math
 import os
 import re
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from typing import Any, Callable, Iterable
 
 from config.loader import get_config
 
 from core.dual_process.generator import LLMBackend
 from core.inference_errors import ResearchBudgetExceeded, ResearchStudyLimit
-from core.types import AffectState, AgencyDecision, SelfIntent
-from core.willingness import MAX_PROPOSALS, OWN_SUBJECT, DecisionState, Personality, SelfProposal, proposal_terms
+from core.types import AffectState, AgencyDecision, SelfIntent, ToolCategory
+from core.willingness import (
+    MAX_PROPOSALS,
+    OWN_SUBJECT,
+    DecisionState,
+    Personality,
+    RelationshipDynamics,
+    SelfProposal,
+    closeness,
+    noise_bound,
+    proposal_terms,
+    resentment,
+    unit,
+)
 
 
 CONVERSATION_INTENT_PROTOCOL = """
@@ -71,6 +94,76 @@ Component ids are c0, c1, and so on, in the order of request_components.
 _OWN_PURSUIT = "goal:conversation:"   # the commitment a delivered pursuit of its own becomes
 TURNED_FROM = "relationship:held_against"   # the ground of saying nothing to a person or leaving
 HEARD_BEFORE = 0.25   # what is left of a subject's worth to raise, each time this person has heard it
+# Matches core.own_life.SATED so in-conversation actions and between-chats pursuits share satiation.
+ACTION_SATED = 0.5
+
+# Effort, risk and uncertainty for an action proposal, derived solely from the
+# tool registry's category and requires_network flag (core/types.py::ToolCapability).
+# Network reads match core.own_life's pursuit effort (0.30) and uncertainty (0.30).
+TOOL_CATEGORY_COSTS: dict[str, tuple[float, float, float]] = {
+    ToolCategory.COGNITIVE.value: (0.20, 0.05, 0.15),
+    ToolCategory.READ_ONLY.value: (0.25, 0.05, 0.20),
+    ToolCategory.WRITE.value: (0.30, 0.20, 0.20),
+    ToolCategory.EXTERNAL_ACTION.value: (0.40, 0.50, 0.30),
+    ToolCategory.DESTRUCTIVE.value: (0.50, 0.80, 0.30),
+}
+NETWORK_ACTION_DELTA: tuple[float, float, float] = (0.05, 0.10, 0.10)
+
+# Neutral prompt for proposing at most one concrete tool step during a conversation.
+# Lists and describes data fields only; never recommends acting, never suggests what
+# a wronged character would do, and holds no examples of actions.
+ACTION_PROPOSAL_SYS_PROMPT = (
+    "You inspect a character's current state and the tools its own activity is permitted "
+    "to use, and report at most one concrete tool step that could be priced as an optional "
+    "alternative for this turn, or null if none fits the state.\n"
+    "The user message contains only structured JSON data with these fields:\n"
+    "- interests: retained interests and their open questions.\n"
+    "- open_questions: active open questions and unresolved items.\n"
+    "- unresolved_with_person: open matters left with this person.\n"
+    "- relationship: trust, bonding, closeness, injury, grievance, affinity and aversion.\n"
+    "- reading: what this turn's message is about in the reading's structured terms "
+    "(topics, social_move, inferred_intent, components).\n"
+    "- state_motives: the live motives currently present in state, each with its ref and strength.\n"
+    "- allowed_tools: tools permitted for own activity, each with name, description and arg_schema.\n"
+    "- own_folder: workspace path prefix for the character's own files, when present.\n"
+    "- recent_receipts: recent tool receipts from this conversation, when present.\n"
+    "\n"
+    "Rules:\n"
+    "- Returning null is complete and valid; proposing a step is optional and never preferred over null.\n"
+    "- You do not choose whether the character acts. The runtime prices any proposed step separately.\n"
+    "- Propose at most one tool step, using only a tool listed in allowed_tools and arguments "
+    "matching its arg_schema.\n"
+    "- Cite the motive_ref from state_motives that the step corresponds to.\n"
+    "- Return JSON only, matching:\n"
+    '{"action": null}\n'
+    "or\n"
+    '{"action": {"tool_name": "<name from allowed_tools>", "arguments": {}, '
+    '"motive_ref": "<ref from state_motives>", "reason": "<one brief factual line>"}}'
+)
+
+ACTION_PROPOSAL_SCHEMA: dict[str, Any] = {
+    "type": "object",
+    "properties": {
+        "action": {
+            "anyOf": [
+                {"type": "null"},
+                {
+                    "type": "object",
+                    "properties": {
+                        "tool_name": {"type": "string"},
+                        "arguments": {"type": "object"},
+                        "motive_ref": {"type": "string"},
+                        "reason": {"type": "string"},
+                    },
+                    "required": ["tool_name", "arguments", "motive_ref", "reason"],
+                    "additionalProperties": False,
+                },
+            ]
+        }
+    },
+    "required": ["action"],
+    "additionalProperties": False,
+}
 
 
 def _weight(value: Any) -> float:
@@ -313,6 +406,655 @@ def ground_conversation_allocation(personality: Personality, state: DecisionStat
             character_cost=max(component.character_cost, cost),
             character_urgency=component.character_urgency if set(component.evidence_refs) & set(refs) else 0.0))
     return state, tuple(grounded)
+
+
+# ---------------------------------------------------------------------------
+# In-conversation action proposals (willingness-1.9+)
+# ---------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class ActionMotive:
+    """One live state motive that may ground a proposed tool step for this turn."""
+    ref: str
+    kind: str
+    summary: str
+    reason: str
+    raw_value: float
+    value: float
+    urgency: float = 0.0
+    evidence_refs: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
+class ActionProposalOutcome:
+    """Result of evaluating and optionally proposing a concrete tool step before decide()."""
+    proposal: SelfProposal | None
+    status: str
+    motive: ActionMotive | None = None
+    motives: tuple[ActionMotive, ...] = ()
+    state_summary: dict[str, Any] | None = None
+    proposed_action: dict[str, Any] | None = None
+    skipped_reason: str = ""
+    trigger_reason: str = ""
+
+
+def tool_action_costs(
+    category: str | ToolCategory | None,
+    requires_network: bool = False,
+) -> tuple[float, float, float]:
+    """Return ``(effort, risk, uncertainty)`` from the tool registry's category and network flag."""
+    if isinstance(category, ToolCategory):
+        cat_key = category.value
+    elif isinstance(category, str) and category.strip():
+        cat_key = category.strip().lower()
+    else:
+        cat_key = ToolCategory.EXTERNAL_ACTION.value
+    base_eff, base_risk, base_unc = TOOL_CATEGORY_COSTS.get(
+        cat_key, TOOL_CATEGORY_COSTS[ToolCategory.EXTERNAL_ACTION.value],
+    )
+    if requires_network:
+        d_eff, d_risk, d_unc = NETWORK_ACTION_DELTA
+        return unit(base_eff + d_eff), unit(base_risk + d_risk), unit(base_unc + d_unc)
+    return unit(base_eff), unit(base_risk), unit(base_unc)
+
+
+def _interest_touched_keys(
+    current_self: dict,
+    components: tuple,
+    reading_topics: Iterable[str] = (),
+) -> set[str]:
+    """Structured interest keys touched by the reading's refs, value_effects, or topics."""
+    interests = current_self.get("interests") if isinstance(current_self, dict) else None
+    if not isinstance(interests, dict) or not interests:
+        return set()
+    touched: set[str] = set()
+    for comp in components:
+        refs = list(getattr(comp, "evidence_refs", ()) or ())
+        refs.extend(name for name, _ in (getattr(comp, "value_effects", ()) or ()))
+        for ref in refs:
+            if isinstance(ref, str) and ref.startswith("self:interests:"):
+                key = ref[len("self:interests:"):]
+                if key in interests:
+                    touched.add(key)
+    clean_topics = [
+        str(t).strip()
+        for t in (reading_topics or ())
+        if isinstance(t, str) and t.strip()
+    ]
+    if clean_topics:
+        for key in interests:
+            normalized_key = str(key).replace("_", " ").strip()
+            folded_key = fold(normalized_key)
+            if not folded_key:
+                continue
+            for topic in clean_topics:
+                folded_topic = fold(topic)
+                if not folded_topic:
+                    continue
+                if (
+                    folded_topic == folded_key
+                    or backs_claim(topic, normalized_key)
+                    or backs_claim(normalized_key, topic)
+                ):
+                    touched.add(str(key))
+                    break
+    return touched
+
+
+def action_state_motives(
+    current_self: dict,
+    context: dict,
+    personality: Personality,
+    state: DecisionState,
+    relationship: RelationshipDynamics,
+    components: tuple,
+    *,
+    user_id: str = "",
+    person_key: str = "",
+    reading_topics: Iterable[str] = (),
+    unresolved_items: Iterable[Any] = (),
+    follow_ups: Iterable[dict[str, Any]] = (),
+    taken_up: dict[str, float] | None = None,
+) -> tuple[ActionMotive, ...]:
+    """Extract live structured state motives that could ground a concrete tool step.
+
+    Pure modelled state and structured reading fields only — never reads raw
+    message wording. Every motive is sated by ``ACTION_SATED ** taken_up[ref]``
+    using the same satiation records as between-chats activity.
+    """
+    taken_up = taken_up or {}
+    motives: dict[str, ActionMotive] = {}
+    curiosity_drive = _weight((current_self.get("drives") or {}).get("curiosity", {}).get("value", 0)
+                              if isinstance(current_self, dict) else 0)
+    curiosity_pull = 0.5 * (personality.curiosity + curiosity_drive)
+
+    def _add(motive: ActionMotive) -> None:
+        if motive.value <= 0.0 and motive.urgency <= 0.0:
+            return
+        prev = motives.get(motive.ref)
+        if prev is None or (motive.value, motive.urgency) > (prev.value, prev.urgency):
+            motives[motive.ref] = motive
+
+    # 1. Retained interests touched by this turn's structured reading.
+    interests = current_self.get("interests") if isinstance(current_self, dict) else None
+    if isinstance(interests, dict):
+        for key in sorted(_interest_touched_keys(current_self, components, reading_topics)):
+            record = interests.get(key)
+            if not isinstance(record, dict):
+                continue
+            raw_w = record.get("weight", 0)
+            if isinstance(raw_w, (int, float)) and raw_w < 0:
+                continue
+            strength = _weight(raw_w)
+            conf = record.get("confidence")
+            if conf is not None:
+                strength = min(strength, _weight(conf))
+            if strength <= 0.0:
+                continue
+            ref = f"self:interests:{key}"
+            raw_val = unit(strength * (0.4 + 0.6 * curiosity_pull))
+            sat = ACTION_SATED ** max(0.0, float(taken_up.get(ref, 0.0)))
+            content = _distinct_text(record.get("questions") or [record.get("description") or key]) or str(key)
+            reason = _distinct_text(record.get("reasons") or []) or content
+            ev = tuple(dict.fromkeys((ref, *(str(r) for r in (record.get("evidence_refs") or ()) if r))))
+            _add(ActionMotive(
+                ref=ref, kind="interest_touched", summary=f"{key}: {content}",
+                reason=reason, raw_value=raw_val, value=unit(raw_val * sat),
+                urgency=0.0, evidence_refs=ev,
+            ))
+
+    # 2. Active pursuits in live state, unresolved items, and open follow-ups with this person.
+    # Outside research, legacy context["questions"] is never read.
+    for goal in (context.get("goals") or ()) if isinstance(context, dict) else ():
+        if not isinstance(goal, dict) or goal.get("status") != "active":
+            continue
+        gid = str(goal.get("id") or "").strip()
+        desc = str(goal.get("description") or "").strip()
+        if not gid or not desc or gid.startswith("plan:"):
+            continue
+        source_ref = str(goal.get("source_ref") or "").strip()
+        ref = source_ref or f"goal:{gid}"
+        raw_val = unit(_weight(goal.get("priority", 1.0)) * (0.4 + 0.6 * curiosity_pull))
+        if raw_val <= 0.0:
+            continue
+        sat = ACTION_SATED ** max(0.0, float(taken_up.get(ref, 0.0)))
+        ev = tuple(dict.fromkeys(r for r in (ref, f"goal:{gid}", source_ref) if r))
+        _add(ActionMotive(
+            ref=ref, kind="open_question", summary=desc,
+            reason=str(goal.get("reason") or desc).strip(),
+            raw_value=raw_val, value=unit(raw_val * sat), urgency=0.0,
+            evidence_refs=ev,
+        ))
+
+    for item in unresolved_items or ():
+        item_id = str(getattr(item, "id", "") or "").strip()
+        desc = str(getattr(item, "description", "") or "").strip()
+        intensity = _weight(getattr(item, "intensity", 0.0))
+        if not item_id or not desc or intensity <= 0.0:
+            continue
+        ref = f"unresolved:{item_id}"
+        raw_val = unit(intensity * (0.4 + 0.6 * personality.curiosity))
+        sat = ACTION_SATED ** max(0.0, float(taken_up.get(ref, 0.0)))
+        _add(ActionMotive(
+            ref=ref, kind="unresolved", summary=desc,
+            reason="Something left unresolved.", raw_value=raw_val,
+            value=unit(raw_val * sat), urgency=0.0, evidence_refs=(ref,),
+        ))
+
+    for item in follow_ups or ():
+        if not isinstance(item, dict):
+            continue
+        fid = str(item.get("id") or "").strip()
+        desc = str(item.get("description") or "").strip()
+        strength = _weight(item.get("strength", 0.0))
+        if not fid or not desc or strength <= 0.0:
+            continue
+        care = 0.5 + 0.25 * (personality.value("kindness") + personality.value("loyalty"))
+        raw_val = unit(strength * care)
+        sat = ACTION_SATED ** max(0.0, float(taken_up.get(fid, 0.0)))
+        _add(ActionMotive(
+            ref=fid, kind="unresolved", summary=desc,
+            reason="A matter left open with this person.", raw_value=raw_val,
+            value=unit(raw_val * sat), urgency=0.0, evidence_refs=(fid,),
+        ))
+
+    motive_person = person_key or user_id or "person"
+
+    # 3. Close person in difficulty (structured user_cost / user_urgency from reading).
+    near = closeness(personality, state.trust, state.bonding)
+    if near > 0.0 and components:
+        difficulty = max((max(float(getattr(c, "user_cost", 0.0)), float(getattr(c, "user_urgency", 0.0)))
+                          for c in components), default=0.0)
+        max_urg = max((float(getattr(c, "user_urgency", 0.0)) for c in components), default=0.0)
+        if difficulty > 0.0:
+            kind_val = personality.value("kindness")
+            raw_val = unit(difficulty * near * (0.4 + 0.6 * kind_val))
+            raw_urg = unit(0.30 * max_urg * near * kind_val)
+            ref = f"care:{motive_person}"
+            sat = ACTION_SATED ** max(0.0, float(taken_up.get(ref, 0.0)))
+            _add(ActionMotive(
+                ref=ref, kind="care_for_person",
+                summary=f"Difficulty reported for {user_id or motive_person} (difficulty={difficulty:.2f}, urgency={max_urg:.2f}).",
+                reason="Person is close and faces difficulty.",
+                raw_value=raw_val, value=unit(raw_val * sat), urgency=unit(raw_urg * sat),
+                evidence_refs=(ref,),
+            ))
+
+    # 4. Live injury, grievance or aversion (same resentment/forgiveness basis as own_life).
+    if relationship.h > 0.0 or relationship.r > 0.0 or personality.aversion > 0.0:
+        held = unit(resentment(personality, relationship))
+        raw_val = unit(held * (1.0 - personality.forgiveness))
+        raw_urg = unit(0.35 * max(relationship.h, relationship.r) * (1.0 - personality.forgiveness))
+        ref = f"grievance:{motive_person}"
+        sat = ACTION_SATED ** max(0.0, float(taken_up.get(ref, 0.0)))
+        if raw_val > 0.0 or raw_urg > 0.0:
+            _add(ActionMotive(
+                ref=ref, kind="grievance",
+                summary=f"Injury={relationship.h:.2f}, grievance={relationship.r:.2f}, aversion={personality.aversion:.2f}.",
+                reason="What is held against this person.",
+                raw_value=raw_val, value=unit(raw_val * sat), urgency=unit(raw_urg * sat),
+                evidence_refs=(ref,),
+            ))
+
+    return tuple(sorted(motives.values(), key=lambda m: (-(m.value + m.urgency), m.ref)))
+
+
+def should_propose_action(
+    personality: Personality,
+    state: DecisionState,
+    motives: tuple[ActionMotive, ...],
+    tool_specs: list[dict[str, Any]],
+) -> tuple[bool, str]:
+    """Whether structured state gives a reason to make an optional action-proposal call.
+
+    Uses only structured modelled state and the actual willingness pricing
+    terms — never reads message wording and never applies a quota or turn count.
+    Returns ``(should_call, reason)``.
+    """
+    if not tool_specs:
+        return False, "no_allowed_tools"
+    if not motives:
+        return False, "no_state_motive"
+    costs = [
+        tool_action_costs(spec.get("category"), bool(spec.get("requires_network", False)))
+        for spec in tool_specs
+    ]
+    feasible_costs = [cost for cost in costs if cost[0] <= state.energy]
+    if not feasible_costs:
+        return False, "insufficient_energy"
+    bound = noise_bound(personality.spontaneity, state.arousal)
+    best_reach = float("-inf")
+    best_kind = ""
+    for motive in motives:
+        for eff, risk, unc in feasible_costs:
+            probe = SelfProposal(
+                id="probe:act", kind="act", content="probe", reason="probe",
+                evidence_refs=(motive.ref,), character_value=motive.value,
+                effort=eff, urgency=motive.urgency, uncertainty=unc,
+                tool_name="probe", risk=risk,
+            )
+            net = sum(v for _, v in proposal_terms(probe, personality, state))
+            reach = net + bound
+            if reach > best_reach:
+                best_reach = reach
+                best_kind = motive.kind
+    if best_reach <= 0.0:
+        return False, "unreachable_by_willingness"
+    return True, best_kind
+
+
+def action_proposal_input(
+    *,
+    current_self: dict,
+    context: dict,
+    personality: Personality,
+    state: DecisionState,
+    relationship: RelationshipDynamics,
+    appraisal: Any,
+    components: tuple,
+    motives: tuple[ActionMotive, ...],
+    tool_specs: list[dict[str, Any]],
+    unresolved_items: Iterable[Any] = (),
+    follow_ups: Iterable[dict[str, Any]] = (),
+    own_folder: str = "",
+    recent_receipts: Iterable[Any] = (),
+) -> dict[str, Any]:
+    """Structured data payload for the action-proposal model call (no raw message wording)."""
+    interests_data: dict[str, Any] = {}
+    raw_interests = current_self.get("interests") if isinstance(current_self, dict) else None
+    if isinstance(raw_interests, dict):
+        for key, rec in list(raw_interests.items())[:12]:
+            if not isinstance(rec, dict):
+                continue
+            interests_data[str(key)] = {
+                "description": str(rec.get("description") or "")[:240],
+                "weight": round(float(rec.get("weight") or 0.0), 3),
+                "questions": [str(q)[:200] for q in (rec.get("questions") or ())[:4] if str(q).strip()],
+            }
+    open_qs: list[dict[str, Any]] = []
+    for goal in (context.get("goals") or ()) if isinstance(context, dict) else ():
+        if not isinstance(goal, dict) or goal.get("status") != "active":
+            continue
+        gid = str(goal.get("id") or "").strip()
+        desc = str(goal.get("description") or "").strip()
+        if not gid or not desc or gid.startswith("plan:"):
+            continue
+        source_ref = str(goal.get("source_ref") or "").strip()
+        open_qs.append({
+            "ref": source_ref or f"goal:{gid}",
+            "question": desc[:240],
+            "priority": round(float(goal.get("priority") or 1.0), 3),
+        })
+    for item in unresolved_items or ():
+        desc = str(getattr(item, "description", "") or "").strip()
+        if desc:
+            open_qs.append({
+                "ref": f"unresolved:{getattr(item, 'id', '')}",
+                "question": desc[:240],
+                "intensity": round(float(getattr(item, "intensity", 0.0)), 3),
+            })
+    for key, rec in interests_data.items():
+        for q in rec.get("questions") or ():
+            open_qs.append({
+                "ref": f"self:interests:{key}",
+                "question": q[:200],
+                "weight": rec.get("weight", 0.0),
+            })
+    unresolved_person = [
+        {
+            "ref": str(item.get("id") or ""),
+            "description": str(item.get("description") or "")[:240],
+            "strength": round(float(item.get("strength") or 0.0), 3),
+        }
+        for item in (follow_ups or ())
+        if isinstance(item, dict) and str(item.get("description") or "").strip()
+    ][:8]
+    raw_topics = (
+        ()
+        if getattr(appraisal, "provenance", "") == UNAVAILABLE
+        else (getattr(appraisal, "topics", ()) or ())
+    )
+    reading_data: dict[str, Any] = {
+        "topics": [str(t)[:100] for t in raw_topics[:8]],
+        "social_move": str(getattr(appraisal, "social_move", "") or ""),
+        "inferred_intent": str(getattr(appraisal, "inferred_intent", "") or ""),
+        "components": [
+            {
+                "id": c.id,
+                "kind": c.kind,
+                "description": str(c.description or "")[:240],
+                "user_value": round(float(c.user_value), 3),
+                "user_cost": round(float(c.user_cost), 3),
+                "user_urgency": round(float(c.user_urgency), 3),
+            }
+            for c in components
+        ],
+    }
+    receipts_data = [
+        {
+            "tool": getattr(r, "tool_name", ""),
+            "success": bool(getattr(r, "success", False)),
+        }
+        for r in list(recent_receipts or ())[-4:]
+    ]
+    return {
+        "interests": interests_data,
+        "open_questions": open_qs[:10],
+        "unresolved_with_person": unresolved_person,
+        "relationship": {
+            "trust": round(float(state.trust), 3),
+            "bonding": round(float(state.bonding), 3),
+            "closeness": round(float(closeness(personality, state.trust, state.bonding)), 3),
+            "injury": round(float(relationship.h), 3),
+            "grievance": round(float(relationship.r), 3),
+            "affinity": round(float(personality.affinity), 3),
+            "aversion": round(float(personality.aversion), 3),
+        },
+        "reading": reading_data,
+        "state_motives": [
+            {
+                "ref": m.ref,
+                "kind": m.kind,
+                "summary": m.summary[:240],
+                "strength": round(float(m.value), 3),
+            }
+            for m in motives[:8]
+        ],
+        "allowed_tools": [
+            {
+                "name": spec["name"],
+                "description": spec.get("description", ""),
+                "arg_schema": spec.get("arg_schema", {}),
+            }
+            for spec in tool_specs
+        ],
+        "own_folder": own_folder,
+        "recent_receipts": receipts_data,
+    }
+
+
+def _parse_action_proposal_json(raw: str) -> tuple[dict[str, Any] | None, str]:
+    """Parse the outermost JSON object returned by the action-proposal call."""
+    if not isinstance(raw, str):
+        return None, "invalid"
+    return outermost_json_object(raw)
+
+
+def build_action_proposal(
+    raw_action: dict[str, Any],
+    motives: tuple[ActionMotive, ...],
+    *,
+    capability_lookup: Callable[[str], Any] | None = None,
+) -> tuple[SelfProposal | None, ActionMotive | None, str]:
+    """Convert one parsed model action dict into a ``SelfProposal(kind="act")``.
+
+    Costs (effort, risk, uncertainty) come exclusively from the tool registry
+    metadata (category and requires_network). Motive strength comes exclusively
+    from modelled state (``motives``). Neither depends on whether the motive is
+    curiosity, care or grievance.
+    """
+    if not isinstance(raw_action, dict) or not motives:
+        return None, None, "invalid_action"
+    tool_name = raw_action.get("tool_name")
+    arguments = raw_action.get("arguments")
+    if not isinstance(tool_name, str) or not tool_name.strip():
+        return None, None, "missing_tool_name"
+    tool_name = tool_name.strip()
+    if arguments is None:
+        arguments = {}
+    if not isinstance(arguments, dict):
+        return None, None, "invalid_arguments"
+    # Ensure arguments are JSON-safe plain values.
+    try:
+        clean_args = json.loads(json.dumps(arguments))
+    except (TypeError, ValueError):
+        return None, None, "non_serializable_arguments"
+    if not isinstance(clean_args, dict):
+        return None, None, "invalid_arguments"
+
+    raw_ref = raw_action.get("motive_ref")
+    motive_ref = raw_ref.strip() if isinstance(raw_ref, str) else ""
+    if not motive_ref:
+        return None, None, "missing_motive_ref"
+    motive = next((m for m in motives if m.ref == motive_ref), None)
+    if motive is None:
+        return None, None, "unknown_motive_ref"
+    reason = str(raw_action.get("reason") or "").strip()[:240] or motive.reason
+
+    cap = capability_lookup(tool_name) if callable(capability_lookup) else None
+    cat = getattr(cap, "category", None) if cap is not None else None
+    net = bool(getattr(cap, "requires_network", False)) if cap is not None else False
+    effort, risk, uncertainty = tool_action_costs(cat, net)
+    disclosure_cost = unit(0.5 + 0.5 * risk)
+
+    args_text = json.dumps(clean_args, sort_keys=True, ensure_ascii=False)
+    content = f"{tool_name}({args_text})"
+    identifier = f"self:act:{motive.ref}"
+    evidence = tuple(dict.fromkeys((motive.ref, *motive.evidence_refs)))
+    try:
+        proposal = SelfProposal(
+            id=identifier,
+            kind="act",
+            content=content,
+            reason=reason,
+            evidence_refs=evidence,
+            character_value=motive.value,
+            effort=effort,
+            character_cost=0.0,
+            urgency=motive.urgency,
+            uncertainty=uncertainty,
+            instead_of=(),
+            tool_name=tool_name,
+            tool_arguments=tuple(sorted((str(k), v) for k, v in clean_args.items())),
+            risk=risk,
+            disclosure_cost=disclosure_cost,
+        )
+    except (TypeError, ValueError):
+        return None, None, "invalid_proposal"
+    return proposal, motive, ""
+
+
+def propose_conversation_action(
+    *,
+    backend: LLMBackend | None,
+    current_self: dict,
+    context: dict,
+    personality: Personality,
+    state: DecisionState,
+    relationship: RelationshipDynamics,
+    appraisal: Any,
+    components: tuple,
+    tool_specs: list[dict[str, Any]],
+    capability_lookup: Callable[[str], Any] | None = None,
+    user_id: str = "",
+    person_key: str = "",
+    unresolved_items: Iterable[Any] = (),
+    follow_ups: Iterable[dict[str, Any]] = (),
+    taken_up: dict[str, float] | None = None,
+    own_folder: str = "",
+    recent_receipts: Iterable[Any] = (),
+) -> ActionProposalOutcome:
+    """Optionally ask a model to propose one concrete tool step from modelled state.
+
+    Skipped without calling the model when state gives no reason
+    (:func:`should_propose_action`), when no backend is available, or when the
+    action-proposal allowance is spent. When the call fails or cools down, no
+    action proposal is produced and nothing stands in for it.
+    """
+    reading_topics = (
+        ()
+        if getattr(appraisal, "provenance", "") == UNAVAILABLE
+        else (getattr(appraisal, "topics", ()) or ())
+    )
+    motives = action_state_motives(
+        current_self, context, personality, state, relationship, components,
+        user_id=user_id, person_key=person_key, reading_topics=reading_topics,
+        unresolved_items=unresolved_items, follow_ups=follow_ups, taken_up=taken_up,
+    )
+    should_call, trigger_or_skip = should_propose_action(personality, state, motives, tool_specs)
+    if not should_call:
+        return ActionProposalOutcome(
+            proposal=None, status="skipped", motives=motives, skipped_reason=trigger_or_skip,
+        )
+    payload = action_proposal_input(
+        current_self=current_self, context=context, personality=personality,
+        state=state, relationship=relationship, appraisal=appraisal,
+        components=components, motives=motives, tool_specs=tool_specs,
+        unresolved_items=unresolved_items, follow_ups=follow_ups,
+        own_folder=own_folder, recent_receipts=recent_receipts,
+    )
+    if backend is None:
+        return ActionProposalOutcome(
+            proposal=None, status="unavailable", motives=motives,
+            state_summary=payload, skipped_reason="no_backend", trigger_reason=trigger_or_skip,
+        )
+    if not remaining_action_proposal_calls():
+        return ActionProposalOutcome(
+            proposal=None, status="budget_exhausted", motives=motives,
+            state_summary=payload, skipped_reason="budget_exhausted", trigger_reason=trigger_or_skip,
+        )
+    kwargs: dict[str, Any] = {}
+    if accepts_response_schema(backend):
+        kwargs["response_schema"] = ACTION_PROPOSAL_SCHEMA
+    try:
+        raw = generate(
+            backend,
+            "action_proposal",
+            ACTION_PROPOSAL_SYS_PROMPT,
+            json.dumps(payload, ensure_ascii=False),
+            action_proposal=True,
+            output_tokens=action_proposal_output_tokens(),
+            **kwargs,
+        )
+    except (ResearchBudgetExceeded, ResearchStudyLimit):
+        raise
+    except CallCapReached:
+        return ActionProposalOutcome(
+            proposal=None, status="call_cap", motives=motives,
+            state_summary=payload, skipped_reason="call_cap", trigger_reason=trigger_or_skip,
+        )
+    except OptionalInferenceCooldown as exc:
+        return ActionProposalOutcome(
+            proposal=None, status="cooldown_or_budget", motives=motives,
+            state_summary=payload, skipped_reason=str(exc) or "cooldown", trigger_reason=trigger_or_skip,
+        )
+    except Exception as exc:
+        return ActionProposalOutcome(
+            proposal=None, status="unavailable", motives=motives,
+            state_summary=payload, skipped_reason=type(exc).__name__, trigger_reason=trigger_or_skip,
+        )
+    facts = response_facts(backend)
+    if facts.get("truncated"):
+        return ActionProposalOutcome(
+            proposal=None, status="truncated", motives=motives,
+            state_summary=payload, skipped_reason="truncated", trigger_reason=trigger_or_skip,
+        )
+    parsed, problem = _parse_action_proposal_json(raw if isinstance(raw, str) else "")
+    if parsed is None:
+        if problem == CUT_OFF:
+            return ActionProposalOutcome(
+                proposal=None, status="truncated", motives=motives,
+                state_summary=payload, skipped_reason="cut_off", trigger_reason=trigger_or_skip,
+            )
+        return ActionProposalOutcome(
+            proposal=None, status="invalid_output", motives=motives,
+            state_summary=payload, skipped_reason=problem or "invalid_json", trigger_reason=trigger_or_skip,
+        )
+    if "action" not in parsed:
+        return ActionProposalOutcome(
+            proposal=None, status="invalid_output", motives=motives,
+            state_summary=payload, skipped_reason="missing_action", trigger_reason=trigger_or_skip,
+        )
+    raw_action = parsed["action"]
+    if raw_action is None:
+        return ActionProposalOutcome(
+            proposal=None, status="none", motives=motives,
+            state_summary=payload, trigger_reason=trigger_or_skip,
+        )
+    proposal, motive, err = build_action_proposal(
+        raw_action, motives, capability_lookup=capability_lookup,
+    )
+    if proposal is None:
+        return ActionProposalOutcome(
+            proposal=None, status="invalid_output", motives=motives,
+            state_summary=payload, skipped_reason=err, trigger_reason=trigger_or_skip,
+        )
+    return ActionProposalOutcome(
+        proposal=proposal,
+        status="proposed",
+        motive=motive,
+        motives=motives,
+        state_summary=payload,
+        proposed_action={
+            "tool_name": proposal.tool_name,
+            "arguments": dict(proposal.tool_arguments),
+            "motive_ref": motive.ref if motive is not None else "",
+            "motive_kind": motive.kind if motive is not None else "",
+            "reason": proposal.reason,
+        },
+        trigger_reason=trigger_or_skip,
+    )
 
 
 # ---------------------------------------------------------------------------

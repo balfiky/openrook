@@ -502,6 +502,16 @@ class TestHasLived:
         assert manifest and ".DS_Store" not in manifest["entries"] and "lost+found" not in manifest["entries"]
         assert (data / ".DS_Store").exists() and (data / "owner-notes" / "a.txt").read_text(encoding="utf-8") == "mine"
 
+    def test_relative_data_dir_does_not_crash_on_as_uri(self, tmp_path, monkeypatch):
+        monkeypatch.chdir(tmp_path)
+        data = Path("data")
+        _born(data)
+        log = StudyLog(str(data / "shared" / "study_log.db"))
+        assert not character_state.has_lived("data")
+        assert log.begin(person="alice", turn_id="1", user_input="hi", decision={}, counterfactual=None)
+        log.close()
+        assert character_state.has_lived("data")
+
 
 class TestRestoreIsAllOrNothing:
     def _setup(self, tmp_path):

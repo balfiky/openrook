@@ -21,7 +21,7 @@ def _count(db_path: Path, table: str) -> int | None:
     if not db_path.is_file():
         return 0
     try:
-        connection = sqlite3.connect(f"{db_path.as_uri()}?mode=ro", uri=True, timeout=1.0)
+        connection = sqlite3.connect(f"{db_path.resolve().as_uri()}?mode=ro", uri=True, timeout=1.0)
         try:
             return int(connection.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0])
         finally:

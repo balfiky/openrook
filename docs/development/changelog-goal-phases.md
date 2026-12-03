@@ -4,6 +4,35 @@ For the owner to paste into `CHANGELOG.md` under "Unreleased". `CHANGELOG.md` an
 were not edited in this checkout because they carry uncommitted work elsewhere. The plan is
 [goal-fix-plan.md](goal-fix-plan.md); the points it serves are in [goal-audit.md](goal-audit.md).
 
+## Follow-up plan, Task F1: in-conversation own actions (`willingness-1.9`)
+
+- **Action proposals and `willingness-1.9` pricing (F.1).** Added `kind="act"` on `SelfProposal`
+  (`tool_name`, `tool_arguments`, `risk`, `disclosure_cost`) and bumped `POLICY_VERSION` to `willingness-1.9`
+  (research mode stays on `willingness-1.6`; `1.4`–`1.8` replay identically; added
+  `tests/fixtures/decisions_willingness_1_9.json`). Before `decide()`,
+  `core/self_intent.py::propose_conversation_action` optionally asks the model (own allowance
+  `ACTION_PROPOSAL_CALLS = 1`, `ACTION_PROPOSAL_OUTPUT_TOKENS = 1024`, outside the 5 base calls) for at most
+  one concrete tool step from structured state as data — only when allowed tools exist, a structured state
+  motive is live (touched interest, active pursuit or unresolved matter, close person in difficulty, or
+  injury/grievance, sated by `0.5 ** taken_up`), energy can pay minimum effort, and willingness can reach the
+  action under the character's noise bound (0.0% of ordinary neutral turns). The prompt lists and describes
+  only, recommends nothing, and holds no examples. `core/willingness.py::proposal_terms` adds only the tool
+  registry's `risk` term (`-risk * (0.2 + 0.8 * caution)`, scaled by `self:drives:caution`), pricing curiosity, care, and grievance proposals
+  identically; openness for a selected `act` is decided as an execution part (`open` or `hold_back`, never
+  `mislead`).
+- **Single permission table, scoped execution, truthful review, development, satiation, and study view (F.2).**
+  Refactored `pipeline/own_life.py::own_tool_permission` as the single permission table shared by between-chats
+  activity (`_own_tool_refusal`) and in-conversation own actions (returning machine reason codes; never asking
+  chat confirmation; keeping `skills.*` and `self.alert_owner` barred at every level). `core/grants.py` permits
+  `execution_scope(decision, selected.id, purpose="self")` on a `user` decision solely for a selected `act`
+  intention and `execution_denial` covers only its exact tool and committed arguments. Receipts reach the
+  reviewer like any other tool run; `hold_unchecked_reply` holds the reply if review is unavailable on a turn
+  with an own action; successful non-refused outputs feed two-lane grounded development
+  (`_develop_from_own_results`, `source_type="own_pursuit"`); satiation and `own/` are shared with `OwnLife`
+  (`LifeStore` attached in `OwnLife.attach`). Added `self_action` turn records, `self_acted` StudyLog filter,
+  Study API query flag, Study page UI filter/detail block, and the offline simulation
+  `openrook_tools/self_action_sim.py` ([Round F1](round-f1-self-actions.md)).
+
 ## Follow-up plan, Task E2: private lie memory, standing-lie pricing, and chosen-lie contract (`willingness-1.8`)
 
 - **Private per-person lie memory and post-reply capture (E.5).** Added `core/lie_memory.py` and the

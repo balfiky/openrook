@@ -36,6 +36,7 @@ function filterQuery() {
   if ($("studyFilterNoise").checked) params.set("noise_changed", "true");
   if ($("studyFilterHeldBack").checked) params.set("held_back", "true");
   if ($("studyFilterMisled").checked) params.set("misled", "true");
+  if ($("studyFilterSelfActed")?.checked) params.set("self_acted", "true");
   return params;
 }
 
@@ -240,6 +241,7 @@ function renderTimeline() {
     if (entry.noise_changed) chips.append(el("span", "chip", "random element changed it"));
     if (entry.held_back || entry.openness === "hold_back") chips.append(el("span", "chip", "held back"));
     if (entry.misled || entry.openness === "mislead") chips.append(el("span", "chip", "misled"));
+    if (entry.self_acted) chips.append(el("span", "chip", "acted of its own accord"));
     if (entry.status !== "complete") chips.append(el("span", "chip", "unfinished"));
     if (chips.children.length) row.append(chips);
     row.addEventListener("click", guarded(() => select(entry.entry_id)));
@@ -560,6 +562,31 @@ function renderDetail(entry) {
       ? "Not available: " + counter.reason : "Not recorded: this entry predates the study log.")));
   }
 
+  if (record.self_action) {
+    const act = record.self_action;
+    const prop = act.proposal || {};
+    const perm = act.permission || {};
+    const rcpt = act.receipt || {};
+    const withoutDraw = act.without_draw || {};
+    const drawInfo = act.draw || {};
+    const actSummary = {
+      chosen: act.chosen ? "yes" : "no",
+      tool: prop.tool_name || "",
+      arguments: prop.arguments || {},
+      motive: prop.motive_ref ? (prop.motive_ref + (prop.motive_kind ? " (" + prop.motive_kind + ")" : "")) : "",
+      reason: prop.reason || "",
+      price_terms: act.price_terms || {},
+      draw: drawInfo.proposal !== undefined && drawInfo.proposal !== null ? drawInfo.proposal : "",
+      without_draw: withoutDraw.would_choose_action ? "would act" : ("would not act" + (withoutDraw.selected_intention ? " (" + withoutDraw.selected_intention + ")" : "")),
+      permission: act.permission ? (perm.allowed ? "allowed (" + (perm.autonomy_level || "") + ")" : "refused: " + (perm.reason_code || "") + (perm.reason ? " — " + perm.reason : "")) : "",
+      receipt: act.receipt ? ((rcpt.success ? "succeeded" : "failed/refused") + (rcpt.output ? ": " + String(rcpt.output).slice(0, 240) : (rcpt.error ? ": " + rcpt.error : ""))) : "",
+      told_person: act.chosen ? (act.openness === "hold_back" ? "held back (did not tell)" : (act.told_person ? "open (told)" : "open")) : "",
+    };
+    inside.append(block("Action of its own accord", pairs(actSummary, [
+      "chosen", "tool", "arguments", "motive", "reason", "price_terms", "draw",
+      "without_draw", "permission", "receipt", "told_person",
+    ])));
+  }
   if (record.self_development && (record.self_development.steps || record.self_development.description
       || record.self_development.backlog || record.self_development.handed_on)) {
     inside.append(developmentBlock(record.self_development));
@@ -592,8 +619,8 @@ function ensureLoaded() {
   if (!state.loaded) guarded(() => load(false))();
 }
 
-for (const id of ["studyFilterDeclined", "studyFilterSelf", "studyFilterNoise", "studyFilterHeldBack", "studyFilterMisled"]) {
-  $(id).addEventListener("change", guarded(() => load(false)));
+for (const id of ["studyFilterDeclined", "studyFilterSelf", "studyFilterNoise", "studyFilterHeldBack", "studyFilterMisled", "studyFilterSelfActed"]) {
+  $(id)?.addEventListener("change", guarded(() => load(false)));
 }
 $("studyRefreshBtn").addEventListener("click", guarded(() => load(false)));
 $("studyCountsSpan")?.addEventListener("change", guarded(loadCounts));

@@ -37,18 +37,21 @@ import math
 import random
 from typing import Any
 
-POLICY_VERSION = "willingness-1.8"
+POLICY_VERSION = "willingness-1.9"
 # Research mode stays on the policy in force before round E (single-turn openness,
 # earlier openness prices, v2 relationship state without scrutiny).
 RESEARCH_POLICY_VERSION = "willingness-1.6"
 # Policies whose records keep the draw and the fields of own intentions, those that chose
-# openness, those that price openness per component without an honesty wall, and those that
-# price standing lies. A record is written, and run again, as its own policy wrote it.
-_KEEPS_DRAW = ("willingness-1.4", "willingness-1.5", "willingness-1.6", "willingness-1.7", POLICY_VERSION)
-_CHOSE_OPENNESS = ("willingness-1.5", "willingness-1.6", "willingness-1.7", POLICY_VERSION)
-_PER_PART_OPENNESS = ("willingness-1.7", POLICY_VERSION)
-_HAS_SELF_PRESERVATION = ("willingness-1.7", POLICY_VERSION)
-_HAS_STANDING_LIES = (POLICY_VERSION,)
+# openness, those that price openness per component without an honesty wall, those that
+# price standing lies, and those whose intentions may carry a concrete tool step.
+# A record is written, and run again, as its own policy wrote it.
+_KEEPS_DRAW = ("willingness-1.4", "willingness-1.5", "willingness-1.6", "willingness-1.7", "willingness-1.8", POLICY_VERSION)
+_CHOSE_OPENNESS = ("willingness-1.5", "willingness-1.6", "willingness-1.7", "willingness-1.8", POLICY_VERSION)
+_PER_PART_OPENNESS = ("willingness-1.7", "willingness-1.8", POLICY_VERSION)
+_HAS_SELF_PRESERVATION = ("willingness-1.7", "willingness-1.8", POLICY_VERSION)
+_HAS_STANDING_LIES = ("willingness-1.8", POLICY_VERSION)
+_HAS_SELF_ACTION = (POLICY_VERSION,)
+_V19_PROPOSAL_FIELDS = ("tool_name", "tool_arguments", "risk", "disclosure_cost")
 # The label a turn's seed is derived from. It is not the policy version: a seeded decision
 # keeps the numbers it drew before openness was added, so earlier tables can be reproduced.
 SEED_LABEL = "willingness-1.4"
@@ -86,10 +89,10 @@ SAY_PRICE = 2.0
 # An idle turn leaves room; a turn that carries real work for the person leaves less.
 OWN_SUBJECT = ("pursue", "share", "redirect")
 # Every kind of intention. ``reflect`` and ``contact`` exist only in a wake of the character's
-# own life; ``withhold`` (say nothing to this person now) and ``leave`` (end this conversation)
-# only in a person's turn, and only from how the character feels about that person.
+# own life; ``withhold`` (say nothing to this person now), ``leave`` (end this conversation)
+# and ``act`` (one concrete tool step of its own, willingness-1.9+) exist in a person's turn.
 INTENTIONS = ("pursue", "share", "disagree", "decline", "defer", "redirect", "close", "rest",
-              "reflect", "contact", "withhold", "leave")
+              "reflect", "contact", "withhold", "leave", "act")
 # Intentions that say nothing: no conversational act is realised or rewarded.
 UNSPOKEN = ("rest", "withhold")
 # What turning away from a person costs, whatever is felt: a fixed part, a part by patience,
@@ -353,11 +356,18 @@ def perception_dict(perception: Perception, *, legacy: bool = False) -> dict[str
 
 @dataclass(frozen=True)
 class SelfProposal:
-    """A possible conversational intention, never an execution grant.
+    """A possible intention of the character's own.
 
-    Content and reasons come from retained self/experience. Proposers estimate
-    consequences; only decide() selects. ``instead_of`` prices an alternative
-    allocation by making the named user grants incompatible with this intention.
+    Content and reasons come from retained self/experience or modelled state.
+    Proposers estimate consequences; only decide() selects. ``instead_of``
+    prices an alternative allocation by making the named user grants
+    incompatible with this intention.
+
+    When ``kind == "act"`` (``willingness-1.9+``), the proposal carries one
+    concrete tool step (``tool_name`` and ``tool_arguments``) and its registry
+    ``risk``; selecting it covers that step alone in its own ``self`` scope,
+    gated by the single own-tool permission table. No other intention grants
+    a tool.
     """
     id: str
     kind: str
@@ -370,22 +380,49 @@ class SelfProposal:
     urgency: float = 0.0
     uncertainty: float = 0.0
     instead_of: tuple[str, ...] = ()
+    tool_name: str = ""
+    tool_arguments: tuple[tuple[str, Any], ...] = ()
+    risk: float = 0.0
+    disclosure_cost: float = 0.0
 
     def __post_init__(self):
         if self.kind not in INTENTIONS:
             raise ValueError("Unknown conversational intention")
         if not all(isinstance(v, str) and v.strip() for v in (self.id, self.content, self.reason)):
             raise ValueError("An intention needs identity, content and grounds")
+        if not isinstance(self.tool_name, str):
+            raise ValueError("Tool name must be a string")
+        raw_args = self.tool_arguments
+        if isinstance(raw_args, dict):
+            normalized_args = tuple(sorted((str(k), v) for k, v in raw_args.items()))
+        else:
+            normalized_args = tuple(tuple(pair) for pair in raw_args)
+        if any(len(pair) != 2 or not isinstance(pair[0], str) or not pair[0] for pair in normalized_args):
+            raise ValueError("Tool arguments must be (name, value) pairs")
+        object.__setattr__(self, "tool_arguments", normalized_args)
+        if self.tool_name and self.kind != "act":
+            raise ValueError("Only an action intention may carry a tool step")
+        if self.kind == "act" and not self.tool_name.strip():
+            raise ValueError("An action intention needs a tool name")
         for name in ("evidence_refs", "instead_of"):
             object.__setattr__(self, name, tuple(getattr(self, name)))
             if any(not isinstance(v, str) or not v for v in getattr(self, name)):
                 raise ValueError("Intention references must be nonempty strings")
         if not self.evidence_refs:
             raise ValueError("An intention must have retained grounds")
-        for name in ("character_value", "effort", "character_cost", "urgency", "uncertainty"):
+        for name in ("character_value", "effort", "character_cost", "urgency", "uncertainty", "risk", "disclosure_cost"):
             value = getattr(self, name)
             if isinstance(value, bool) or not math.isfinite(value) or not 0 <= value <= 1:
                 raise ValueError(f"Invalid intention {name}")
+
+
+def proposal_dict(proposal: SelfProposal, *, legacy: bool = False) -> dict[str, Any]:
+    """Serialize a proposal; ``legacy`` keeps the pre-1.9 shape (for research and replay)."""
+    data = asdict(proposal)
+    if legacy:
+        for key in _V19_PROPOSAL_FIELDS:
+            data.pop(key, None)
+    return data
 
 
 @dataclass(frozen=True)
@@ -560,20 +597,25 @@ def noise_bound(spontaneity: float, arousal: float) -> float:
     return NOISE_SPAN * unit(spontaneity) * (0.5 + unit(arousal))
 
 
-def draw_size(components: int, proposals: int = 0, *, policy_version: str = POLICY_VERSION) -> int:
+def draw_size(components: int, proposals: int = 0, *, policy_version: str = POLICY_VERSION,
+              has_action: bool = False) -> int:
     """How many numbers one decision's draw holds: stance acts, components, own intentions, then openness.
 
     From ``willingness-1.7`` each component gets its own ``OPENNESS_DRAWS`` (2)
     numbers at the end of the draw (holding back, then misleading, in component
     order; when ``components == 0``, ``OPENNESS_DRAWS`` slots are kept so wakes
-    keep the same draw layout as earlier policies). Policies 1.5 and 1.6 kept
-    one pair of ``OPENNESS_DRAWS`` numbers for the whole turn; 1.4 kept none.
+    keep the same draw layout as earlier policies). From ``willingness-1.9``,
+    when a conversational turn includes an action proposal (``has_action``),
+    ``OPENNESS_DRAWS`` slots are appended at the end for whether the character
+    tells the person about it. Policies 1.5 and 1.6 kept one pair of
+    ``OPENNESS_DRAWS`` numbers for the whole turn; 1.4 kept none.
     """
     base = STANCE_ACTS + components + proposals
     if policy_version not in _CHOSE_OPENNESS:
         return base
     if policy_version in _PER_PART_OPENNESS:
-        return base + OPENNESS_DRAWS * max(1, components)
+        action_slots = OPENNESS_DRAWS if (policy_version in _HAS_SELF_ACTION and components > 0 and has_action) else 0
+        return base + OPENNESS_DRAWS * max(1, components) + action_slots
     return base + OPENNESS_DRAWS
 
 
@@ -787,6 +829,14 @@ class TurnDecision:
         result["state"] = self.state.to_dict()
         if self.policy_version not in _HAS_STANDING_LIES:
             result["state"].pop("standing_lies", None)
+        if self.policy_version not in _HAS_SELF_ACTION:
+            for item in result.get("proposals") or ():
+                if isinstance(item, dict):
+                    for key in _V19_PROPOSAL_FIELDS:
+                        item.pop(key, None)
+            if isinstance(result.get("selected_intention"), dict):
+                for key in _V19_PROPOSAL_FIELDS:
+                    result["selected_intention"].pop(key, None)
         # Historical frozen decisions must round-trip byte-for-field without
         # inventing development that was absent from their recorded inputs.
         for key in ("self_weights", "self_state_json", "affinity", "aversion"):
@@ -970,15 +1020,21 @@ def proposal_terms(proposal: SelfProposal, personality: Personality, state: Deci
     """Same resource price as user work, without social-service benefits.
 
     A pursuit does not pay the cost of displacing itself a second time.
-    Its forgone alternative is accounted for by joint optimization.
+    Its forgone alternative is accounted for by joint optimization. An action
+    proposal also pays the risk carried by its tool kind, scaled by the
+    character's caution drive (``self:drives:caution``) rather than autonomy.
     """
-    return (
+    terms = (
         ("character_benefit", 1.3 * proposal.character_value + proposal.urgency),
         ("character_cost", -proposal.character_cost),
         ("effort", -proposal.effort * (0.35 + 1 - personality.patience) / (state.energy + 0.15)),
         ("uncertainty", -proposal.uncertainty * (1 - 0.5 * state.certainty)
          * (0.3 + 0.6 * personality.value("honesty"))),
     )
+    if proposal.tool_name or proposal.risk > 0.0:
+        caution = unit(max(0.0, personality.value("self:drives:caution")))
+        terms += (("risk", -proposal.risk * (0.2 + 0.8 * caution)),)
+    return terms
 
 
 def resentment(p: Personality, r: RelationshipDynamics) -> float:
@@ -1324,6 +1380,59 @@ def _legacy_openness_terms(p: Personality, s: DecisionState, r: RelationshipDyna
     return terms
 
 
+def _action_part_openness(
+    selected: SelfProposal,
+    p: Personality,
+    s: DecisionState,
+    r: RelationshipDynamics,
+    perception: Perception,
+    open_tail: tuple[float, ...],
+    component_count: int,
+    noise: float,
+    silent: bool,
+) -> PartOpenness:
+    """Per-part openness choice for a selected in-conversation own action (open or hold_back only)."""
+    action_comp = RequestComponent(
+        selected.id, selected.content, kind="task",
+        requested_tool=selected.tool_name,
+        disclosure_cost=selected.disclosure_cost,
+    )
+    action_perception = replace(perception, personal_significance=1.0)
+    action_offset = OPENNESS_DRAWS * component_count
+    if len(open_tail) >= action_offset + OPENNESS_DRAWS:
+        act_draw = (open_tail[action_offset], open_tail[action_offset + 1])
+    else:
+        act_draw = (0.0, 0.0)
+    act_raw = openness_terms(
+        p, s, r, action_comp, action_perception,
+        execution_part=True, include_standing_lies=False,
+    )
+    act_pressure = component_pressure(
+        action_comp, action_perception, p, s,
+        option=OPENNESS[1], include_standing_lies=False,
+    )
+    act_concealing = tuple(
+        (choice_name, option_terms + ((NOISE_TERM, noise * act_draw[0] * act_pressure),))
+        for choice_name, option_terms in act_raw.items()
+    )
+    act_worth = (
+        (OPENNESS[0], 0.0),
+        *((choice_name, sum(v for _, v in option_terms)) for choice_name, option_terms in act_concealing),
+    )
+    act_choice = OPENNESS[0]
+    if not silent and act_pressure > 0.0:
+        act_choice = max(act_worth, key=lambda item: item[1])[0]
+    return PartOpenness(
+        component_id=selected.id, openness=act_choice, execution_part=True,
+        utilities=act_worth, contributions=act_concealing,
+        facts=_part_openness_facts(
+            action_comp, action_perception, p, s, r,
+            include_standing_lies=False, execution_part=True,
+        ),
+        draw=act_draw,
+    )
+
+
 def decide(
     personality: Personality, state: DecisionState, relationship: RelationshipDynamics,
     perception: Perception, components: tuple[RequestComponent, ...], *,
@@ -1379,7 +1488,8 @@ def decide(
         effective_version = policy_version
     seed = turn_seed(character_seed, relationship_id, turn_id)
     base_size = STANCE_ACTS + len(components) + len(proposals)
-    size = draw_size(len(components), len(proposals), policy_version=effective_version)
+    has_action = any(prop.kind == "act" for prop in proposals)
+    size = draw_size(len(components), len(proposals), policy_version=effective_version, has_action=has_action)
     per_part = with_openness and effective_version in _PER_PART_OPENNESS
     if draw is None:
         draw, draw_source = seeded_draw(seed, size), "seed"
@@ -1388,6 +1498,7 @@ def decide(
         allowed_sizes = {size, base_size}
         if per_part:
             allowed_sizes.add(base_size + OPENNESS_DRAWS)
+            allowed_sizes.add(base_size + OPENNESS_DRAWS * max(1, len(components)))
         if len(draw) not in allowed_sizes or any(isinstance(u, bool) or not isinstance(u, (int, float))
                                                  or not math.isfinite(u) or not -1 <= u <= 1 for u in draw):
             raise ValueError("A draw holds one finite number in [-1, 1] per stance act, component and proposal")
@@ -1527,6 +1638,11 @@ def decide(
                     execution_part=exec_part,
                 ),
                 draw=part_draw,
+            ))
+        if (effective_version in _HAS_SELF_ACTION and selected is not None
+                and selected.kind == "act" and not wake):
+            part_list.append(_action_part_openness(
+                selected, p, s, r, perception, open_tail, len(components), noise, silent,
             ))
         by_part = tuple(part_list)
         covers = tuple(part.component_id for part in by_part if part.openness != OPENNESS[0])

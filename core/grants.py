@@ -49,13 +49,26 @@ def execution_metadata() -> dict:
             "decision_policy": scope.decision.policy_version, "execution_scope": scope.purpose}
 
 
+def _selected_self_action(decision: TurnDecision, component_id: str) -> bool:
+    """Whether ``component_id`` names a tool-carrying own action selected by ``decision``."""
+    chosen = decision.selected_intention
+    return (
+        decision.scope == "user"
+        and chosen is not None
+        and chosen.kind == "act"
+        and bool(chosen.tool_name)
+        and bool(component_id)
+        and component_id == chosen.id
+    )
+
+
 @contextmanager
 def execution_scope(decision: TurnDecision, component_id: str = "", *,
                     purpose: str = "user", independent_tools: tuple[str, ...] = (),
                     message: str = "", earlier: tuple[str, ...] = ()):
     if purpose not in {"user", "self", "independent"}:
         raise ValueError("Unknown execution scope")
-    if purpose == "self" and decision.scope != "self":
+    if purpose == "self" and decision.scope != "self" and not _selected_self_action(decision, component_id):
         raise ValueError("A user decision cannot be relabeled as self-directed authorization")
     if purpose == "independent" and any(not name.startswith("self.") for name in independent_tools):
         raise ValueError("Independent conversational activity is scoped to cognitive self tools")
@@ -108,11 +121,27 @@ def execution_denial(tool_name: str, *, arguments: dict | None = None, decision:
         return "No execution scope inside a turn" if _in_turn.get() else ""
     # A moment of the character's own (a wake of its life loop) has no request component. The
     # intention that decision selected is the activity it decided on, and the scope names it.
-    # Only a decision of scope ``self`` can carry one: an intention chosen in a person's turn
-    # grants no tool.
+    # Inside a person's turn (scope ``user``), only a selected ``act`` intention carrying a
+    # concrete tool step may open a ``self`` execution scope, and it covers that exact tool
+    # and committed arguments alone — nothing else.
     chosen = decision.selected_intention
-    if (decision.scope == "self" and not decision.components and scope is not None and scope.purpose == "self"
-            and chosen is not None and component_id == chosen.id and chosen.kind == "pursue"):
+    if scope is not None and scope.purpose == "self":
+        if decision.scope == "user":
+            if _selected_self_action(decision, component_id):
+                if tool_name != chosen.tool_name or (
+                    arguments is not None and arguments != dict(chosen.tool_arguments)
+                ):
+                    return "Tool or operands differ from the selected own action"
+                return ""
+            return "No committed own action covers this tool call"
+        if (decision.scope == "self" and not decision.components
+                and chosen is not None and component_id == chosen.id and chosen.kind == "pursue"):
+            return ""
+    if scope is None and _selected_self_action(decision, component_id):
+        if tool_name != chosen.tool_name or (
+            arguments is not None and arguments != dict(chosen.tool_arguments)
+        ):
+            return "Tool or operands differ from the selected own action"
         return ""
     if not component_id and len(decision.grants) == 1:
         component_id = decision.grants[0]

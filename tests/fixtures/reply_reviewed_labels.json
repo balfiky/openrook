@@ -1,5 +1,6 @@
 {
  "core/dignity.py": [
+  "act",
   "finding",
   "fresh expression required",
   "its reason names no component the choice covers",
@@ -17,6 +18,9 @@
  "core/dignity.py::_cut": [
   "sentence"
  ],
+ "core/dignity.py::applies": [
+  "act"
+ ],
  "core/dignity.py::correction_instruction": [
   "finding",
   "previous_draft"
@@ -27,6 +31,7 @@
   "unverifiable delivery-floor span"
  ],
  "core/dignity.py::review_response": [
+  "act",
   "its reason names no component the choice covers",
   "its reason names no declined component",
   "its span is nothing but receipt content",
@@ -37,6 +42,7 @@
   "why"
  ],
  "core/dual_process/generator.py::ResponseGenerator.generate": [
+  "act",
   "content"
  ],
  "core/dual_process/generator.py::_concealed_subjects_by_component": [
@@ -54,6 +60,7 @@
   "turn_id"
  ],
  "core/dual_process/generator.py::build_system_prompt": [
+  "act",
   "chosen_silence",
   "components",
   "continuous_state",
@@ -114,6 +121,7 @@
   "fs.write_file"
  ],
  "core/review.py": [
+  "act",
   "arguments",
   "attitudes",
   "bonding",
@@ -123,6 +131,7 @@
   "component_id",
   "component_openness",
   "components",
+  "content",
   "covered_components",
   "decision_policy",
   "decision_turn_id",
@@ -148,10 +157,12 @@
   "why"
  ],
  "core/review.py::concealed_state_projection": [
+  "act",
   "attitudes",
   "bonding",
   "component_openness",
   "components",
+  "content",
   "covered_components",
   "energy",
   "grievance",
@@ -167,6 +178,7 @@
   "weight"
  ],
  "core/review.py::decision_projection": [
+  "act",
   "choice",
   "chosen_silence",
   "components",
@@ -198,6 +210,7 @@
   "tools_enabled"
  ],
  "pipeline/delivery.py": [
+  "act",
   "applied",
   "attempt",
   "cause",
@@ -230,6 +243,7 @@
   "source_attempt"
  ],
  "pipeline/delivery.py::hold_unchecked_reply": [
+  "act",
   "execute"
  ]
 }

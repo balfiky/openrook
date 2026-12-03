@@ -23,6 +23,7 @@ from core.character_vector import (
 )
 from core.memory.prompt_limits import MEMORY_PROMPT_LIMIT, RELATIONSHIP_DETAIL_LIMIT
 from core.types import LongTermEntry, PipelineContext, RelationshipContext, SemanticMemoryEntry
+from core.willingness import _HAS_SELF_ACTION, proposal_dict
 from core.dignity import (
     CONTRACT_HEADER,
     CONTROLS_HEADER,
@@ -480,6 +481,14 @@ def build_system_prompt(ctx: PipelineContext) -> str:
         writer_lies = (
             [] if research else _writer_standing_lies(d, getattr(prompt_ctx, "standing_lies", None) or [])
         )
+        selected_proj = None
+        if d.selected_intention is not None:
+            selected_proj = proposal_dict(
+                d.selected_intention,
+                legacy=research or d.policy_version not in _HAS_SELF_ACTION,
+            )
+            if not research and d.selected_intention.kind == "act":
+                selected_proj["openness"] = d.openness_of(d.selected_intention.id)
         expression = {
             "policy_version": d.policy_version, "turn_id": d.turn_id, "seed": d.seed,
             "continuous_state": continuous_state,
@@ -496,7 +505,7 @@ def build_system_prompt(ctx: PipelineContext) -> str:
             "components": _expression_components(
                 d, research=research, concealed_subjects=concealed_subjects,
             ),
-            "selected_intention": asdict(d.selected_intention) if d.selected_intention else None,
+            "selected_intention": selected_proj,
             **({"standing_lies": writer_lies} if writer_lies else {}),
             **message_language(prompt_ctx),
         }
@@ -1100,7 +1109,14 @@ class ResponseGenerator:
         else:
             current = {"user_message": user_message}
         if ctx.turn_decision and ctx.turn_decision.selected_intention:
-            current["selected_intention"] = asdict(ctx.turn_decision.selected_intention)
+            sel = ctx.turn_decision.selected_intention
+            sel_cur = proposal_dict(
+                sel,
+                legacy=research or ctx.turn_decision.policy_version not in _HAS_SELF_ACTION,
+            )
+            if not research and sel.kind == "act":
+                sel_cur["openness"] = ctx.turn_decision.openness_of(sel.id)
+            current["selected_intention"] = sel_cur
         # The reading's report of the message's language travels with the
         # decision: when something was declined the message itself is withheld,
         # and the reply still has a language to follow.

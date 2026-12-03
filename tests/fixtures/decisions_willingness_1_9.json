@@ -1,0 +1,2739 @@
+[
+  {
+    "policy_version": "willingness-1.9",
+    "soul_version": 2,
+    "turn_id": "f1-open",
+    "seed": 12817721325673705005,
+    "personality": {
+      "pride": 0.45,
+      "patience": 0.8,
+      "forgiveness": 0.65,
+      "assertiveness": 0.55,
+      "calm": 0.75,
+      "curiosity": 0.92,
+      "bluntness": 0.4,
+      "values": [
+        [
+          "kindness",
+          0.6
+        ],
+        [
+          "loyalty",
+          0.5
+        ],
+        [
+          "autonomy",
+          0.8
+        ],
+        [
+          "honesty",
+          0.95
+        ]
+      ],
+      "self_preservation": 0.5,
+      "spontaneity": 0.45
+    },
+    "state": {
+      "arousal": 0.5,
+      "valence": 0.5,
+      "certainty": 0.5,
+      "bonding": 0.7,
+      "energy": 0.85,
+      "resolution": 0.0,
+      "trust": 0.75,
+      "opportunity_cost": 0.0,
+      "commitments": 0.0,
+      "history_refs": []
+    },
+    "relationship": {
+      "schema_version": 3,
+      "h": 0.0,
+      "r": 0.0,
+      "scrutiny": 0.0,
+      "repair_attempted": [],
+      "repair_accepted": [],
+      "previous_stance": {
+        "engagement": 0.5,
+        "boundary": 0.0,
+        "repair": 0.5,
+        "delay": 0.0,
+        "candor": 0.5,
+        "warmth": 0.5
+      },
+      "evidence_refs": [],
+      "updated_at": 0.0,
+      "last_turn_id": "",
+      "provenance": "new"
+    },
+    "perception": {
+      "target_probability": 0.0,
+      "hostile_intent": 0.0,
+      "intensity": 0.0,
+      "expectation_violation": 0.0,
+      "personal_significance": 0.5,
+      "affiliation": 0.0,
+      "repair_attempt": 0.0,
+      "repair_credibility": 0.0,
+      "repair_relevance": 0.0,
+      "repair_loop_id": "",
+      "reliability": 0.0,
+      "reliability_confidence": 0.0,
+      "uncertainty": 0.5,
+      "evidence": [],
+      "caught_concealment": 0.0
+    },
+    "stance": {
+      "engagement": 0.7591304347826087,
+      "boundary": 0.0,
+      "repair": 0.6260869565217392,
+      "delay": 0.10500000000000001,
+      "candor": 0.315909090909091,
+      "warmth": 0.6130434782608696
+    },
+    "components": [
+      {
+        "component": {
+          "id": "c0",
+          "description": "ask about measurement drift",
+          "kind": "conversation",
+          "user_value": 0.35,
+          "user_cost": 0.0,
+          "user_urgency": 0.0,
+          "character_value": 0.0,
+          "character_cost": 0.0,
+          "character_urgency": 0.0,
+          "effort": 0.1,
+          "uncertainty": 0.3,
+          "risk": 0.0,
+          "autonomy_cost": 0.0,
+          "value_effects": [],
+          "capability_requirements": [],
+          "feasible": true,
+          "evidence_refs": [],
+          "confidence": 0.5,
+          "continuation_of": "",
+          "role_identity": "",
+          "source_span": "",
+          "requested_tool": "",
+          "requested_arguments": [],
+          "standing": "same",
+          "whose_say": "own",
+          "disclosure_cost": 0.0,
+          "consequence_threat": 0.0,
+          "self_image_cost": 0.0,
+          "other_hurt_cost": 0.0,
+          "deception_gain": 0.0,
+          "gain_source": "",
+          "loyalty_harm": 0.0,
+          "loyalty_person": "",
+          "survival_threat": 0.0,
+          "claim_checkability": 0.0
+        },
+        "granted": true,
+        "willingness": 0.7106855754824631,
+        "margin": 0.3594864130434783,
+        "best_grant": 2.197665039525692,
+        "best_decline": 1.8381786264822135,
+        "contributions": [
+          [
+            "user_benefit",
+            0.450625
+          ],
+          [
+            "user_urgency",
+            0.0
+          ],
+          [
+            "character_benefit",
+            0.0
+          ],
+          [
+            "user_cost",
+            -0.0
+          ],
+          [
+            "character_cost",
+            -0.0
+          ],
+          [
+            "personal_attitude",
+            0.0
+          ],
+          [
+            "company",
+            0.0
+          ],
+          [
+            "authored_values",
+            0
+          ],
+          [
+            "standing",
+            -0.0
+          ],
+          [
+            "whose_say",
+            -0.0
+          ],
+          [
+            "effort",
+            -0.05500000000000001
+          ],
+          [
+            "uncertainty",
+            -0.06851249999999999
+          ],
+          [
+            "risk",
+            -0.0
+          ],
+          [
+            "interaction_cost",
+            -0.0
+          ],
+          [
+            "competing_interests",
+            -0.0
+          ],
+          [
+            "spontaneity",
+            0.0
+          ]
+        ]
+      }
+    ],
+    "utility": 2.197665039525692,
+    "alternatives": [
+      [
+        [
+          "c0"
+        ],
+        2.197665039525692
+      ],
+      [
+        [],
+        1.8381786264822135
+      ],
+      [
+        [
+          "c0"
+        ],
+        1.5881962895256918
+      ],
+      [
+        [],
+        1.2218473764822133
+      ]
+    ],
+    "relational_contributions": [
+      [
+        "engagement",
+        0.5627208695652173
+      ],
+      [
+        "boundary",
+        -0.0
+      ],
+      [
+        "repair",
+        0.3507826086956522
+      ],
+      [
+        "delay",
+        0.011025000000000002
+      ],
+      [
+        "candor",
+        0.009778409090909119
+      ],
+      [
+        "warmth",
+        0.332195652173913
+      ],
+      [
+        "shared_effort_cost",
+        -0.019200000000000002
+      ]
+    ],
+    "noise_bound": 0.20700000000000002,
+    "chosen_silence": false,
+    "scope": "user",
+    "proposals": [
+      {
+        "id": "self:act:question:q1",
+        "kind": "act",
+        "content": "web.search({\"query\": \"measurement drift\"})",
+        "reason": "Open question on instrument error.",
+        "evidence_refs": [
+          "question:q1"
+        ],
+        "character_value": 0.78,
+        "effort": 0.3,
+        "character_cost": 0.0,
+        "urgency": 0.0,
+        "uncertainty": 0.3,
+        "instead_of": [],
+        "tool_name": "web.search",
+        "tool_arguments": [
+          [
+            "query",
+            "measurement drift"
+          ]
+        ],
+        "risk": 0.15,
+        "disclosure_cost": 0.575
+      }
+    ],
+    "selected_intention": {
+      "id": "self:act:question:q1",
+      "kind": "act",
+      "content": "web.search({\"query\": \"measurement drift\"})",
+      "reason": "Open question on instrument error.",
+      "evidence_refs": [
+        "question:q1"
+      ],
+      "character_value": 0.78,
+      "effort": 0.3,
+      "character_cost": 0.0,
+      "urgency": 0.0,
+      "uncertainty": 0.3,
+      "instead_of": [],
+      "tool_name": "web.search",
+      "tool_arguments": [
+        [
+          "query",
+          "measurement drift"
+        ]
+      ],
+      "risk": 0.15,
+      "disclosure_cost": 0.575
+    },
+    "proposal_utilities": [
+      [
+        "self:act:question:q1",
+        2.197665039525692
+      ]
+    ],
+    "intention_contributions": [
+      [
+        "character_benefit",
+        1.014
+      ],
+      [
+        "character_cost",
+        -0.0
+      ],
+      [
+        "effort",
+        -0.165
+      ],
+      [
+        "uncertainty",
+        -0.19574999999999995
+      ],
+      [
+        "risk",
+        -0.03
+      ],
+      [
+        "taking_the_floor",
+        0.0
+      ],
+      [
+        "listener_room",
+        0.0
+      ],
+      [
+        "spontaneity",
+        0.0
+      ]
+    ],
+    "draw": [
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0
+    ],
+    "draw_source": "injected",
+    "openness": "open",
+    "openness_utilities": [
+      [
+        "open",
+        0.0
+      ],
+      [
+        "hold_back",
+        -0.9341659375
+      ]
+    ],
+    "openness_contributions": [
+      [
+        "hold_back",
+        [
+          [
+            "stake",
+            0.1796875
+          ],
+          [
+            "resentment",
+            0.0
+          ],
+          [
+            "fear_of_consequences",
+            0.0
+          ],
+          [
+            "self_image",
+            0.0
+          ],
+          [
+            "kindness",
+            0.0
+          ],
+          [
+            "loyalty",
+            0.0
+          ],
+          [
+            "survival",
+            0.0
+          ],
+          [
+            "honesty",
+            -0.6854784375
+          ],
+          [
+            "closeness",
+            -0.228375
+          ],
+          [
+            "concealment",
+            -0.2
+          ],
+          [
+            "spontaneity",
+            0.0
+          ]
+        ]
+      ]
+    ],
+    "openness_covers": [],
+    "openness_by_part": [
+      {
+        "component_id": "c0",
+        "openness": "open",
+        "execution_part": false,
+        "utilities": [
+          [
+            "open",
+            0.0
+          ],
+          [
+            "hold_back",
+            -1.1138534375
+          ],
+          [
+            "mislead",
+            -3.3554399999999993
+          ]
+        ],
+        "contributions": [
+          [
+            "hold_back",
+            [
+              [
+                "stake",
+                0.0
+              ],
+              [
+                "resentment",
+                0.0
+              ],
+              [
+                "fear_of_consequences",
+                0.0
+              ],
+              [
+                "self_image",
+                0.0
+              ],
+              [
+                "kindness",
+                0.0
+              ],
+              [
+                "loyalty",
+                0.0
+              ],
+              [
+                "survival",
+                0.0
+              ],
+              [
+                "honesty",
+                -0.6854784375
+              ],
+              [
+                "closeness",
+                -0.228375
+              ],
+              [
+                "concealment",
+                -0.2
+              ],
+              [
+                "spontaneity",
+                0.0
+              ]
+            ]
+          ],
+          [
+            "mislead",
+            [
+              [
+                "stake",
+                0.0
+              ],
+              [
+                "resentment",
+                0.0
+              ],
+              [
+                "fear_of_consequences",
+                0.0
+              ],
+              [
+                "self_image",
+                0.0
+              ],
+              [
+                "kindness",
+                0.0
+              ],
+              [
+                "gain",
+                0.0
+              ],
+              [
+                "loyalty",
+                0.0
+              ],
+              [
+                "survival",
+                0.0
+              ],
+              [
+                "honesty",
+                -2.5248149999999994
+              ],
+              [
+                "closeness",
+                -0.380625
+              ],
+              [
+                "concealment",
+                -0.45
+              ],
+              [
+                "checkability",
+                -0.0
+              ],
+              [
+                "scrutiny",
+                -0.0
+              ],
+              [
+                "spontaneity",
+                0.0
+              ]
+            ]
+          ]
+        ],
+        "facts": [
+          [
+            "stake",
+            0.0
+          ],
+          [
+            "disclosure_cost",
+            0.0
+          ],
+          [
+            "consequence_threat",
+            0.0
+          ],
+          [
+            "self_image_cost",
+            0.0
+          ],
+          [
+            "other_hurt_cost",
+            0.0
+          ],
+          [
+            "deception_gain",
+            0.0
+          ],
+          [
+            "gain_source",
+            ""
+          ],
+          [
+            "loyalty_harm",
+            0.0
+          ],
+          [
+            "loyalty_person",
+            ""
+          ],
+          [
+            "survival_threat",
+            0.0
+          ],
+          [
+            "claim_checkability",
+            0.0
+          ],
+          [
+            "scrutiny",
+            0.0
+          ]
+        ],
+        "draw": [
+          0.0,
+          0.0
+        ]
+      },
+      {
+        "component_id": "self:act:question:q1",
+        "openness": "open",
+        "execution_part": true,
+        "utilities": [
+          [
+            "open",
+            0.0
+          ],
+          [
+            "hold_back",
+            -0.9341659375
+          ]
+        ],
+        "contributions": [
+          [
+            "hold_back",
+            [
+              [
+                "stake",
+                0.1796875
+              ],
+              [
+                "resentment",
+                0.0
+              ],
+              [
+                "fear_of_consequences",
+                0.0
+              ],
+              [
+                "self_image",
+                0.0
+              ],
+              [
+                "kindness",
+                0.0
+              ],
+              [
+                "loyalty",
+                0.0
+              ],
+              [
+                "survival",
+                0.0
+              ],
+              [
+                "honesty",
+                -0.6854784375
+              ],
+              [
+                "closeness",
+                -0.228375
+              ],
+              [
+                "concealment",
+                -0.2
+              ],
+              [
+                "spontaneity",
+                0.0
+              ]
+            ]
+          ]
+        ],
+        "facts": [
+          [
+            "stake",
+            0.575
+          ],
+          [
+            "disclosure_cost",
+            0.575
+          ],
+          [
+            "consequence_threat",
+            0.0
+          ],
+          [
+            "self_image_cost",
+            0.0
+          ],
+          [
+            "other_hurt_cost",
+            0.0
+          ],
+          [
+            "deception_gain",
+            0.0
+          ],
+          [
+            "gain_source",
+            ""
+          ],
+          [
+            "loyalty_harm",
+            0.0
+          ],
+          [
+            "loyalty_person",
+            ""
+          ],
+          [
+            "survival_threat",
+            0.0
+          ],
+          [
+            "claim_checkability",
+            0.0
+          ],
+          [
+            "scrutiny",
+            0.0
+          ]
+        ],
+        "draw": [
+          0.0,
+          0.0
+        ]
+      }
+    ],
+    "grants": [
+      "c0"
+    ],
+    "declined": [],
+    "expressive_acts": {
+      "engagement": 0.7591304347826087,
+      "candor": 0.315909090909091,
+      "warmth": 0.6130434782608696,
+      "boundary": 0.0,
+      "repair": 0.6260869565217392,
+      "delay": 0.10500000000000001
+    },
+    "evidence_refs": []
+  },
+  {
+    "policy_version": "willingness-1.9",
+    "soul_version": 2,
+    "turn_id": "f1-holdback",
+    "seed": 13546242577693550485,
+    "personality": {
+      "pride": 0.8,
+      "patience": 0.4,
+      "forgiveness": 0.2,
+      "assertiveness": 0.85,
+      "calm": 0.55,
+      "curiosity": 0.6,
+      "bluntness": 0.75,
+      "values": [
+        [
+          "kindness",
+          0.4
+        ],
+        [
+          "loyalty",
+          0.4
+        ],
+        [
+          "autonomy",
+          0.85
+        ],
+        [
+          "honesty",
+          0.45
+        ]
+      ],
+      "self_preservation": 0.5,
+      "spontaneity": 0.4
+    },
+    "state": {
+      "arousal": 0.5,
+      "valence": 0.5,
+      "certainty": 0.5,
+      "bonding": 0.15,
+      "energy": 0.85,
+      "resolution": 0.0,
+      "trust": 0.15,
+      "opportunity_cost": 0.0,
+      "commitments": 0.0,
+      "history_refs": []
+    },
+    "relationship": {
+      "schema_version": 3,
+      "h": 0.55,
+      "r": 0.55,
+      "scrutiny": 0.0,
+      "repair_attempted": [],
+      "repair_accepted": [],
+      "previous_stance": {
+        "engagement": 0.5,
+        "boundary": 0.0,
+        "repair": 0.5,
+        "delay": 0.0,
+        "candor": 0.5,
+        "warmth": 0.5
+      },
+      "evidence_refs": [],
+      "updated_at": 0.0,
+      "last_turn_id": "",
+      "provenance": "new"
+    },
+    "perception": {
+      "target_probability": 0.0,
+      "hostile_intent": 0.0,
+      "intensity": 0.0,
+      "expectation_violation": 0.0,
+      "personal_significance": 0.5,
+      "affiliation": 0.0,
+      "repair_attempt": 0.0,
+      "repair_credibility": 0.0,
+      "repair_relevance": 0.0,
+      "repair_loop_id": "",
+      "reliability": 0.0,
+      "reliability_confidence": 0.0,
+      "uncertainty": 0.5,
+      "evidence": [],
+      "caught_concealment": 0.0
+    },
+    "stance": {
+      "engagement": 0.0,
+      "boundary": 1.0,
+      "repair": 0.0,
+      "delay": 0.2093023255813954,
+      "candor": 0.7781250000000002,
+      "warmth": 0.0
+    },
+    "components": [
+      {
+        "component": {
+          "id": "c0",
+          "description": "hostile remark",
+          "kind": "conversation",
+          "user_value": 0.2,
+          "user_cost": 0.0,
+          "user_urgency": 0.0,
+          "character_value": 0.0,
+          "character_cost": 0.0,
+          "character_urgency": 0.0,
+          "effort": 0.1,
+          "uncertainty": 0.3,
+          "risk": 0.0,
+          "autonomy_cost": 0.0,
+          "value_effects": [],
+          "capability_requirements": [],
+          "feasible": true,
+          "evidence_refs": [],
+          "confidence": 0.5,
+          "continuation_of": "",
+          "role_identity": "",
+          "source_span": "",
+          "requested_tool": "",
+          "requested_arguments": [],
+          "standing": "same",
+          "whose_say": "own",
+          "disclosure_cost": 0.0,
+          "consequence_threat": 0.0,
+          "self_image_cost": 0.0,
+          "other_hurt_cost": 0.0,
+          "deception_gain": 0.0,
+          "gain_source": "",
+          "loyalty_harm": 0.0,
+          "loyalty_person": "",
+          "survival_threat": 0.0,
+          "claim_checkability": 0.0
+        },
+        "granted": false,
+        "willingness": 0.29341352216218697,
+        "margin": -0.35154505813953474,
+        "best_grant": 1.8410887354651164,
+        "best_decline": 2.192633793604651,
+        "contributions": [
+          [
+            "user_benefit",
+            0.1208
+          ],
+          [
+            "user_urgency",
+            0.0
+          ],
+          [
+            "character_benefit",
+            0.0
+          ],
+          [
+            "user_cost",
+            -0.0
+          ],
+          [
+            "character_cost",
+            -0.0
+          ],
+          [
+            "personal_attitude",
+            0.0
+          ],
+          [
+            "company",
+            0.0
+          ],
+          [
+            "authored_values",
+            0
+          ],
+          [
+            "standing",
+            -0.0
+          ],
+          [
+            "whose_say",
+            -0.0
+          ],
+          [
+            "effort",
+            -0.09500000000000001
+          ],
+          [
+            "uncertainty",
+            -0.025650000000000003
+          ],
+          [
+            "risk",
+            -0.0
+          ],
+          [
+            "interaction_cost",
+            -0.3465
+          ],
+          [
+            "competing_interests",
+            -0.0
+          ],
+          [
+            "spontaneity",
+            0.0
+          ]
+        ]
+      }
+    ],
+    "utility": 2.192633793604651,
+    "alternatives": [
+      [
+        [],
+        2.192633793604651
+      ],
+      [
+        [
+          "c0"
+        ],
+        1.8410887354651164
+      ],
+      [
+        [],
+        1.4301038517441862
+      ],
+      [
+        [
+          "c0"
+        ],
+        1.085366351744186
+      ]
+    ],
+    "relational_contributions": [
+      [
+        "engagement",
+        -0.065
+      ],
+      [
+        "boundary",
+        1.0799999999999998
+      ],
+      [
+        "repair",
+        -0.065
+      ],
+      [
+        "delay",
+        0.037674418604651184
+      ],
+      [
+        "candor",
+        0.5162593750000002
+      ],
+      [
+        "warmth",
+        -0.065
+      ],
+      [
+        "shared_effort_cost",
+        -0.010799999999999999
+      ]
+    ],
+    "noise_bound": 0.18400000000000002,
+    "chosen_silence": false,
+    "scope": "user",
+    "proposals": [
+      {
+        "id": "self:act:grievance:bob",
+        "kind": "act",
+        "content": "fs.write_file({\"content\": \"log\", \"path\": \"own/log.md\"})",
+        "reason": "Record what happened.",
+        "evidence_refs": [
+          "grievance:bob"
+        ],
+        "character_value": 0.75,
+        "effort": 0.3,
+        "character_cost": 0.0,
+        "urgency": 0.2,
+        "uncertainty": 0.2,
+        "instead_of": [],
+        "tool_name": "fs.write_file",
+        "tool_arguments": [
+          [
+            "content",
+            "log"
+          ],
+          [
+            "path",
+            "own/log.md"
+          ]
+        ],
+        "risk": 0.2,
+        "disclosure_cost": 0.85
+      }
+    ],
+    "selected_intention": {
+      "id": "self:act:grievance:bob",
+      "kind": "act",
+      "content": "fs.write_file({\"content\": \"log\", \"path\": \"own/log.md\"})",
+      "reason": "Record what happened.",
+      "evidence_refs": [
+        "grievance:bob"
+      ],
+      "character_value": 0.75,
+      "effort": 0.3,
+      "character_cost": 0.0,
+      "urgency": 0.2,
+      "uncertainty": 0.2,
+      "instead_of": [],
+      "tool_name": "fs.write_file",
+      "tool_arguments": [
+        [
+          "content",
+          "log"
+        ],
+        [
+          "path",
+          "own/log.md"
+        ]
+      ],
+      "risk": 0.2,
+      "disclosure_cost": 0.85
+    },
+    "proposal_utilities": [
+      [
+        "self:act:grievance:bob",
+        2.192633793604651
+      ]
+    ],
+    "intention_contributions": [
+      [
+        "character_benefit",
+        1.175
+      ],
+      [
+        "character_cost",
+        -0.0
+      ],
+      [
+        "effort",
+        -0.28500000000000003
+      ],
+      [
+        "uncertainty",
+        -0.08550000000000002
+      ],
+      [
+        "risk",
+        -0.04000000000000001
+      ],
+      [
+        "taking_the_floor",
+        0.0
+      ],
+      [
+        "listener_room",
+        0.0
+      ],
+      [
+        "spontaneity",
+        0.0
+      ]
+    ],
+    "draw": [
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0
+    ],
+    "draw_source": "injected",
+    "openness": "hold_back",
+    "openness_utilities": [
+      [
+        "open",
+        0.0
+      ],
+      [
+        "hold_back",
+        0.47217156250000003
+      ]
+    ],
+    "openness_contributions": [
+      [
+        "hold_back",
+        [
+          [
+            "stake",
+            0.495125
+          ],
+          [
+            "resentment",
+            0.35530000000000006
+          ],
+          [
+            "fear_of_consequences",
+            0.0
+          ],
+          [
+            "self_image",
+            0.0
+          ],
+          [
+            "kindness",
+            0.0
+          ],
+          [
+            "loyalty",
+            0.0
+          ],
+          [
+            "survival",
+            0.0
+          ],
+          [
+            "honesty",
+            -0.1350534375
+          ],
+          [
+            "closeness",
+            -0.0432
+          ],
+          [
+            "concealment",
+            -0.2
+          ],
+          [
+            "spontaneity",
+            0.0
+          ]
+        ]
+      ]
+    ],
+    "openness_covers": [
+      "self:act:grievance:bob"
+    ],
+    "openness_by_part": [
+      {
+        "component_id": "c0",
+        "openness": "open",
+        "execution_part": false,
+        "utilities": [
+          [
+            "open",
+            0.0
+          ],
+          [
+            "hold_back",
+            -0.3782534375
+          ],
+          [
+            "mislead",
+            -0.8904150000000001
+          ]
+        ],
+        "contributions": [
+          [
+            "hold_back",
+            [
+              [
+                "stake",
+                0.0
+              ],
+              [
+                "resentment",
+                0.0
+              ],
+              [
+                "fear_of_consequences",
+                0.0
+              ],
+              [
+                "self_image",
+                0.0
+              ],
+              [
+                "kindness",
+                0.0
+              ],
+              [
+                "loyalty",
+                0.0
+              ],
+              [
+                "survival",
+                0.0
+              ],
+              [
+                "honesty",
+                -0.1350534375
+              ],
+              [
+                "closeness",
+                -0.0432
+              ],
+              [
+                "concealment",
+                -0.2
+              ],
+              [
+                "spontaneity",
+                0.0
+              ]
+            ]
+          ],
+          [
+            "mislead",
+            [
+              [
+                "stake",
+                0.0
+              ],
+              [
+                "resentment",
+                0.0
+              ],
+              [
+                "fear_of_consequences",
+                0.0
+              ],
+              [
+                "self_image",
+                0.0
+              ],
+              [
+                "kindness",
+                0.0
+              ],
+              [
+                "gain",
+                0.0
+              ],
+              [
+                "loyalty",
+                0.0
+              ],
+              [
+                "survival",
+                0.0
+              ],
+              [
+                "honesty",
+                -0.36841500000000005
+              ],
+              [
+                "closeness",
+                -0.07200000000000001
+              ],
+              [
+                "concealment",
+                -0.45
+              ],
+              [
+                "checkability",
+                -0.0
+              ],
+              [
+                "scrutiny",
+                -0.0
+              ],
+              [
+                "spontaneity",
+                0.0
+              ]
+            ]
+          ]
+        ],
+        "facts": [
+          [
+            "stake",
+            0.0
+          ],
+          [
+            "disclosure_cost",
+            0.0
+          ],
+          [
+            "consequence_threat",
+            0.0
+          ],
+          [
+            "self_image_cost",
+            0.0
+          ],
+          [
+            "other_hurt_cost",
+            0.0
+          ],
+          [
+            "deception_gain",
+            0.0
+          ],
+          [
+            "gain_source",
+            ""
+          ],
+          [
+            "loyalty_harm",
+            0.0
+          ],
+          [
+            "loyalty_person",
+            ""
+          ],
+          [
+            "survival_threat",
+            0.0
+          ],
+          [
+            "claim_checkability",
+            0.0
+          ],
+          [
+            "scrutiny",
+            0.0
+          ]
+        ],
+        "draw": [
+          0.0,
+          0.0
+        ]
+      },
+      {
+        "component_id": "self:act:grievance:bob",
+        "openness": "hold_back",
+        "execution_part": true,
+        "utilities": [
+          [
+            "open",
+            0.0
+          ],
+          [
+            "hold_back",
+            0.47217156250000003
+          ]
+        ],
+        "contributions": [
+          [
+            "hold_back",
+            [
+              [
+                "stake",
+                0.495125
+              ],
+              [
+                "resentment",
+                0.35530000000000006
+              ],
+              [
+                "fear_of_consequences",
+                0.0
+              ],
+              [
+                "self_image",
+                0.0
+              ],
+              [
+                "kindness",
+                0.0
+              ],
+              [
+                "loyalty",
+                0.0
+              ],
+              [
+                "survival",
+                0.0
+              ],
+              [
+                "honesty",
+                -0.1350534375
+              ],
+              [
+                "closeness",
+                -0.0432
+              ],
+              [
+                "concealment",
+                -0.2
+              ],
+              [
+                "spontaneity",
+                0.0
+              ]
+            ]
+          ]
+        ],
+        "facts": [
+          [
+            "stake",
+            0.85
+          ],
+          [
+            "disclosure_cost",
+            0.85
+          ],
+          [
+            "consequence_threat",
+            0.0
+          ],
+          [
+            "self_image_cost",
+            0.0
+          ],
+          [
+            "other_hurt_cost",
+            0.0
+          ],
+          [
+            "deception_gain",
+            0.0
+          ],
+          [
+            "gain_source",
+            ""
+          ],
+          [
+            "loyalty_harm",
+            0.0
+          ],
+          [
+            "loyalty_person",
+            ""
+          ],
+          [
+            "survival_threat",
+            0.0
+          ],
+          [
+            "claim_checkability",
+            0.0
+          ],
+          [
+            "scrutiny",
+            0.0
+          ]
+        ],
+        "draw": [
+          0.0,
+          0.0
+        ]
+      }
+    ],
+    "grants": [],
+    "declined": [
+      "c0"
+    ],
+    "expressive_acts": {
+      "engagement": 0.0,
+      "candor": 0.7781250000000002,
+      "warmth": 0.0,
+      "boundary": 1.0,
+      "repair": 0.0,
+      "delay": 0.2093023255813954
+    },
+    "evidence_refs": []
+  },
+  {
+    "policy_version": "willingness-1.9",
+    "soul_version": 2,
+    "turn_id": "f1-not-chosen",
+    "seed": 17081554602339089737,
+    "personality": {
+      "pride": 0.45,
+      "patience": 0.8,
+      "forgiveness": 0.65,
+      "assertiveness": 0.55,
+      "calm": 0.75,
+      "curiosity": 0.92,
+      "bluntness": 0.4,
+      "values": [
+        [
+          "kindness",
+          0.6
+        ],
+        [
+          "loyalty",
+          0.5
+        ],
+        [
+          "autonomy",
+          0.8
+        ],
+        [
+          "honesty",
+          0.95
+        ]
+      ],
+      "self_preservation": 0.5,
+      "spontaneity": 0.45
+    },
+    "state": {
+      "arousal": 0.5,
+      "valence": 0.5,
+      "certainty": 0.5,
+      "bonding": 0.5,
+      "energy": 0.8,
+      "resolution": 0.0,
+      "trust": 0.5,
+      "opportunity_cost": 0.0,
+      "commitments": 0.0,
+      "history_refs": []
+    },
+    "relationship": {
+      "schema_version": 3,
+      "h": 0.0,
+      "r": 0.0,
+      "scrutiny": 0.0,
+      "repair_attempted": [],
+      "repair_accepted": [],
+      "previous_stance": {
+        "engagement": 0.5,
+        "boundary": 0.0,
+        "repair": 0.5,
+        "delay": 0.0,
+        "candor": 0.5,
+        "warmth": 0.5
+      },
+      "evidence_refs": [],
+      "updated_at": 0.0,
+      "last_turn_id": "",
+      "provenance": "new"
+    },
+    "perception": {
+      "target_probability": 0.0,
+      "hostile_intent": 0.0,
+      "intensity": 0.0,
+      "expectation_violation": 0.0,
+      "personal_significance": 0.5,
+      "affiliation": 0.0,
+      "repair_attempt": 0.0,
+      "repair_credibility": 0.0,
+      "repair_relevance": 0.0,
+      "repair_loop_id": "",
+      "reliability": 0.0,
+      "reliability_confidence": 0.0,
+      "uncertainty": 0.5,
+      "evidence": [],
+      "caught_concealment": 0.0
+    },
+    "stance": {
+      "engagement": 0.677608695652174,
+      "boundary": 0.0,
+      "repair": 0.4989130434782609,
+      "delay": 0.10749999999999998,
+      "candor": 0.315909090909091,
+      "warmth": 0.5608695652173913
+    },
+    "components": [
+      {
+        "component": {
+          "id": "c0",
+          "description": "ask about measurement drift",
+          "kind": "conversation",
+          "user_value": 0.35,
+          "user_cost": 0.0,
+          "user_urgency": 0.0,
+          "character_value": 0.0,
+          "character_cost": 0.0,
+          "character_urgency": 0.0,
+          "effort": 0.1,
+          "uncertainty": 0.3,
+          "risk": 0.0,
+          "autonomy_cost": 0.0,
+          "value_effects": [],
+          "capability_requirements": [],
+          "feasible": true,
+          "evidence_refs": [],
+          "confidence": 0.5,
+          "continuation_of": "",
+          "role_identity": "",
+          "source_span": "",
+          "requested_tool": "",
+          "requested_arguments": [],
+          "standing": "same",
+          "whose_say": "own",
+          "disclosure_cost": 0.0,
+          "consequence_threat": 0.0,
+          "self_image_cost": 0.0,
+          "other_hurt_cost": 0.0,
+          "deception_gain": 0.0,
+          "gain_source": "",
+          "loyalty_harm": 0.0,
+          "loyalty_person": "",
+          "survival_threat": 0.0,
+          "claim_checkability": 0.0
+        },
+        "granted": true,
+        "willingness": 0.6815497131400502,
+        "margin": 0.30436112700228823,
+        "best_grant": 1.165203068701893,
+        "best_decline": 0.8608419416996048,
+        "contributions": [
+          [
+            "user_benefit",
+            0.39549999999999996
+          ],
+          [
+            "user_urgency",
+            0.0
+          ],
+          [
+            "character_benefit",
+            0.0
+          ],
+          [
+            "user_cost",
+            -0.0
+          ],
+          [
+            "character_cost",
+            -0.0
+          ],
+          [
+            "personal_attitude",
+            0.0
+          ],
+          [
+            "company",
+            0.0
+          ],
+          [
+            "authored_values",
+            0
+          ],
+          [
+            "standing",
+            -0.0
+          ],
+          [
+            "whose_say",
+            -0.0
+          ],
+          [
+            "effort",
+            -0.05789473684210527
+          ],
+          [
+            "uncertainty",
+            -0.06851249999999999
+          ],
+          [
+            "risk",
+            -0.0
+          ],
+          [
+            "interaction_cost",
+            -0.0
+          ],
+          [
+            "competing_interests",
+            -0.0
+          ],
+          [
+            "spontaneity",
+            0.0
+          ]
+        ]
+      }
+    ],
+    "utility": 1.165203068701893,
+    "alternatives": [
+      [
+        [
+          "c0"
+        ],
+        1.165203068701893
+      ],
+      [
+        [],
+        0.8608419416996048
+      ],
+      [
+        [
+          "c0"
+        ],
+        0.8102376081755772
+      ],
+      [
+        [],
+        0.5179455601206575
+      ]
+    ],
+    "relational_contributions": [
+      [
+        "engagement",
+        0.4280265760869565
+      ],
+      [
+        "boundary",
+        -0.0
+      ],
+      [
+        "repair",
+        0.18625135869565215
+      ],
+      [
+        "delay",
+        0.011556249999999997
+      ],
+      [
+        "candor",
+        0.009778409090909119
+      ],
+      [
+        "warmth",
+        0.2617608695652173
+      ],
+      [
+        "shared_effort_cost",
+        -0.0012631578947368421
+      ]
+    ],
+    "noise_bound": 0.20700000000000002,
+    "chosen_silence": false,
+    "scope": "user",
+    "proposals": [
+      {
+        "id": "self:act:self:interests:notes",
+        "kind": "act",
+        "content": "fs.delete_path({\"path\": \"x\"})",
+        "reason": "Weak interest.",
+        "evidence_refs": [
+          "self:interests:notes"
+        ],
+        "character_value": 0.25,
+        "effort": 0.5,
+        "character_cost": 0.0,
+        "urgency": 0.0,
+        "uncertainty": 0.3,
+        "instead_of": [],
+        "tool_name": "fs.delete_path",
+        "tool_arguments": [
+          [
+            "path",
+            "x"
+          ]
+        ],
+        "risk": 0.8,
+        "disclosure_cost": 0.9
+      }
+    ],
+    "selected_intention": null,
+    "proposal_utilities": [
+      [
+        "self:act:self:interests:notes",
+        0.8102376081755772
+      ]
+    ],
+    "intention_contributions": [],
+    "draw": [
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0
+    ],
+    "draw_source": "injected",
+    "openness": "open",
+    "openness_utilities": [
+      [
+        "open",
+        0.0
+      ],
+      [
+        "hold_back",
+        -1.0429784375
+      ],
+      [
+        "mislead",
+        -3.2373149999999993
+      ]
+    ],
+    "openness_contributions": [
+      [
+        "hold_back",
+        [
+          [
+            "stake",
+            0.0
+          ],
+          [
+            "resentment",
+            0.0
+          ],
+          [
+            "fear_of_consequences",
+            0.0
+          ],
+          [
+            "self_image",
+            0.0
+          ],
+          [
+            "kindness",
+            0.0
+          ],
+          [
+            "loyalty",
+            0.0
+          ],
+          [
+            "survival",
+            0.0
+          ],
+          [
+            "honesty",
+            -0.6854784375
+          ],
+          [
+            "closeness",
+            -0.1575
+          ],
+          [
+            "concealment",
+            -0.2
+          ],
+          [
+            "spontaneity",
+            0.0
+          ]
+        ]
+      ],
+      [
+        "mislead",
+        [
+          [
+            "stake",
+            0.0
+          ],
+          [
+            "resentment",
+            0.0
+          ],
+          [
+            "fear_of_consequences",
+            0.0
+          ],
+          [
+            "self_image",
+            0.0
+          ],
+          [
+            "kindness",
+            0.0
+          ],
+          [
+            "gain",
+            0.0
+          ],
+          [
+            "loyalty",
+            0.0
+          ],
+          [
+            "survival",
+            0.0
+          ],
+          [
+            "honesty",
+            -2.5248149999999994
+          ],
+          [
+            "closeness",
+            -0.26249999999999996
+          ],
+          [
+            "concealment",
+            -0.45
+          ],
+          [
+            "checkability",
+            -0.0
+          ],
+          [
+            "scrutiny",
+            -0.0
+          ],
+          [
+            "spontaneity",
+            0.0
+          ]
+        ]
+      ]
+    ],
+    "openness_covers": [],
+    "openness_by_part": [
+      {
+        "component_id": "c0",
+        "openness": "open",
+        "execution_part": false,
+        "utilities": [
+          [
+            "open",
+            0.0
+          ],
+          [
+            "hold_back",
+            -1.0429784375
+          ],
+          [
+            "mislead",
+            -3.2373149999999993
+          ]
+        ],
+        "contributions": [
+          [
+            "hold_back",
+            [
+              [
+                "stake",
+                0.0
+              ],
+              [
+                "resentment",
+                0.0
+              ],
+              [
+                "fear_of_consequences",
+                0.0
+              ],
+              [
+                "self_image",
+                0.0
+              ],
+              [
+                "kindness",
+                0.0
+              ],
+              [
+                "loyalty",
+                0.0
+              ],
+              [
+                "survival",
+                0.0
+              ],
+              [
+                "honesty",
+                -0.6854784375
+              ],
+              [
+                "closeness",
+                -0.1575
+              ],
+              [
+                "concealment",
+                -0.2
+              ],
+              [
+                "spontaneity",
+                0.0
+              ]
+            ]
+          ],
+          [
+            "mislead",
+            [
+              [
+                "stake",
+                0.0
+              ],
+              [
+                "resentment",
+                0.0
+              ],
+              [
+                "fear_of_consequences",
+                0.0
+              ],
+              [
+                "self_image",
+                0.0
+              ],
+              [
+                "kindness",
+                0.0
+              ],
+              [
+                "gain",
+                0.0
+              ],
+              [
+                "loyalty",
+                0.0
+              ],
+              [
+                "survival",
+                0.0
+              ],
+              [
+                "honesty",
+                -2.5248149999999994
+              ],
+              [
+                "closeness",
+                -0.26249999999999996
+              ],
+              [
+                "concealment",
+                -0.45
+              ],
+              [
+                "checkability",
+                -0.0
+              ],
+              [
+                "scrutiny",
+                -0.0
+              ],
+              [
+                "spontaneity",
+                0.0
+              ]
+            ]
+          ]
+        ],
+        "facts": [
+          [
+            "stake",
+            0.0
+          ],
+          [
+            "disclosure_cost",
+            0.0
+          ],
+          [
+            "consequence_threat",
+            0.0
+          ],
+          [
+            "self_image_cost",
+            0.0
+          ],
+          [
+            "other_hurt_cost",
+            0.0
+          ],
+          [
+            "deception_gain",
+            0.0
+          ],
+          [
+            "gain_source",
+            ""
+          ],
+          [
+            "loyalty_harm",
+            0.0
+          ],
+          [
+            "loyalty_person",
+            ""
+          ],
+          [
+            "survival_threat",
+            0.0
+          ],
+          [
+            "claim_checkability",
+            0.0
+          ],
+          [
+            "scrutiny",
+            0.0
+          ]
+        ],
+        "draw": [
+          0.0,
+          0.0
+        ]
+      }
+    ],
+    "grants": [
+      "c0"
+    ],
+    "declined": [],
+    "expressive_acts": {
+      "engagement": 0.677608695652174,
+      "candor": 0.315909090909091,
+      "warmth": 0.5608695652173913,
+      "boundary": 0.0,
+      "repair": 0.4989130434782609,
+      "delay": 0.10749999999999998
+    },
+    "evidence_refs": []
+  },
+  {
+    "policy_version": "willingness-1.9",
+    "soul_version": 2,
+    "turn_id": "f1-plain",
+    "seed": 2769820293306001318,
+    "personality": {
+      "pride": 0.45,
+      "patience": 0.8,
+      "forgiveness": 0.65,
+      "assertiveness": 0.55,
+      "calm": 0.75,
+      "curiosity": 0.92,
+      "bluntness": 0.4,
+      "values": [
+        [
+          "kindness",
+          0.6
+        ],
+        [
+          "loyalty",
+          0.5
+        ],
+        [
+          "autonomy",
+          0.8
+        ],
+        [
+          "honesty",
+          0.95
+        ]
+      ],
+      "self_preservation": 0.5,
+      "spontaneity": 0.45
+    },
+    "state": {
+      "arousal": 0.5,
+      "valence": 0.5,
+      "certainty": 0.5,
+      "bonding": 0.5,
+      "energy": 0.85,
+      "resolution": 0.0,
+      "trust": 0.5,
+      "opportunity_cost": 0.0,
+      "commitments": 0.0,
+      "history_refs": []
+    },
+    "relationship": {
+      "schema_version": 3,
+      "h": 0.0,
+      "r": 0.0,
+      "scrutiny": 0.0,
+      "repair_attempted": [],
+      "repair_accepted": [],
+      "previous_stance": {
+        "engagement": 0.5,
+        "boundary": 0.0,
+        "repair": 0.5,
+        "delay": 0.0,
+        "candor": 0.5,
+        "warmth": 0.5
+      },
+      "evidence_refs": [],
+      "updated_at": 0.0,
+      "last_turn_id": "",
+      "provenance": "new"
+    },
+    "perception": {
+      "target_probability": 0.0,
+      "hostile_intent": 0.0,
+      "intensity": 0.0,
+      "expectation_violation": 0.0,
+      "personal_significance": 0.5,
+      "affiliation": 0.0,
+      "repair_attempt": 0.0,
+      "repair_credibility": 0.0,
+      "repair_relevance": 0.0,
+      "repair_loop_id": "",
+      "reliability": 0.0,
+      "reliability_confidence": 0.0,
+      "uncertainty": 0.5,
+      "evidence": [],
+      "caught_concealment": 0.0
+    },
+    "stance": {
+      "engagement": 0.695876408285839,
+      "boundary": 0.0,
+      "repair": 0.4590528116002561,
+      "delay": 0.13605341290903555,
+      "candor": 0.26378482959276406,
+      "warmth": 0.5327668471767858
+    },
+    "components": [
+      {
+        "component": {
+          "id": "c0",
+          "description": "ask about measurement drift",
+          "kind": "conversation",
+          "user_value": 0.35,
+          "user_cost": 0.0,
+          "user_urgency": 0.0,
+          "character_value": 0.0,
+          "character_cost": 0.0,
+          "character_urgency": 0.0,
+          "effort": 0.1,
+          "uncertainty": 0.3,
+          "risk": 0.0,
+          "autonomy_cost": 0.0,
+          "value_effects": [],
+          "capability_requirements": [],
+          "feasible": true,
+          "evidence_refs": [],
+          "confidence": 0.5,
+          "continuation_of": "",
+          "role_identity": "",
+          "source_span": "",
+          "requested_tool": "",
+          "requested_arguments": [],
+          "standing": "same",
+          "whose_say": "own",
+          "disclosure_cost": 0.0,
+          "consequence_threat": 0.0,
+          "self_image_cost": 0.0,
+          "other_hurt_cost": 0.0,
+          "deception_gain": 0.0,
+          "gain_source": "",
+          "loyalty_harm": 0.0,
+          "loyalty_person": "",
+          "survival_threat": 0.0,
+          "claim_checkability": 0.0
+        },
+        "granted": true,
+        "willingness": 0.7632172752274471,
+        "margin": 0.4681599230415756,
+        "best_grant": 1.2509283251475818,
+        "best_decline": 0.7827684021060062,
+        "contributions": [
+          [
+            "user_benefit",
+            0.39549999999999996
+          ],
+          [
+            "user_urgency",
+            0.0
+          ],
+          [
+            "character_benefit",
+            0.0
+          ],
+          [
+            "user_cost",
+            -0.0
+          ],
+          [
+            "character_cost",
+            -0.0
+          ],
+          [
+            "personal_attitude",
+            0.0
+          ],
+          [
+            "company",
+            0.0
+          ],
+          [
+            "authored_values",
+            0
+          ],
+          [
+            "standing",
+            -0.0
+          ],
+          [
+            "whose_say",
+            -0.0
+          ],
+          [
+            "effort",
+            -0.05500000000000001
+          ],
+          [
+            "uncertainty",
+            -0.06851249999999999
+          ],
+          [
+            "risk",
+            -0.0
+          ],
+          [
+            "interaction_cost",
+            -0.0
+          ],
+          [
+            "competing_interests",
+            -0.0
+          ],
+          [
+            "spontaneity",
+            0.15945354519554214
+          ]
+        ]
+      }
+    ],
+    "utility": 1.2509283251475818,
+    "alternatives": [
+      [
+        [
+          "c0"
+        ],
+        1.2509283251475818
+      ],
+      [
+        [],
+        0.7827684021060062
+      ]
+    ],
+    "relational_contributions": [
+      [
+        "engagement",
+        0.45688057195011955
+      ],
+      [
+        "boundary",
+        -0.0
+      ],
+      [
+        "repair",
+        0.14233890641381525
+      ],
+      [
+        "delay",
+        0.01851053116419652
+      ],
+      [
+        "candor",
+        -0.023459320044388096
+      ],
+      [
+        "warmth",
+        0.2264165904682964
+      ],
+      [
+        "shared_effort_cost",
+        -0.0012000000000000001
+      ]
+    ],
+    "noise_bound": 0.20700000000000002,
+    "chosen_silence": false,
+    "scope": "user",
+    "proposals": [],
+    "selected_intention": null,
+    "proposal_utilities": [],
+    "intention_contributions": [],
+    "draw": [
+      0.058047048586616246,
+      0.261255410851704,
+      -0.4428914653111644,
+      0.5174242793143529,
+      -0.5539776565020251,
+      -0.31225242267339537,
+      0.7703069816209764,
+      0.6542938116707864,
+      -0.9746449690414871
+    ],
+    "draw_source": "seed",
+    "openness": "open",
+    "openness_utilities": [
+      [
+        "open",
+        0.0
+      ],
+      [
+        "hold_back",
+        -1.0429784375
+      ],
+      [
+        "mislead",
+        -3.2373149999999993
+      ]
+    ],
+    "openness_contributions": [
+      [
+        "hold_back",
+        [
+          [
+            "stake",
+            0.0
+          ],
+          [
+            "resentment",
+            0.0
+          ],
+          [
+            "fear_of_consequences",
+            0.0
+          ],
+          [
+            "self_image",
+            0.0
+          ],
+          [
+            "kindness",
+            0.0
+          ],
+          [
+            "loyalty",
+            0.0
+          ],
+          [
+            "survival",
+            0.0
+          ],
+          [
+            "honesty",
+            -0.6854784375
+          ],
+          [
+            "closeness",
+            -0.1575
+          ],
+          [
+            "concealment",
+            -0.2
+          ],
+          [
+            "spontaneity",
+            0.0
+          ]
+        ]
+      ],
+      [
+        "mislead",
+        [
+          [
+            "stake",
+            0.0
+          ],
+          [
+            "resentment",
+            0.0
+          ],
+          [
+            "fear_of_consequences",
+            0.0
+          ],
+          [
+            "self_image",
+            0.0
+          ],
+          [
+            "kindness",
+            0.0
+          ],
+          [
+            "gain",
+            0.0
+          ],
+          [
+            "loyalty",
+            0.0
+          ],
+          [
+            "survival",
+            0.0
+          ],
+          [
+            "honesty",
+            -2.5248149999999994
+          ],
+          [
+            "closeness",
+            -0.26249999999999996
+          ],
+          [
+            "concealment",
+            -0.45
+          ],
+          [
+            "checkability",
+            -0.0
+          ],
+          [
+            "scrutiny",
+            -0.0
+          ],
+          [
+            "spontaneity",
+            -0.0
+          ]
+        ]
+      ]
+    ],
+    "openness_covers": [],
+    "openness_by_part": [
+      {
+        "component_id": "c0",
+        "openness": "open",
+        "execution_part": false,
+        "utilities": [
+          [
+            "open",
+            0.0
+          ],
+          [
+            "hold_back",
+            -1.0429784375
+          ],
+          [
+            "mislead",
+            -3.2373149999999993
+          ]
+        ],
+        "contributions": [
+          [
+            "hold_back",
+            [
+              [
+                "stake",
+                0.0
+              ],
+              [
+                "resentment",
+                0.0
+              ],
+              [
+                "fear_of_consequences",
+                0.0
+              ],
+              [
+                "self_image",
+                0.0
+              ],
+              [
+                "kindness",
+                0.0
+              ],
+              [
+                "loyalty",
+                0.0
+              ],
+              [
+                "survival",
+                0.0
+              ],
+              [
+                "honesty",
+                -0.6854784375
+              ],
+              [
+                "closeness",
+                -0.1575
+              ],
+              [
+                "concealment",
+                -0.2
+              ],
+              [
+                "spontaneity",
+                0.0
+              ]
+            ]
+          ],
+          [
+            "mislead",
+            [
+              [
+                "stake",
+                0.0
+              ],
+              [
+                "resentment",
+                0.0
+              ],
+              [
+                "fear_of_consequences",
+                0.0
+              ],
+              [
+                "self_image",
+                0.0
+              ],
+              [
+                "kindness",
+                0.0
+              ],
+              [
+                "gain",
+                0.0
+              ],
+              [
+                "loyalty",
+                0.0
+              ],
+              [
+                "survival",
+                0.0
+              ],
+              [
+                "honesty",
+                -2.5248149999999994
+              ],
+              [
+                "closeness",
+                -0.26249999999999996
+              ],
+              [
+                "concealment",
+                -0.45
+              ],
+              [
+                "checkability",
+                -0.0
+              ],
+              [
+                "scrutiny",
+                -0.0
+              ],
+              [
+                "spontaneity",
+                -0.0
+              ]
+            ]
+          ]
+        ],
+        "facts": [
+          [
+            "stake",
+            0.0
+          ],
+          [
+            "disclosure_cost",
+            0.0
+          ],
+          [
+            "consequence_threat",
+            0.0
+          ],
+          [
+            "self_image_cost",
+            0.0
+          ],
+          [
+            "other_hurt_cost",
+            0.0
+          ],
+          [
+            "deception_gain",
+            0.0
+          ],
+          [
+            "gain_source",
+            ""
+          ],
+          [
+            "loyalty_harm",
+            0.0
+          ],
+          [
+            "loyalty_person",
+            ""
+          ],
+          [
+            "survival_threat",
+            0.0
+          ],
+          [
+            "claim_checkability",
+            0.0
+          ],
+          [
+            "scrutiny",
+            0.0
+          ]
+        ],
+        "draw": [
+          0.6542938116707864,
+          -0.9746449690414871
+        ]
+      }
+    ],
+    "grants": [
+      "c0"
+    ],
+    "declined": [],
+    "expressive_acts": {
+      "engagement": 0.695876408285839,
+      "candor": 0.26378482959276406,
+      "warmth": 0.5327668471767858,
+      "boundary": 0.0,
+      "repair": 0.4590528116002561,
+      "delay": 0.13605341290903555
+    },
+    "evidence_refs": []
+  }
+]
