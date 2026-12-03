@@ -440,6 +440,8 @@ class TelegramChannel:
         await self._client.send_message(chat_id, "\n".join(lines))
 
     async def _cmd_reset(self, user_id: str, chat_id: int) -> None:
+        from interface.routes_study import record_testing_action
+
         session_key = f"telegram:{user_id}:{chat_id}"
         session = self._manager.active_sessions.get(session_key)
         if session is None:
@@ -452,12 +454,21 @@ class TelegramChannel:
         ):
             _remove_file_if_exists(path)
             _remove_file_if_exists(path + ".tmp")
+        if getattr(self._manager.config, "data_dir", ""):
+            record_testing_action(
+                self._manager.config,
+                "session_reset",
+                {"session_key": session_key, "surface": "telegram"},
+                use_override=False,
+            )
         await self._client.send_message(
             chat_id, "Session digested, state saved, session closed.",
         )
 
     async def _cmd_new(self, user_id: str, chat_id: int) -> None:
         """Close the current Telegram chat session and discard hot state."""
+        from interface.routes_study import record_testing_action
+
         session_key = f"telegram:{user_id}:{chat_id}"
         rel_key = f"telegram:{user_id}"
 
@@ -474,6 +485,13 @@ class TelegramChannel:
             removed = _remove_file_if_exists(path + ".tmp") or removed
 
         await self._manager.ensure_session("telegram", user_id, str(chat_id))
+        if getattr(self._manager.config, "data_dir", ""):
+            record_testing_action(
+                self._manager.config,
+                "session_new",
+                {"session_key": session_key, "surface": "telegram"},
+                use_override=False,
+            )
 
         message = "Started a new conversation. Relationship memory remains available."
         if not removed:

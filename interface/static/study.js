@@ -103,9 +103,9 @@ function renderTimeline() {
     row.type = "button";
     row.setAttribute("aria-current", String(entry.entry_id === state.selected));
     const head = el("div", "life-row-head");
-    head.append(el("strong", "", entry.kind === "own_activity" ? "Own activity" : entry.kind === "development" ? "Development" : "Turn " + entry.turn_id),
+    head.append(el("strong", "", entry.kind === "own_activity" ? "Own activity" : entry.kind === "development" ? "Development" : entry.kind === "testing" ? "Testing" : "Turn " + entry.turn_id),
       el("span", "", when(entry.created_at)));
-    row.append(head, el("div", "study-said", entry.user_input || "(no message)"));
+    row.append(head, el("div", "study-said", entry.user_input || (entry.kind === "testing" ? "Owner testing control" : "(no message)")));
     const chips = el("div", "chip-row");
     if (entry.declined) chips.append(el("span", "chip", "declined"));
     if (entry.self_initiated) chips.append(el("span", "chip", "self-initiated"));
@@ -207,6 +207,17 @@ function developmentBlock(development) {
 
 function renderDetail(entry) {
   const record = entry.record || {};
+  if (entry.kind === "testing") {
+    const detail = $("studyDetail");
+    detail.replaceChildren(
+      el("h3", "", "Testing - " + when(entry.created_at)),
+      block("Action", pairs(record, Object.keys(record))),
+    );
+    const raw = el("details");
+    raw.append(el("summary", "", "Full record"), el("pre", "output study-raw", JSON.stringify(entry, null, 2)));
+    detail.append(raw);
+    return;
+  }
   if (entry.kind === "development") {
     const detail = $("studyDetail");
     detail.replaceChildren(el("h3", "", "Development - " + when(entry.created_at)),

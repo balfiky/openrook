@@ -1,10 +1,10 @@
 from __future__ import annotations
 
 import pytest
-from playwright.sync_api import expect
 
 from tests.uat.conftest import (
     assert_no_browser_errors,
+    expect,
     expect_json,
     make_claude_style_skill,
     zip_directory,
@@ -24,6 +24,7 @@ Return three bullets: context, action, and verification.
 
 
 def test_admin_skills_import_enable_and_tools_inventory(uat_server, page):
+    uat_server.authenticate_page(page)
     page.goto(uat_server.base_url + "/settings#skills")
     expect(page.locator("#page-skills")).to_be_visible()
 
@@ -66,6 +67,7 @@ def test_claude_style_skill_folder_zip_and_enabled_context(uat_server, page, tmp
     assert "web.fetch" in path_import["compatibility"]["required_tools"]
 
     zip_path = zip_directory(source, tmp_path / "claude-video-helper.zip")
+    uat_server.authenticate_page(page)
     page.goto(uat_server.base_url + "/settings#skills")
     expect(page.locator("#page-skills")).to_be_visible()
     page.set_input_files("#skillUpload", str(zip_path))
@@ -118,6 +120,7 @@ def test_conversation_cannot_fake_permanent_skill_creation(tmp_path):
 
 
 def test_admin_life_history_ingest_is_visible_in_ui_and_api(uat_server, page):
+    uat_server.authenticate_page(page)
     page.goto(uat_server.base_url + "/settings#life")
     expect(page.locator("#page-life")).to_be_visible()
 

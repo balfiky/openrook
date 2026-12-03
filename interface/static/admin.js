@@ -1305,7 +1305,6 @@ const state = createSurfaceState({
       return;
     }
     list.innerHTML = questions.map((q) => {
-      const id = Number(q.id || 0);
       const priority = Number(q.priority || 0);
       const sourceKind = String(q.source_kind || "open_question");
       const targetDrive = q.target_drive ? ` · drive=${escapeHtml(String(q.target_drive))}` : "";
@@ -1316,26 +1315,9 @@ const state = createSurfaceState({
             <span>priority ${priority.toFixed(2)}${targetDrive}</span>
           </div>
           <div class="life-change markdown-copy">${renderMarkdown(q.prompt_text || "")}</div>
-          <div class="button-row end">
-            <button class="secondary" data-abandon-oq="${id}">Abandon</button>
-          </div>
         </article>
       `;
     }).join("");
-    list.querySelectorAll("[data-abandon-oq]").forEach((btn) => {
-      btn.addEventListener("click", async (event) => {
-        const target = event.currentTarget;
-        const id = Number(target.getAttribute("data-abandon-oq") || 0);
-        if (!id) return;
-        const res = await authedFetch(
-          `/admin/life/open-questions/${id}/abandon`,
-          { method: "POST" },
-        );
-        if (res && res.ok) {
-          await loadLife();
-        }
-      });
-    });
   }
 
   async function loadAll() {

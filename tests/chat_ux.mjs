@@ -131,7 +131,7 @@ function setup() {
     document, console, URLSearchParams, Event,
     localStorage: storage(), sessionStorage: sessionStore,
     crypto: { randomUUID: () => "test-id" },
-    window: { prompt: () => null, location: { pathname: "/", search: "" } },
+    window: { prompt: () => null, confirm: () => false, history: { replaceState() {} }, location: { pathname: "/", search: "" } },
     location: { pathname: "/", search: "" },
     MutationObserver: class { observe() {} },
     requestAnimationFrame: callback => callback(),
@@ -171,10 +171,11 @@ function setup() {
       addMessage, restoreConversation, historyReady, settingsReady, applyAgentName,
       backendLabel, healthLabel, authHeaders, setApiToken, setOwnerToken,
       wizardSelectPreset, wizardSaveLLM, wizardSaveRuntimeChannels, wizardRenderSummary,
-      wizardFinish, modelPickerFor,
+      wizardFinish, wizardSaveSoul, openWizardFromDrawer, wizardDismiss, modelPickerFor,
       stubSettingsHydration() { applySettings = () => {}; },
       selectBackend(name) { currentBackend = name; },
       seedReply() { addMessage("Previous reply", "assistant"); },
+      seedSoulPresets(presets) { wizardSoulPresets = presets; },
     };
   `, context);
   return {
@@ -182,6 +183,7 @@ function setup() {
     wizardState: context.WizardState, root: document.documentElement,
     respondWith(handler) { respond = handler; },
     promptWith(value) { context.window.prompt = () => value; },
+    confirmWith(fn) { context.window.confirm = typeof fn === "function" ? fn : () => !!fn; },
     resolveStatus(data) { settingsRequest.resolve(response(data)); },
     failSettings(error) { settingsRequest.reject(error); },
     advance(milliseconds) {
@@ -462,6 +464,48 @@ if (scenario === "history_auth_restore") {
   assert.equal(app.authHeaders({}, "/rest").Authorization, "Bearer real-owner-token");
   assert.equal(app.authHeaders({}, "/chat").Authorization, "Bearer chat-only-token");
   assert.equal(app.authHeaders({}, "/session/history?user_id=a").Authorization, "Bearer chat-only-token");
+} else if (scenario === "drawer_open_wizard_on_lived_character_enters_replace_flow") {
+  app.setOwnerToken("real-owner-token");
+  const warning = "This replaces the current character. It is archived first and can be restored.";
+  const confirms = [];
+  app.confirmWith(msg => { confirms.push(msg); return false; });
+  app.respondWith(async (url, options) => {
+    if (url === "/admin/character") {
+      return response({ lived: true, living: true, warning });
+    }
+    if (url === "/admin/soul/presets") {
+      return response({ presets: [{ id: "steady", name: "Steady", soul: { name: "Steady", identity: "Calm.", voice: "Plain." } }] });
+    }
+    if (url === "/admin/character/replace" && options?.method === "POST") {
+      const body = JSON.parse(options.body);
+      assert.equal(body.confirmation, "REPLACE");
+      return response({ soul: body, archived_previous: { id: "20261203T000000Z-old" } });
+    }
+    throw new Error("Unexpected request: " + url);
+  });
+  // Canceling the warning keeps the wizard closed.
+  await app.openWizardFromDrawer();
+  assert.equal(confirms.length, 1);
+  assert.match(confirms[0], /replaces the current character/i);
+  assert.equal(app.wizardState.open, undefined);
+  assert.equal(app.calls.some(c => c.url === "/admin/soul"), false);
+
+  // Confirming enters the new-character flow and posts to /admin/character/replace (never /admin/soul).
+  app.confirmWith(msg => { confirms.push(msg); return true; });
+  await app.openWizardFromDrawer();
+  assert.equal(app.wizardState.open, true);
+  assert.equal(app.wizardState.step, 4);
+  assert.equal(app.element("wizNewCharacterWarning").hidden, false);
+  app.seedSoulPresets([{ id: "steady", name: "Steady", soul: { name: "Steady", identity: "Calm.", voice: "Plain." } }]);
+  app.element("wiz-soul-archetype").value = "steady";
+  app.element("wiz-soul-name").value = "Moth";
+  app.element("wiz-soul-identity").value = "A fresh character.";
+  await app.wizardSaveSoul();
+  const replaceCall = app.calls.find(c => c.url === "/admin/character/replace");
+  assert.ok(replaceCall, "expected POST /admin/character/replace");
+  assert.equal(JSON.parse(replaceCall.options.body).confirmation, "REPLACE");
+  assert.equal(app.calls.some(c => c.url === "/admin/soul"), false);
+  assert.match(app.element("wiz-soul-result").textContent, /archived as 20261203T000000Z-old/);
 } else {
   throw new Error(`Unknown scenario: ${scenario}`);
 }

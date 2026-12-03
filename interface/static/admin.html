@@ -182,7 +182,7 @@
         <details class="settings-section" id="settings-advanced">
           <summary>
             <span>Advanced</span>
-            <small>Runtime tuning, character flags, reflection cadence, and maintenance.</small>
+            <small>Runtime tuning, reflection cadence, and maintenance.</small>
           </summary>
           <div class="settings-accordion">
             <details class="settings-section" id="settings-runtime" open>
@@ -451,8 +451,8 @@
           <span class="muted" id="lifeOpenQuestionsCounts"></span>
         </div>
         <p class="muted">
-          Questions raised while reviewing past conversations. OpenRook may
-          ask about them in a later chat. Use Abandon to set a question aside.
+          Questions raised while reviewing past conversations (read-only here).
+          Controls that abandon or resolve open questions live in Settings &gt; Testing.
         </p>
         <div class="life-list" id="lifeOpenQuestions"></div>
       </div>
@@ -546,11 +546,26 @@
       </div>
       <div class="panel">
         <div class="panel-heading"><h3>Memory wipe</h3></div>
-        <p class="muted">Deletes everything stored about one person: their memory, sessions and study entries. The character's own life stays.</p>
+        <p class="muted">Deletes everything stored about one person without digesting their open conversation: their folder, sessions, relationship memory, study-log entries, waiting episodes and own-life records. What the character already became from earlier digested conversations is not undone.</p>
         <div class="testing-row">
           <label for="testingWipePlatform">Platform</label><input id="testingWipePlatform" type="text" value="web">
           <label for="testingWipeUser">User id</label><input id="testingWipeUser" type="text">
           <button class="danger" id="testingWipeBtn" type="button">Wipe memory</button>
+        </div>
+      </div>
+      <div class="panel">
+        <div class="panel-heading">
+          <h3>Open questions</h3>
+          <span class="muted" id="testingOpenQuestionsCounts" role="status"></span>
+        </div>
+        <p class="muted">Abandon or resolve one of the character's open questions directly. Every use is recorded in the Study log.</p>
+        <div class="life-list" id="testingOpenQuestions"></div>
+      </div>
+      <div class="panel">
+        <div class="panel-heading"><h3>Metabolism decay</h3></div>
+        <p class="muted">Run the wall-clock decay and consolidation tick on demand (rate-limited by the configured minimum elapsed days). Every use is recorded in the Study log.</p>
+        <div class="testing-row">
+          <button class="secondary" id="testingMetabolismTickBtn" type="button">Run decay tick</button>
         </div>
       </div>
       <pre class="output" id="testingOutput" hidden></pre>

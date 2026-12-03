@@ -40,15 +40,15 @@ def looks_unconfigured(config) -> bool:
         and not getattr(config, "llm_api_key", "")
         and not getattr(config, "telegram_token", "")
         and not getattr(config, "api_key", "")
-        and not getattr(config, "tools_enabled", False)
+        and not getattr(config, "shell_tool_enabled", False)
     )
 
 
-def character_living_or_lived(data_dir: str) -> bool:
+def character_living_or_lived(data_dir: str, *, workspace: str | Path | None = None) -> bool:
     """True when a character is living or has lived (including archived) in ``data_dir``."""
     from runtime.character_archive import is_living, list_archives
 
-    return bool(is_living(data_dir) or list_archives(data_dir))
+    return bool(is_living(data_dir, workspace=workspace) or list_archives(data_dir))
 
 
 def is_setup_completed(data_dir: str) -> bool:
@@ -71,9 +71,10 @@ def should_generate_owner_token_on_start(config) -> bool:
     if str(getattr(config, "owner_token", "") or "").strip():
         return False
     data_dir = str(getattr(config, "data_dir", "") or "")
+    workspace = getattr(config, "resolved_tools_workspace", None)
     return (
         is_setup_completed(data_dir)
-        or character_living_or_lived(data_dir)
+        or character_living_or_lived(data_dir, workspace=workspace)
         or not looks_unconfigured(config)
     )
 

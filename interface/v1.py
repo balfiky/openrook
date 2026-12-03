@@ -20,11 +20,15 @@ Mounted under ``/v1`` via :func:`build_v1_router`.
 
 from __future__ import annotations
 
+import asyncio
+from contextlib import AsyncExitStack
+from dataclasses import dataclass
+import logging
 import os
 import shutil
 import sqlite3
 import time
-from typing import Any
+from typing import Any, Callable
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request, status
 from fastapi.responses import JSONResponse
@@ -300,11 +304,22 @@ def build_v1_router(
         dependencies=[Depends(require_owner)],
     )
     async def reset_session(session_key: str) -> dict[str, Any]:
+        from interface.routes_study import record_testing_action
+
         mgr = get_manager()
         if session_key not in mgr.active_sessions:
             raise HTTPException(status_code=404, detail="Session not found")
         await mgr.evict_session(session_key)
-        return {"status": "evicted", "session_key": session_key}
+        entry_id = record_testing_action(
+            config_getter(),
+            "session_reset",
+            {"session_key": session_key},
+        )
+        return {
+            "status": "evicted",
+            "session_key": session_key,
+            "recorded_entry_id": entry_id,
+        }
 
     # ------------------------------------------------------------------
     # User-data deletion (fulfills the PRIVACY.md deletion promise)
@@ -315,100 +330,12 @@ def build_v1_router(
         summary="Wipe all persisted data for a user on a given platform",
         dependencies=[Depends(require_owner)],
     )
-    async def delete_user(platform: str, user_id: str) -> dict[str, Any]:
-        """Evict live sessions for this user and delete their on-disk data.
-
-        Scope:
-          * All per-user SQLite rows under ``data/<platform>_<user_id>/openrook.db``
-          * All session JSONs under ``data/<platform>_<user_id>/sessions/``
-          * The per-user directory itself
-
-        Explicitly preserved:
-          * ``data/shared/self_model.db`` — contains only rows for entity
-            ``__self__`` and has no per-user column. Wiping
-            it on every user delete would throw away the assistant's
-            accumulated self-model, which is not what "delete user X" means.
-
-        Idempotency: returns 404 if neither on-disk data nor DB rows exist.
-        """
-        _validate_path_token("platform", platform)
-        _validate_path_token("user_id", user_id)
-
-        mgr = get_manager()
-        cfg = config_getter()
-        rel_key = f"{platform}:{user_id}"
-        user_dir = cfg.user_data_dir(rel_key)
-
-        # Defense in depth: ensure the resolved path is actually inside data_dir
-        # even if the validation above is bypassed by a future refactor.
-        data_root = os.path.realpath(cfg.data_dir)
-        resolved = os.path.realpath(user_dir)
-        if not (resolved == data_root or resolved.startswith(data_root + os.sep)):
-            raise HTTPException(
-                status_code=400,
-                detail="Resolved user path is not inside data_dir",
-            )
-
-        # Best-effort pre-delete counts. None = counting failed; partial
-        # counts are OK — we must not fail the wipe just because a query
-        # couldn't run.
-        from runtime.storage import existing_user_db_path
-
-        rows_deleted = _count_user_rows(existing_user_db_path(user_dir), user_id)
-
-        # Evict all live sessions for this rel_key before touching the
-        # filesystem. Eviction closes the DB connection and flushes
-        # session state so rmtree can succeed cleanly.
-        prefix = f"{rel_key}:"
-        evict_keys = [k for k in list(mgr.active_sessions.keys()) if k.startswith(prefix)]
-        for key in evict_keys:
-            # The conversation is not ended first: ending it would digest the dialogue that is
-            # being deleted into the character.
-            await mgr.evict_session(key, end_conversation=False)
-
-        # Count session-state files before the wipe.
-        session_files_removed = 0
-        sessions_dir = os.path.join(user_dir, "sessions")
-        if os.path.isdir(sessions_dir):
-            session_files_removed = sum(
-                1 for name in os.listdir(sessions_dir) if name.endswith(".json")
-            )
-
-        study_entries_deleted = _delete_study_entries(cfg, user_dir)
-        pending_episodes_removed = _delete_pending_episodes(cfg, user_dir)
-        try:
-            from runtime.own_life import LifeStore, own_life_path
-
-            LifeStore(own_life_path(cfg.data_dir)).forget_person(rel_key)   # and what its own life kept of them
-        except Exception:
-            import logging
-
-            logging.getLogger(__name__).exception("Own-life records of %s could not be removed", rel_key)
-        existed = os.path.isdir(user_dir)
-        had_rows = any(isinstance(v, int) and v > 0 for v in rows_deleted.values())
-
-        if not existed and not had_rows and not evict_keys and not study_entries_deleted and not pending_episodes_removed:
-            raise HTTPException(
-                status_code=404,
-                detail=f"No data found for {rel_key}",
-            )
-
-        if existed:
-            shutil.rmtree(user_dir, ignore_errors=False)
-
-        return {
-            "deleted": True,
-            "rel_key": rel_key,
-            "platform": platform,
-            "user_id": user_id,
-            "rows_deleted": rows_deleted,
-            "study_entries_deleted": study_entries_deleted,
-            "pending_episodes_removed": pending_episodes_removed,
-            "session_files_removed": session_files_removed,
-            "sessions_evicted": evict_keys,
-            "path_removed": user_dir if existed else None,
-            "shared_self_model_db_preserved": True,
-        }
+    async def delete_user(platform: str, user_id: str) -> Any:
+        """Evict live sessions for this user without digesting them and delete all persisted data for them."""
+        result = await delete_user_data(config_getter(), get_manager(), platform, user_id)
+        if not result.get("complete", True):
+            return JSONResponse(status_code=500, content=result)
+        return result
 
     @router.post(
         "/sessions/end",
@@ -416,9 +343,19 @@ def build_v1_router(
         dependencies=[Depends(require_owner)],
     )
     async def end_session(req: V1EndSessionRequest) -> dict[str, Any]:
+        from interface.routes_study import record_testing_action
+
         mgr = get_manager()
         session = await mgr.ensure_session(req.platform, req.user_id, req.chat_id)
         result = await session.end_session()
+        record_testing_action(
+            config_getter(),
+            "session_end",
+            {
+                "session_key": _session_key(req.platform, req.user_id, req.chat_id),
+                "memories_written": result.memories_written,
+            },
+        )
         return {"memories_written": result.memories_written}
 
     @router.post(
@@ -427,9 +364,17 @@ def build_v1_router(
         dependencies=[Depends(require_owner)],
     )
     async def owner_end_session(req: V1EndSessionRequest) -> dict[str, Any]:
+        from interface.routes_study import record_testing_action
+
         mgr = get_manager()
         session = await mgr.ensure_session(req.platform, req.user_id, req.chat_id)
         result = await session.end_session()
+        key = _session_key(req.platform, req.user_id, req.chat_id)
+        record_testing_action(
+            config_getter(),
+            "session_end",
+            {"session_key": key, "memories_written": result.memories_written},
+        )
         return {
             "summary": result.summary,
             "emotional_arc_label": result.emotional_arc_label,
@@ -452,8 +397,21 @@ def build_v1_router(
         dependencies=[Depends(require_owner)],
     )
     async def session_rest(req: V1RestRequest) -> dict[str, Any]:
-        await _rest(req)
-        return {"hours": req.hours, "session_key": _session_key(req.platform, req.user_id, req.chat_id)}
+        from interface.routes_study import record_testing_action
+
+        session, energy_before = await _rest(req)
+        key = _session_key(req.platform, req.user_id, req.chat_id)
+        record_testing_action(
+            config_getter(),
+            "session_rest",
+            {
+                "session_key": key,
+                "hours": req.hours,
+                "energy_before": energy_before,
+                "energy_after": session.pipeline.engine.state.energy,
+            },
+        )
+        return {"hours": req.hours, "session_key": key}
 
     @router.post(
         "/owner/sessions/rest",
@@ -461,12 +419,26 @@ def build_v1_router(
         dependencies=[Depends(require_owner)],
     )
     async def owner_session_rest(req: V1RestRequest) -> dict[str, Any]:
+        from interface.routes_study import record_testing_action
+
         session, energy_before = await _rest(req)
+        key = _session_key(req.platform, req.user_id, req.chat_id)
+        energy_after = session.pipeline.engine.state.energy
+        record_testing_action(
+            config_getter(),
+            "session_rest",
+            {
+                "session_key": key,
+                "hours": req.hours,
+                "energy_before": energy_before,
+                "energy_after": energy_after,
+            },
+        )
         return {
             "hours": req.hours,
             "energy_before": energy_before,
-            "energy_after": session.pipeline.engine.state.energy,
-            "session_key": _session_key(req.platform, req.user_id, req.chat_id),
+            "energy_after": energy_after,
+            "session_key": key,
         }
 
     # ------------------------------------------------------------------
@@ -753,38 +725,370 @@ def _count_user_rows(db_path: str, user_id: str) -> dict[str, int | None]:
     return counts
 
 
-def _delete_study_entries(cfg, user_dir: str) -> int:
-    """Remove the owner's study entries for this user's relationship; 0 when there is no log."""
+@dataclass(frozen=True)
+class _WipeTarget:
+    """Identifiers passed to every person-store cleaner during a wipe."""
+
+    platform: str
+    user_id: str
+    rel_key: str
+    user_dir: str
+    relationship: str
+
+
+def _clear_study_log_store(cfg, target: _WipeTarget) -> dict[str, int]:
+    """Delete this person's study entries and scrub their references from shared wakes."""
     from core.memory.study_log import StudyLog, study_log_path
 
     path = study_log_path(cfg.data_dir)
     if not os.path.exists(path):
-        return 0
+        return {"deleted": 0, "redacted": 0}
     log = StudyLog(path)
     try:
-        return log.delete_relationship(os.path.relpath(os.path.abspath(user_dir), os.path.abspath(cfg.data_dir)))
+        if log.degraded:
+            raise RuntimeError("Study log could not be opened for wipe")
+        return log.scrub_person(
+            target.relationship,
+            rel_key=target.rel_key,
+            person_name=target.user_id,
+        )
     finally:
         log.close()
 
 
-def _delete_pending_episodes(cfg, user_dir: str) -> int:
-    """Remove this user's conversations that still wait, whole, for a model to digest them.
-
-    What the character already took from a conversation is its own and stays; the
-    undigested dialogue is still the user's. Episodes are matched by the user's own
-    directory (platform and id), like study entries, so the same id on another
-    platform is untouched. 0 when there is no Life History.
-    """
+def _clear_pending_development_store(cfg, target: _WipeTarget) -> int:
+    """Drop this person's waiting undigested episodes from Life History."""
     from runtime.life_history import LifeHistoryStore, life_history_db_path
 
     if not os.path.exists(life_history_db_path(cfg)):
         return 0
-    try:
-        with LifeHistoryStore(cfg) as store:
-            return store.drop_pending_development(
-                os.path.relpath(os.path.abspath(user_dir), os.path.abspath(cfg.data_dir)))
-    except Exception:
-        return 0
+    with LifeHistoryStore(cfg) as store:
+        return int(store.drop_pending_development(target.relationship))
+
+
+def _clear_own_life_store(cfg, target: _WipeTarget) -> dict[str, int]:
+    """Remove this person's own-life records (people, inbox, taken)."""
+    from runtime.own_life import LifeStore, own_life_path
+
+    return LifeStore(own_life_path(cfg.data_dir)).forget_person(target.rel_key)
+
+
+def _clear_user_dir_store(_cfg, target: _WipeTarget) -> bool:
+    """Remove the person's per-user directory if it exists."""
+    if not os.path.isdir(target.user_dir):
+        return False
+    shutil.rmtree(target.user_dir, ignore_errors=False)
+    return True
+
+
+# All persisted stores cleared during a person wipe.
+# Adding another store (such as round B's ``pending_sessions``) is one entry
+# here: ``delete_user_data`` runs every entry under the per-user lock, reports
+# failures without swallowing them, and lets a repeated wipe finish what failed.
+_WIPE_STORES: tuple[tuple[str, Callable[[Any, _WipeTarget], Any]], ...] = (
+    ("study_log", _clear_study_log_store),
+    ("pending_development", _clear_pending_development_store),
+    ("own_life", _clear_own_life_store),
+    ("user_dir", _clear_user_dir_store),
+)
+
+
+def _removed_any(value: Any) -> bool:
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, int):
+        return value > 0
+    if isinstance(value, dict):
+        return any(_removed_any(item) for item in value.values())
+    return False
+
+
+def _pop_matching_sessions(mgr: SessionManager, prefix: str) -> list[tuple[str, Any]]:
+    sessions_map = getattr(mgr, "_sessions", None)
+    cancel_timer = getattr(mgr, "_cancel_idle_timer", None)
+    if isinstance(sessions_map, dict):
+        keys = [key for key in list(sessions_map.keys()) if key.startswith(prefix)]
+        popped: list[tuple[str, Any]] = []
+        for key in keys:
+            if callable(cancel_timer):
+                cancel_timer(key)
+            session = sessions_map.pop(key, None)
+            if session is not None:
+                popped.append((key, session))
+        return popped
+    return []
+
+
+def _discard_pipeline_undigested(session: Any) -> None:
+    """Clear in-memory undigested turns and close the pipeline without saving hot state."""
+    pipeline = getattr(session, "pipeline", None)
+    if pipeline is None:
+        return
+    short_term = getattr(pipeline, "short_term", None)
+    if short_term is not None and callable(getattr(short_term, "clear", None)):
+        short_term.clear()
+    for attr in ("_development_history", "_conversation_history", "_follow_ups"):
+        container = getattr(pipeline, attr, None)
+        if container is not None and callable(getattr(container, "clear", None)):
+            container.clear()
+    if hasattr(pipeline, "_pending_own_message"):
+        pipeline._pending_own_message = None
+    close = getattr(pipeline, "close", None)
+    if callable(close):
+        close()
+
+
+def _purge_hot_session_files(user_dir: str) -> int:
+    """Delete persisted hot-session / undigested-turn files immediately so nothing can be digested later."""
+    removed = 0
+    sessions_dir = os.path.join(user_dir, "sessions")
+    if os.path.isdir(sessions_dir):
+        for name in os.listdir(sessions_dir):
+            if name.endswith(".json") or name.endswith(".json.tmp"):
+                path = os.path.join(sessions_dir, name)
+                if os.path.isfile(path) or os.path.islink(path):
+                    os.unlink(path)
+                    if name.endswith(".json"):
+                        removed += 1
+    for legacy_name in ("engine_state.json", "engine_state.json.tmp"):
+        legacy_path = os.path.join(user_dir, legacy_name)
+        if os.path.isfile(legacy_path) or os.path.islink(legacy_path):
+            os.unlink(legacy_path)
+    return removed
+
+
+async def delete_user_data(
+    cfg,
+    mgr: SessionManager,
+    platform_name: str,
+    user_id: str,
+) -> dict[str, Any]:
+    """Single shared wipe implementation for ``DELETE /v1/users/{platform}/{user_id}``
+    and ``POST /admin/users/delete``.
+
+    Holds the per-user lock (and own-life wake lock when present) for the whole
+    wipe, closes active sessions without digesting or saving hot state, purges
+    persisted hot-session files immediately so undigested turns cannot be
+    digested later even if a subsequent store fails, and runs every cleaner in
+    :data:`_WIPE_STORES`. Failures are reported explicitly (``complete: False``,
+    ``deleted: False``, ``errors: {...}``) rather than swallowed, so re-running
+    the wipe finishes what is left.
+    """
+    _validate_path_token("platform", platform_name)
+    _validate_path_token("user_id", user_id)
+
+    rel_key = f"{platform_name}:{user_id}"
+    user_dir = cfg.user_data_dir(rel_key)
+
+    # Defense in depth: ensure the resolved path is actually inside data_dir
+    # even if token validation is bypassed by a future refactor.
+    data_root = os.path.realpath(cfg.data_dir)
+    resolved = os.path.realpath(user_dir)
+    if not (resolved == data_root or resolved.startswith(data_root + os.sep)):
+        raise HTTPException(
+            status_code=400,
+            detail="Resolved user path is not inside data_dir",
+        )
+
+    relationship = os.path.relpath(os.path.abspath(user_dir), os.path.abspath(cfg.data_dir))
+    target = _WipeTarget(
+        platform=platform_name,
+        user_id=user_id,
+        rel_key=rel_key,
+        user_dir=user_dir,
+        relationship=relationship,
+    )
+
+    from runtime.storage import existing_user_db_path
+
+    life = getattr(mgr, "_life", None)
+    wake_lock = (
+        life.wake_lock()
+        if (life is not None and callable(getattr(life, "wake_lock", None)))
+        else None
+    )
+    get_user_lock = getattr(mgr, "_get_or_create_user_lock", None)
+    user_lock = get_user_lock(rel_key) if callable(get_user_lock) else asyncio.Lock()
+    mgr_lock = getattr(mgr, "_lock", None)
+    run_blocking = getattr(mgr, "_run_blocking", None)
+    prefix = f"{rel_key}:"
+
+    async with AsyncExitStack() as stack:
+        if wake_lock is not None:
+            await stack.enter_async_context(wake_lock)
+
+        # Acquire user_lock and detach all active sessions for rel_key. If an
+        # already-accepted turn is waiting on user_lock, release user_lock only
+        # long enough for that stopped session to drain, then re-acquire and
+        # hold user_lock for the entire wipe.
+        evict_keys: list[str] = []
+        sessions_to_close: list[Any] = []
+        while True:
+            await user_lock.acquire()
+            try:
+                if mgr_lock is not None:
+                    async with mgr_lock:
+                        popped = _pop_matching_sessions(mgr, prefix)
+                else:
+                    popped = _pop_matching_sessions(mgr, prefix)
+                pending_drain: list[Any] = []
+                for key, session in popped:
+                    evict_keys.append(key)
+                    session._stopped = True
+                    drained = getattr(session, "_drained", None)
+                    if drained is not None and not drained.is_set():
+                        pending_drain.append(session)
+                    else:
+                        sessions_to_close.append(session)
+                if not pending_drain:
+                    break
+            except BaseException:
+                user_lock.release()
+                raise
+            user_lock.release()
+            for session in pending_drain:
+                await session._drained.wait()
+                sessions_to_close.append(session)
+
+        try:
+            # Never digest and never write hot state on wipe: discard in-memory
+            # undigested turns and close SQLite handles immediately.
+            for session in sessions_to_close:
+                if callable(run_blocking):
+                    await run_blocking(_discard_pipeline_undigested, session)
+                else:
+                    _discard_pipeline_undigested(session)
+
+            # Fallback for mock SessionManagers that lack internal _sessions dict.
+            if not isinstance(getattr(mgr, "_sessions", None), dict):
+                fallback_keys = [k for k in list(mgr.active_sessions.keys()) if k.startswith(prefix)]
+                for key in fallback_keys:
+                    evict_keys.append(key)
+                    await mgr.evict_session(key, end_conversation=False)
+
+            existed = os.path.isdir(user_dir)
+            rows_deleted = _count_user_rows(existing_user_db_path(user_dir), user_id)
+
+            errors: dict[str, str] = {}
+            session_files_removed = 0
+            if existed:
+                try:
+                    # Remove persisted hot-session / undigested-turn files first
+                    # so nothing from the conversation can be digested later if
+                    # any subsequent store cleanup fails.
+                    session_files_removed = _purge_hot_session_files(user_dir)
+                except Exception as exc:
+                    logging.getLogger(__name__).exception(
+                        "Hot session files of %s could not be removed", rel_key,
+                    )
+                    errors["hot_sessions"] = redact_error(f"{type(exc).__name__}: {exc}", cfg)
+
+            store_results: dict[str, Any] = {}
+            for store_name, cleaner in _WIPE_STORES:
+                try:
+                    if store_name == "user_dir" and mgr_lock is not None:
+                        async with mgr_lock:
+                            store_results[store_name] = cleaner(cfg, target)
+                    else:
+                        store_results[store_name] = cleaner(cfg, target)
+                except Exception as exc:
+                    logging.getLogger(__name__).exception(
+                        "Store %s could not be cleared for %s", store_name, rel_key,
+                    )
+                    errors[store_name] = redact_error(f"{type(exc).__name__}: {exc}", cfg)
+
+            study_result = store_results.get("study_log")
+            study_entries_deleted = (
+                int(study_result.get("deleted", 0)) if isinstance(study_result, dict) else 0
+            )
+            study_entries_redacted = (
+                int(study_result.get("redacted", 0)) if isinstance(study_result, dict) else 0
+            )
+            pending_episodes_removed = int(store_results.get("pending_development") or 0)
+            own_life_raw = store_results.get("own_life")
+            own_life_removed = (
+                dict(own_life_raw)
+                if isinstance(own_life_raw, dict)
+                else {"people": 0, "inbox": 0, "taken": 0}
+            )
+            user_dir_removed = bool(store_results.get("user_dir"))
+
+            had_rows = any(isinstance(v, int) and v > 0 for v in rows_deleted.values())
+            any_store_removed = any(_removed_any(val) for val in store_results.values())
+
+            if (
+                not existed
+                and not had_rows
+                and not evict_keys
+                and not session_files_removed
+                and not any_store_removed
+                and not errors
+            ):
+                raise HTTPException(
+                    status_code=404,
+                    detail=f"No data found for {rel_key}",
+                )
+
+            complete = not errors
+            logging.getLogger("openrook.testing").info(
+                "Testing action user_wipe: rel_key=%s complete=%s study=%s/%s pending=%s own_life=%s errors=%s",
+                rel_key,
+                complete,
+                study_entries_deleted,
+                study_entries_redacted,
+                pending_episodes_removed,
+                own_life_removed,
+                sorted(errors),
+            )
+            payload: dict[str, Any] = {
+                "deleted": complete,
+                "complete": complete,
+                "errors": errors,
+                "rel_key": rel_key,
+                "platform": platform_name,
+                "user_id": user_id,
+                "rows_deleted": rows_deleted,
+                "study_entries_deleted": study_entries_deleted,
+                "study_entries_redacted": study_entries_redacted,
+                "pending_episodes_removed": pending_episodes_removed,
+                "own_life_records_removed": own_life_removed,
+                "session_files_removed": session_files_removed,
+                "sessions_evicted": evict_keys,
+                "path_removed": user_dir if user_dir_removed else None,
+                "shared_self_model_db_preserved": True,
+            }
+            if not complete:
+                payload["detail"] = (
+                    f"Memory wipe for {rel_key} is incomplete; failed to clear: "
+                    f"{', '.join(sorted(errors))}. Run the wipe again to finish what is left."
+                )
+            return payload
+        finally:
+            user_lock.release()
+
+
+def _delete_study_entries(cfg, user_dir: str, *, rel_key: str = "", person_name: str = "") -> int:
+    """Remove the owner's study entries for this user's relationship; 0 when there is no log."""
+    target = _WipeTarget(
+        platform=rel_key.partition(":")[0] if ":" in rel_key else "",
+        user_id=person_name or (rel_key.partition(":")[2] if ":" in rel_key else ""),
+        rel_key=rel_key,
+        user_dir=user_dir,
+        relationship=os.path.relpath(os.path.abspath(user_dir), os.path.abspath(cfg.data_dir)),
+    )
+    return _clear_study_log_store(cfg, target)["deleted"]
+
+
+def _delete_pending_episodes(cfg, user_dir: str) -> int:
+    """Remove this user's conversations that still wait, whole, for a model to digest them."""
+    target = _WipeTarget(
+        platform="",
+        user_id="",
+        rel_key="",
+        user_dir=user_dir,
+        relationship=os.path.relpath(os.path.abspath(user_dir), os.path.abspath(cfg.data_dir)),
+    )
+    return _clear_pending_development_store(cfg, target)
 
 
 def _serialize_session(session_key: str, session: UserSession) -> dict[str, Any]:

@@ -109,7 +109,7 @@ def test_terminal_setup_writes_config_identity_and_completion(tmp_path):
     assert saved.llm_backend == "openai_compatible"
     assert saved.llm_base_url == "http://localhost:8002/v1"
     assert saved.llm_model == "local-test-model"
-    assert saved.character_independence is False
+    assert not hasattr(saved, "character_independence")
     assert (tmp_path / "data" / "workspace").is_dir()
     assert "name: Jarvis" in (identity_dir / "soul.yaml").read_text(encoding="utf-8")
 
@@ -152,16 +152,15 @@ def test_terminal_setup_can_configure_tools_and_custom_workspace(tmp_path):
     assert saved.shell_tool_enabled is True
     assert saved.autonomy_level == "autonomous"
     assert saved.tools_workspace == str(workspace)
-    assert saved.character_independence is False
     assert workspace.is_dir()
 
 
-@pytest.mark.parametrize("independence", [False, True])
-def test_terminal_setup_does_not_prompt_for_character_independence(tmp_path, independence):
+def test_terminal_setup_does_not_prompt_for_removed_character_independence(tmp_path):
     config_path = tmp_path / "runtime_config.yaml"
-    RuntimeConfig(
-        data_dir=str(tmp_path / "data"), character_independence=independence,
-    ).write_yaml(str(config_path))
+    config_path.write_text(
+        f"data_dir: {tmp_path / 'data'}\ncharacter_independence: true\n",
+        encoding="utf-8",
+    )
     answers = iter(["", "codex", "", "n", "n", "n", "", "", ""])
     transcript = []
 
@@ -176,8 +175,8 @@ def test_terminal_setup_does_not_prompt_for_character_independence(tmp_path, ind
     )
 
     assert not any("independence" in line.lower() for line in transcript)
-    assert config.character_independence is independence
-    assert RuntimeConfig.from_yaml(str(config_path)).character_independence is independence
+    assert not hasattr(config, "character_independence")
+    assert "character_independence" not in config_path.read_text(encoding="utf-8")
 
 
 def test_terminal_setup_codex_keeps_failed_connection_nonfatal(tmp_path, monkeypatch):

@@ -147,11 +147,12 @@ class TestFirstRunBootstrap:
         openrook_api.main()
         # Config file exists after first run.
         assert Path(cfg_path).is_file()
-        # Defaults are safe: tools off, shell off, no api_key.
+        # Defaults are safe: tools on, shell off, no api_key, no owner_token minted yet.
         cfg = RuntimeConfig.from_yaml(cfg_path)
-        assert cfg.tools_enabled is False
+        assert cfg.tools_enabled is True
         assert cfg.shell_tool_enabled is False
         assert cfg.api_key == ""
+        assert cfg.owner_token == ""
         assert cfg.llm_model == ""
         assert cfg.llm_api_key == ""
         assert cfg.telegram_token == ""

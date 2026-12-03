@@ -4,6 +4,68 @@ For the owner to paste into `CHANGELOG.md` under "Unreleased". `CHANGELOG.md` an
 were not edited in this checkout because they carry uncommitted work elsewhere. The plan is
 [goal-fix-plan.md](goal-fix-plan.md); the points it serves are in [goal-audit.md](goal-audit.md).
 
+## Follow-up plan, Task A2: defaults, archive completeness, memory wipe, Testing controls, MCP and small repairs (Round A items 1, 7, 8, 9, 10, 11, 13)
+
+- **Tools on by default and own-life web reading (A.1).** `RuntimeConfig.tools_enabled` now defaults to `True`
+  across every configuration creation path (defaults, `openrook-web` bootstrap, `--init-only`, both wizards,
+  and `runtime_config.example.yaml`), while `shell_tool_enabled` stays `False` and an explicit
+  `tools_enabled: false` in YAML is kept. `runtime/security.py::looks_unconfigured` no longer relies on
+  `not config.tools_enabled` (checks `not config.shell_tool_enabled` instead), so brand-new installs still
+  open the first-run wizard without an `owner_token` and generate one at setup completion. Live UAT helpers
+  and tests under `tests/uat/` now send `owner_token` on owner routes and `/session/end`, seed
+  `openrook_owner_token` in browser sessions, and collect cleanly offline. At the default `assisted` level,
+  `pipeline/own_life.py::_own_tool_refusal` explicitly allows `web.search` and `web.fetch` by exact registered
+  name while continuing to refuse browser tools, the shell, `self.alert_owner`, `self.verify`, and writes
+  outside `own/`.
+- **Archive bypasses closed (A.7).** `runtime/genesis_reset.py` (`openrook-genesis-reset`) no longer deletes
+  `life_history.db` directly; it warns, refuses in research mode, requires confirmation (`REPLACE`, or `--yes`),
+  and archives the whole character via `runtime/character_archive.py`. `interface/setup.py` loads the existing
+  configuration before prompting or applying `--force`, checks both the existing and newly chosen data
+  folders/workspaces, refuses non-interactive `--force` when a character has lived, and on interactive
+  replacement requires `REPLACE`, archives first, and keeps `owner_token`. Changing `data_dir` or `soul_path`
+  via `POST /config` or `POST /admin/config` on a character that has lived is refused with HTTP 409 pointing to
+  the new-character flow; on a born-but-not-lived install, changing either path archives the empty birth inside
+  the exclusive window (undoing on failure) and resets config so the newly named personality becomes the birth.
+  Reopening the setup wizard from the chat drawer (`interface/static/chat.js`) now checks `/admin/character` and
+  enters the new-character flow (warning, confirmation, `/admin/character/replace`) when a character has lived
+  instead of failing with 409.
+- **Complete character archives (A.8).** `runtime/character_archive.py` now archives and restores
+  `<data_dir>/self/` (notes, logs, snapshots) and `<workspace>/own` (`workspace_own/` in the archive) while
+  leaving the rest of the workspace in place; preserves internal symlinks (`symlinks=True`) without crossing
+  symlinked `self`/`own` boundaries, validates manifest `own_workspace` names, refuses with 409 before moving
+  anything when a target obstacle is in the way, rolls back atomically on failure, and restores older archives
+  without `workspace_own` cleanly.
+- **Complete, non-digesting memory wipe (A.9).** `POST /admin/users/delete` and
+  `DELETE /v1/users/{platform}/{user_id}` now share one implementation (`interface/v1.py::delete_user_data`,
+  with extensible store list `_WIPE_STORES`) that holds the per-user lock and wake lock for the whole wipe,
+  closes live sessions without digesting or writing hot state, purges persisted hot-session files first, removes
+  the person's folder, sessions, relationship memory, study-log entries (deleting wakes targeting them and
+  redacting them to `[redacted]` in other wakes while preserving option counts and numbers), pending episodes,
+  and own-life records (`people`, `inbox`, and literally/key-matched `taken` rows and receipts in
+  `runtime/own_life.py::LifeStore.forget_person`), and reports partial failures explicitly (`complete: false`,
+  `deleted: false`, HTTP 500) so rerunning finishes what remains. The Testing page confirmation text explains in
+  plain words that earlier digested development is not undone.
+- **Inner controls moved to Testing (A.10).** Removed `POST /admin/life/open-questions/{id}/abandon`,
+  `POST /admin/life/open-questions/{id}/resolve`, and `POST /admin/life/metabolism/tick` from
+  `interface/routes_life.py` and removed the Abandon button from Life History (now read-only). Added
+  `/admin/testing/open-questions/{id}/abandon`, `/admin/testing/open-questions/{id}/resolve`, and
+  `/admin/testing/metabolism/tick` in `interface/routes_admin_runtime.py` and surfaced them in Settings >
+  Testing (`admin.html`, `testing.js`). Every use of Testing controls — including `/v1/sessions/{key}/reset`,
+  standalone debug API `/sessions/{key}/reset`, and owner Telegram `/reset` & `/new` — is recorded in the
+  owner's Study log (`kind="testing"`, `interface/routes_study.py::record_testing_action`) and rendered in
+  `study.js`.
+- **No MCP category guessing (A.11).** Removed English keyword inference (`_CATEGORY_KEYWORDS`,
+  `_CATEGORY_RISK_ORDER`) from `openrook_tools/mcp/adapter.py::infer_category`. External tools whose kind is
+  not pinned via `mcp_tool_categories` or explicitly stated on `MCPToolInfo.category` always default to
+  `ToolCategory.EXTERNAL_ACTION` (confirmation-gated under `assisted`). Removed `mcp_strict_categories` from
+  `RuntimeConfig`, the config API, and `runtime_config.example.yaml` (ignored when loading older YAML files).
+- **Small repairs (A.13).** Updated `CodexCLIBackend.generate` (`runtime/llm/backend.py`) and
+  `ChatCompletionsClient.generate` (`core/provider_client.py`) to accept `*, response_schema=None` and ignore
+  it cleanly so ordinary caller parsing applies. Removed unread settings (`character_independence`,
+  `appraisal_use_llm`, `coherence_min_score`, `coherence_max_regenerations`, `learning_budget_kind`,
+  `learning_max_questions_per_day`, `learning_max_seconds_per_day`, plus `mcp_strict_categories`) from the
+  configuration API and Settings page while keeping existing YAML files loading.
+
 ## Follow-up plan, Task A1: owner key and route boundaries (Round A items 2, 3, 4, 5, 6, 12)
 
 - **Owner token generated and enforced (A.2).** Both setup paths (`interface/setup.py` and the browser wizard)

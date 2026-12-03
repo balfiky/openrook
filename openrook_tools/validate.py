@@ -341,15 +341,15 @@ def _check_runtime_safe_defaults(root: Path) -> str:
             if getattr(cfg, field):
                 failures.append(f"{filename}: {field} must be empty")
     cfg = RuntimeConfig.from_yaml(str(root / "runtime_config.example.yaml"))
-    if cfg.tools_enabled:
-        failures.append("example tools_enabled must be false")
+    if not cfg.tools_enabled:
+        failures.append("example tools_enabled must be true")
     if cfg.shell_tool_enabled:
         failures.append("example shell_tool_enabled must be false")
     if cfg.cors_origins:
         failures.append("example cors_origins must be empty")
     if failures:
         raise ValidationFailure("; ".join(failures))
-    return "examples have no model or secrets; starter tools off, shell off"
+    return "examples have no model or secrets; starter tools on, shell off"
 
 
 def _check_package_data_sources(root: Path) -> str:

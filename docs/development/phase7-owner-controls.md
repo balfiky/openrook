@@ -12,8 +12,16 @@ Settings then showed a personality that was not the real one. Settings no longer
 - **Settings > Character** shows the living character read-only: "Born as" (the frozen birth, or the setup
   file before any birth) and "Now" (the developed self, when one exists). It has no way to edit either.
 - `POST /admin/soul` still sets up a character that has not lived. If the character has lived (a turn on
-  the study log, an experience taken in, another person's memory, or a database that cannot be read) it is
-  refused with 409 and a pointer to the new-character flow.
+  the study log, an experience taken in, its own notes/workspace files, another person's memory, or a database
+  that cannot be read) it is refused with 409 and a pointer to the new-character flow. Changing `data_dir` or
+  `soul_path` via `POST /config` or `POST /admin/config` on a lived character is likewise refused with 409; on
+  a born-but-not-lived install, changing either path archives the empty birth inside the exclusive window
+  (undoing on save failure) and resets the loaded configuration so the newly named personality becomes the birth.
+- Reopening the setup wizard from the chat drawer when a character has lived goes through the same warning,
+  confirmation and archive flow (`POST /admin/character/replace`) as Settings > Character.
+- `openrook-genesis-reset` warns, requires confirmation (`REPLACE`, or `--yes`), refuses in research mode,
+  and archives the whole character via `runtime/character_archive.py`; nothing deletes character records
+  without archiving first.
 - Opening Settings alone is enough to give the default character its birth (it opens Life History). A character
   that was only born that way has lived nothing, so a first save archives that empty birth and then takes
   effect. Nothing is deleted.
@@ -30,9 +38,11 @@ Settings then showed a personality that was not the real one. Settings no longer
    poller. The next request builds a fresh session manager. No restart of the server is needed.
 3. Until step 2, nothing has changed: closing the wizard leaves the current character as it was.
 
-Terminal setup does the same: after the data directory is chosen it detects a character that has lived, prints
-the same warning and asks. Declining returns at once and writes nothing. Accepting archives only after every
-answer has been given.
+Terminal setup does the same: it loads the existing configuration first, checks both the existing data
+directory/workspace and any newly chosen data directory, refuses non-interactive `--force` when a character
+has lived, and interactively prints the warning, requires typing `REPLACE`, archives the existing character
+only after every answer has been given, and keeps the existing `owner_token`. Declining returns at once and
+writes nothing.
 
 ## Nothing may run while a character is moved
 
@@ -56,10 +66,15 @@ condition as at startup (`start_background_work` in `interface/api.py`: `proacti
 ## Archives
 
 `<data_dir>/archives/<timestamp>-<name>/` holds `manifest.json`, `soul.yaml` (a copy of the personality file in
-use) and `data/` (the moved state). Only what the app itself creates is the character: `shared/` and a person's folder (one holding engine state,
-`sessions/` or a database). The owner's own folders (`archives`, `backups`, `workspace`, `skills`,
-`admin_state.json`) and any stray item (`.DS_Store`, `lost+found`, a folder the owner added) stay where they are,
-are not counted as a life and never make archiving fail. Backups skip `archives/`, since each archive is
+use), `data/` (the moved state: `shared/`, `self/`, and every person's folder) and `workspace_own/` (the
+character's own `<workspace>/own` folder, when present). Only what the app itself creates for the character moves:
+`shared/`, `self/`, `<workspace>/own`, and a person's folder (one holding engine state, `sessions/` or a database).
+The owner's own folders (`archives`, `backups`, the rest of `workspace`, `skills`, `admin_state.json`) and any
+stray item (`.DS_Store`, `lost+found`, a folder the owner added) stay where they are, are not counted as a life
+and never make archiving fail. Symlinked `self`/`own` boundaries are never crossed, symlinks inside are copied
+as links (`symlinks=True`), manifests accept only the expected `workspace_own` name, and obstacles in the way
+(such as `<workspace>/own` present as a file or symlink) are refused with 409 before anything moves. Older
+archives made before `workspace_own` was added still restore cleanly. Backups skip `archives/`, since each archive is
 already a whole copy and zipping them would make every backup grow without limit. Archiving moves, and puts everything back if a move fails. Restoring
 (`POST /admin/character/archives/<id>/restore`, confirmation `RESTORE`) copies the archive into a staging
 folder beside the live data first, then archives the character living now, then swaps the copy in with renames.
@@ -73,11 +88,18 @@ closed from the web server. The warning says to stop them first.
 
 ## Testing area
 
-Settings > Testing holds Rest (one hour), End session, Reset session (typed confirmation) and Memory wipe
-(typed confirmation). They use the existing owner routes (`/v1/owner/sessions/rest`, `/v1/owner/sessions/end`,
-`/admin/sessions/reset`, `/admin/users/delete`). The session list there is the one place that shows the
-modelled mood and energy. The chat bar has none of these buttons, and the old, unreachable drawer in the chat
-page (personality text, reset and wipe) is gone.
+Settings > Testing holds Rest (one hour), End session, Reset session (typed confirmation), Memory wipe
+(typed confirmation), Open questions (Resolve / Abandon), and the manual Metabolism decay tick. They use the
+owner routes (`/v1/owner/sessions/rest`, `/v1/owner/sessions/end`, `/admin/sessions/reset`,
+`/admin/users/delete`, `/admin/testing/open-questions/{id}/abandon`,
+`/admin/testing/open-questions/{id}/resolve`, `/admin/testing/metabolism/tick`). Life History shows open
+questions read-only. Memory wipe (`POST /admin/users/delete` and `DELETE /v1/users/{platform}/{user_id}`, one
+shared implementation) evicts live sessions without digesting (`end_conversation=False`) and removes the person's
+folder, sessions, relationship memory, study-log entries, pending episodes, and own-life records (without undoing
+what the character already became from earlier digested conversations). Every Testing action that reaches inside
+the character is recorded in the Study log (`kind="testing"`). The session list in Testing is the one place that
+shows the modelled mood and energy. The chat bar has none of these buttons, and the old, unreachable drawer in
+the chat page (personality text, reset and wipe) is gone.
 
 - `/rest`, `/v1/sessions/rest`, `/session/end`, and `/v1/sessions/end` all require `owner_token`: chat over
   HTTP has no per-user identity of its own, so ending or resting any user's session is owner-only.

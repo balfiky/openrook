@@ -33,6 +33,10 @@ log = logging.getLogger("openrook.study_log")
 CHAT_TURN = "chat_turn"
 OWN_ACTIVITY = "own_activity"
 DEVELOPMENT = "development"   # development that happened outside a turn (a session's end)
+TESTING = "testing"           # owner testing control that reached inside the character
+REDACTED_PERSON = "[redacted]"  # fixed neutral marker used in kept wake entries after a person wipe
+
+_testing_log = logging.getLogger("openrook.testing")
 
 # Relationship-memory event kinds that used to hold these records.
 LEGACY_COMMITTED = "decision_committed"
@@ -93,6 +97,376 @@ def _dumps(value: Any) -> str:
 def study_log_path(data_dir: str) -> str:
     """The one study log shared by every session, beside the other shared stores."""
     return os.path.join(data_dir, "shared", "study_log.db")
+
+
+def record_testing_entry(
+    data_dir: str,
+    action: str,
+    details: dict[str, Any] | None = None,
+    *,
+    study_log: StudyLog | None = None,
+) -> str:
+    """Record an owner Testing action in the study log and ``openrook.testing`` logger."""
+    payload = {"action": action, **(details or {})}
+    _testing_log.info("Testing action %s: %s", action, json.dumps(payload, sort_keys=True, default=str))
+    if study_log is not None:
+        return study_log.note(kind=TESTING, person="owner", record=payload, source="testing")
+    path = study_log_path(data_dir)
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    owned = StudyLog(path)
+    try:
+        return owned.note(kind=TESTING, person="owner", record=payload, source="testing")
+    finally:
+        owned.close()
+
+
+def _matches_rel_key(value: Any, rel_key: str) -> bool:
+    """True when ``value`` is literally ``rel_key`` or a session key under ``rel_key:``."""
+    text = str(value or "")
+    return bool(rel_key and (text == rel_key or text.startswith(rel_key + ":")))
+
+
+def _ref_matches_rel_key(ref: Any, rel_key: str) -> bool:
+    text = str(ref or "")
+    for prefix in ("person:", "grievance:", "backlog:session:"):
+        if text.startswith(prefix) and _matches_rel_key(text[len(prefix):], rel_key):
+            return True
+    return False
+
+
+def _redact_matter_id(matter_id: str) -> str:
+    for prefix in ("person:", "grievance:", "backlog:session:", "follow_up:", "plan:"):
+        if matter_id.startswith(prefix):
+            return f"{prefix}{REDACTED_PERSON}"
+    return REDACTED_PERSON
+
+
+def _option_targets_rel_key(option_id: Any, rel_key: str, person_matter_ids: set[str]) -> bool:
+    text = str(option_id or "")
+    if text.startswith("own:contact:"):
+        target, _, _ = text[len("own:contact:"):].partition("|")
+        return _matches_rel_key(target, rel_key)
+    if text.startswith("own:pursue:"):
+        matter = text[len("own:pursue:"):]
+        return _ref_matches_rel_key(matter, rel_key) or matter in person_matter_ids
+    return False
+
+
+def _wake_chosen_targets_person(record: dict[str, Any], rel_key: str, person_matter_ids: set[str]) -> bool:
+    """True when a wake entry's chosen target or matter was ``rel_key``."""
+    message = record.get("message")
+    if isinstance(message, dict) and _matches_rel_key(message.get("to"), rel_key):
+        return True
+    if _matches_rel_key(record.get("reflected_session"), rel_key):
+        return True
+    decision = record.get("decision")
+    chosen = decision.get("selected_intention") if isinstance(decision, dict) else None
+    if not isinstance(chosen, dict):
+        return False
+    cid = str(chosen.get("id") or "")
+    kind = str(chosen.get("kind") or "")
+    refs = [str(ref) for ref in (chosen.get("evidence_refs") or ())]
+    if _option_targets_rel_key(cid, rel_key, person_matter_ids):
+        return True
+    if kind == "reflect":
+        backlog_refs = [ref for ref in refs if ref.startswith("backlog:")]
+        return bool(
+            backlog_refs
+            and all(_ref_matches_rel_key(ref, rel_key) or ref in person_matter_ids for ref in backlog_refs)
+        )
+    return any(_ref_matches_rel_key(ref, rel_key) or ref in person_matter_ids for ref in refs)
+
+
+def _redact_backlog_lines(
+    text: str,
+    backlog_contents: set[str],
+    session_keys: set[str],
+    rel_key: str,
+) -> str:
+    if not text:
+        return text
+    out: list[str] = []
+    for line in text.splitlines():
+        if (
+            line in backlog_contents
+            or any(sk and sk in line for sk in session_keys)
+            or (rel_key and rel_key in line)
+        ):
+            out.append(REDACTED_PERSON)
+        else:
+            out.append(line)
+    return "\n".join(out)
+
+
+def _scrub_self_state_json(
+    raw: Any,
+    rel_key: str,
+    identifiers: set[str],
+) -> tuple[Any, bool]:
+    if not isinstance(raw, str) or not raw:
+        return raw, False
+    try:
+        state = json.loads(raw)
+    except ValueError:
+        return raw, False
+    if not isinstance(state, dict):
+        return raw, False
+    attitudes = state.get("attitudes")
+    if not isinstance(attitudes, dict):
+        return raw, False
+    changed = False
+    for key in list(attitudes.keys()):
+        if key in identifiers or _matches_rel_key(key, rel_key):
+            entry = attitudes.pop(key)
+            if isinstance(entry, dict) and isinstance(entry.get("reasons"), list):
+                entry = {**entry, "reasons": [REDACTED_PERSON for _ in entry["reasons"]]}
+            attitudes[REDACTED_PERSON] = entry
+            changed = True
+    if not changed:
+        return raw, False
+    return json.dumps(state, sort_keys=True, ensure_ascii=False), True
+
+
+def _scrub_wake_row(
+    row: sqlite3.Row,
+    rel_key: str,
+    user_id: str,
+) -> tuple[bool, bool, dict[str, Any]]:
+    """Inspect one ``own_activity`` row for ``rel_key``.
+
+    Returns ``(delete_row, changed, column_updates)``. A wake whose chosen target
+    or matter was ``rel_key`` is deleted; any other wake that listed ``rel_key``
+    replaces that person's identifiers and name with :data:`REDACTED_PERSON`
+    while preserving all structure, option counts, and numbers.
+    """
+    try:
+        record = json.loads(row["record"])
+    except (TypeError, ValueError):
+        return False, False, {}
+    if not isinstance(record, dict):
+        return False, False, {}
+    counterfactual = None
+    if row["counterfactual"]:
+        try:
+            counterfactual = json.loads(row["counterfactual"])
+        except (TypeError, ValueError):
+            counterfactual = None
+
+    session_keys: set[str] = set()
+    person_names: set[str] = set()
+    person_matter_ids: set[str] = set()
+    matter_id_map: dict[str, str] = {}
+    backlog_contents: set[str] = set()
+
+    people = record.get("people")
+    if isinstance(people, list):
+        for item in people:
+            if isinstance(item, dict) and _matches_rel_key(item.get("key"), rel_key):
+                session_keys.add(str(item["key"]))
+                if item.get("name"):
+                    person_names.add(str(item["name"]))
+
+    agenda = record.get("agenda")
+    if isinstance(agenda, list):
+        for item in agenda:
+            if not isinstance(item, dict):
+                continue
+            if _matches_rel_key(item.get("person"), rel_key) or _ref_matches_rel_key(item.get("id"), rel_key):
+                if item.get("person"):
+                    session_keys.add(str(item["person"]))
+                mid = str(item.get("id") or "")
+                if mid:
+                    person_matter_ids.add(mid)
+                    matter_id_map[mid] = _redact_matter_id(mid)
+                if item.get("kind") == "backlog" and item.get("content"):
+                    backlog_contents.add(str(item["content"]))
+
+    def _collect_from_proposal(prop: Any) -> None:
+        if not isinstance(prop, dict):
+            return
+        pid = str(prop.get("id") or "")
+        if pid.startswith("own:contact:"):
+            target, _, rest = pid[len("own:contact:"):].partition("|")
+            if _matches_rel_key(target, rel_key):
+                session_keys.add(target)
+                if rest and (
+                    _ref_matches_rel_key(rest, rel_key)
+                    or (user_id and (rest == f"follow_up:{user_id}" or rest.startswith(f"follow_up:{user_id}:")))
+                ):
+                    person_matter_ids.add(rest)
+                    matter_id_map[rest] = _redact_matter_id(rest)
+        for ref in prop.get("evidence_refs") or ():
+            text = str(ref or "")
+            if _ref_matches_rel_key(text, rel_key):
+                person_matter_ids.add(text)
+                matter_id_map[text] = _redact_matter_id(text)
+                for prefix in ("person:", "grievance:", "backlog:session:"):
+                    if text.startswith(prefix):
+                        session_keys.add(text[len(prefix):])
+                        break
+
+    decision = record.get("decision")
+    if isinstance(decision, dict):
+        for prop in decision.get("proposals") or ():
+            _collect_from_proposal(prop)
+        _collect_from_proposal(decision.get("selected_intention"))
+
+    if _wake_chosen_targets_person(record, rel_key, person_matter_ids):
+        return True, True, {}
+
+    identifiers = set(person_names)
+    if user_id:
+        identifiers.add(user_id)
+
+    has_direct_ref = bool(session_keys or person_matter_ids)
+    if not has_direct_ref:
+        # Check if counterfactual or options still mention rel_key directly (e.g. truncated record).
+        for opt in record.get("options") or ():
+            if isinstance(opt, dict) and _option_targets_rel_key(opt.get("id"), rel_key, person_matter_ids):
+                has_direct_ref = True
+                break
+    personality = decision.get("personality") if isinstance(decision, dict) else None
+    new_self_state, self_state_changed = (
+        _scrub_self_state_json(personality.get("self_state_json"), rel_key, identifiers)
+        if isinstance(personality, dict)
+        else (None, False)
+    )
+    if not has_direct_ref and not self_state_changed:
+        return False, False, {}
+
+    def _rewrite_ref(ref: str) -> str:
+        if ref in matter_id_map:
+            return matter_id_map[ref]
+        if _ref_matches_rel_key(ref, rel_key):
+            return _redact_matter_id(ref)
+        if ref in session_keys or _matches_rel_key(ref, rel_key):
+            return REDACTED_PERSON
+        return ref
+
+    def _rewrite_option_id(option_id: str) -> str:
+        if option_id.startswith("own:contact:"):
+            target, sep, rest = option_id[len("own:contact:"):].partition("|")
+            if _matches_rel_key(target, rel_key) or target in session_keys:
+                return f"own:contact:{REDACTED_PERSON}{sep}{_rewrite_ref(rest) if rest else rest}"
+        if option_id.startswith("own:pursue:"):
+            matter = option_id[len("own:pursue:"):]
+            rewritten = _rewrite_ref(matter)
+            if rewritten != matter:
+                return f"own:pursue:{rewritten}"
+        return option_id
+
+    if isinstance(people, list):
+        for item in people:
+            if isinstance(item, dict) and _matches_rel_key(item.get("key"), rel_key):
+                item["key"] = REDACTED_PERSON
+                item["name"] = REDACTED_PERSON
+
+    if isinstance(agenda, list):
+        for item in agenda:
+            if not isinstance(item, dict):
+                continue
+            mid = str(item.get("id") or "")
+            if _matches_rel_key(item.get("person"), rel_key) or mid in person_matter_ids or _ref_matches_rel_key(mid, rel_key):
+                if item.get("person"):
+                    item["person"] = REDACTED_PERSON
+                if mid:
+                    item["id"] = _rewrite_ref(mid)
+                item["content"] = REDACTED_PERSON
+                if isinstance(item.get("refs"), list):
+                    item["refs"] = [_rewrite_ref(str(r)) for r in item["refs"]]
+
+    if isinstance(record.get("options"), list):
+        for opt in record["options"]:
+            if isinstance(opt, dict) and opt.get("id"):
+                opt["id"] = _rewrite_option_id(str(opt["id"]))
+
+    def _rewrite_proposal(prop: Any) -> bool:
+        if not isinstance(prop, dict):
+            return False
+        pid = str(prop.get("id") or "")
+        new_pid = _rewrite_option_id(pid)
+        old_refs = [str(r) for r in (prop.get("evidence_refs") or ())]
+        new_refs = [_rewrite_ref(r) for r in old_refs]
+        if new_pid != pid:
+            prop["id"] = new_pid
+            prop["content"] = REDACTED_PERSON
+            prop["evidence_refs"] = new_refs
+            return True
+        if new_refs != old_refs:
+            prop["evidence_refs"] = new_refs
+            prop["content"] = _redact_backlog_lines(
+                str(prop.get("content") or ""), backlog_contents, session_keys, rel_key,
+            )
+            return True
+        return False
+
+    new_user_input = str(row["user_input"] or "")
+    if isinstance(decision, dict):
+        for prop in decision.get("proposals") or ():
+            _rewrite_proposal(prop)
+        chosen = decision.get("selected_intention")
+        if _rewrite_proposal(chosen) and isinstance(chosen, dict):
+            record["input"] = str(chosen.get("content") or "")
+            new_user_input = record["input"]
+        elif isinstance(record.get("input"), str) and record["input"]:
+            cleaned_input = _redact_backlog_lines(record["input"], backlog_contents, session_keys, rel_key)
+            if cleaned_input != record["input"]:
+                record["input"] = cleaned_input
+                new_user_input = cleaned_input
+        if isinstance(decision.get("proposal_utilities"), list):
+            decision["proposal_utilities"] = [
+                [_rewrite_option_id(str(pair[0])), pair[1]]
+                if isinstance(pair, list) and len(pair) == 2
+                else pair
+                for pair in decision["proposal_utilities"]
+            ]
+        if isinstance(decision.get("alternatives"), list):
+            decision["alternatives"] = [
+                [[_rewrite_option_id(str(item)) for item in pair[0]], pair[1]]
+                if isinstance(pair, list) and len(pair) == 2 and isinstance(pair[0], list)
+                else pair
+                for pair in decision["alternatives"]
+            ]
+        if isinstance(decision.get("evidence_refs"), list):
+            decision["evidence_refs"] = [_rewrite_ref(str(r)) for r in decision["evidence_refs"]]
+        if self_state_changed and isinstance(personality, dict):
+            personality["self_state_json"] = new_self_state
+
+    if isinstance(counterfactual, dict):
+        for branch in ("with_noise", "without_noise"):
+            section = counterfactual.get(branch)
+            if isinstance(section, dict) and section.get("selected_intention"):
+                section["selected_intention"] = _rewrite_option_id(str(section["selected_intention"]))
+        if isinstance(counterfactual.get("changes"), list):
+            for change in counterfactual["changes"]:
+                if isinstance(change, dict) and change.get("what") == "intention":
+                    for key in ("with_noise", "without_noise"):
+                        if change.get(key):
+                            change[key] = _rewrite_option_id(str(change[key]))
+
+    def _scrub_text_tokens(text: str) -> str:
+        updated = text
+        tokens = set(session_keys)
+        if rel_key:
+            tokens.add(rel_key)
+        if backlog_contents:
+            tokens |= identifiers
+        for token in sorted(tokens, key=len, reverse=True):
+            if token and token in updated:
+                updated = updated.replace(token, REDACTED_PERSON)
+        return updated
+
+    new_thought = _scrub_text_tokens(str(row["thought"] or ""))
+    if isinstance(record.get("thought"), dict) and isinstance(record["thought"].get("text"), str):
+        record["thought"]["text"] = _scrub_text_tokens(record["thought"]["text"])
+
+    updates: dict[str, Any] = {
+        "user_input": new_user_input,
+        "thought": new_thought,
+        "record": _dumps(record),
+        "counterfactual": _dumps(counterfactual) if counterfactual is not None else row["counterfactual"],
+    }
+    return False, True, updates
 
 
 class StudyLog:
@@ -254,14 +628,95 @@ class StudyLog:
                     self._degrade()
         return False
 
-    def delete_relationship(self, relationship: str) -> int:
-        """Remove every entry of one relationship (a user's data wipe); returns how many."""
-        if not relationship:
-            return 0
+    def scrub_person(
+        self,
+        relationship: str,
+        *,
+        rel_key: str = "",
+        person_name: str = "",
+    ) -> dict[str, int]:
+        """Remove a wiped person's entries and scrub their references from shared wake/testing entries.
+
+        - All entries stored under ``relationship`` are deleted.
+        - Own-life wake entries whose chosen target or matter was ``rel_key`` are deleted.
+        - Other own-life wake entries that listed ``rel_key`` in ``people``, ``agenda``,
+          ``options``, ``decision``, or ``counterfactual`` keep their structure and numbers
+          with that person's identifiers and name replaced by :data:`REDACTED_PERSON`.
+        - Testing entries naming a ``session_key`` under ``rel_key`` replace it with
+          :data:`REDACTED_PERSON`.
+        """
+        if not relationship and not rel_key:
+            return {"deleted": 0, "redacted": 0}
+        user_id = person_name or (rel_key.partition(":")[2] if ":" in rel_key else "")
         with self._lock:
-            cursor = self._conn.execute("DELETE FROM entries WHERE relationship = ?", (relationship,))
+            deleted = 0
+            redacted = 0
+            if relationship:
+                deleted += self._conn.execute(
+                    "DELETE FROM entries WHERE relationship = ?", (relationship,),
+                ).rowcount
+            if rel_key:
+                wake_rows = self._conn.execute(
+                    "SELECT entry_id, user_input, thought, record, counterfactual"
+                    " FROM entries WHERE kind = ?",
+                    (OWN_ACTIVITY,),
+                ).fetchall()
+                to_delete: list[tuple[str]] = []
+                to_update: list[tuple[str, str, str, Any, str]] = []
+                for row in wake_rows:
+                    should_delete, changed, updates = _scrub_wake_row(row, rel_key, user_id)
+                    if should_delete:
+                        to_delete.append((row["entry_id"],))
+                    elif changed:
+                        to_update.append((
+                            updates["user_input"],
+                            updates["thought"],
+                            updates["record"],
+                            updates["counterfactual"],
+                            row["entry_id"],
+                        ))
+                if to_delete:
+                    deleted += self._conn.executemany(
+                        "DELETE FROM entries WHERE entry_id = ?", to_delete,
+                    ).rowcount
+                if to_update:
+                    self._conn.executemany(
+                        "UPDATE entries SET user_input = ?, thought = ?, record = ?, counterfactual = ?"
+                        " WHERE entry_id = ?",
+                        to_update,
+                    )
+                    redacted += len(to_update)
+
+                testing_rows = self._conn.execute(
+                    "SELECT entry_id, record FROM entries WHERE kind = ?", (TESTING,),
+                ).fetchall()
+                testing_updates: list[tuple[str, str]] = []
+                for row in testing_rows:
+                    try:
+                        rec = json.loads(row["record"])
+                    except (TypeError, ValueError):
+                        continue
+                    if isinstance(rec, dict) and _matches_rel_key(rec.get("session_key"), rel_key):
+                        rec["session_key"] = REDACTED_PERSON
+                        testing_updates.append((_dumps(rec), row["entry_id"]))
+                if testing_updates:
+                    self._conn.executemany(
+                        "UPDATE entries SET record = ? WHERE entry_id = ?",
+                        testing_updates,
+                    )
+                    redacted += len(testing_updates)
             self._conn.commit()
-            return cursor.rowcount
+            return {"deleted": int(deleted), "redacted": int(redacted)}
+
+    def delete_relationship(
+        self,
+        relationship: str,
+        *,
+        rel_key: str = "",
+        person_name: str = "",
+    ) -> int:
+        """Remove every entry of one relationship (a user's data wipe); returns how many were deleted."""
+        return self.scrub_person(relationship, rel_key=rel_key, person_name=person_name)["deleted"]
 
     # ------------------------------------------------------------------
     # Reading (owner interface and tests only)

@@ -79,6 +79,23 @@ def own_life_path(data_dir: str) -> str:
     return os.path.join(data_dir, "shared", "own_life.db")
 
 
+def _rel_key_from_target(target: str) -> str:
+    """Extract ``platform:user_id`` from a session key (``platform:user_id:chat_id``) or rel key."""
+    parts = str(target or "").split(":", 2)
+    if len(parts) >= 2 and parts[0] and parts[1]:
+        return f"{parts[0]}:{parts[1]}"
+    return ""
+
+
+def _infer_rel_key(matter: str) -> str:
+    """Infer ``platform:user_id`` from a matter id when the id carries a platform-qualified key."""
+    text = str(matter or "")
+    for prefix in ("person:", "grievance:", "backlog:session:"):
+        if text.startswith(prefix):
+            return _rel_key_from_target(text[len(prefix):])
+    return ""
+
+
 class LifeStore:
     """What the character's own life keeps between wakes. Opened per use; safe from any thread."""
 
@@ -100,7 +117,16 @@ class LifeStore:
                 "CREATE TABLE IF NOT EXISTS inbox (id TEXT PRIMARY KEY, rel_key TEXT NOT NULL, session_key TEXT NOT NULL,"
                 " message TEXT NOT NULL, created_at REAL NOT NULL, delivered_at REAL, via TEXT NOT NULL DEFAULT '');"
                 "CREATE TABLE IF NOT EXISTS calls (at REAL NOT NULL);"
-                "CREATE TABLE IF NOT EXISTS taken (matter TEXT NOT NULL, at REAL NOT NULL, receipts TEXT NOT NULL DEFAULT '[]');")
+                "CREATE TABLE IF NOT EXISTS taken (matter TEXT NOT NULL, at REAL NOT NULL,"
+                " receipts TEXT NOT NULL DEFAULT '[]', rel_key TEXT NOT NULL DEFAULT '');")
+            cols = {row["name"] for row in connection.execute("PRAGMA table_info(taken)")}
+            if "rel_key" not in cols:
+                try:
+                    connection.execute("ALTER TABLE taken ADD COLUMN rel_key TEXT NOT NULL DEFAULT ''")
+                    connection.commit()
+                except sqlite3.OperationalError as error:
+                    if "duplicate column" not in str(error):
+                        raise
             self._ready = True
         return connection
 
@@ -140,10 +166,73 @@ class LifeStore:
                  "updated_at": row["updated_at"], **json.loads(row["data"])}
                 for row in self._run("SELECT * FROM people ORDER BY updated_at", fetch=True)]
 
-    def forget_person(self, rel_key: str) -> None:
-        if self.exists():
-            self._run("DELETE FROM people WHERE rel_key = ?", (rel_key,))
-            self._run("DELETE FROM inbox WHERE rel_key = ?", (rel_key,))
+    def forget_person(self, rel_key: str) -> dict[str, int]:
+        """Remove every own-life record about ``rel_key``: person row, matters, inbox, and taken entries."""
+        if not self.exists():
+            return {"people": 0, "inbox": 0, "taken": 0}
+        _platform, _sep, user_id = rel_key.partition(":")
+        with self._lock:
+            connection = self._open()
+            try:
+                rows = connection.execute(
+                    "SELECT key, data FROM people WHERE rel_key = ?", (rel_key,),
+                ).fetchall()
+                matter_ids: set[str] = set()
+                for row in rows:
+                    try:
+                        payload = json.loads(row["data"])
+                    except (TypeError, ValueError):
+                        payload = {}
+                    for matter in payload.get("matters") or ():
+                        if isinstance(matter, dict) and matter.get("id"):
+                            matter_ids.add(str(matter["id"]))
+                people_deleted = connection.execute(
+                    "DELETE FROM people WHERE rel_key = ?", (rel_key,),
+                ).rowcount
+                inbox_deleted = connection.execute(
+                    "DELETE FROM inbox WHERE rel_key = ?", (rel_key,),
+                ).rowcount
+                exact_legacy = {
+                    f"person:{rel_key}",
+                    f"grievance:{rel_key}",
+                    f"backlog:session:{rel_key}",
+                    f"follow_up:{rel_key}",
+                }
+                prefix_legacy = (
+                    f"person:{rel_key}:",
+                    f"grievance:{rel_key}:",
+                    f"backlog:session:{rel_key}:",
+                    f"follow_up:{rel_key}:",
+                )
+                if user_id:
+                    exact_legacy.add(f"follow_up:{user_id}")
+                    prefix_legacy = (*prefix_legacy, f"follow_up:{user_id}:")
+                to_delete: list[tuple[int]] = []
+                for row in connection.execute("SELECT rowid, matter, rel_key FROM taken").fetchall():
+                    row_rel = str(row["rel_key"] or "")
+                    matter = str(row["matter"] or "")
+                    if row_rel:
+                        if row_rel == rel_key:
+                            to_delete.append((row["rowid"],))
+                    elif (
+                        matter in matter_ids
+                        or matter in exact_legacy
+                        or any(matter.startswith(prefix) for prefix in prefix_legacy)
+                    ):
+                        to_delete.append((row["rowid"],))
+                taken_deleted = 0
+                if to_delete:
+                    taken_deleted = connection.executemany(
+                        "DELETE FROM taken WHERE rowid = ?", to_delete,
+                    ).rowcount
+                connection.commit()
+                return {
+                    "people": int(people_deleted),
+                    "inbox": int(inbox_deleted),
+                    "taken": int(taken_deleted),
+                }
+            finally:
+                connection.close()
 
     # inbox ----------------------------------------------------------------
     def post(self, rel_key: str, session_key: str, message: str, *, via: str = "") -> str:
@@ -191,10 +280,11 @@ class LifeStore:
         self._run("DELETE FROM calls WHERE at < ?", (now - 2 * HOUR,))
 
     # what was taken up ----------------------------------------------------
-    def take_up(self, matter: str, receipts: list[dict] | None = None) -> None:
+    def take_up(self, matter: str, receipts: list[dict] | None = None, *, rel_key: str = "") -> None:
         now = time.time()
-        self._run("INSERT INTO taken (matter, at, receipts) VALUES (?, ?, ?)",
-                  (matter, now, json.dumps(receipts or [], ensure_ascii=False, default=str)))
+        owner_rel = str(rel_key or "").strip() or _infer_rel_key(matter)
+        self._run("INSERT INTO taken (matter, at, receipts, rel_key) VALUES (?, ?, ?, ?)",
+                  (matter, now, json.dumps(receipts or [], ensure_ascii=False, default=str), owner_rel))
         self._run("DELETE FROM taken WHERE at < ?", (now - 14 * 24 * HOUR,))
 
     def taken_up(self, now: float) -> dict[str, float]:
@@ -458,11 +548,14 @@ class OwnLife:
             self._session = self.manager._create_session(*LIFE_SESSION)
         return self._session.pipeline
 
-    async def wake(self) -> dict[str, Any]:
-        """One wake: decide, carry out, record. Returns what happened (also kept as ``last_wake``)."""
+    def wake_lock(self) -> asyncio.Lock:
         if self._wake_lock is None:
             self._wake_lock = asyncio.Lock()
-        async with self._wake_lock:
+        return self._wake_lock
+
+    async def wake(self) -> dict[str, Any]:
+        """One wake: decide, carry out, record. Returns what happened (also kept as ``last_wake``)."""
+        async with self.wake_lock():
             self.last_wake = await self._wake()
             return self.last_wake
 
@@ -498,8 +591,19 @@ class OwnLife:
         outcome: dict[str, Any] = {"action": action, "intention": chosen.id if chosen else None}
         try:
             if action == "reflect":
-                moment.record["reflection"] = await self._reflect(moment, calls)
-                self.store.take_up(matter_of(chosen))
+                reflection, reflected_session, reflected_rel = await self._reflect(moment, calls)
+                moment.record["reflection"] = reflection
+                if reflected_session:
+                    moment.record["reflected_session"] = reflected_session
+                if not reflected_rel:
+                    backlog_rels = {
+                        _rel_key_from_target(m.person)
+                        for m in moment.matters
+                        if m.kind == BACKLOG and m.person
+                    } - {""}
+                    if len(backlog_rels) == 1 and all(m.person for m in moment.matters if m.kind == BACKLOG):
+                        reflected_rel = next(iter(backlog_rels))
+                self.store.take_up(matter_of(chosen), rel_key=reflected_rel)
                 if moment.record["reflection"].get("status") in {"digested", "described"}:
                     pipeline.charge(moment, ENERGY_USE * chosen.effort)
             elif action == "pursue" and moment.target:
@@ -509,7 +613,11 @@ class OwnLife:
                 result = await manager._run_blocking(
                     self._in_turn, calls, lambda: pipeline.own_pursuit(moment, earlier=earlier))
                 moment.record["pursuit"] = result
-                self.store.take_up(matter_of(chosen), result.get("steps", []))
+                pursue_rel = ""
+                if moment.matter is not None and moment.matter.person:
+                    match = next((item for item in records.values() if item["key"] == moment.matter.person), None)
+                    pursue_rel = match["rel_key"] if match is not None else _rel_key_from_target(moment.matter.person)
+                self.store.take_up(matter_of(chosen), result.get("steps", []), rel_key=pursue_rel)
             elif action == "contact":
                 delivered = await self._with_person(moment, calls, records)
         except CallCapReached:
@@ -531,20 +639,21 @@ class OwnLife:
                         **{key: moment.record[key] for key in ("stopped", "failed") if key in moment.record}})
         return outcome
 
-    async def _reflect(self, moment: Any, calls: list) -> dict:
+    async def _reflect(self, moment: Any, calls: list) -> tuple[dict, str, str]:
         manager = self.manager
         pipeline = self._life_pipeline()
         result = await manager._run_blocking(self._in_turn, calls, pipeline.own_reflection)
         if result.get("status") != "nothing_waiting":
-            return result
+            return result, "", ""
         for matter in moment.matters:
             session = manager._sessions.get(matter.person) if matter.kind == BACKLOG and matter.person else None
             if session is None or session.has_active_work:
                 continue
             async with session._user_lock or asyncio.Lock():
-                return await manager._run_blocking(
+                held_result = await manager._run_blocking(
                     self._in_turn, calls, partial(session.pipeline.reflect_on_held, session.user_id))
-        return result
+                return held_result, session.session_key, session.rel_key
+        return result, "", ""
 
     async def _with_person(self, moment: Any, calls: list, records: dict, *, plan: bool = False) -> str:
         """Carry a plan on in, or write a message into, the person's own conversation; deliver what comes of it."""
@@ -603,7 +712,7 @@ class OwnLife:
             moment.record["message"]["delivery"] = delivery
         if not sent:
             return ""
-        self.store.take_up(matter_of(chosen))
+        self.store.take_up(matter_of(chosen), rel_key=record["rel_key"])
         if chosen.kind == "contact":
             self._life_pipeline().charge(moment, ENERGY_USE * chosen.effort)
         return response.response

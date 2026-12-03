@@ -1,11 +1,11 @@
 from __future__ import annotations
 
 import pytest
-from playwright.sync_api import expect
 
 from tests.uat.conftest import (
     assert_no_browser_errors,
     configured_uat_backend,
+    expect,
     expect_json,
 )
 
@@ -22,6 +22,7 @@ ADMIN_PAGES = [
 
 
 def test_admin_pages_and_core_options_are_operable(uat_server, page):
+    uat_server.authenticate_page(page)
     page.goto(uat_server.base_url + "/settings")
     expect(page.locator("#overviewCards .card")).to_have_count(8, timeout=15_000)
 

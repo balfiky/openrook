@@ -12,11 +12,10 @@ the tests deterministic without needing an LLM-driven path to fire.
 from __future__ import annotations
 
 import pytest
-from playwright.sync_api import expect
 
 from runtime.config import RuntimeConfig
 from runtime.life_history import LifeHistoryStore
-from tests.uat.conftest import assert_no_browser_errors, expect_json
+from tests.uat.conftest import assert_no_browser_errors, expect, expect_json
 
 pytestmark = pytest.mark.uat
 
@@ -63,10 +62,9 @@ def _seed_open_question(uat_server, *, prompt: str, source_kind: str = "drive_ga
 
 
 def _put_constitution(uat_server, text: str):
-    import requests
-    return requests.put(
-        uat_server.base_url + "/admin/identity/constitution",
-        json={"constitution": text},
+    return uat_server.put(
+        "/admin/identity/constitution",
+        {"constitution": text},
         timeout=15,
     )
 
@@ -102,6 +100,7 @@ def test_constitution_ui_loads_and_saves(uat_server, page):
     """UI surface: textarea reflects current value and Save persists edits."""
     expect_json(_put_constitution(uat_server, "Original orientation."))
 
+    uat_server.authenticate_page(page)
     page.goto(uat_server.base_url + "/settings#life")
     expect(page.locator("#page-life")).to_be_visible()
     expect(page.locator("#constitutionText")).to_have_value(
@@ -187,14 +186,14 @@ def test_open_questions_lifecycle_via_api(uat_server):
     bad = uat_server.get("/admin/life/open-questions?status=invalid")
     assert bad.status_code == 400
 
-    # Abandon one, resolve another.
+    # Abandon one, resolve another (Testing routes).
     abandoned = expect_json(
-        uat_server.post(f"/admin/life/open-questions/{qid_lowconf}/abandon")
+        uat_server.post(f"/admin/testing/open-questions/{qid_lowconf}/abandon")
     )
     assert abandoned["status"] == "abandoned"
 
     resolved = expect_json(
-        uat_server.post(f"/admin/life/open-questions/{qid_contradiction}/resolve")
+        uat_server.post(f"/admin/testing/open-questions/{qid_contradiction}/resolve")
     )
     assert resolved["status"] == "resolved"
 
@@ -206,9 +205,9 @@ def test_open_questions_lifecycle_via_api(uat_server):
     assert open_ids == [qid_drive]
 
     # Already-closed and unknown-id paths return 404.
-    repeat = uat_server.post(f"/admin/life/open-questions/{qid_lowconf}/abandon")
+    repeat = uat_server.post(f"/admin/testing/open-questions/{qid_lowconf}/abandon")
     assert repeat.status_code == 404
-    bogus = uat_server.post("/admin/life/open-questions/999999/resolve")
+    bogus = uat_server.post("/admin/testing/open-questions/999999/resolve")
     assert bogus.status_code == 404
 
     # ?status=all returns everything.
@@ -225,6 +224,7 @@ def test_open_questions_render_in_ui_and_abandon_button_works(uat_server, page):
         priority=0.7,
     )
 
+    uat_server.authenticate_page(page)
     page.goto(uat_server.base_url + "/settings#life")
     expect(page.locator("#page-life")).to_be_visible()
     expect(page.locator("#lifeOpenQuestionsCounts")).to_contain_text("open 1", timeout=15_000)
@@ -232,12 +232,13 @@ def test_open_questions_render_in_ui_and_abandon_button_works(uat_server, page):
         "Is curiosity worth chasing", timeout=15_000,
     )
     expect(page.locator("#lifeOpenQuestions")).to_contain_text("drive=curiosity")
+    # Life History renders open questions read-only; controls live in Testing.
+    expect(page.locator("#lifeOpenQuestions [data-abandon-oq]")).to_have_count(0)
 
-    page.locator(f"[data-abandon-oq='{qid}']").click()
-    expect(page.locator("#lifeOpenQuestionsCounts")).to_contain_text("open 0", timeout=15_000)
-    expect(page.locator("#lifeOpenQuestions")).to_contain_text(
-        "No open questions yet", timeout=15_000,
-    )
+    page.goto(uat_server.base_url + "/settings#testing")
+    expect(page.locator("#page-testing")).to_be_visible()
+    page.locator(f"#testingOpenQuestions [data-abandon-oq='{qid}']").click()
+    expect(page.locator("#testingOpenQuestionsCounts")).to_contain_text("open 0", timeout=15_000)
 
     after = expect_json(uat_server.get("/admin/life/open-questions?status=abandoned"))
     assert any(q["id"] == qid for q in after["questions"])
@@ -254,12 +255,12 @@ def test_metabolism_tick_is_idempotent_within_a_day(uat_server):
     # ``_ensure_metabolism_state`` stamps last_decay_at when the DB is created,
     # so each tick computes a tiny elapsed delta. Both calls should be no-ops
     # because elapsed_days is well under the 1-day rate limit.
-    first = expect_json(uat_server.post("/admin/life/metabolism/tick"))
+    first = expect_json(uat_server.post("/admin/testing/metabolism/tick"))
     assert first["ok"] is True
     assert first.get("decayed") is False
     assert first.get("elapsed_days", 0.0) < 1.0
 
-    second = expect_json(uat_server.post("/admin/life/metabolism/tick"))
+    second = expect_json(uat_server.post("/admin/testing/metabolism/tick"))
     assert second["ok"] is True
     assert second.get("decayed") is False
     assert second.get("elapsed_days", 0.0) < 1.0
@@ -542,7 +543,7 @@ def test_multi_turn_arc_developing_self_and_legacy_history(uat_server):
 
     # ---- 6. Operator can still resolve a legacy open question as history ----
     resolve = expect_json(
-        uat_server.post(f"/admin/life/open-questions/{legacy_qid}/resolve")
+        uat_server.post(f"/admin/testing/open-questions/{legacy_qid}/resolve")
     )
     assert resolve["status"] == "resolved"
 
@@ -587,7 +588,7 @@ def test_metabolism_decay_decays_drives_and_preserves_legacy_beliefs(uat_server)
 
     _force_metabolism_elapsed(uat_server, days_ago=30.0)
 
-    tick = expect_json(uat_server.post("/admin/life/metabolism/tick"))
+    tick = expect_json(uat_server.post("/admin/testing/metabolism/tick"))
     assert tick["decayed"] is True
     decay_counts = tick["result"]
     assert decay_counts["drives"] >= 1
@@ -607,7 +608,7 @@ def test_metabolism_decay_decays_drives_and_preserves_legacy_beliefs(uat_server)
     assert by_id[weak]["status"] == "active"
 
     # Second tick within the day is rate-limited (no double decay).
-    second = expect_json(uat_server.post("/admin/life/metabolism/tick"))
+    second = expect_json(uat_server.post("/admin/testing/metabolism/tick"))
     assert second["decayed"] is False
 
 
@@ -634,7 +635,7 @@ def test_metabolism_does_not_promote_legacy_themes_to_beliefs(uat_server):
 
     _force_metabolism_elapsed(uat_server, days_ago=2.0)
 
-    tick = expect_json(uat_server.post("/admin/life/metabolism/tick"))
+    tick = expect_json(uat_server.post("/admin/testing/metabolism/tick"))
     assert tick["decayed"] is True
     assert "consolidation" not in tick
 
@@ -666,7 +667,7 @@ def test_metabolism_emits_no_drive_gap_or_low_confidence_questions(uat_server):
         store._conn.commit()
 
     _force_metabolism_elapsed(uat_server, days_ago=2.0)
-    tick = expect_json(uat_server.post("/admin/life/metabolism/tick"))
+    tick = expect_json(uat_server.post("/admin/testing/metabolism/tick"))
     assert tick["decayed"] is True
 
     questions = expect_json(uat_server.get("/admin/life/open-questions"))["questions"]
@@ -796,12 +797,12 @@ def test_extended_chat_arc_demonstrates_structural_drift(uat_server):
 
 
 def test_bearer_auth_enforced_on_admin_when_api_key_set(uat_server):
-    """When ``api_key`` is configured, every /admin/* endpoint must reject
-    unauthenticated requests with 401 and accept the configured bearer."""
+    """Owner routes require ``owner_token`` (never ``api_key``), while chat
+    routes accept ``api_key`` when configured."""
     import requests
 
-    secret = "uat-public-release-token-77"
-    expect_json(uat_server.post("/admin/config", {"api_key": secret}))
+    chat_secret = "uat-public-release-token-77"
+    expect_json(uat_server.post("/admin/config", {"api_key": chat_secret}))
     uat_server.restart()
 
     # Without bearer → 401.
@@ -816,10 +817,18 @@ def test_bearer_auth_enforced_on_admin_when_api_key_set(uat_server):
     )
     assert wrong.status_code == 401
 
-    # Correct bearer → 200.
+    # Chat api_key does not open owner routes → 401.
+    chat_key_on_admin = requests.get(
+        uat_server.base_url + "/admin/status",
+        headers={"Authorization": f"Bearer {chat_secret}"},
+        timeout=10,
+    )
+    assert chat_key_on_admin.status_code == 401
+
+    # Owner token → 200.
     ok = requests.get(
         uat_server.base_url + "/admin/status",
-        headers={"Authorization": f"Bearer {secret}"},
+        headers=uat_server.owner_headers(),
         timeout=10,
     )
     assert ok.status_code == 200
@@ -1006,16 +1015,14 @@ def test_admin_soul_draft_returns_validated_schema_from_llm(uat_server):
     - return a draft that parses as a valid AdminSoulUpdateRequest schema
     - explicitly NOT persist (operator clicks Save Identity to commit)
     """
-    import requests
-
     # Too-short description → 422.
     too_short = uat_server.post("/admin/soul/draft", {"description": "hi"})
     assert too_short.status_code == 422
 
     # Real description → live LLM call (slow with codex).
-    res = requests.post(
-        uat_server.base_url + "/admin/soul/draft",
-        json={
+    res = uat_server.post(
+        "/admin/soul/draft",
+        {
             "description": (
                 "A grounded coding partner who pushes back when assumptions "
                 "look weak and prefers to ask one clarifying question over "
@@ -1404,11 +1411,7 @@ def test_metabolism_cadence_persists_via_admin_config_without_quota_fields(uat_s
         "metabolism_min_elapsed_days": 0.5,
     }))
     assert saved["config"]["metabolism_min_elapsed_days"] == 0.5
-    for removed in (
-        "learning_budget_kind",
-        "learning_max_questions_per_day",
-        "learning_max_seconds_per_day",
-    ):
+    for removed in ("learning_budget_kind", "learning_max_questions_per_day", "learning_max_seconds_per_day"):
         assert removed not in saved["config"]
 
     uat_server.restart()

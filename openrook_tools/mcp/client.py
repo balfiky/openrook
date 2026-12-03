@@ -25,11 +25,14 @@ class MCPToolInfo:
 
     This is the normalized representation of what an MCP server
     advertises. The adapter converts this into ToolCapability.
+    ``category`` is optional: when the server does not state a tool's kind,
+    the adapter treats it as ``external_action`` (confirmation-gated).
     """
     name: str
     description: str = ""
     input_schema: dict[str, Any] = field(default_factory=dict)
     server_name: str = ""  # which MCP server provides this
+    category: str | None = None
 
 
 # ---------------------------------------------------------------------------

@@ -21,13 +21,9 @@ from typing import Any
 import pytest
 
 from core.types import (
-    ToolCapability,
     ToolCategory,
     ToolResult,
-    ToolTrace,
 )
-from core.emotional_engine import EmotionalEngine
-from core.dual_process.tool_loop import run_tool_loop
 from openrook_tools.registry import ToolRegistry
 from openrook_tools.executor import ToolExecutor
 from openrook_tools import register_builtins, register_mcp_tools
@@ -139,68 +135,44 @@ class TestMCPClientProtocol:
 # ===================================================================
 
 class TestInferCategory:
-    def test_read_only_from_name(self):
-        assert infer_category("get_events") == ToolCategory.READ_ONLY
-        assert infer_category("list_files") == ToolCategory.READ_ONLY
-        assert infer_category("getRecord") == ToolCategory.READ_ONLY
-        assert infer_category("fetch_data") == ToolCategory.READ_ONLY
+    def test_unstated_tool_defaults_to_external_action_regardless_of_name(self):
+        # Names and descriptions never grant read-only trust without an explicit
+        # server-stated category or operator pin.
+        for name, desc in (
+            ("get_events", "List calendar events"),
+            ("list_files", "Read all files"),
+            ("getRecord", "View record"),
+            ("fetch_data", "Query database"),
+            ("create_event", "Create a new entry"),
+            ("delete_file", "Delete a file"),
+            ("get-events", "Search for records"),
+            ("calendar.list", ""),
+            ("xyzzyx", ""),
+        ):
+            assert infer_category(name, desc) == ToolCategory.EXTERNAL_ACTION, name
 
-    def test_riskier_keyword_outranks_read_keyword(self):
-        # Categories are checked from most to least risky so mixed-verb
-        # names cannot bypass the WRITE/DESTRUCTIVE confirmation gate.
-        assert infer_category("getOrDeleteRecords") == ToolCategory.DESTRUCTIVE
-        assert infer_category("fetchAndUpdate") == ToolCategory.WRITE
-        assert infer_category("list_and_send_report") == ToolCategory.EXTERNAL_ACTION
-        # "message" is an EXTERNAL_ACTION keyword; it outranks "search".
-        assert infer_category("search_messages") == ToolCategory.EXTERNAL_ACTION
+    def test_server_stated_category_is_honored(self):
+        assert infer_category("anything", stated_category="read_only") == ToolCategory.READ_ONLY
+        assert infer_category("anything", stated_category="write") == ToolCategory.WRITE
+        assert infer_category("anything", stated_category="destructive") == ToolCategory.DESTRUCTIVE
+        assert infer_category("anything", stated_category="external_action") == ToolCategory.EXTERNAL_ACTION
 
-    def test_riskier_keyword_outranks_read_keyword_in_description(self):
-        assert infer_category("do_thing", "Get or delete records") == ToolCategory.DESTRUCTIVE
-
-    def test_write_from_name(self):
-        assert infer_category("create_event") == ToolCategory.WRITE
-        assert infer_category("update_record") == ToolCategory.WRITE
-        assert infer_category("add_item") == ToolCategory.WRITE
-
-    def test_destructive_from_name(self):
-        assert infer_category("delete_file") == ToolCategory.DESTRUCTIVE
-        assert infer_category("remove_user") == ToolCategory.DESTRUCTIVE
-        assert infer_category("purge_cache") == ToolCategory.DESTRUCTIVE
-
-    def test_external_action_from_name(self):
-        assert infer_category("send_email") == ToolCategory.EXTERNAL_ACTION
-        assert infer_category("post_message") == ToolCategory.EXTERNAL_ACTION
-        assert infer_category("notify_user") == ToolCategory.EXTERNAL_ACTION
-
-    def test_fallback_to_description(self):
-        assert infer_category("do_thing", "Search for records") == ToolCategory.READ_ONLY
-        assert infer_category("do_thing", "Create a new entry") == ToolCategory.WRITE
-
-    def test_unknown_defaults_to_external_action(self):
-        assert infer_category("xyzzyx") == ToolCategory.EXTERNAL_ACTION
-
-    def test_hyphenated_names(self):
-        assert infer_category("get-events") == ToolCategory.READ_ONLY
-        assert infer_category("delete-item") == ToolCategory.DESTRUCTIVE
-
-    def test_dotted_names(self):
-        assert infer_category("calendar.list") == ToolCategory.READ_ONLY
-        assert infer_category("files.delete") == ToolCategory.DESTRUCTIVE
+    def test_invalid_or_cognitive_stated_category_falls_back_to_external_action(self):
+        assert infer_category("get_data", stated_category="cognitive") == ToolCategory.EXTERNAL_ACTION
+        assert infer_category("get_data", stated_category="bogus") == ToolCategory.EXTERNAL_ACTION
 
 
 # ===================================================================
-# 4b. Operator trust controls: category overrides + strict mode
+# 4b. Operator trust controls: category overrides
 # ===================================================================
 
 class TestOperatorCategoryOverrides:
-    def test_exact_override_wins_over_keyword_inference(self):
-        # "get_data" would infer READ_ONLY; the operator pin wins.
+    def test_exact_override_wins(self):
         assert infer_category(
-            "get_data", overrides={"get_data": "external_action"},
+            "get_data", overrides={"get_data": "external_action"}, stated_category="read_only",
         ) == ToolCategory.EXTERNAL_ACTION
 
     def test_override_can_downgrade_too(self):
-        # Operators may also pin a falsely-scary name as read-only.
         assert infer_category(
             "execute_query", overrides={"execute_query": "read_only"},
         ) == ToolCategory.READ_ONLY
@@ -215,10 +187,10 @@ class TestOperatorCategoryOverrides:
         assert infer_category("jira_get_issue", overrides=overrides) == ToolCategory.READ_ONLY
         assert infer_category("jira_delete_issue", overrides=overrides) == ToolCategory.DESTRUCTIVE
 
-    def test_unmatched_override_falls_back_to_inference(self):
+    def test_unmatched_override_defaults_to_external_action(self):
         assert infer_category(
-            "delete_file", overrides={"other_tool": "read_only"},
-        ) == ToolCategory.DESTRUCTIVE
+            "get_file", overrides={"other_tool": "read_only"},
+        ) == ToolCategory.EXTERNAL_ACTION
 
     def test_invalid_category_string_raises(self):
         with pytest.raises(ValueError, match="invalid category 'readonly'"):
@@ -227,16 +199,6 @@ class TestOperatorCategoryOverrides:
     def test_cognitive_not_assignable(self):
         with pytest.raises(ValueError, match="invalid category"):
             infer_category("get_data", overrides={"get_data": "cognitive"})
-
-    def test_strict_mode_disables_inference(self):
-        # A read-named tool is no longer trusted to be read-only.
-        assert infer_category("get_data", strict=True) == ToolCategory.EXTERNAL_ACTION
-        assert infer_category("list_files", strict=True) == ToolCategory.EXTERNAL_ACTION
-
-    def test_strict_mode_override_still_wins(self):
-        assert infer_category(
-            "get_data", overrides={"get_data": "read_only"}, strict=True,
-        ) == ToolCategory.READ_ONLY
 
     def _calendar_tools(self):
         return [
@@ -253,12 +215,12 @@ class TestOperatorCategoryOverrides:
         client = FakeMCPClient(tools=self._calendar_tools())
         adapter = MCPAdapter(
             client, server_name="calendar",
-            tool_categories={"mcp.calendar.list_events": "external_action"},
+            tool_categories={"mcp.calendar.list_events": "read_only"},
         )
         cats = self._categories(adapter)
-        assert cats["mcp.calendar.list_events"] == ToolCategory.EXTERNAL_ACTION
-        # Unpinned tools still use inference
-        assert cats["mcp.calendar.delete_event"] == ToolCategory.DESTRUCTIVE
+        assert cats["mcp.calendar.list_events"] == ToolCategory.READ_ONLY
+        # Unpinned, unstated tools always default to EXTERNAL_ACTION (needs confirmation).
+        assert cats["mcp.calendar.delete_event"] == ToolCategory.EXTERNAL_ACTION
 
     def test_adapter_applies_override_by_bare_name(self):
         client = FakeMCPClient(tools=self._calendar_tools())
@@ -273,29 +235,32 @@ class TestOperatorCategoryOverrides:
         client = FakeMCPClient(tools=self._calendar_tools())
         adapter = MCPAdapter(
             client, server_name="calendar",
-            tool_categories={"mcp.calendar.*": "external_action"},
+            tool_categories={"mcp.calendar.*": "write"},
         )
         cats = self._categories(adapter)
-        assert set(cats.values()) == {ToolCategory.EXTERNAL_ACTION}
+        assert set(cats.values()) == {ToolCategory.WRITE}
 
-    def test_adapter_strict_mode_unmatched_is_external_action(self):
+    def test_adapter_unstated_tools_always_external_action(self):
         client = FakeMCPClient(tools=self._calendar_tools())
-        adapter = MCPAdapter(client, server_name="calendar", strict_categories=True)
+        adapter = MCPAdapter(client, server_name="calendar")
         cats = self._categories(adapter)
         assert cats["mcp.calendar.list_events"] == ToolCategory.EXTERNAL_ACTION
         assert cats["mcp.calendar.delete_event"] == ToolCategory.EXTERNAL_ACTION
         assert cats["mcp.calendar.frobnicate"] == ToolCategory.EXTERNAL_ACTION
 
-    def test_adapter_strict_mode_override_still_wins(self):
-        client = FakeMCPClient(tools=self._calendar_tools())
+    def test_adapter_honors_server_stated_category_and_override_wins(self):
+        tools = [
+            MCPToolInfo(name="list_events", description="List", category="read_only"),
+            MCPToolInfo(name="get_secret", description="Get"),
+        ]
+        client = FakeMCPClient(tools=tools)
         adapter = MCPAdapter(
             client, server_name="calendar",
-            tool_categories={"mcp.calendar.list_events": "read_only"},
-            strict_categories=True,
+            tool_categories={"mcp.calendar.list_events": "external_action"},
         )
         cats = self._categories(adapter)
-        assert cats["mcp.calendar.list_events"] == ToolCategory.READ_ONLY
-        assert cats["mcp.calendar.frobnicate"] == ToolCategory.EXTERNAL_ACTION
+        assert cats["mcp.calendar.list_events"] == ToolCategory.EXTERNAL_ACTION
+        assert cats["mcp.calendar.get_secret"] == ToolCategory.EXTERNAL_ACTION
 
     def test_adapter_invalid_category_fails_at_construction(self):
         client = FakeMCPClient(tools=self._calendar_tools())
@@ -313,7 +278,6 @@ class TestOperatorCategoryOverrides:
             client, registry, executor,
             server_name="calendar",
             tool_categories={"mcp.calendar.frobnicate": "read_only"},
-            strict_categories=True,
         )
         assert registry.get("mcp.calendar.frobnicate").category == ToolCategory.READ_ONLY
         assert registry.get("mcp.calendar.list_events").category == ToolCategory.EXTERNAL_ACTION
@@ -373,9 +337,10 @@ class TestMCPAdapterDiscovery:
         adapter = MCPAdapter(client, server_name="calendar")
         caps, _ = adapter.discover_and_adapt()
         by_name = {c.name: c for c in caps}
-        assert by_name["mcp.calendar.list_events"].category == ToolCategory.READ_ONLY
-        assert by_name["mcp.calendar.create_event"].category == ToolCategory.WRITE
-        assert by_name["mcp.calendar.delete_event"].category == ToolCategory.DESTRUCTIVE
+        # None of these tools stated a category, so all default to EXTERNAL_ACTION.
+        assert by_name["mcp.calendar.list_events"].category == ToolCategory.EXTERNAL_ACTION
+        assert by_name["mcp.calendar.create_event"].category == ToolCategory.EXTERNAL_ACTION
+        assert by_name["mcp.calendar.delete_event"].category == ToolCategory.EXTERNAL_ACTION
 
     def test_mcp_backed_flag(self):
         client = FakeMCPClient(tools=self._tools()[:1])
@@ -563,7 +528,7 @@ class TestCoexistence:
         exe = ToolExecutor(reg)
         register_builtins(reg, exe)
         client = FakeMCPClient(tools=[
-            MCPToolInfo(name="delete_record", description="Delete a record"),
+            MCPToolInfo(name="delete_record", description="Delete a record", category="destructive"),
         ])
         register_mcp_tools(client, reg, exe, server_name="db")
 

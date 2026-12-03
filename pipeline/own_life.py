@@ -61,6 +61,7 @@ OWN_ACTIONS = 3             # the most tool actions one wake may take, when no o
 # and gated (own_message): never through a tool.
 OWNER_SETTINGS = "skills."
 REACHES_A_PERSON = frozenset({"self.alert_owner"})
+OWN_WEB_READING = frozenset({"web.search", "web.fetch"})
 WIDE_LEVELS = frozenset({"autonomous", "high_risk"})
 # What a message of its own came to, besides the delivery gate's own outcomes.
 CAP_STOPPED = "stopped_by_call_cap"     # the hourly cap on its own calls stopped it: nothing was sent
@@ -237,8 +238,9 @@ class OwnLifeMixin:
         * Tools off: none at all.
         * Never, at any level: the owner's skills, and a tool that reaches a person.
         * ``off``: only its own inner tools (``self.*`` that reach no network and nobody).
-        * ``assisted`` (the default): those, local reading, and writing inside its own folder.
-          Nothing that reaches the network.
+        * ``assisted`` (the default): those, local reading, web search and web
+          fetch (named explicitly), and writing inside its own folder. No
+          browser tools, shell, or writing outside its own folder.
         * ``autonomous``, ``high_risk``: whatever else the owner enabled.
         """
         config = self._runtime_config
@@ -259,6 +261,8 @@ class OwnLifeMixin:
             return None
         if level == "off":
             return "Tool autonomy is off: its own activity uses only its own inner tools."
+        if name in OWN_WEB_READING:
+            return None
         if network:
             return f"{name!r} reaches the network, which the owner's level ({level}) does not allow its own activity."
         if capability.category in (ToolCategory.READ_ONLY, ToolCategory.COGNITIVE):

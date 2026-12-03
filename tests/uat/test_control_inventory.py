@@ -1,14 +1,14 @@
 from __future__ import annotations
 
 import pytest
-from playwright.sync_api import expect
 
-from tests.uat.conftest import assert_no_browser_errors
+from tests.uat.conftest import assert_no_browser_errors, expect
 
 pytestmark = pytest.mark.uat
 
 
 def test_chat_and_admin_controls_have_accessible_names(uat_server, page):
+    uat_server.authenticate_page(page)
     for path, required in [
         (
             "/",

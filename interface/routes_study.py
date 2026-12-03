@@ -11,11 +11,12 @@ from __future__ import annotations
 import json
 import os
 import time
+from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.responses import StreamingResponse
 
-from core.memory.study_log import StudyLog, study_log_path
+from core.memory.study_log import StudyLog, record_testing_entry, study_log_path
 from interface import api as api_mod
 
 router = APIRouter(prefix="/study", dependencies=[Depends(api_mod._require_owner)])
@@ -44,6 +45,24 @@ def _read(action):
     finally:
         if owned:
             log.close()
+
+
+def record_testing_action(
+    config,
+    action: str,
+    details: dict[str, Any] | None = None,
+    *,
+    use_override: bool = True,
+) -> str:
+    """Record an owner Testing action in the study log and runtime logger.
+
+    The study log is never read by prompts, so recording here keeps an inspectable
+    owner-side audit trail without influencing the character.
+    """
+    override = api_mod._pipeline_override if use_override else None
+    if override is not None:
+        return record_testing_entry("", action, details, study_log=override.study_log)
+    return record_testing_entry(config.data_dir, action, details)
 
 
 def _selected(*chosen: bool) -> tuple[str, ...]:

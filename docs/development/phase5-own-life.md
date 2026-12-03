@@ -188,7 +188,7 @@ is held to the same rule again when it runs (`_own_tool_refusal`):
 | Level | Its own activity may |
 |---|---|
 | `off` | use only its own inner tools, which reach no network and nobody (`self.note` and the like) |
-| `assisted` (the default) | those; read locally; write files inside its own folder. Nothing that reaches the network. |
+| `assisted` (the default) | those; local reading; `web.search` and `web.fetch`; write files inside its own folder. No browser tools, shell, or writes outside its own folder. |
 | `autonomous`, `high_risk` | use whatever else the owner enabled, the network included |
 
 At no level, and with tools on or off:
@@ -206,7 +206,7 @@ What a wake is offered with tools on, with the built-in tools and the shell not 
 | Level | Offered |
 |---|---|
 | `off` | `self.log_event`, `self.note`, `self.snapshot_state` |
-| `assisted` | `fs.glob_paths`, `fs.list_dir`, `fs.read_file`, `fs.search_text`, `fs.write_file`, `self.log_event`, `self.note`, `self.snapshot_state`, `system.cpu_usage`, `system.disk_usage`, `system.hostname`, `system.installed_packages`, `system.memory_usage`, `system.uname` |
+| `assisted` | `fs.glob_paths`, `fs.list_dir`, `fs.read_file`, `fs.search_text`, `fs.write_file`, `self.log_event`, `self.note`, `self.snapshot_state`, `system.cpu_usage`, `system.disk_usage`, `system.hostname`, `system.installed_packages`, `system.memory_usage`, `system.uname`, `web.fetch`, `web.search` |
 | `autonomous` | `browser.click`, `browser.fill`, `browser.get_page_text`, `browser.open_url`, `browser.screenshot`, `calendar.create_event`, `calendar.delete_event`, `calendar.list_events`, `fs.delete_path`, `fs.glob_paths`, `fs.list_dir`, `fs.read_file`, `fs.search_text`, `fs.write_file`, `self.log_event`, `self.note`, `self.snapshot_state`, `self.verify`, `system.cpu_usage`, `system.disk_usage`, `system.hostname`, `system.installed_packages`, `system.memory_usage`, `system.uname`, `web.extract_text`, `web.fetch`, `web.search` |
 | `high_risk` | the same as `autonomous` |
 

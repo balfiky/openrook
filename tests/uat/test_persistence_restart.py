@@ -1,9 +1,8 @@
 from __future__ import annotations
 
 import pytest
-from playwright.sync_api import expect
 
-from tests.uat.conftest import assert_no_browser_errors, expect_json
+from tests.uat.conftest import assert_no_browser_errors, expect, expect_json
 
 pytestmark = pytest.mark.uat
 

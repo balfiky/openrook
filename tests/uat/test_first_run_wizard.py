@@ -1,9 +1,8 @@
 from __future__ import annotations
 
 import pytest
-from playwright.sync_api import expect
 
-from tests.uat.conftest import assert_no_browser_errors, expect_json
+from tests.uat.conftest import assert_no_browser_errors, expect, expect_json
 
 pytestmark = pytest.mark.uat
 
@@ -41,8 +40,15 @@ def test_first_run_wizard_configures_identity_life_and_allows_chat(uat_server_fi
     expect(page.locator("#wiz-summary")).to_contain_text("First experience")
 
     page.click("#wizPanel-6 button.primary")
+    # Completing first-run setup generates and reveals the owner token once;
+    # a second click closes the wizard after the operator has seen it.
+    expect(page.locator("#wiz-owner-token-box")).to_be_visible(timeout=15_000)
+    shown_token = (page.locator("#wiz-owner-token").text_content() or "").strip()
+    assert shown_token
+    page.click("#wizPanel-6 button.primary")
     expect(page.locator("#wizardOverlay")).not_to_have_class("wizard-overlay open", timeout=15_000)
 
+    assert uat_server_first_run.sync_owner_token() == shown_token
     setup = expect_json(uat_server_first_run.get("/admin/config"))["setup"]
     assert setup["completed"] is True
     life = expect_json(uat_server_first_run.get("/admin/life"))

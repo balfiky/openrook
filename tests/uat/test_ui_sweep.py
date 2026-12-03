@@ -11,9 +11,8 @@ from pathlib import Path
 
 import pytest
 import requests
-from playwright.sync_api import expect
 
-from tests.uat.conftest import assert_no_browser_errors, expect_json
+from tests.uat.conftest import assert_no_browser_errors, expect, expect_json
 
 pytestmark = pytest.mark.uat
 
@@ -30,6 +29,7 @@ def test_admin_workspace_every_action_button_fires(uat_server, page):
     DOM (output panel, toast, list update). Final ``assert_no_browser_errors``
     catches any silent JS failure introduced by changes.
     """
+    uat_server.authenticate_page(page)
     page.goto(uat_server.base_url + "/settings#maintenance")
     expect(page.locator("#page-settings")).to_be_visible()
     expect(page.locator("#settings-maintenance")).to_have_attribute("open", "")
@@ -77,6 +77,7 @@ def test_admin_workspace_every_action_button_fires(uat_server, page):
     page.click("#refreshToolsBtn")
     expect(page.locator("#toolsList .tool-row").first).to_be_visible(timeout=15_000)
 
+    uat_server.authenticate_page(page)
     page.goto(uat_server.base_url + "/settings#skills")
     page.click("#refreshSkillsBtn")
     expect(page.locator("#skillsList")).to_be_visible(timeout=15_000)
@@ -98,21 +99,17 @@ def test_admin_workspace_every_action_button_fires(uat_server, page):
 
 
 def test_admin_workspace_token_dialog_auto_opens_on_401_and_saves(uat_server, page):
-    """When auth is enabled and the page has no token, the initial admin
-    XHR returns 401 and the dialog auto-opens. The Save Token button then
-    persists the token in localStorage so subsequent XHRs include it."""
-    secret = "uat-ui-sweep-token"
-    expect_json(uat_server.post("/admin/config", {"api_key": secret}))
-    uat_server.restart()
-
+    """When the page has no owner token, the initial owner XHR returns 401 and
+    the dialog auto-opens. The Save Token button then persists the owner token
+    in sessionStorage so subsequent XHRs include it."""
     page.goto(uat_server.base_url + "/settings")
     expect(page.locator("#tokenDialog")).to_be_visible(timeout=15_000)
 
-    page.fill("#apiTokenInput", secret)
+    page.fill("#apiTokenInput", uat_server.owner_token)
     page.click("#saveTokenBtn")
 
-    stored = page.evaluate("() => sessionStorage.getItem('openrook_api_token')")
-    assert stored == secret, f"Token not stored: {stored!r}"
+    stored = page.evaluate("() => sessionStorage.getItem('openrook_owner_token')")
+    assert stored == uat_server.owner_token, f"Owner token not stored: {stored!r}"
 
 
 # ---------------------------------------------------------------------------
@@ -121,6 +118,7 @@ def test_admin_workspace_token_dialog_auto_opens_on_401_and_saves(uat_server, pa
 
 
 def test_admin_workspace_soul_save_and_reload_via_ui(uat_server, page):
+    uat_server.authenticate_page(page)
     page.goto(uat_server.base_url + "/settings#identity")
     expect(page.locator("#settings-identity")).to_have_attribute("open", "")
     expect(page.locator("#soul-name")).to_be_visible(timeout=15_000)
@@ -174,6 +172,7 @@ def _zip_skill_to(tmp_path: Path) -> Path:
 def test_admin_workspace_skill_zip_upload_via_file_input(uat_server, page, tmp_path):
     archive = _zip_skill_to(tmp_path)
 
+    uat_server.authenticate_page(page)
     page.goto(uat_server.base_url + "/settings#skills")
     expect(page.locator("#page-skills")).to_be_visible()
 
@@ -197,6 +196,7 @@ def test_admin_workspace_life_file_upload_via_file_input(uat_server, page, tmp_p
         encoding="utf-8",
     )
 
+    uat_server.authenticate_page(page)
     page.goto(uat_server.base_url + "/settings#life")
     expect(page.locator("#page-life")).to_be_visible()
 
@@ -224,6 +224,7 @@ def test_admin_workspace_life_digest_file_btn_opens_picker_when_empty(uat_server
     browser file picker instead of showing an error.  Regression guard for the
     fix that changed the button from silently failing to delegating to the
     hidden file input."""
+    uat_server.authenticate_page(page)
     page.goto(uat_server.base_url + "/settings#life")
     expect(page.locator("#page-life")).to_be_visible()
 
@@ -247,6 +248,7 @@ def test_admin_workspace_life_digest_text_auto_title_when_blank(uat_server, page
     """Submitting the paste-text form without a title must succeed: the backend
     derives a title from the first words of the pasted text instead of
     rejecting with a 422.  Regression guard for the mandatory-title fix."""
+    uat_server.authenticate_page(page)
     page.goto(uat_server.base_url + "/settings#life")
     expect(page.locator("#page-life")).to_be_visible()
 
@@ -275,6 +277,7 @@ def test_admin_workspace_life_file_path_ingest_button(uat_server, page, tmp_path
         encoding="utf-8",
     )
 
+    uat_server.authenticate_page(page)
     page.goto(uat_server.base_url + "/settings#life")
     expect(page.locator("#page-life")).to_be_visible()
 
@@ -307,6 +310,7 @@ def test_admin_workspace_life_file_path_ingest_button(uat_server, page, tmp_path
 def test_admin_workspace_destructive_buttons_present_and_styled(uat_server, page):
     """Operator-destructive buttons must be present and visibly marked
     ``danger``. We do not click them — they would actually destroy state."""
+    uat_server.authenticate_page(page)
     page.goto(uat_server.base_url + "/settings#maintenance")
     expect(page.locator("#deleteBackupBtn")).to_be_visible(timeout=15_000)
     expect(page.locator("#deleteBackupBtn")).to_have_class(
@@ -326,6 +330,7 @@ def test_admin_workspace_destructive_buttons_present_and_styled(uat_server, page
 def test_chat_shell_settings_link_navigates_to_workspace(uat_server, page):
     """The chat shell's settings icon is a link to /settings (the bundled
     workspace). Clicking it should navigate without errors."""
+    uat_server.authenticate_page(page)
     page.goto(uat_server.base_url + "/")
     expect(page.locator("#sendBtn")).to_be_visible(timeout=15_000)
 
@@ -360,34 +365,29 @@ def test_chat_shell_session_buttons_after_message(uat_server, page):
     explanation.get_by_role("button", name="Dismiss explanation").click()
     expect(explanation).to_be_hidden()
 
-    # Ending preserves the visible transcript and marks the new conversation.
-    with page.expect_response(
-        lambda response: response.url.endswith("/session/end"), timeout=180_000,
-    ) as ended:
-        page.click("[data-action='end-session']")
-    result = ended.value.json()
-    saved_count = result["memories_written"]
-    saved_things = "thing" if saved_count == 1 else "things"
-    expected_divider = (
-        f"Saved {saved_count} {saved_things} from this conversation · new conversation started"
-        if saved_count > 0
-        else "Nothing saved from this conversation · new conversation started"
+    # Ending and resting are owner-only routes: unauthenticated fails on both.
+    unauthed_end = uat_server.post("/session/end", {"user_id": "default", "chat_id": "default"}, owner=False)
+    assert unauthed_end.status_code == 401
+    unauthed_rest = uat_server.post(
+        "/rest", {"hours": 1.0, "user_id": "default", "chat_id": "default"}, owner=False,
     )
-    expect(page.locator(".session-divider")).to_have_text(expected_divider)
-    expect(reply).to_have_count(1)
-    expect(page.locator("#whyBtn")).to_be_disabled()
+    assert unauthed_rest.status_code == 401
 
-    # Rest remains usable after ending the conversation.
-    page.click("[data-action='apply-rest']")
-    expect(page.locator(".session-notice").last).to_contain_text(
-        "Applied one simulated hour of recovery", timeout=15_000,
-    )
+    # Owner Testing page exposes and executes Rest and End Session controls.
+    uat_server.authenticate_page(page)
+    page.goto(uat_server.base_url + "/settings#testing")
+    expect(page.locator("#page-testing")).to_be_visible(timeout=15_000)
+    expect(page.locator("#testingRestBtn")).to_be_enabled(timeout=15_000)
+    expect(page.locator("#testingEndBtn")).to_be_enabled(timeout=15_000)
 
-    # The ended conversation is page-local; only active history is restored.
-    page.reload()
-    expect(page.locator("[data-action='end-session']")).to_be_enabled(timeout=15_000)
-    expect(page.locator(".message-row")).to_have_count(0)
-    expect(page.locator(".session-divider")).to_have_count(0)
+    page.click("#testingRestBtn")
+    expect(page.locator("#testingOutput")).to_be_visible(timeout=15_000)
+    expect(page.locator("#testingOutput")).to_contain_text("Rest, one simulated hour", timeout=15_000)
+    expect(page.locator("#testingOutput")).to_contain_text("energy_after", timeout=15_000)
+
+    page.click("#testingEndBtn")
+    expect(page.locator("#testingOutput")).to_contain_text("End session (digested)", timeout=60_000)
+    expect(page.locator("#testingOutput")).to_contain_text("memories_written", timeout=60_000)
 
     assert_no_browser_errors(page)
 
@@ -395,6 +395,7 @@ def test_chat_shell_session_buttons_after_message(uat_server, page):
 def test_chat_shell_open_wizard_button_relaunches_setup(uat_server, page):
     """The 'Launch Setup Wizard' action in the embedded settings panel should
     reopen the wizard overlay even when setup is already complete."""
+    uat_server.authenticate_page(page)
     page.goto(uat_server.base_url + "/settings")
     # The chat shell is at /, but the open-wizard button lives in index.html's
     # embedded settings — go to / and trigger via the embedded panel.

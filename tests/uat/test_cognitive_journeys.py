@@ -3,9 +3,8 @@ from __future__ import annotations
 import pytest
 from tests._fakes import MockLLMBackend
 from pipeline import CognitivePipeline
-from playwright.sync_api import expect
 
-from tests.uat.conftest import expect_json
+from tests.uat.conftest import expect, expect_json
 
 pytestmark = pytest.mark.uat
 
@@ -144,6 +143,7 @@ def test_tools_toggle_and_read_only_tool_execution(uat_server, page):
 
 
 def test_restart_required_config_fields_are_reported_in_ui(uat_server, page):
+    uat_server.authenticate_page(page)
     page.goto(uat_server.base_url + "/settings#runtime")
     expect(page.locator("#page-settings")).to_be_visible()
     expect(page.locator("#settings-runtime")).to_have_attribute("open", "")

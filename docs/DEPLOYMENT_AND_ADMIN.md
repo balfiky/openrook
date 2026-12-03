@@ -73,8 +73,12 @@ Life History material can be pasted or uploaded from the browser as text or
 Markdown, so a normal user does not need to place files into the data directory.
 You can skip it and configure the same runtime fields later from `/settings`.
 Telegram, tool permissions, polling timeouts, and deduplication options are in
-the runtime step's **Advanced** disclosure. A saved `character_independence` value
-is still accepted in configuration files but nothing reads it and Settings does not show it.
+the runtime step's **Advanced** disclosure. Legacy unread configuration keys
+(`character_independence`, `appraisal_use_llm`, `coherence_min_score`,
+`coherence_max_regenerations`, `learning_budget_kind`,
+`learning_max_questions_per_day`, `learning_max_seconds_per_day`,
+`mcp_strict_categories`) are removed from the API and Settings while still
+being ignored cleanly when loading older YAML files.
 The welcome page describes mood as modeled state and explains that hosted,
 Codex, and OpenRouter providers receive prompts and relevant stored context.
 
@@ -134,8 +138,8 @@ After eight seconds the chat shows which backend is still working. Codex and
 other slow backends can take a minute or more. Ordinary chat makes at least two
 serial calls to the same backend: one to read the message and one for the final
 reply. Deliberation, tools, and retries can add more. The reading cannot be
-turned off: `appraisal_use_llm` is still accepted in configuration files and no
-longer changes anything. If the reading fails, the message is treated as plain
+turned off: `appraisal_use_llm` is removed from the configuration API and Settings
+(old YAML files that still mention it load cleanly without effect). If the reading fails, the message is treated as plain
 conversation and the debug record says the reading was unavailable.
 
 The chat bar has no session buttons. An idle conversation is digested into
@@ -389,7 +393,7 @@ OpenRook beyond your own machine, consider whether bearer auth is needed:
    `api_key` empty matches the Ollama/LM Studio convention and is
    acceptable.
 2. Keep `cors_origins: []` unless a separate browser origin needs access.
-3. Keep `tools_enabled: false` until you explicitly need agentic tools.
+3. Tools are on by default (`tools_enabled: true`) at `assisted` autonomy; set `tools_enabled: false` if you do not want external tools.
 4. Keep `shell_tool_enabled: false` unless every authenticated user is trusted.
 5. Set `telegram_allowlist` before enabling a Telegram bot.
 6. Confirm `data_dir` points to a durable, backed-up location.
@@ -398,7 +402,7 @@ OpenRook beyond your own machine, consider whether bearer auth is needed:
    the instance.
 
 The safe default posture is localhost-only, a configured local LLM backend
-(Ollama or Codex CLI), tools off, shell off, and no public CORS origins.
+(Ollama or Codex CLI), `assisted` tools on, shell off, and no public CORS origins.
 
 ## Runtime Config
 
@@ -434,13 +438,12 @@ Important fields:
 | `telegram_token` | Enables the Telegram channel when set. |
 | `telegram_allowlist` | Numeric Telegram user IDs allowed to talk to the bot. |
 | `cors_origins` | Browser origin allowlist. Empty means same-origin only. |
-| `data_dir` | Persistent data root; default is `data`. |
-| `tools_enabled` | Enables external tools; off by default. Internal skill-registry tools remain available, including registry mutations, so disabling this is not a text-only or no-write mode. |
-| `tools_workspace` | Filesystem sandbox root for tools; blank means `<data_dir>/workspace`. |
-| `shell_tool_enabled` | Separate opt-in for local shell execution; keep off by default. Supports normal shell syntax such as pipes once enabled. Commands run in `tools_workspace` unless the call supplies an explicit `cwd`. |
+| `data_dir` | Persistent data root; default is `data`. Once a character has lived, changing `data_dir` or `soul_path` via Settings/API is refused with 409; use Settings → Character → Create a new character so the current character is archived first. |
+| `tools_enabled` | Enables external tools; on by default (`true`) at `assisted` autonomy. Setting `tools_enabled: false` explicitly keeps external tools off while internal skill-registry tools remain available. |
+| `tools_workspace` | Filesystem sandbox root for tools; blank means `<data_dir>/workspace`. The character's own folder (`<workspace>/own`) is archived and restored with the character; the rest of the workspace stays in place. |
+| `shell_tool_enabled` | Separate opt-in for local shell execution; off by default. Supports normal shell syntax such as pipes once enabled. Commands run in `tools_workspace` unless the call supplies an explicit `cwd`. |
 | `shell_command_allowlist` | Optional shell containment (YAML-only for now). Empty = unrestricted. Non-empty = only commands whose first word matches an entry run, and chaining/redirection metacharacters are rejected. Example: `["git", "ls", "rg"]`. |
-| `mcp_tool_categories` | Per-tool risk-category pins for MCP tools (YAML-only for now). Maps a tool name — exact, or fnmatch pattern like `mcp.github.*`, matched against the namespaced and bare name — to `read_only` / `write` / `destructive` / `external_action`. Pins are applied before keyword inference; invalid values fail at config load. |
-| `mcp_strict_categories` | When `true`, keyword inference for MCP tool categories is disabled: every MCP tool without an `mcp_tool_categories` pin is treated as `external_action` (confirmation-gated under assisted autonomy). Recommended for untrusted MCP servers. Default `false`. |
+| `mcp_tool_categories` | Per-tool risk-category pins for MCP tools (YAML-only for now). Maps a tool name — exact, or fnmatch pattern like `mcp.github.*`, matched against the namespaced and bare name — to `read_only` / `write` / `destructive` / `external_action`. Invalid values fail at config load. Any MCP tool whose kind is not pinned or explicitly stated by the server defaults to `external_action` (confirmation-gated under assisted autonomy); name/description keyword guessing and `mcp_strict_categories` have been removed (older YAML files containing `mcp_strict_categories` still load). |
 
 The Codex backend does not use `llm_api_key`. It calls the local `codex` CLI
 with a read-only ephemeral session. The `/settings` model dropdown is populated
@@ -625,14 +628,15 @@ evolution layer described in
 | `GET /admin/character/archives` | List archived characters |
 | `POST /admin/character/replace` | Archive and replace the character (confirmation `REPLACE`) |
 | `POST /admin/character/archives/{id}/restore` | Restore an archive (confirmation `RESTORE`) |
-| `GET /admin/life/open-questions` | List queue with `?status=open\|pursuing\|resolved\|abandoned\|all` and counts |
-| `POST /admin/life/open-questions/{id}/abandon` | Operator override; transitions open/pursuing → abandoned |
-| `POST /admin/life/open-questions/{id}/resolve` | Mark a question resolved; takes optional resolution_experience_id |
-| `POST /admin/life/metabolism/tick` | Manually trigger the wall-clock metabolism tick (idempotent under the ≥1-day rate limit) |
+| `GET /admin/life/open-questions` | Read-only list of open questions with `?status=open\|pursuing\|resolved\|abandoned\|all` and counts |
+| `POST /admin/testing/open-questions/{id}/abandon` | Testing control; transitions open/pursuing → abandoned and records the action in the Study log |
+| `POST /admin/testing/open-questions/{id}/resolve` | Testing control; marks a question resolved and records the action in the Study log |
+| `POST /admin/testing/metabolism/tick` | Testing control; manually triggers the wall-clock metabolism tick (rate-limited) and records the action in the Study log |
 
-The Settings → **Life History** page surfaces all of these as UI: a letter
-panel with Save button, Open Questions list with Abandon, and the metabolism
-tick fires automatically on session start.
+The Settings → **Life History** page shows the letter panel and a read-only
+Open Questions list; the controls that abandon or resolve open questions and
+trigger a manual metabolism tick live in Settings → **Testing** (and every use
+is recorded in the Study log).
 
 ## Tests And Release Readiness
 
@@ -650,11 +654,14 @@ and per-test artifact paths.
 
 ## Known Gaps
 
-- **`character_independence`, `coherence_min_score` and `coherence_max_regenerations` do nothing.**
-  They are accepted in configuration files so old files load, and are not shown in Settings.
-  Use `research_mode` for the implemented persistent subject and read-only observation
-  routes. Research birth manifests fix initial conditions across restart;
-  starting a new condition requires a separate run.
+- **Removed unread configuration settings.** `character_independence`,
+  `appraisal_use_llm`, `coherence_min_score`, `coherence_max_regenerations`,
+  `learning_budget_kind`, `learning_max_questions_per_day`,
+  `learning_max_seconds_per_day`, and `mcp_strict_categories` have been removed
+  from the configuration API and Settings (old YAML files containing them still
+  load cleanly). Use `research_mode` for the implemented persistent subject and
+  read-only observation routes. Research birth manifests fix initial conditions
+  across restart; starting a new condition requires a separate run.
 - **No skill-from-URL download.** `skills.create_from_request` accepts a
   `source_url` argument but only stores it as a metadata reference — no
   fetch is performed. Operators acquire skills via paste, file path, or
