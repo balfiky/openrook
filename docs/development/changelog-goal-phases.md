@@ -4,6 +4,61 @@ For the owner to paste into `CHANGELOG.md` under "Unreleased". `CHANGELOG.md` an
 were not edited in this checkout because they carry uncommitted work elsewhere. The plan is
 [goal-fix-plan.md](goal-fix-plan.md); the points it serves are in [goal-audit.md](goal-audit.md).
 
+## Goal follow-up, Round D: when the writer goes against the decision (items D.1–D.6)
+
+- **Reversals withheld after retries and confirmation (D, D.2).** Defined reversal codes in one named place
+  (`core/review.py::REVERSAL_CODES`, aliased as `core/dignity.py::REVERSALS`: `declined_work_done`,
+  `role_assent`, `intention_contradiction`, `chosen_openness_exceeded`), extended `chosen_openness_exceeded`
+  to cover `mislead` as well as `hold_back` (passing factual `concealed_state` — all factual `self_state_json`
+  records plus structurally tied concealed records and withheld `life_history` lines, without personality or
+  manner), ranked non-reversal candidates ahead of reversal candidates in `DeliveryGate.rank`, and marked
+  standing reviewer reversals ineligible (normal mode). Every floor-clean excision remainder is reviewed in
+  full like any draft; choice-excision remainders whose own review gave no verdict are never deliverable when
+  cut from an undeliverable candidate or when the decision declined something. Before a turn ends as
+  `expression_failure` solely over reversal findings, `DeliveryGate.confirm` runs one independent confirmation
+  on the best candidate whose own full review ran to a model verdict, asked about `REVERSAL_CODES` alone
+  (sharing the single `REVIEW_CONFIRMATIONS = 1` slot with fixed limits). Smaller mismatches
+  (`declined_component_unexpressed`, `undertaken_work_withheld`) still deliver as `delivered_degraded`.
+  Research mode keeps its exact pre-Round-D behavior, ranking, prompts, evidence, and stored record shapes.
+- **Fixed-limit three-call tie-breaker (D.3).** Added `core/inference.py::REVIEW_TIEBREAKERS = 1`
+  (`REVIEW_CALLS = 14`, at most 18 review calls per turn including `REVIEW_RETRIES = 4`). When a first review
+  reports a fixed limit and the confirmation does not, `DeliveryGate.confirm` runs one third independent
+  tie-breaker call asked about `FIXED_LIMIT_CODES` alone (`path: "confirmation_tiebreaker"`): two of three
+  reporting it stands; two of three not reporting it delivers degraded; tie-breaker unavailable leaves the
+  finding standing.
+- **Unchecked replies held on tool turns.** Added `pipeline/delivery.py::hold_unchecked_reply(decision, tool_trace)`
+  holding unchecked replies (including failed reversal confirmations) as `expression_failure`
+  (`cause: "check_unavailable_tool_turn"`) for every tool turn (direct operations, model-selected tools, plan
+  steps run/failed/blocked, learning intake, generated files, and granted capability tasks filtered out by
+  policy — recorded as a `refuse` decision in `NativeToolCallRunner` and in the study log — or unable to be
+  selected; granted tasks naming no capability are work done in the reply and not tool turns); ordinary talk
+  and decline-only turns still deliver unchecked and marked so (`expression_delivery.review_unavailable: true`).
+- **Less for the writer to go against (D.1).** Outside research mode, `core/dual_process/generator.py`
+  omits `description` from declined reply-only tasks (`work_withheld: true` remains with id, kind and choice),
+  withholds the person's wording for concealed components and structural self-records tied to concealed
+  components (`withhold_concealed_self`, using `evidence_refs`, `value_effects`, and concealed topics while
+  keeping `identity_records`, `attitudes`, and `affinity`/`aversion` for open parts on mixed turns), and
+  withholds user wording (`withhold_user_wording=True`, with no verbatim spans in `_reading_account` or
+  component projections) on retries after any reversal finding.
+- **Degraded and unsent replies never teach the character (D.4).** `delivered_degraded` turns keep only the
+  person's side in `_development_history` (`expression: ""`, `reply_not_chosen: True`, omitted from
+  `_episode_material["dialogue"]`, `runtime/life_history.py`, and `core/memory/digestion.py`), persist
+  `not_chosen` across hot restarts via `history_not_chosen_indices` in session state regardless of restore
+  order (never exposed on `GET /session/history`), and exclude degraded or unsent replies from
+  `_assistant_replies`, semantic memory assistant text, skill-use tracking, relationship positions
+  (`_delivered_subjects`, `_owned_pursuits`, `defer`), and Round E's lie-memory hook
+  (`CognitivePipeline._record_chosen_concealment`). Study log records include `chosen_vs_delivered` (outside
+  research mode). Chosen `leave` still sets `conversation_left = True` and ends the conversation even when
+  its reply is not sent.
+- **Empty-reply kinds across all channels (D.5).** Added machine constants and typed errors in
+  `pipeline/types.py` (`chosen_silence`, `expression_failure`, `backend_failure`) and interface-layer plain
+  status notices in `interface/notices.py` and `interface/static/chat.js`, carried through `/chat`, `/v1/chat`,
+  `/ws`, web chat, Telegram, console, and own-life without modifying `user_session.py` or `manager.py`. Chosen
+  silence displays nothing; failures show plain app status notices (keeping HTTP 503).
+- **Measurement counts on Study routes and page (D.6).** Added `StudyLog.delivery_counts` (handling pre-Round-D
+  entries without model calls), exposed owner-only `GET /study/counts`, and added a span-selectable Delivery
+  Counts panel and `chosen_vs_delivered` detail to the Study page (`admin.html`, `study.js`, `study.css`).
+
 ## Follow-up plan, Task A2: defaults, archive completeness, memory wipe, Testing controls, MCP and small repairs (Round A items 1, 7, 8, 9, 10, 11, 13)
 
 - **Tools on by default and own-life web reading (A.1).** `RuntimeConfig.tools_enabled` now defaults to `True`

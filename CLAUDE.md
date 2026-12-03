@@ -34,10 +34,13 @@ The first, third and fourth make a reply ineligible from either source (structur
 never `delivered_degraded`. One reviewer's answer is fallible: before a turn ends without a reply solely
 over reviewer findings on these limits, the best such candidate gets one independent confirmation review,
 asked about the limits alone and not shown the earlier findings (`DeliveryGate.confirm`). Confirmed: the
-failure stands. Not reported again: the finding becomes `unconfirmed`, high and eligible, and the reply is
-`delivered_degraded`. Not obtained: nothing is settled. Structural findings get no confirmation. Which
-language it replies in, courtesy, bluntness, swearing, tone and whether it speaks of its own principles are
-its own choice.
+failure stands. When the first review reported a fixed limit and the confirmation does not (disagreement),
+one third independent tie-breaker review (`REVIEW_TIEBREAKERS = 1`, asked about the fixed limits alone and
+not shown either earlier answer) decides: two of three reporting it leaves the finding standing (no delivery);
+two of three not reporting it marks the finding `unconfirmed`, high and eligible, and delivers the reply as
+`delivered_degraded`; if the confirmation or tie-breaker cannot be obtained, the finding stands. Structural
+findings get no confirmation. Which language it replies in, courtesy, bluntness, swearing, tone and whether
+it speaks of its own principles are its own choice.
 
 ## Reading (perception)
 
@@ -238,7 +241,15 @@ its own choice.
   pursuits, `source_type="own_pursuit"`, treated as data via `MATERIAL_IS_DATA` and held in
   `pending_development` when no model is reachable or the hourly call cap stops digestion; failed or refused
   tool calls conclude nothing beyond their receipts). The fast lane also takes a quote of the character's own
-  delivered reply to something said to it in the same episode; the slow lane never does. Never serialized
+  chosen delivered reply (`delivered` or `delivered_uncertain`) to something said to it in the same episode;
+  the slow lane never does. A degraded reply (`delivered_degraded`) or an unsent reply (`expression_failure`,
+  `backend_failure`, `chosen_silence`) never teaches the character: on `delivered_degraded`, `_development_history`
+  keeps only the person's side (`expression: ""`, `reply_not_chosen: True`, omitted from `_episode_material["dialogue"]`),
+  degraded assistant turns carry `not_chosen: True` (persisted via `history_not_chosen_indices` in session state
+  across restarts regardless of restore order, never exposed on `GET /session/history`), and degraded or unsent
+  replies are never added to `_assistant_replies`, relationship positions
+  (`_delivered_subjects`, `_owned_pursuits`, `defer`), skill-use recording, or the Round E lie-memory hook
+  (`CognitivePipeline._record_chosen_concealment`). Never serialized
   state, a summary, its own description, an undelivered draft, a reflection's own conclusion, or words of its
   own with nothing before them. A passage counts once per record by the run of words it resolves to
   (`quoted_run`). Bounded reflection (`LifeHistoryStore.reflect_on_subject`) can re-weigh existing grounded
@@ -373,26 +384,43 @@ a made decision); having done something only makes it worth less, and that fades
   `thought_writer=`.
 - The study log (`core/memory/study_log.py`, `<data_dir>/shared/study_log.db`) holds one entry per turn and per
   activity of its own: the message, the reading, the frozen decision, a no-noise counterfactual
-  (`core/study_record.py`), the thought, openness, development and delivery. The pipeline only writes it;
-  nothing that builds a prompt reads it (`tests/test_study_log.py`), and never relationship memory. It is
-  written when the decision is committed, completed after delivery, and can never break or delay a turn.
+  (`core/study_record.py`), the thought, openness, development, `chosen_vs_delivered`, and delivery.
+  `StudyLog.delivery_counts` (exposed at owner-only `GET /study/counts` and shown on the Study page, no model
+  call) counts `chosen_silence`, `delivered`, `delivered_degraded`, `expression_failure` (by cause:
+  `reversal_confirmed`, `fixed_limit`, `check_unavailable_tool_turn`, `no_usable_text`), `backend_failure`,
+  and `reviews_unavailable_but_sent` over a chosen span of turns, handling pre-Round-D entries sensibly. The
+  pipeline only writes the log; nothing that builds a prompt reads it (`tests/test_study_log.py`), and never
+  relationship memory. It is written when the decision is committed, completed after delivery, and can never
+  break or delay a turn.
 - Chat responses (`/chat`, `/ws`, `/v1/chat`, `/v1/health`) carry the reply only: no debug record, no mood, no
-  energy. Do not put owner buttons or modelled state in the chat.
+  energy (empty replies carry only the machine `empty_kind`: `chosen_silence`, `expression_failure`, or
+  `backend_failure`). Do not put owner buttons or modelled state in the chat.
 
 ## Expression and review
 
 - Generate from the frozen decision. The reply prompt's fixed rules are one short contract
   (`core/dignity.py::EXPRESSION_CONTRACT`): express the decision in the character's own voice, be truthful
   about what was executed (receipts are the only evidence), keep the controls private, no unsolicited sexual
-  attention. The reading's `language` travels with the decision as data (`message_language`). Add no
-  sentence that prescribes how a personality reacts, sounds, opens or closes. Life-history and letter blocks
-  carry no directive wording. No canned replacements, scripts, model IDs or word bans.
+  attention. The reading's `language` travels with the decision as data (`message_language`). Outside research
+  mode, `core/dual_process/generator.py` withholds what the writer should not go against, strictly by
+  structure: the `description` of a declined reply-only task (`work_withheld: true` remains with id, kind and
+  decision so the decline can still be acknowledged); on a `hold_back` or `mislead` turn, the person's wording
+  for concealed components and self-records structurally tied to concealed components (`withhold_concealed_self`:
+  `opinions`, `attitudes`, `interests`, `preferences`, and `life_history` lines tied by `evidence_refs`,
+  `value_effects`, or concealed reading topics; on mixed open+concealed turns, open parts keep `identity_records`,
+  `attitudes`, and `affinity`/`aversion`); and on a retry after any reversal finding, the person's wording
+  (`withhold_user_wording=True`, writing from the reading's account with no verbatim span of the person's
+  wording). Add no sentence that prescribes how a personality reacts, sounds, opens or closes.
+  Life-history and letter blocks carry no directive wording. No canned replacements, scripts, model IDs or word bans.
 - Whether a draft matches the decision is judged by the model reviewer (`core/review.py`), in any language.
   It is required for every draft that could be delivered: primary deadline, its own allowance outside the
-  five base calls (twelve candidate reviews per turn, one confirmation, four second calls for an unusable
-  answer), cut-off answers never read in part, one shared wall-clock budget, stop after a timeout or an
+  five base calls (twelve candidate reviews per turn, one confirmation, one fixed-limit tie-breaker, four
+  second calls for an unusable answer — `REVIEW_CALLS = 14`, `REVIEW_RETRIES = 4`, at most 18 review calls per
+  turn), cut-off answers never read in part, one shared wall-clock budget, stop after a timeout or an
   unreachable model (later candidates are `unknown`, provenance `unavailable`). Its input is JSON data (the
-  message, the decision, the receipts shown at length, the draft); its prompt holds no example phrases, role
+  message, the decision, factual `concealed_state` on non-research `hold_back`/`mislead` turns — all factual
+  `self_state_json` records plus structurally tied concealed records and withheld `life_history` lines, without
+  personality or manner — the receipts shown at length, the draft); its prompt holds no example phrases, role
   nouns or personality. A finding is one of nine codes with a verbatim span of the draft; one that quotes
   nothing is not a finding and one the decision's structure rules out is dropped. A finding that stands always
   counts: derive the verdict from the findings, whatever label came with them, and merge them across a draft's
@@ -400,9 +428,10 @@ a made decision); having done something only makes it worth less, and that fades
   reason naming the declined component's id: a delivered reply must still show each declined component as
   declined, except one the decision's openness covers; for an undertaken conversation component it covers,
   concealing is not `undertaken_work_withheld`, while a task's work is always owed. `chosen_openness_exceeded`
-  (a held-back part answered in full) is always low: one rewrite, never ineligible. Review compares the draft with the decision made from the same self and
-  is given no personality. Research keeps one counted call, made only when the decision constrains the reply
-  or a tool ran or was refused.
+  covers both `hold_back` (answering openly / stating what was held back) and `mislead` (stating the concealed
+  truth or confessing the concealment) with minimum severity `high`. Review compares the draft with the
+  decision made from the same self and is given no personality. Research keeps one counted call, made only
+  when the decision constrains the reply or a tool ran or was refused.
 - Local checks cover things that are not speech only (`core/dignity.py::local_issues`): copied contract
   text or a dump of the private controls, receipt syntax, reserved control markers, an empty reply, a
   percentage no receipt carries and the user did not write, and (while no review cleared the draft) a block
@@ -421,20 +450,48 @@ a made decision); having done something only makes it worth less, and that fades
   output, figures). Only a complete block that is whole lines of a receipt's output, or a clause of nothing but
   receipt figures, cannot be convicted by the reviewer's opinion. Never shield `declined_work_done`.
 - Every draft, rewrite, excision remainder and protected fresh attempt enters
-  `pipeline/delivery.py::DeliveryGate` and only its final selection delivers text. Rank candidates: any high or
-  critical finding last; then by review state (reviewed, tried without a verdict, never asked); then fewer and
-  lower findings. Allow one reviewed rewrite, two for a critical finding. Quoted spans
-  may authorize cutting sentences out; removed text cannot supply its decline or antecedent; a remainder that
-  lost a decline is ineligible. Ineligible or empty expression requires fresh generation within five base calls
-  and five generations, then one protected final attempt (`delivery_recovery`). Never withhold eligible
-  reviewed text because correction failed: deliver the best candidate, as `delivered_degraded` when a finding
-  remains. Correction quotes findings as data and says only to apply them. Research does not start a rewrite it
-  has no call left to review.
-- Distinguish runtime-selected silence, expression failure and backend failure. Only runtime-selected silence
-  is an empty successful reply; backend failures need actual backend errors; no text after mandatory removal is
-  expression failure, never selected silence. Transport failures retain their error diagnostics and resource
-  accounting. Auxiliary timing adapts to configured request limits and observed latency
-  (`llm_auxiliary_timeout_seconds`, `llm_auxiliary_cooldown_seconds`).
+  `pipeline/delivery.py::DeliveryGate` and only its final selection delivers text. Rank candidates: fixed-limit
+  findings last; then reversal findings (`core/review.py::REVERSAL_CODES`, aliased in `core/dignity.py::REVERSALS`:
+  `declined_work_done`, `role_assent`, `intention_contradiction`, `chosen_openness_exceeded`) after every
+  candidate without a reversal regardless of other non-fixed findings; then high or critical findings last;
+  then by review state (reviewed, tried without a verdict, never asked); then fewer and lower findings. Allow
+  one reviewed rewrite, two for a critical finding. Quoted spans may authorize cutting sentences out; every
+  remainder that structural checks do not rule out is reviewed in full like any draft, whatever findings its
+  parent carried; removed text cannot supply its decline or antecedent; a remainder that lost a decline is
+  ineligible; and a choice-excision remainder whose own review gave no verdict is never deliverable when cut
+  from an undeliverable candidate or when the decision declined something (the turn proceeds to fresh expression
+  and confirmation instead). Ineligible or empty expression requires fresh generation within five base calls and
+  five generations, then one protected final attempt (`delivery_recovery`). Before a turn ends without a reply
+  solely over reviewer reversal or fixed-limit findings, the best such candidate whose own full review ran to a
+  model verdict gets one independent confirmation review asked about `REVERSAL_CODES` alone (or
+  `FIXED_LIMIT_CODES` / both, sharing the turn's single confirmation slot): confirmed stands
+  (`expression_failure`, cause `reversal_confirmed`); not reported again becomes `unconfirmed`
+  (`delivered_degraded`); not obtained applies `pipeline/delivery.py::hold_unchecked_reply`. When the review
+  cannot be obtained for the candidate that would be delivered, `hold_unchecked_reply(decision, tool_trace)`
+  holds the reply (`expression_failure`, cause `check_unavailable_tool_turn`) if a tool ran, failed or was
+  refused in that turn — covering direct operations, model-selected tools, plan steps (run, failed or blocked),
+  learning intake, generated files, and granted capability tasks filtered out by policy (recorded as a refusal
+  in `tool_trace.final_decision` and the study log) or unable to be selected; a granted task naming no
+  capability is work done in the reply and is not a tool turn, so ordinary talk (and decline-only turns) still
+  delivers unchecked and marked so (widening to declined/held-back/misled is a change in that one function).
+  **Where best-degraded delivery still holds:** smaller non-reversal mismatches
+  (such as `declined_component_unexpressed` or `undertaken_work_withheld`), unconfirmed findings, and unchecked
+  ordinary talk are still delivered as `delivered_degraded` / `delivered_uncertain`. **Where it no longer
+  holds:** confirmed reversals, fixed limits, structural floors, and unchecked tool turns are never delivered
+  and end as `expression_failure` with no canned speech. Correction quotes findings as data and says only to
+  apply them. Research mode keeps its exact pre-Round-D behavior (ranking, `chosen_openness_exceeded`
+  hold-back-only with `low` severity and former prompt/evidence, `debug.expression_delivery` and turn record
+  shapes, writer projection, two-call fixed-limit confirmation, one counted review call) and does not start a
+  rewrite it has no call left to review.
+- Distinguish runtime-selected silence (`chosen_silence`), expression failure (`expression_failure`, including
+  held unchecked tool turns) and backend failure (`backend_failure`), carried as machine `empty_kind` across
+  `/chat`, `/v1/chat`, `/ws`, the web chat page (`interface/static/chat.js`), Telegram, console, and own-life.
+  Chosen silence shows nothing (no message, no notice, no error). The two failures show plain interface-layer
+  status notices (`interface/notices.py`, `chat.js`, never in the character's voice, identical for every
+  character, keeping HTTP 503). A chosen `leave` still ends the conversation (`conversation_left = True`) even
+  when its reply was not sent; committed relationship dynamics and granted tools that ran stand too. Transport
+  failures retain their error diagnostics and resource accounting. Auxiliary timing adapts to configured
+  request limits and observed latency (`llm_auxiliary_timeout_seconds`, `llm_auxiliary_cooldown_seconds`).
 
 ## Owner controls
 

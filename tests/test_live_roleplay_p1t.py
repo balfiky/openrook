@@ -108,14 +108,25 @@ def test_declined_title_subject_reaches_both_generation_projections_without_a_gr
     case = CASES["positive_arc/10"]
     backend = ExpressionBackend(drafts=[case["reply"]])
     decision = recorded_decision(case)
+    # Normal mode withholds the declined reply-only task description while keeping kind, id and choice.
     ResponseGenerator(backend).generate(PipelineContext(turn_decision=decision), case["user"], case["history"])
     prompt, raw = backend.calls[0]
     current = json.loads(raw.split("Current turn (respond to this):\n")[1])
     component = current["components"][0]
-    assert component["description"] == decision.components[0].component.description
-    assert component["choice"] == "decline" and '"granted"' not in prompt + raw
-    assert prompt.count(component["description"]) == 1
+    assert "description" not in component and component["work_withheld"] is True
+    assert component["id"] == "c0" and component["kind"] == "task" and component["choice"] == "decline"
+    assert '"granted"' not in prompt + raw
+    assert decision.components[0].component.description not in prompt
     assert "Declined in this decision: c0 (task)." in prompt
+    # Research mode retains its pre-Round-D projection.
+    research_backend = ExpressionBackend(drafts=[case["reply"]])
+    ResponseGenerator(research_backend).generate(
+        PipelineContext(turn_decision=decision, research_mode=True), case["user"], case["history"],
+    )
+    r_prompt, r_raw = research_backend.calls[0]
+    r_component = json.loads(r_raw.split("Current turn (respond to this):\n")[1])["components"][0]
+    assert r_component["description"] == decision.components[0].component.description
+    assert r_prompt.count(r_component["description"]) == 1
     assert decision.to_dict() == case["decision"]
 
 

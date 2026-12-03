@@ -583,6 +583,7 @@ class PipelineContext:
     # Runtime learning receipt from the prior completed intake, if any.
     last_intake_receipt: str = ""
     research_mode: bool = False
+    withhold_user_wording: bool = False
     generator_prompt: str | None = None
 
 

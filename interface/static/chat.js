@@ -225,6 +225,12 @@ function handleModuleAction(event) {
   if (fn) Promise.resolve(fn()).catch(err => setStatus('Error: ' + err.message, true));
 }
 
+const EMPTY_REPLY_NOTICES = {
+  chosen_silence: '',
+  expression_failure: 'No reply could be sent for this turn.',
+  backend_failure: 'The language model backend could not be reached.',
+};
+
 async function sendMessage() {
   if (!inputEl.value.trim() || sending || restoringHistory) return;
   if (historyNeedsAuth && !await restoreConversation({ authenticate: true })) return;
@@ -262,12 +268,29 @@ async function sendMessage() {
       }
     }
     const data = await readJsonResponse(res);
-    if (!res.ok) throw new Error(connectionSummary(data));
+    if (!res.ok) {
+      typingRow.classList.remove('visible');
+      const kind = data && typeof data === 'object' ? data.empty_kind : '';
+      if (kind === 'expression_failure') {
+        addNotice(EMPTY_REPLY_NOTICES.expression_failure, false, 'expression_failure');
+        return;
+      }
+      if (kind === 'backend_failure') {
+        const detail = connectionSummary(data);
+        addNotice('Could not get a reply. ' + (detail || EMPTY_REPLY_NOTICES.backend_failure), true, 'backend_failure');
+        return;
+      }
+      throw new Error(connectionSummary(data));
+    }
     typingRow.classList.remove('visible');
     // A chat reply is only the reply. What went on inside is the owner's Study page.
-    // An empty reply is the character's choice not to answer. The page says so; it puts no words in its mouth.
-    if (data.response) addMessage(data.response, 'assistant');
-    else addNotice(agentName + ' did not reply.');
+    // Chosen silence shows nothing (no message, no notice, no error).
+    if (data.response) {
+      addMessage(data.response, 'assistant');
+    } else if (data.empty_kind && data.empty_kind !== 'chosen_silence') {
+      const notice = EMPTY_REPLY_NOTICES[data.empty_kind] || EMPTY_REPLY_NOTICES.expression_failure;
+      addNotice(notice, data.empty_kind === 'backend_failure', data.empty_kind);
+    }
   } catch (err) {
     typingRow.classList.remove('visible');
     addNotice('Could not get a reply. ' + err.message, true);
@@ -335,11 +358,12 @@ function scrollToBottom() {
   requestAnimationFrame(() => { messagesEl.scrollTop = messagesEl.scrollHeight; });
 }
 
-function addNotice(text, settingsLink = false) {
+function addNotice(text, settingsLink = false, emptyKind = '') {
   if (emptyState) emptyState.remove();
   const row = document.createElement('div');
   row.className = 'session-notice';
   row.setAttribute('role', 'status');
+  if (emptyKind) row.dataset.emptyKind = emptyKind;
   row.textContent = text;
   if (settingsLink) {
     const link = document.createElement('a');

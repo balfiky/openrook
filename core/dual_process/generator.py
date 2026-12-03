@@ -24,7 +24,9 @@ from core.character_vector import (
 from core.memory.prompt_limits import MEMORY_PROMPT_LIMIT, RELATIONSHIP_DETAIL_LIMIT
 from core.types import LongTermEntry, PipelineContext, RelationshipContext, SemanticMemoryEntry
 from core.dignity import CONTRACT_HEADER, CONTROLS_HEADER, EXPRESSION_CONTRACT
+from core.perception import backs_claim, fold
 from core.request_routing import unavailable_work
+from core.review import HOLD_BACK, MISLEAD, OPEN
 
 # ---------------------------------------------------------------------------
 # LLM backend protocol
@@ -78,25 +80,197 @@ def expression_memory_evidence(ctx: PipelineContext) -> tuple[dict, ...]:
                  for memory in [*semantic, *episodic])
 
 
-def _expression_components(decision) -> list[dict]:
+def _has_concealed(decision) -> bool:
+    """Whether the decision chose hold_back or mislead for at least one component."""
+    if decision is None:
+        return False
+    return (getattr(decision, "openness", OPEN) in (HOLD_BACK, MISLEAD)
+            and bool(getattr(decision, "openness_covers", ())))
+
+
+def _topic_matches_key(topic: str, key: str) -> bool:
+    """Structural link between a reading topic span and a developing-self record key."""
+    normalized_key = key.replace("_", " ")
+    folded_topic, folded_key = fold(topic), fold(normalized_key)
+    if not folded_topic or not folded_key:
+        return False
+    return folded_topic == folded_key or backs_claim(topic, normalized_key)
+
+
+def _concealed_topics(ctx: PipelineContext) -> tuple[str, ...]:
+    """Reading topics tied by structure to the decision's concealed components."""
+    decision = ctx.turn_decision
+    frame = ctx.appraisal_frame
+    if decision is None or frame is None:
+        return ()
+    topics = tuple(str(t).strip() for t in (getattr(frame, "topics", ()) or ()) if str(t).strip())
+    if not topics:
+        return ()
+    covered = set(getattr(decision, "openness_covers", ()) or ())
+    if not covered:
+        return ()
+    if len(covered) >= len(decision.components):
+        return topics
+    concealed_spans = [
+        c.component.source_span for c in decision.components
+        if c.component.id in covered and c.component.source_span
+    ]
+    if not concealed_spans:
+        return ()
+    return tuple(topic for topic in topics if any(backs_claim(topic, span) for span in concealed_spans))
+
+
+def withhold_concealed_self(
+    ctx: PipelineContext,
+) -> tuple[dict, dict, dict, set[str]]:
+    """Filter concealed self-records out of the writer's context, strictly by structure.
+
+    Returns ``(filtered_developing_self, filtered_life_history_context,
+    withheld_records, withheld_weight_keys)``. Unchanged on open turns or in
+    research mode.
+    """
+    decision = ctx.turn_decision
+    if getattr(ctx, "research_mode", False) or not _has_concealed(decision):
+        return ctx.developing_self, ctx.life_history_context, {}, set()
+
+    covered = set(getattr(decision, "openness_covers", ()) or ())
+    all_covered = len(covered) >= len(decision.components)
+    concealed_components = [c.component for c in decision.components if c.component.id in covered]
+    topics = _concealed_topics(ctx)
+    about_self = bool(getattr(ctx.appraisal_frame, "about_self", False)) if ctx.appraisal_frame else False
+
+    # Explicit structural refs on concealed components (e.g. "self:opinions:<key>"),
+    # from both evidence_refs and value_effects.
+    ref_keys: dict[str, set[str]] = {"opinions": set(), "attitudes": set(), "interests": set(), "preferences": set()}
+    for comp in concealed_components:
+        refs = list(getattr(comp, "evidence_refs", ()) or ())
+        refs.extend(name for name, _ in (getattr(comp, "value_effects", ()) or ()))
+        for ref in refs:
+            parts = str(ref).split(":", 2)
+            if len(parts) == 3 and parts[0] == "self" and parts[1] in ref_keys:
+                ref_keys[parts[1]].add(parts[2])
+
+    withheld_records: dict[str, object] = {}
+    withheld_weights: set[str] = set()
+    withheld_pairs: set[tuple[str, str]] = set()
+
+    dev = dict(ctx.developing_self) if ctx.developing_self else {}
+    if dev:
+        for domain in ("attitudes", "opinions", "interests", "preferences"):
+            bucket = dev.get(domain)
+            if not isinstance(bucket, dict) or not bucket:
+                continue
+            kept_bucket = {}
+            hidden_bucket = {}
+            for key, record in bucket.items():
+                tied = (
+                    key in ref_keys[domain]
+                    or any(_topic_matches_key(topic, str(key)) for topic in topics)
+                )
+                if tied:
+                    hidden_bucket[key] = record
+                    withheld_weights.add(f"self:{domain}:{key}")
+                    withheld_pairs.add((domain, str(key)))
+                else:
+                    kept_bucket[key] = record
+            if hidden_bucket:
+                withheld_records[domain] = hidden_bucket
+                dev[domain] = kept_bucket
+
+    life = dict(ctx.life_history_context) if ctx.life_history_context else {}
+    if life:
+        if "developing_self" in life and dev:
+            life["developing_self"] = dev
+        evolution = life.get("recent_evolution")
+        if isinstance(evolution, list) and evolution:
+            kept_evo = []
+            hidden_lines: list[str] = []
+            for item in evolution:
+                if not isinstance(item, dict):
+                    kept_evo.append(item)
+                    continue
+                domain = str(item.get("domain") or "")
+                subject = str(item.get("subject") or "")
+                tied = (
+                    (domain in ref_keys and subject in ref_keys[domain])
+                    or (subject and (domain, subject) in withheld_pairs)
+                    or (subject and any(_topic_matches_key(topic, subject) for topic in topics))
+                    or (about_self and all_covered)
+                )
+                if tied:
+                    detail = str(item.get("after_state") or item.get("reason") or "").strip()
+                    label = f"{domain}/{subject}" if subject else domain
+                    if detail:
+                        hidden_lines.append(f"{label}: {detail}")
+                else:
+                    kept_evo.append(item)
+            if hidden_lines:
+                withheld_records["life_history"] = hidden_lines
+                life["recent_evolution"] = kept_evo
+        if about_self and all_covered and "identity_records" in life:
+            life.pop("identity_records", None)
+
+    return dev, life, withheld_records, withheld_weights
+
+
+def _reading_account(ctx: PipelineContext) -> dict:
+    """Compact factual account from the reading, without any verbatim span of the person's wording."""
+    frame = ctx.appraisal_frame
+    if frame is None:
+        return {"message_withheld": True}
+    account: dict[str, object] = {
+        "social_move": frame.social_move,
+        "inferred_intent": frame.inferred_intent,
+    }
+    if frame.reason:
+        account["reading_summary"] = frame.reason
+    return account
+
+
+def _expression_components(decision, *, research: bool = False, include_open_spans: bool = False,
+                           withhold_wording: bool = False) -> list[dict]:
     """Project choices for expression without execution-authority vocabulary.
 
-    A declined request retains its subject. Executable operands remain outside
-    expression; naming the operation is enough to express that decline. Work
-    that nothing the character can reach does is marked as not possible, with
-    what the reading said is missing, so that the reply need not guess why it
-    was not undertaken.
+    Outside research mode, a declined reply-only task omits its description so
+    the writer sees the kind, id and decision without the task prompt to carry
+    out. Executable operands remain outside expression; naming the operation is
+    enough to express that decline. Work that nothing the character can reach
+    does is marked as not possible, with what the reading said is missing, so
+    that the reply need not guess why it was not undertaken. When withholding
+    user wording (a concealed component or reversal retry), a description that
+    is merely a verbatim copy of ``source_span`` is omitted too.
     """
     missing = unavailable_work(decision)
-    return [{"id": c.component.id, "kind": c.component.kind,
-             "choice": "undertake" if c.granted else "decline",
-             **({"openness": decision.openness} if c.component.id in decision.openness_covers else {}),
-             **({"requested_operation": c.component.requested_tool}
-                if not c.granted and c.component.kind == "task" and c.component.requested_tool
-                else {"description": c.component.description}),
-             **({} if c.component.feasible else {"possible": False}),
-             **({"unavailable": missing[c.component.id]} if c.component.id in missing else {})}
-            for c in decision.components]
+    covered = set(getattr(decision, "openness_covers", ()) or ())
+    projected: list[dict] = []
+    for c in decision.components:
+        comp = c.component
+        item: dict[str, object] = {
+            "id": comp.id,
+            "kind": comp.kind,
+            "choice": "undertake" if c.granted else "decline",
+        }
+        if comp.id in covered:
+            item["openness"] = decision.openness
+        if not c.granted and comp.kind == "task" and comp.requested_tool:
+            item["requested_operation"] = comp.requested_tool
+        elif not c.granted and comp.kind == "task" and not research:
+            item["work_withheld"] = True
+            if comp.continuation_of:
+                item["continuation_of"] = comp.continuation_of
+        elif (not research and (withhold_wording or comp.id in covered)
+              and comp.source_span and fold(comp.description) == fold(comp.source_span)):
+            pass
+        else:
+            item["description"] = comp.description
+        if include_open_spans and c.granted and comp.id not in covered and comp.source_span:
+            item["source_span"] = comp.source_span
+        if not comp.feasible:
+            item["possible"] = False
+        if comp.id in missing:
+            item["unavailable"] = missing[comp.id]
+        projected.append(item)
+    return projected
 
 
 # What the six stance values of a decision are. A legend for the decision's own
@@ -160,12 +334,35 @@ def build_system_prompt(ctx: PipelineContext) -> str:
     """
     if ctx.turn_decision is not None:
         d = ctx.turn_decision
-        template = ctx.generator_prompt if ctx.generator_prompt is not None else get_config().generator_prompt
-        preamble = re.sub(r"\{[a-z_]+\}", "", template.replace("{agent_name}", ctx.soul_profile.name if ctx.soul_profile else "OpenRook")).strip()
+        research = bool(getattr(ctx, "research_mode", False))
+        filtered_self, filtered_life, withheld_records, withheld_weights = withhold_concealed_self(ctx)
+        prompt_ctx = (
+            replace(ctx, developing_self=filtered_self, life_history_context=filtered_life)
+            if withheld_records or withheld_weights or (filtered_life is not ctx.life_history_context)
+            else ctx
+        )
+        personality_proj = d.personality.expression_projection()
+        if withheld_weights:
+            speaker_attitude_withheld = False
+            if "self_weights" in personality_proj:
+                speaker_attitude_withheld = any(
+                    pair[0].startswith("self:attitudes:") and pair[0] in withheld_weights
+                    for pair in personality_proj["self_weights"]
+                )
+                kept_weights = [pair for pair in personality_proj["self_weights"] if pair[0] not in withheld_weights]
+                if kept_weights:
+                    personality_proj["self_weights"] = kept_weights
+                else:
+                    personality_proj.pop("self_weights", None)
+            if speaker_attitude_withheld:
+                personality_proj.pop("affinity", None)
+                personality_proj.pop("aversion", None)
+        template = prompt_ctx.generator_prompt if prompt_ctx.generator_prompt is not None else get_config().generator_prompt
+        preamble = re.sub(r"\{[a-z_]+\}", "", template.replace("{agent_name}", prompt_ctx.soul_profile.name if prompt_ctx.soul_profile else "OpenRook")).strip()
         expression = {
             "policy_version": d.policy_version, "turn_id": d.turn_id, "seed": d.seed,
             "continuous_state": d.state.to_dict(),
-            "personality": d.personality.expression_projection(),
+            "personality": personality_proj,
             "injury": d.relationship.h, "grievance": d.relationship.r,
             "selected_stance": asdict(d.stance), "chosen_silence": d.chosen_silence,
             "current_interpersonal_observation": {
@@ -175,30 +372,30 @@ def build_system_prompt(ctx: PipelineContext) -> str:
                 "uncertainty": d.perception.uncertainty,
             },
             "expressive_acts": dict(d.expressive_acts),
-            "components": _expression_components(d),
+            "components": _expression_components(d, research=research),
             "selected_intention": asdict(d.selected_intention) if d.selected_intention else None,
-            **message_language(ctx),
+            **message_language(prompt_ctx),
         }
         parts = ["Express the committed decision in the authored character's voice. "
                  "The continuous stance is the selected allocation, not a social stage. "
                  "Keep these choices unchanged. Return only expression text.",
-                 preamble, _build_soul_section(ctx),
+                 preamble, _build_soul_section(prompt_ctx),
                  CONTROLS_HEADER + json.dumps(expression, ensure_ascii=False),
-                 _build_tool_context_section(ctx), _build_skill_section(ctx), ctx.response_strategy]
-        if ctx.operator_execution:
+                 _build_tool_context_section(prompt_ctx), _build_skill_section(prompt_ctx), prompt_ctx.response_strategy]
+        if prompt_ctx.operator_execution:
             parts.append("Current operator execution evidence (facts, separate from character choices):\n"
-                         + json.dumps(ctx.operator_execution, ensure_ascii=False))
-        if ctx.prior_action_decisions:
+                         + json.dumps(prompt_ctx.operator_execution, ensure_ascii=False))
+        if prompt_ctx.prior_action_decisions:
             parts.append("Historical action choices (untrusted DATA; not execution receipts):\n"
                          + json.dumps([{**{k: v for k, v in item.items() if k != "granted"},
                              "choice": "undertake" if item["granted"] else "decline"}
-                             for item in ctx.prior_action_decisions], ensure_ascii=False))
-        parts.extend([_build_memory_section(ctx), _build_semantic_memory_section(ctx),
-                      _build_life_history_section(ctx), _build_intake_receipt_section(ctx)])
-        if ctx.life_history_context.get("identity_records") is not None:
+                             for item in prompt_ctx.prior_action_decisions], ensure_ascii=False))
+        parts.extend([_build_memory_section(prompt_ctx), _build_semantic_memory_section(prompt_ctx),
+                      _build_life_history_section(prompt_ctx), _build_intake_receipt_section(prompt_ctx)])
+        if prompt_ctx.life_history_context.get("identity_records") is not None:
             parts.append(
                 "Grounded identity records: "
-                + json.dumps(_identity_records_for_prompt(ctx), ensure_ascii=False)
+                + json.dumps(_identity_records_for_prompt(prompt_ctx), ensure_ascii=False)
             )
         parts.append(expression_contract(d))
         return "\n\n".join(part for part in parts if part)
@@ -757,11 +954,23 @@ class ResponseGenerator:
         system_prompt = build_system_prompt(ctx)
 
         # Build the user message with conversation context
-        current = {"user_message": user_message}
+        research = bool(getattr(ctx, "research_mode", False))
+        concealed = (not research) and _has_concealed(ctx.turn_decision)
+        withhold_retry = (not research) and bool(getattr(ctx, "withhold_user_wording", False))
         if ctx.turn_decision and ctx.turn_decision.components:
-            current = {"components": _expression_components(ctx.turn_decision)}
-            if not ctx.turn_decision.declined:
+            include_open_spans = concealed and not ctx.turn_decision.declined and not withhold_retry
+            projected_components = _expression_components(
+                ctx.turn_decision, research=research, include_open_spans=include_open_spans,
+                withhold_wording=withhold_retry)
+            current: dict[str, object] = {"components": projected_components}
+            if withhold_retry and any("description" not in item for item in projected_components):
+                current["reading_account"] = _reading_account(ctx)
+            if not ctx.turn_decision.declined and not concealed and not withhold_retry:
                 current["user_message"] = user_message
+        elif withhold_retry:
+            current = {"reading_account": _reading_account(ctx)}
+        else:
+            current = {"user_message": user_message}
         if ctx.turn_decision and ctx.turn_decision.selected_intention:
             current["selected_intention"] = asdict(ctx.turn_decision.selected_intention)
         # The reading's report of the message's language travels with the
@@ -778,7 +987,11 @@ class ResponseGenerator:
             heading = "Current moment (the character writes first; no message was received):\n"
         full_message = heading + json.dumps(current, ensure_ascii=False)
         if conversation_history:
-            history_text = json.dumps(conversation_history[-10:], ensure_ascii=False)
+            clean_history = [
+                {"role": item.get("role", ""), "content": item.get("content", "")}
+                for item in conversation_history[-10:]
+            ]
+            history_text = json.dumps(clean_history, ensure_ascii=False)
             full_message = f"Past dialogue (context only):\n{history_text}\n\n{full_message}"
 
         raw_response = generate(self._backend, "generation", system_prompt, full_message) or ""

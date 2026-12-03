@@ -112,6 +112,7 @@ from core.dual_process.generator import (
     GenerationResult,
     ResponseGenerator,
     prompt_memory_context,
+    withhold_concealed_self,
 )
 from core.self_intent import (
     conversation_proposals, conversation_sources, ground_conversation_allocation, propose_self_intents,
@@ -161,6 +162,10 @@ SELECTION_TURN_CHARS = 1500      # how much of one earlier turn the selecting mo
 SELECTION_RECEIPT_CHARS = 1200   # how much of one receipt's output it is shown
 WRITE_FILE = "fs.write_file"
 WRITE_PATH = "path"   # the one operand of a file write that the person writes when its content is to be produced
+# Delivery outcomes where the character's reply counts as words it chose.
+# Degraded replies, failures and silence are excluded from development, the
+# reply ledger, lie memory and relationship positions.
+_CHOSEN_DELIVERY = frozenset({"delivered", "delivered_uncertain"})
 
 
 def default_message_reader(pipeline: "CognitivePipeline") -> MessageReader:
@@ -341,6 +346,8 @@ class CognitivePipeline(OwnLifeMixin):
         # Delivery freshness covers the whole chat, independently of the
         # bounded prompt transcript. Preserve this ledger across restarts.
         self._assistant_replies: dict[str, None] = {}
+        self._restored_not_chosen_indices: tuple[int, ...] = ()
+        self._assistant_replies_restored: bool = False
         self._receipt_history: list[ToolResult] = []
         self._dynamics: RelationshipDynamics | None = None
         self._turn_index = 0
@@ -1642,13 +1649,18 @@ class CognitivePipeline(OwnLifeMixin):
         if not gen_result.response and st.backend_error is not None:
             debug.delivery_outcome = "backend_failure"
             return gen_result
+        concealed_records = None
+        if st.ctx is not None and not self._research_mode:
+            _, _, withheld, _ = withhold_concealed_self(st.ctx)
+            concealed_records = withheld or None
         review_context = dict(user_message=st.user_message, decision=st.turn_decision,
             backend=self._llm_backend_fast, reviewer=self._expression_reviewer, research=self._research_mode,
             recent_context=self._conversation_history,
             prior_assistant_replies=tuple(self._assistant_replies), tool_trace=debug.tool_trace,
             prior_tool_receipts=self._receipt_history,
             recalled_memories=expression_memory_evidence(st.ctx) if st.ctx else (),
-            requested_copies=self._requested_copies(st))
+            requested_copies=self._requested_copies(st),
+            concealed_records=concealed_records)
 
         def research_review_due():
             """Research keeps its bounded call contract: a review is one counted call, and it is
@@ -1680,13 +1692,16 @@ class CognitivePipeline(OwnLifeMixin):
             correction = correction_instruction(
                 list(dict.fromkeys((*best.review.issues, *latest.review.issues))),
                 previous_reply=latest.result.response, reviewer_reason=latest.review.reason,
-                forbidden_drafts=[c.result.response for c in gate.candidates if c.review.unusable])
+                forbidden_drafts=[c.result.response for c in gate.candidates if gate._unusable(c.review)])
             debug.correction_note = correction
+            after_reversal = (not self._research_mode) and any(
+                i.is_reversal for c in gate.candidates for i in c.review.issues)
             try:
                 debug.generation_attempts += 1
                 with expression_retry(st.turn_decision.seed, debug.generation_attempts - 1, required=required), inference_phase("regeneration"):
-                    revised = self.generator.generate(replace(st.ctx, response_strategy=correction),
-                                                      st.user_message, self._conversation_history)
+                    revised = self.generator.generate(
+                        replace(st.ctx, response_strategy=correction, withhold_user_wording=after_reversal),
+                        st.user_message, self._conversation_history)
                 gate.add(revised, path="rewrite")
             except (ResearchBudgetExceeded, ResearchStudyLimit, CallCapReached):
                 raise
@@ -1697,22 +1712,30 @@ class CognitivePipeline(OwnLifeMixin):
                 break
         # Editing proposes candidates through the very same gate. Rank every
         # reviewed remainder alongside the drafts; none can return directly.
-        eligible = gate.eligible
-        if eligible and all(excisable_choice_issues(c.review) for c in eligible):
-            for candidate in sorted(eligible, key=gate.rank):
+        excise_pool = gate.eligible if self._research_mode else (
+            gate.eligible or [
+                c for c in gate.candidates
+                if c.result.response.strip() and not gate.has_floor(c.review)
+            ]
+        )
+        if excise_pool and all(excisable_choice_issues(c.review, research=self._research_mode) for c in excise_pool):
+            for candidate in sorted(excise_pool, key=gate.rank):
                 gate.repair(candidate, choice=True)
-        if not gate.eligible:
+        if not gate.eligible and not gate.has_unchecked_hold_only():
             failed = gate.best()
             correction = correction_instruction(list(failed.review.issues),
                 previous_reply=gate.candidates[-1].result.response, reviewer_reason=failed.review.reason,
                 forbidden_drafts=[c.result.response for c in gate.candidates])
             debug.correction_note = correction
+            after_reversal = (not self._research_mode) and any(
+                i.is_reversal for c in gate.candidates for i in c.review.issues)
             try:
                 debug.generation_attempts += 1
                 with final_expression_attempt(), expression_retry(st.turn_decision.seed,
                         debug.generation_attempts - 1, required=True), inference_phase("regeneration"):
-                    final = self.generator.generate(replace(st.ctx, response_strategy=correction),
-                                                    st.user_message, self._conversation_history)
+                    final = self.generator.generate(
+                        replace(st.ctx, response_strategy=correction, withhold_user_wording=after_reversal),
+                        st.user_message, self._conversation_history)
                 gate.add(final, path="delivery_recovery")
             except (ResearchBudgetExceeded, ResearchStudyLimit, CallCapReached):
                 raise
@@ -1720,8 +1743,10 @@ class CognitivePipeline(OwnLifeMixin):
                 st.backend_error = error
                 debug.self_check_issues.append(f"delivery recovery: {type(error).__name__}")
         if not gate.eligible and st.backend_error is None:
-            # Nothing can be delivered. If that is only because the reviewer reported a
-            # fixed limit, one independent review of the best such candidate decides.
+            # Nothing can be delivered. If that is solely because the reviewer
+            # reported a fixed limit or reversal, one independent confirmation
+            # review of the best such candidate decides (plus a third call on
+            # fixed-limit disagreement).
             gate.confirm()
         selected = gate.select()
         verdict = selected.review if selected else gate.best().review
@@ -1786,9 +1811,17 @@ class CognitivePipeline(OwnLifeMixin):
         # Update conversation history
         if debug.tool_trace:
             self._receipt_history = (self._receipt_history + debug.tool_trace.executed_results)[-32:]
+        chosen_reply = bool(gen_result.response.strip()) and (
+            debug.delivery_outcome.startswith("delivered")
+            if self._research_mode
+            else debug.delivery_outcome in _CHOSEN_DELIVERY
+        )
+        assistant_entry: dict[str, Any] = {"role": "assistant", "content": gen_result.response}
+        if gen_result.response and not chosen_reply:
+            assistant_entry["not_chosen"] = True
         self._append_conversation_history(
             {"role": "user", "content": user_message},
-            {"role": "assistant", "content": gen_result.response},
+            assistant_entry,
         )
 
         # Record interaction for person profile
@@ -1827,15 +1860,14 @@ class CognitivePipeline(OwnLifeMixin):
         # ---- Self-observations (1-3 per turn) ----
         self._record_self_observations(
             event, st.detected, st.appraisal, self.engine.state,
-            gen_result.response,
-            declined=bool(st.turn_decision is not None and st.turn_decision.declined
-                          and debug.delivery_outcome.startswith("delivered")),
+            gen_result.response if chosen_reply else "",
+            declined=bool(st.turn_decision is not None and st.turn_decision.declined and chosen_reply),
         )
 
         # ---- Semantic memory writes ----
         salience_delta = self._record_semantic_memory(
             user_message=user_message,
-            assistant_response=gen_result.response,
+            assistant_response=gen_result.response if chosen_reply else "",
             user_id=user_id,
             topic=st.relationship_topic,
             event=event,
@@ -1858,6 +1890,16 @@ class CognitivePipeline(OwnLifeMixin):
 
         return PipelineResponse(response=gen_result.response, debug=debug, backend_error=st.backend_error)
 
+    def _record_chosen_concealment(self, st: _TurnState) -> None:
+        """Hook where Round E records chosen lies in the character's private lie memory.
+
+        Invoked from :meth:`_record_social_turn` only when the decision chose
+        ``mislead`` on at least one component and the reply was delivered as
+        chosen (never for ``delivered_degraded``, ``expression_failure``,
+        ``backend_failure``, or ``chosen_silence``).
+        """
+        del st
+
     def _record_social_turn(self, st: _TurnState) -> None:
         if st.turn_decision is None:
             return
@@ -1865,7 +1907,12 @@ class CognitivePipeline(OwnLifeMixin):
         self.relationship_memory.save_dynamics(st.user_id, self._dynamics, self._turn_index)
         self._last_decision = st.turn_decision
         intention = st.turn_decision.selected_intention
-        if intention and st.debug.delivery_outcome.startswith("delivered"):
+        chosen_delivery = (
+            st.debug.delivery_outcome.startswith("delivered")
+            if self._research_mode
+            else st.debug.delivery_outcome in _CHOSEN_DELIVERY
+        )
+        if intention and chosen_delivery:
             subject_prefixes = ("self:", "question:") if self._research_mode else ("self:",)
             pursuit_prefixes = ("self:interests:", "question:") if self._research_mode else ("self:interests:",)
             if intention.kind in OWN_SUBJECT:
@@ -1883,23 +1930,69 @@ class CognitivePipeline(OwnLifeMixin):
                 for ref in list(self._owned_pursuits):
                     if {ref, f"goal:conversation:{ref}"} & set(intention.evidence_refs):
                         self._owned_pursuits.pop(ref)
+        if (not self._research_mode and chosen_delivery
+                and bool((st.gen_result.response or "").strip())
+                and st.turn_decision.openness == "mislead"
+                and bool(st.turn_decision.openness_covers)):
+            self._record_chosen_concealment(st)
         # Raw input, interpretation, choice and delivery are separate evidence.
-        record = {"input": st.user_message, "perception": asdict(st.appraisal.perception),
-                  "reading": dict(st.debug.reading),
-                  "decision": st.turn_decision.to_dict(), "delivered": st.gen_result.response,
-                  "delivery_outcome": st.debug.delivery_outcome,
-                  "generation_attempts": st.debug.generation_attempts,
-                  "expression_reviews": st.debug.expression_reviews,
-                  "expression_excision": st.debug.expression_excision,
-                  "expression_delivery": st.debug.expression_delivery,
-                  "llm_calls": call_telemetry(),
-                  "tool_selection": dict(st.debug.tool_selection),
-                  "self_development": st.debug.self_development,
-                  "skills": dict(st.debug.skill_use),
-                  "stage_timings_ms": {**st.timings, "elapsed": (time.perf_counter() - st.t_total) * 1000},
-                  "state_after": self.engine.snapshot()}
+        record: dict[str, Any] = {
+            "input": st.user_message, "perception": asdict(st.appraisal.perception),
+            "reading": dict(st.debug.reading),
+            "decision": st.turn_decision.to_dict(), "delivered": st.gen_result.response,
+            "delivery_outcome": st.debug.delivery_outcome,
+            "generation_attempts": st.debug.generation_attempts,
+            "expression_reviews": st.debug.expression_reviews,
+            "expression_excision": st.debug.expression_excision,
+            "expression_delivery": st.debug.expression_delivery,
+            "llm_calls": call_telemetry(),
+            "tool_selection": dict(st.debug.tool_selection),
+            "self_development": st.debug.self_development,
+            "skills": dict(st.debug.skill_use),
+            "stage_timings_ms": {**st.timings, "elapsed": (time.perf_counter() - st.t_total) * 1000},
+            "state_after": self.engine.snapshot(),
+        }
+        if not self._research_mode:
+            decision = st.turn_decision
+            delivery_info = st.debug.expression_delivery or {}
+            gate = getattr(st.debug.tool_trace, "final_decision", None)
+            if gate is not None:
+                record["operator_decision"] = {"decision": gate.decision, "rationale": gate.rationale}
+            record["chosen_vs_delivered"] = {
+                "chosen": {
+                    "undertaken": [c.component.id for c in decision.components if c.granted],
+                    "declined": [c.component.id for c in decision.components if not c.granted],
+                    "openness": decision.openness,
+                    "openness_covers": list(decision.openness_covers),
+                    "selected_intention": intention.kind if intention else None,
+                    "chosen_silence": bool(decision.chosen_silence),
+                },
+                "delivered": {
+                    "outcome": st.debug.delivery_outcome,
+                    "cause": delivery_info.get("cause", ""),
+                    "reply_delivered": bool((st.gen_result.response or "").strip()),
+                    "chosen_reply": bool((st.gen_result.response or "").strip()) and chosen_delivery,
+                    "review_unavailable": bool(delivery_info.get("review_unavailable")),
+                    "findings": list(st.debug.dignity_issues),
+                    "candidates": [
+                        {
+                            "attempt": item.get("attempt"),
+                            "path": item.get("path", ""),
+                            "draft": item.get("draft", ""),
+                            "status": item.get("status", ""),
+                            "provenance": item.get("provenance", ""),
+                            "issues": [issue.get("code", "") for issue in (item.get("issues") or [])
+                                       if isinstance(issue, dict)],
+                        }
+                        for item in (st.debug.expression_reviews or [])
+                        if isinstance(item, dict)
+                    ],
+                },
+            }
         if intention is not None and intention.kind == "leave":
-            record["conversation_left"] = st.debug.delivery_outcome.startswith("delivered")
+            record["conversation_left"] = (
+                st.debug.delivery_outcome.startswith("delivered") if self._research_mode else True
+            )
         if st.thought is not None:
             record["thought"] = st.thought.to_dict()
         st.turn_record = record
@@ -1907,9 +2000,9 @@ class CognitivePipeline(OwnLifeMixin):
         self.relationship_memory.record_action_decision(st.user_id, st.turn_id, record["decision"])
         st.debug.relationship_context_after_turn = self.relationship_memory.build_context(st.user_id)
         self._note_open_matters(st)
-        if (intention is not None and intention.kind == "leave"
-                and st.debug.delivery_outcome.startswith("delivered")):
-            st.debug.conversation_left = True   # the runtime ends the conversation; it chose to
+        if intention is not None and intention.kind == "leave":
+            if not self._research_mode or st.debug.delivery_outcome.startswith("delivered"):
+                st.debug.conversation_left = True   # the decision stands even when its wording failed
         if self._life_observer is not None:
             try:
                 self._life_observer(self, st)
@@ -2277,9 +2370,12 @@ class CognitivePipeline(OwnLifeMixin):
         so trimming the oldest entries is invisible to them. Session
         export/persistence carries the same bounded hot transcript.
         """
+        self._restored_not_chosen_indices = ()
+        self._assistant_replies_restored = False
         self._conversation_history.extend(messages)
         self._assistant_replies.update((m["content"], None) for m in messages
-                                       if m.get("role") == "assistant" and m.get("content"))
+                                       if m.get("role") == "assistant" and m.get("content")
+                                       and not m.get("not_chosen"))
         if len(self._conversation_history) > _CONVERSATION_HISTORY_MAX:
             del self._conversation_history[:-_CONVERSATION_HISTORY_MAX]
 
@@ -2779,6 +2875,13 @@ class CognitivePipeline(OwnLifeMixin):
                     except Exception:  # pragma: no cover — defensive
                         pass
 
+    def _apply_not_chosen_indices(self, indices: tuple[int, ...]) -> None:
+        for idx in indices:
+            if 0 <= idx < len(self._conversation_history):
+                entry = self._conversation_history[idx]
+                if entry.get("role") == "assistant":
+                    entry["not_chosen"] = True
+
     def export_conversation_history(self) -> list[dict[str, str]]:
         """Return the hot in-session transcript for runtime persistence."""
         return [
@@ -2790,15 +2893,39 @@ class CognitivePipeline(OwnLifeMixin):
     def restore_conversation_history(self, history: list[dict[str, str]]) -> None:
         """Restore a hot transcript saved by the runtime session manager."""
         self._conversation_history = [
-            {"role": str(item["role"]), "content": str(item["content"])}
+            {
+                "role": str(item["role"]),
+                "content": str(item["content"]),
+                **({"not_chosen": True} if item.get("not_chosen") else {}),
+            }
             for item in history
             if item.get("role") in {"user", "assistant"} and item.get("content")
         ]
-        self._assistant_replies = dict.fromkeys(m["content"] for m in self._conversation_history
-                                                if m["role"] == "assistant")
+        if self._restored_not_chosen_indices:
+            self._apply_not_chosen_indices(self._restored_not_chosen_indices)
+            self._restored_not_chosen_indices = ()
+        if self._assistant_replies_restored:
+            self._assistant_replies.update(
+                (m["content"], None) for m in self._conversation_history
+                if m["role"] == "assistant" and not m.get("not_chosen")
+            )
+            self._assistant_replies_restored = False
+        else:
+            self._assistant_replies = dict.fromkeys(
+                m["content"] for m in self._conversation_history
+                if m["role"] == "assistant" and not m.get("not_chosen")
+            )
 
     def export_session_state(self) -> dict[str, Any]:
-        return {
+        exported_history = [
+            item for item in self._conversation_history
+            if item.get("role") in {"user", "assistant"} and item.get("content")
+        ]
+        not_chosen_indices = [
+            idx for idx, item in enumerate(exported_history)
+            if item.get("role") == "assistant" and item.get("not_chosen")
+        ]
+        state: dict[str, Any] = {
             "schema_version": 2,
             "assistant_replies": list(self._assistant_replies),
             "relationship_dynamics": self._dynamics.to_dict() if self._dynamics else None,
@@ -2817,14 +2944,35 @@ class CognitivePipeline(OwnLifeMixin):
             "development_checkpointed": self._development_checkpointed,
             "follow_ups": {key: dict(item) for key, item in self._follow_ups.items()}, "own_unanswered": self._own_unanswered,
         }
+        if not_chosen_indices:
+            state["history_not_chosen_indices"] = not_chosen_indices
+        return state
 
     def restore_session_state(self, state: dict[str, Any]) -> None:
         if not state:
             return
         if int(state.get("schema_version", 1)) > 2:
             raise ValueError("Session state was written by a newer runtime")
-        self._assistant_replies.update((reply, None) for reply in state.get("assistant_replies", [])
-                                       if isinstance(reply, str) and reply.strip())
+        indices = tuple(
+            idx for idx in state.get("history_not_chosen_indices", ())
+            if isinstance(idx, int) and not isinstance(idx, bool) and idx >= 0
+        )
+        if self._conversation_history:
+            self._apply_not_chosen_indices(indices)
+            self._restored_not_chosen_indices = ()
+        else:
+            self._restored_not_chosen_indices = indices
+        if "assistant_replies" in state:
+            self._assistant_replies = dict.fromkeys(
+                reply for reply in state.get("assistant_replies", [])
+                if isinstance(reply, str) and reply.strip()
+            )
+            self._assistant_replies_restored = not bool(self._conversation_history)
+        elif indices and self._conversation_history:
+            self._assistant_replies = dict.fromkeys(
+                m["content"] for m in self._conversation_history
+                if m["role"] == "assistant" and not m.get("not_chosen")
+            )
         saved = state.get("relationship_dynamics") or state.get("social_state")
         if saved:
             self._dynamics = RelationshipDynamics.from_dict(saved)
@@ -3065,6 +3213,8 @@ class CognitivePipeline(OwnLifeMixin):
         # Clear conversation history and session-scoped state
         self._conversation_history.clear()
         self._assistant_replies.clear()
+        self._restored_not_chosen_indices = ()
+        self._assistant_replies_restored = False
         if not self._research_mode:
             self._active_task_plan = None
         # What it left open with this person, and its unanswered messages, outlast a conversation.
@@ -3142,7 +3292,11 @@ class CognitivePipeline(OwnLifeMixin):
             return store.ingest_external_text(
                 title=f"Lived experience with {user_id}: {arc}"[:180],
                 text=json.dumps({"session_summary": summary,
-                    "dialogue": self._conversation_history[-40:],
+                    "dialogue": [
+                        {"role": m["role"], "content": m["content"]}
+                        for m in self._conversation_history[-40:]
+                        if not m.get("not_chosen")
+                    ],
                     "observed_state": self.engine.snapshot(),
                     "summary_is_interpretation": True,
                     "assistant_dialogue_is_expression_not_independent_self_evidence": True}, ensure_ascii=False),
@@ -3178,9 +3332,12 @@ class CognitivePipeline(OwnLifeMixin):
             return
         if st.debug.delivery_outcome in {"backend_failure", "expression_failure"}:
             return
+        degraded = st.debug.delivery_outcome == "delivered_degraded"
         self._development_history.append({
-            "user": st.user_message, "expression": st.gen_result.response,
+            "user": st.user_message,
+            "expression": "" if degraded else st.gen_result.response,
             "delivery_outcome": st.debug.delivery_outcome,
+            **({"reply_not_chosen": True} if degraded else {}),
             "observed_state": self.engine.snapshot(), "turn_id": st.turn_id,
             # What a tool really returned this turn is something that happened; a later digest may quote it.
             "tool_outputs": [str(receipt.output)[:2000] for receipt in
@@ -3247,11 +3404,19 @@ class CognitivePipeline(OwnLifeMixin):
     @staticmethod
     def _episode_material(turns: list[dict]) -> dict:
         """An episode as digestion is given it. Only the other person's turns and real tool
-        output can be quoted as evidence; the rest is there to be understood, not cited."""
+        output can be quoted as evidence; the rest is there to be understood, not cited.
+
+        Turns whose reply was degraded keep only the person's side in ``dialogue``
+        and carry ``reply_not_chosen`` in ``observed_outcomes`` so the degraded
+        reply is never evidence for development.
+        """
+        dialogue: list[dict[str, str]] = []
+        for turn in turns:
+            dialogue.append({"role": "user", "content": turn["user"]})
+            if not turn.get("reply_not_chosen") and turn.get("delivery_outcome") != "delivered_degraded":
+                dialogue.append({"role": "assistant", "content": turn["expression"]})
         return {
-            "dialogue": [item for turn in turns for item in (
-                {"role": "user", "content": turn["user"]},
-                {"role": "assistant", "content": turn["expression"]})],
+            "dialogue": dialogue,
             "tool_outputs": [output for turn in turns for output in turn.get("tool_outputs", [])],
             "observed_outcomes": [{k: v for k, v in turn.items() if k not in {"user", "expression", "tool_outputs"}}
                                   for turn in turns],

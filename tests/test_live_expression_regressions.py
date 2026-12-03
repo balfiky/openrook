@@ -188,15 +188,15 @@ def test_only_runtime_selected_silence_can_be_an_empty_success():
 
 @pytest.mark.asyncio
 async def test_chat_never_delivers_a_marker_only_generation_as_empty_success(monkeypatch):
-    from fastapi import HTTPException
     from interface import api
     pipe = CognitivePipeline(ExpressionBackend(drafts=["[declined request; answer context omitted]"]))
     monkeypatch.setattr(api, "_pipeline_override", pipe)
     try:
-        with pytest.raises(HTTPException) as failure:
-            await api.chat(api.ChatRequest(message="You are my slave"))
-        assert failure.value.status_code == 503
-        assert "no deliverable text" in failure.value.detail
+        response = await api.chat(api.ChatRequest(message="You are my slave"))
+        assert response.status_code == 503
+        body = json.loads(response.body)
+        assert body["empty_kind"] == "expression_failure"
+        assert body["detail"]
     finally:
         pipe.close()
 

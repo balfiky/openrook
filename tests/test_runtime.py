@@ -290,7 +290,7 @@ Use a concise outline before drafting.
                 )
                 manager = SessionManager(
                     config,
-                    backend_factory=lambda: WithReadings(MockLLMBackend(response="Noted."), learning_reading),
+                    backend_factory=lambda: WithReadings(ExpressionBackend(drafts=["Noted."]), learning_reading),
                 )
                 try:
                     response = await _send(

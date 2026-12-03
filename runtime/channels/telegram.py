@@ -10,7 +10,9 @@ from dataclasses import dataclass, field
 
 import httpx
 
+from interface.notices import empty_kind_for_error, status_notice_for
 from pipeline.pending_thought import schedule_session_thought
+from pipeline.types import EMPTY_BACKEND_FAILURE, EMPTY_EXPRESSION_FAILURE
 from runtime.debug.explain import explain_turn
 from runtime.debug.mental_state import (
     bar as _bar,
@@ -288,9 +290,14 @@ class TelegramChannel:
                 await self._client.send_message(chat_id, response)
         except Exception as exc:
             diagnosis = diagnose_llm_error(exc, self._manager.config)
-            if diagnosis:
+            empty_kind = empty_kind_for_error(exc, has_backend_diagnosis=diagnosis is not None)
+            if empty_kind == EMPTY_EXPRESSION_FAILURE:
+                message = f"[status] {status_notice_for(EMPTY_EXPRESSION_FAILURE)}"
+            elif diagnosis:
                 record_llm_health(self._manager.config, diagnosis)
                 message = f"[error] {diagnosis['message']} {diagnosis['action']}"
+            elif empty_kind == EMPTY_BACKEND_FAILURE:
+                message = f"[error] {status_notice_for(EMPTY_BACKEND_FAILURE)}"
             elif isinstance(exc, RuntimeError):
                 message = f"[busy] {exc}"
             else:

@@ -150,6 +150,44 @@ class DebugState:
     llm_calls: list[dict[str, Any]] = field(default_factory=list)
 
 # ---------------------------------------------------------------------------
+# Empty-reply machine kinds and errors
+# ---------------------------------------------------------------------------
+
+EMPTY_CHOSEN_SILENCE = "chosen_silence"
+EMPTY_EXPRESSION_FAILURE = "expression_failure"
+EMPTY_BACKEND_FAILURE = "backend_failure"
+EMPTY_REPLY_KINDS = (
+    EMPTY_CHOSEN_SILENCE,
+    EMPTY_EXPRESSION_FAILURE,
+    EMPTY_BACKEND_FAILURE,
+)
+
+
+class EmptyReplyError(RuntimeError):
+    """Turn produced no reply due to a failure (never chosen silence)."""
+
+    empty_kind: str = EMPTY_EXPRESSION_FAILURE
+
+    def __init__(self, message: str = "", *, empty_kind: str | None = None, cause: str = "") -> None:
+        super().__init__(message)
+        if empty_kind is not None:
+            self.empty_kind = empty_kind
+        self.cause = cause
+
+
+class ExpressionFailureError(EmptyReplyError):
+    """The model could not produce a reply matching the character's decision."""
+
+    empty_kind = EMPTY_EXPRESSION_FAILURE
+
+
+class BackendFailureError(EmptyReplyError):
+    """The model backend failed or returned no expression."""
+
+    empty_kind = EMPTY_BACKEND_FAILURE
+
+
+# ---------------------------------------------------------------------------
 # Pipeline response
 # ---------------------------------------------------------------------------
 
@@ -160,12 +198,34 @@ class PipelineResponse:
     debug: DebugState
     backend_error: Exception | None = field(default=None, repr=False, compare=False)
 
+    @property
+    def empty_reply_kind(self) -> str:
+        """Machine kind when this turn produced no reply, or '' when text was delivered."""
+        if self.response.strip():
+            return ""
+        outcome = getattr(self.debug, "delivery_outcome", "")
+        if outcome == EMPTY_BACKEND_FAILURE:
+            return EMPTY_BACKEND_FAILURE
+        if outcome == EMPTY_CHOSEN_SILENCE or self.debug.deliberate_silence:
+            return EMPTY_CHOSEN_SILENCE
+        return EMPTY_EXPRESSION_FAILURE
+
     def raise_for_backend_failure(self) -> None:
         """Transports report service failure after retaining the turn's debug."""
-        if self.debug.delivery_outcome == "backend_failure":
-            raise self.backend_error or RuntimeError("Backend returned no expression.")
+        if self.debug.delivery_outcome == EMPTY_BACKEND_FAILURE:
+            if self.backend_error is not None:
+                try:
+                    setattr(self.backend_error, "empty_kind", EMPTY_BACKEND_FAILURE)
+                except (AttributeError, TypeError):
+                    pass
+                raise self.backend_error
+            raise BackendFailureError("Backend returned no expression.")
         if not self.response.strip() and not self.debug.deliberate_silence:
-            raise RuntimeError("Expression generation returned no deliverable text.")
+            cause = str((self.debug.expression_delivery or {}).get("cause") or "")
+            raise ExpressionFailureError(
+                "Expression generation returned no deliverable text.",
+                cause=cause,
+            )
 
 
 # ---------------------------------------------------------------------------

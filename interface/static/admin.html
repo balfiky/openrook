@@ -477,6 +477,22 @@
         <label class="checkbox-row"><input type="checkbox" id="studyFilterMisled"> <span>Misled</span></label>
         <span class="muted" id="studyCount" role="status"></span>
       </div>
+      <div class="panel study-counts-panel" aria-label="Turn delivery counts">
+        <div class="panel-heading">
+          <h3>Delivery counts</h3>
+          <div class="study-counts-controls">
+            <label for="studyCountsSpan" class="muted">Span</label>
+            <select id="studyCountsSpan" aria-label="Span of turns">
+              <option value="all">All turns</option>
+              <option value="limit:25">Last 25 turns</option>
+              <option value="limit:100">Last 100 turns</option>
+              <option value="hours:24">Last 24 hours</option>
+              <option value="hours:168">Last 7 days</option>
+            </select>
+          </div>
+        </div>
+        <div class="study-counts-grid" id="studyCountsGrid" aria-live="polite"></div>
+      </div>
       <div class="study-layout">
         <div class="panel study-timeline">
           <div class="life-list" id="studyTimeline"></div>

@@ -40,6 +40,12 @@ from interface.auth import (
     build_require_owner,
 )
 from interface.errors import llm_error_payload, redact_error
+from interface.notices import empty_kind_for_error, status_notice_for
+from pipeline.types import (
+    EMPTY_BACKEND_FAILURE,
+    EMPTY_CHOSEN_SILENCE,
+    EmptyReplyError,
+)
 from pipeline.pending_thought import schedule_session_thought
 from runtime.debug.api import _debug_to_dict
 from runtime.debug.persona_view import build_persona_view
@@ -256,9 +262,28 @@ def build_v1_router(
             except Exception as exc:
                 config = config_getter()
                 backend_error = llm_error_payload(exc, config)
+                empty_kind = empty_kind_for_error(exc, has_backend_diagnosis=backend_error is not None)
                 if backend_error is not None:
                     _schedule_bg()
-                    return JSONResponse(status_code=503, content=backend_error)
+                    return JSONResponse(
+                        status_code=503,
+                        content={**backend_error, "empty_kind": empty_kind or EMPTY_BACKEND_FAILURE},
+                    )
+                if isinstance(exc, EmptyReplyError):
+                    _schedule_bg()
+                    return JSONResponse(
+                        status_code=503,
+                        content={"detail": status_notice_for(exc.empty_kind), "empty_kind": exc.empty_kind},
+                    )
+                if empty_kind:
+                    _schedule_bg()
+                    return JSONResponse(
+                        status_code=503,
+                        content={
+                            "detail": status_notice_for(empty_kind, redact_error(str(exc), config)),
+                            "empty_kind": empty_kind,
+                        },
+                    )
                 if isinstance(exc, RuntimeError):
                     raise HTTPException(
                         status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
@@ -270,6 +295,8 @@ def build_v1_router(
                 "session_key": session_key,
                 "user_id": req.user_id,
             }
+            if not response:
+                payload["empty_kind"] = EMPTY_CHOSEN_SILENCE
             if req.include_debug and session.last_debug is not None:
                 payload["debug"] = _debug_to_dict(session.last_debug)
             _schedule_bg()

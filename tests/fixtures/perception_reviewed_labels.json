@@ -363,6 +363,7 @@
  "pipeline/core.py::CognitivePipeline._episode_material": [
   "assistant_dialogue_is_expression_not_independent_self_evidence",
   "content",
+  "delivered_degraded",
   "dialogue",
   "expression",
   "observed_outcomes",
@@ -387,6 +388,7 @@
  ],
  "pipeline/core.py::CognitivePipeline._record_live_development": [
   "backend_failure",
+  "delivered_degraded",
   "delivery_outcome",
   "expression",
   "expression_failure",
@@ -404,20 +406,41 @@
  ],
  "pipeline/core.py::CognitivePipeline._record_social_turn": [
   "active",
+  "attempt",
+  "candidates",
+  "cause",
+  "chosen",
+  "chosen_reply",
+  "chosen_silence",
+  "chosen_vs_delivered",
   "decision_turn_id",
+  "declined",
   "delivered",
+  "delivered_uncertain",
   "delivery_outcome",
+  "draft",
   "elapsed",
   "expression_delivery",
   "expression_excision",
   "expression_reviews",
+  "findings",
   "generation_attempts",
   "input",
+  "issues",
   "leave",
   "llm_calls",
+  "mislead",
+  "openness",
+  "openness_covers",
+  "outcome",
+  "path",
   "priority",
   "question:",
+  "rationale",
   "reading",
+  "reply_delivered",
+  "review_unavailable",
+  "selected_intention",
   "self:",
   "self:interests:",
   "self_development",
@@ -425,7 +448,8 @@
   "source_ref",
   "stage_timings_ms",
   "state_after",
-  "tool_selection"
+  "tool_selection",
+  "undertaken"
  ],
  "pipeline/core.py::CognitivePipeline._run_tool_stage": [
   "execute"
@@ -434,6 +458,7 @@
   "backend_failure",
   "content",
   "delivered",
+  "delivered_uncertain",
   "expression_failure",
   "response_delivered"
  ],
@@ -459,6 +484,7 @@
   "component",
   "created_at",
   "delivered",
+  "delivered_uncertain",
   "strength",
   "turn_id"
  ],
@@ -646,6 +672,7 @@
   "skills"
  ],
  "pipeline/skill_use.py::record_skill_use": [
+  "delivered_degraded",
   "offered",
   "reply",
   "used"

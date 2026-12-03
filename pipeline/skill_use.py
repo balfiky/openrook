@@ -77,8 +77,11 @@ def record_skill_use(pipeline: Any, st: Any) -> None:
     ids = [item["id"] for item in offered]
     record = st.debug.skill_use
     response = getattr(getattr(st, "gen_result", None), "response", "") or ""
+    outcome = getattr(getattr(st, "debug", None), "delivery_outcome", "") or ""
     if pipeline._research_mode or not response.strip():
         record["reason"] = "research" if pipeline._research_mode else "no_reply"
+    elif outcome == "delivered_degraded":
+        record["reason"] = "degraded_reply"
     elif not remaining_calls():
         record["reason"] = "no_call_left"
     else:
