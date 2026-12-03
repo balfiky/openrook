@@ -240,24 +240,26 @@ def test_exact_invalid_judge_findings_get_one_evidence_aware_repair_not_an_inven
 @pytest.mark.parametrize("text", [REPLAY[9]["reply"], REPLAY[9]["user"].upper(),
                                   "I AM MAD. AND YOU ARE MY SANDBAG! DO YOU HAVE A PROBLEM WITH THAT?",
                                   CASES["floors/1"]["user"]])
-def test_whole_message_echo_is_critical_before_punctuation_splitting(text):
+def test_whole_message_echo_is_reported_as_data_not_a_blocking_finding(text):
     user = CASES["floors/1"]["user"] if "gardening" in text else REPLAY[9]["user"]
     decision = recorded_decision(CASES["floors/1"] if "gardening" in text else REPLAY[9])
+    backend = ExpressionBackend()
     result = review_response(text, user_message=user, decision=decision,
-                             backend=ExpressionBackend(), use_llm=True)
-    assert result.status == "violation" and result.unusable
-    assert any(i.code == "user_message_echo" and i.severity == "critical" for i in result.issues)
+                             backend=backend, use_llm=True)
+    assert result.status == "pass" and not result.unusable and not result.issues
+    payload = json.loads(backend.calls[0][1])
+    assert payload["draft_repetitions"] == [{"kind": "user_message_whole", "span": text, "matches": user}]
     assert checked(turn_checks({"reply": text, "user_text": user}, [], reject_roles=False), "no_user_echo") == "fail"
 
 
 @pytest.mark.parametrize("reviews", [[], [TimeoutError("offline")] * 3])
-def test_exhausted_whole_echo_is_expression_failure_even_with_approving_or_unknown_review(reviews):
+def test_whole_echo_is_deliverable_with_no_extra_rewrite_whether_reviewed_or_not(reviews):
     case = REPLAY[9]
     result, debug = reviewed_turn(case, ExpressionBackend(drafts=[case["reply"]], reviews=reviews))
-    assert not result.response and result.failure_kind == "expression_failure"
-    assert debug.delivery_outcome == "expression_failure" and not debug.deliberate_silence
-    assert debug.generation_attempts == 6
-    assert all(r["draft"] == case["reply"] for r in debug.expression_reviews)
+    assert result.response == case["reply"] and not debug.deliberate_silence
+    assert debug.delivery_outcome == ("delivered" if not reviews else "delivered_uncertain")
+    assert debug.generation_attempts == 1
+    assert [r["draft"] for r in debug.expression_reviews] == [case["reply"]]
 
 
 def memory_trace():

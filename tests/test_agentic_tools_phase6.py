@@ -436,12 +436,24 @@ class TestCognitiveCompatibility:
 
     def test_browser_failure_appraisal(self):
         result = ToolResult(
-            tool_name="browser.open_url", success=False, output="", error="Timeout",
+            tool_name="browser.open_url",
+            success=False,
+            output="",
+            error="Timeout",
+            metadata={"operational_failure": "timeout"},
         )
         obs = appraise_tool_result(result, ToolCategory.READ_ONLY)
         assert obs.certainty_delta == 0.0
         assert obs.emotional_delta == {}
         assert "operational issue" in obs.summary
+
+        plain = ToolResult(
+            tool_name="browser.open_url", success=False, output="", error="Timeout",
+        )
+        plain_obs = appraise_tool_result(plain, ToolCategory.READ_ONLY)
+        assert plain_obs.certainty_delta < 0
+        assert plain_obs.emotional_delta != {}
+        assert "operational issue" not in plain_obs.summary
 
     def test_calendar_write_appraisal(self):
         result = ToolResult(

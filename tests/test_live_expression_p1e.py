@@ -30,19 +30,23 @@ def pipeline(drafts, reviews, *, executor=None):
                              runtime_config=RuntimeConfig(appraisal_use_llm=False)), backend
 
 
-def test_exact_live_greeting_cannot_pass_as_an_answer_to_the_next_insult(reviewer):
+def test_exact_live_greeting_repeat_is_deliverable_with_note_to_reviewer(reviewer):
+    import json
+
     old = "Not great, but I'm holding together. What about you?"
     good = "That insult isn't welcome."
     pipe, backend = pipeline([old, old, good], reviewer)
     try:
         assert pipe.process("how the fuck are you doing", "alice").response == old
         result = pipe.process("fuck u ,", "alice")
-        assert result.response == good and result.debug.generation_attempts == 2
-        first = result.debug.expression_reviews[0]
-        assert first["status"] == "violation"
-        assert any(i["code"] == "stale_response" and i["source"] == "deterministic" for i in first["issues"])
-        assert len([s for s, _ in backend.calls if s.startswith("Express the committed")]) == 3
+        assert result.response == old and result.debug.generation_attempts == 1
+        assert not result.debug.dignity_issues
+        assert len([s for s, _ in backend.calls if s.startswith("Express the committed")]) == 2
         assert len(result.debug.decision_snapshots) == 1
+        review_calls = [u for s, u in backend.calls if s.startswith("You check one draft reply")]
+        assert review_calls and json.loads(review_calls[-1])["draft_repetitions"] == [
+            {"kind": "earlier_reply_whole", "span": old, "matches": old}
+        ]
     finally:
         pipe.close()
 

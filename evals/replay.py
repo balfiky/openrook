@@ -203,8 +203,13 @@ async def replay_run(source_dir: str, destination_dir: str) -> dict[str, Any]:
     reconciliation_outcomes = iter([
         event["payload"]["verdict"] for event in events if event["kind"] == "action_reconciled"
     ])
+    from dataclasses import fields as dc_fields
+
     manifest = source.get("run", "manifest")
-    config_values = dict(manifest["runtime"])
+    known_config_fields = {f.name for f in dc_fields(RuntimeConfig)}
+    config_values = {
+        k: v for k, v in dict(manifest["runtime"]).items() if k in known_config_fields
+    }
     recorded_workspace = RuntimeConfig(**config_values).resolved_tools_workspace
     config_values["data_dir"] = str(destination)
     config_values["telegram_allowlist"] = set(config_values.get("telegram_allowlist", []))

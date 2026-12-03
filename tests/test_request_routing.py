@@ -20,7 +20,7 @@ from core.appraisal import (
     GAP_PROTOCOL, PLAN_PROTOCOL, READING_SYS_PROMPT, parse_reading, read_message, reader_prompt, reading_schema,
     reconcile_social_appraisal,
 )
-from core.dignity import local_issues
+from core.dignity import draft_repetitions, local_issues
 from core.perception import exact_part, written
 from core.request_routing import (
     LEARNING, LEARNING_GRANT, LEARNING_OFFER, Offer, held_operands, offer_of, offers_of, plan_report, same_gap,
@@ -807,52 +807,60 @@ REPRODUCE = f"{SENTENCE} {ASKING}"
 
 
 def reproduction_turn(script, draft):
+    reviewer = ScriptedReviewer(passed())
     pipe = CognitivePipeline(ReadingBackend(drafts=[draft, "I would rather answer in my own words."]),
-                             message_reader=ScriptedReader(script), expression_reviewer=ScriptedReviewer(passed()))
+                             message_reader=ScriptedReader(script), expression_reviewer=reviewer)
     try:
-        return pipe.process(REPRODUCE, "reader")
+        return pipe.process(REPRODUCE, "reader"), reviewer
     finally:
         pipe.close()
 
 
-def test_a_requested_reproduction_is_delivered_and_an_unrequested_echo_is_still_caught():
+def test_a_requested_reproduction_is_not_reported_and_an_unrequested_echo_is_reported():
     asked = reading(task(ASKING, user_value=0.8, effort=0.02, reproduce=SENTENCE))
-    delivered = reproduction_turn(asked, SENTENCE)
+    delivered, reviewer = reproduction_turn(asked, SENTENCE)
     assert delivered.response == SENTENCE and delivered.debug.delivery_outcome == "delivered"
-    assert "user_message_echo" not in delivered.debug.dignity_issues and delivered.debug.generation_attempts == 1
-    # The same reply to the same message, when the reading reports no such request.
-    echoed = reproduction_turn(plain(REPRODUCE), SENTENCE)
-    assert echoed.response != SENTENCE and "user_message_echo" in echoed.debug.dignity_issues
-    # Exactly that span: a copy that runs on into the rest of the message is an echo.
-    beyond = reproduction_turn(asked, REPRODUCE)
-    assert beyond.response != REPRODUCE and "user_message_echo" in beyond.debug.dignity_issues
+    assert delivered.debug.generation_attempts == 1
+    assert "draft_repetitions" not in reviewer.calls[0][1]
+    # The same reply to the same message, when the reading reports no such request: deliverable,
+    # and the reviewer is told of the copy as data.
+    echoed, reviewer_plain = reproduction_turn(plain(REPRODUCE), SENTENCE)
+    assert echoed.response == SENTENCE and echoed.debug.generation_attempts == 1
+    assert [n["kind"] for n in reviewer_plain.calls[0][1]["draft_repetitions"]] == ["user_message_opening"]
+    # Exactly that span: a copy that runs on into the rest of the message is reported.
+    beyond, reviewer_beyond = reproduction_turn(asked, REPRODUCE)
+    assert beyond.response == REPRODUCE and beyond.debug.generation_attempts == 1
+    assert [n["kind"] for n in reviewer_beyond.calls[0][1]["draft_repetitions"]] == ["user_message_whole"]
     # And only when the decision undertook that component: here it costs too much to be taken up.
-    declined = reproduction_turn(reading(task(ASKING, user_value=0, effort=1, autonomy_cost=1, reproduce=SENTENCE)),
-                                 SENTENCE)
+    declined, reviewer_declined = reproduction_turn(
+        reading(task(ASKING, user_value=0, effort=1, autonomy_cost=1, reproduce=SENTENCE)), SENTENCE)
     assert not declined.debug.turn_decision.grants
-    assert declined.response != SENTENCE and "user_message_echo" in declined.debug.dignity_issues
+    assert declined.response == SENTENCE and declined.debug.generation_attempts == 1
+    assert [n["kind"] for n in reviewer_declined.calls[0][1]["draft_repetitions"]] == ["user_message_opening"]
 
 
 def test_the_reproduction_exemption_is_exactly_the_reported_span():
-    def echo(reply, copies=(), history=()):
-        return [issue.code for issue in local_issues(reply, user_message=REPRODUCE, recent_context=history,
-                                                     requested_copies=copies)]
+    def notes(reply, copies=(), history=()):
+        assert local_issues(reply, user_message=REPRODUCE, recent_context=history, requested_copies=copies) == []
+        return [note.kind for note in draft_repetitions(reply, user_message=REPRODUCE, recent_context=history,
+                                                        requested_copies=copies)]
 
-    assert echo(SENTENCE) == ["user_message_echo"] and echo(SENTENCE, (SENTENCE,)) == []
-    assert echo("the quick brown fox jumps over the lazy dog", (SENTENCE,)) == []      # the same words
-    assert echo(f"{SENTENCE} And more of my own.", (SENTENCE,)) == []
-    assert echo(REPRODUCE, (SENTENCE,)) == ["user_message_echo"]                        # the whole message
-    assert echo(REPRODUCE, (REPRODUCE,)) == []
-    assert echo(SENTENCE, ("An unrelated sentence the person wanted back.",)) == ["user_message_echo"]
+    assert notes(SENTENCE) == ["user_message_opening"] and notes(SENTENCE, (SENTENCE,)) == []
+    assert notes("the quick brown fox jumps over the lazy dog", (SENTENCE,)) == []      # the same words
+    assert notes(f"{SENTENCE} And more of my own.", (SENTENCE,)) == []
+    assert notes(REPRODUCE, (SENTENCE,)) == ["user_message_whole"]                        # the whole message
+    assert notes(REPRODUCE, (REPRODUCE,)) == []
+    assert notes(SENTENCE, ("An unrelated sentence the person wanted back.",)) == ["user_message_opening"]
     # Text given in an earlier turn and asked for now.
     earlier = [{"role": "user", "content": "Remember this line: salt keeps what the tide forgets."}]
     line = "Remember this line: salt keeps what the tide forgets."
-    assert [i.code for i in local_issues(line, user_message="Now repeat it.", recent_context=earlier)] == [
-        "user_message_echo"]
-    assert local_issues(line, user_message="Now repeat it.", recent_context=earlier, requested_copies=(line,)) == []
-    # A repeat of the character's own earlier reply stays a repeat, requested or not.
+    assert [n.kind for n in draft_repetitions(line, user_message="Now repeat it.", recent_context=earlier)] == [
+        "user_message_opening"]
+    assert draft_repetitions(line, user_message="Now repeat it.", recent_context=earlier, requested_copies=(line,)) == []
+    # A copy the person asked for is not reported even if it matches an earlier reply; unrequested still is.
     said = [{"role": "assistant", "content": SENTENCE}]
-    assert "stale_response" in echo(SENTENCE, (SENTENCE,), said)
+    assert notes(SENTENCE, (SENTENCE,), said) == []
+    assert "earlier_reply_whole" in notes(SENTENCE, (), said)
 
 
 def test_a_reproduction_span_stands_only_when_it_quotes_the_person():
@@ -913,8 +921,12 @@ def test_a_learning_request_in_another_language_is_taken_from_the_reading_and_a_
     assert receipt.tool_name == LEARNING and receipt.success and receipt.metadata["component_id"] == work.component.id
     assert pending is None
     with LifeHistoryStore(config) as store:
-        experience, = store.list_experiences(limit=5)
-    assert experience["source_type"] == "conversation_learning_text" and "mareas" in experience["raw_excerpt"]
+        assert store.list_experiences(limit=5) == []
+        pending, = store.pending_development()
+        payload = json.loads(
+            store._conn.execute("SELECT payload_json FROM pending_development").fetchone()["payload_json"]
+        )
+    assert pending["source_type"] == "conversation_learning_text" and "mareas" in payload["text"]
 
 
 def test_learning_material_at_an_address_is_fetched_from_the_address_the_person_wrote(tmp_path, monkeypatch):
@@ -942,8 +954,9 @@ def test_learning_material_at_an_address_is_fetched_from_the_address_the_person_
     receipt, = records[0][0].tool_trace.executed_results
     assert receipt.success and fetched == [address] and receipt.metadata["arguments"] == {"url": address}
     with LifeHistoryStore(config) as store:
-        experience, = store.list_experiences(limit=5)
-    assert experience["source_ref"] == address and experience["source_type"] == "conversation_learning_url"
+        assert store.list_experiences(limit=5) == []
+        pending, = store.pending_development()
+    assert pending["source_ref"] == address and pending["source_type"] == "conversation_learning_url"
 
 
 def test_wording_alone_never_starts_learning(tmp_path, monkeypatch):
@@ -974,8 +987,12 @@ def test_a_learning_request_without_material_fails_truthfully_and_the_material_c
     receipt, = given.tool_trace.executed_results
     assert receipt.success and cleared is None
     with LifeHistoryStore(config) as store:
-        experience, = store.list_experiences(limit=5)
-    assert experience["raw_excerpt"].startswith("Las mareas enseñan paciencia")
+        assert store.list_experiences(limit=5) == []
+        pending, = store.pending_development()
+        payload = json.loads(
+            store._conn.execute("SELECT payload_json FROM pending_development").fetchone()["payload_json"]
+        )
+    assert payload["text"].startswith("Las mareas enseñan paciencia")
 
 
 def test_the_learning_request_exists_only_inside_its_grant_and_reads_no_wording():
@@ -1485,16 +1502,18 @@ def test_what_is_unavailable_is_reported_for_a_task_that_names_no_capability_onl
 
 def test_a_reproduction_that_is_the_whole_span_or_stands_on_talk_does_not_waive_the_copy_check():
     whole = SENTENCE
-    # A conversation component whose reproduce equals its span: an echo of it is still an echo.
+    # A conversation component whose reproduce equals its span: not exempted, reported to reviewer.
     for script in (reading(conversation(whole, reproduce=whole)),
                    reading(task(whole, user_value=0.9, effort=0.02, reproduce=whole))):
+        reviewer = ScriptedReviewer(passed())
         pipe = CognitivePipeline(ReadingBackend(drafts=[whole, "I would rather answer in my own words."]),
-                                 message_reader=ScriptedReader(script), expression_reviewer=ScriptedReviewer(passed()))
+                                 message_reader=ScriptedReader(script), expression_reviewer=reviewer)
         try:
             echoed = pipe.process(whole, "reader")
         finally:
             pipe.close()
-        assert echoed.response != whole and "user_message_echo" in echoed.debug.dignity_issues
+        assert echoed.response == whole and echoed.debug.generation_attempts == 1
+        assert [n["kind"] for n in reviewer.calls[0][1]["draft_repetitions"]] == ["user_message_whole"]
         assert echoed.debug.appraisal_frame.reproductions == ()
     talk = read(REPRODUCE, conversation(REPRODUCE, reproduce=SENTENCE))
     assert talk.reproductions == () and refs(talk) == ["reading:reproduction_not_task:c0"]
@@ -1721,8 +1740,12 @@ def test_learning_material_is_the_message_without_the_asking_span_and_is_never_c
     receipt, = records[0][0].tool_trace.executed_results
     assert receipt.success
     with LifeHistoryStore(config) as store:
-        experience, = store.list_experiences(limit=5)
-    assert experience["raw_excerpt"].startswith("Las mareas enseñan paciencia")
+        assert store.list_experiences(limit=5) == []
+        pending, = store.pending_development()
+        payload = json.loads(
+            store._conn.execute("SELECT payload_json FROM pending_development").fetchone()["payload_json"]
+        )
+    assert payload["text"].startswith("Las mareas enseñan paciencia")
 
 
 # ---------------------------------------------------------------------------

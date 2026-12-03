@@ -89,7 +89,8 @@ def _distinct_text(items) -> str:
     return "\n".join(lines.values())
 
 
-def conversation_sources(current_self: dict, context: dict, energy: float) -> dict[str, dict]:
+def conversation_sources(current_self: dict, context: dict, energy: float,
+                         *, include_questions: bool = False) -> dict[str, dict]:
     """Retained subjects, not a second agenda selector or new personality seed."""
     sources = {}
     for domain in ("interests", "opinions", "preferences"):
@@ -124,17 +125,18 @@ def conversation_sources(current_self: dict, context: dict, energy: float) -> di
             "strength": _weight(goal.get("priority", 1.0)), "domain": "goals",
             "evidence_refs": [str(goal["id"]), *([goal["source_ref"]] if goal.get("source_ref") else [])],
         }
-    for question in context.get("questions", []):
-        if question.get("status") not in {"open", "pursuing"} or not question.get("prompt_text"):
-            continue
-        target = current_self.get("drives", {}).get(question.get("target_drive") or "curiosity", {}).get("value", 0)
-        curiosity = current_self.get("traits", {}).get("curious", 0)
-        strength = _weight(question.get("priority", 0)) * max(_weight(target), _weight(curiosity))
-        if strength:
-            sources[f"question:{question['id']}"] = {
-                "content": question["prompt_text"], "reason": question.get("rationale") or question["prompt_text"],
-                "strength": strength, "domain": "questions", "evidence_refs": [f"question:{question['id']}"],
-            }
+    if include_questions:
+        for question in context.get("questions", []):
+            if question.get("status") not in {"open", "pursuing"} or not question.get("prompt_text"):
+                continue
+            target = current_self.get("drives", {}).get(question.get("target_drive") or "curiosity", {}).get("value", 0)
+            curiosity = current_self.get("traits", {}).get("curious", 0)
+            strength = _weight(question.get("priority", 0)) * max(_weight(target), _weight(curiosity))
+            if strength:
+                sources[f"question:{question['id']}"] = {
+                    "content": question["prompt_text"], "reason": question.get("rationale") or question["prompt_text"],
+                    "strength": strength, "domain": "questions", "evidence_refs": [f"question:{question['id']}"],
+                }
     fatigue = 1 - energy
     sources["resource:energy"] = {"content": f"Remaining energy: {energy:.4f}",
         "reason": "Conserve remaining resources.", "strength": fatigue ** 2,
@@ -145,7 +147,8 @@ def conversation_sources(current_self: dict, context: dict, energy: float) -> di
 def conversation_proposals(current_self: dict, context: dict, components: tuple, energy: float,
                            estimates=(), delivered: dict | None = None,
                            turn_away: tuple[float, float, float] | None = None,
-                           can_leave: bool = True) -> tuple[SelfProposal, ...]:
+                           can_leave: bool = True,
+                           *, include_questions: bool = False) -> tuple[SelfProposal, ...]:
     """Generate grounded alternatives; content survives selection verbatim as data.
 
     Deterministic sources keep the path useful without optional inference. The
@@ -167,7 +170,7 @@ def conversation_proposals(current_self: dict, context: dict, components: tuple,
     runtime is attached): ``leave`` is then not an option at all.
     """
     delivered = delivered or {}
-    sources = conversation_sources(current_self, context, energy)
+    sources = conversation_sources(current_self, context, energy, include_questions=include_questions)
     ids = {c.id for c in components}
     proposals = {}
 
@@ -214,9 +217,10 @@ def conversation_proposals(current_self: dict, context: dict, components: tuple,
         except (TypeError, ValueError):
             return
 
+    pursue_domains = {"interests", "questions", "goals"} if include_questions else {"interests", "goals"}
     for ref, record in sources.items():
         domain = record["domain"]
-        if domain in {"interests", "questions", "goals"} and not record.get("negative"):
+        if domain in pursue_domains and not record.get("negative"):
             add("pursue", [ref], record["reason"])
         elif domain == "opinions":
             add("share", [ref], record["reason"], effort=0.15)
@@ -261,7 +265,8 @@ def conversation_proposals(current_self: dict, context: dict, components: tuple,
 
 
 def ground_conversation_allocation(personality: Personality, state: DecisionState, context: dict,
-                                  components: tuple, proposals: tuple, *, outside: tuple = ()) -> tuple[DecisionState, tuple]:
+                                  components: tuple, proposals: tuple, *, outside: tuple = (),
+                                  include_questions: bool = False) -> tuple[DecisionState, tuple]:
     """Project the commitments and competing uses of time that the joint choice does not itself weigh.
 
     ``proposals`` are the alternatives that go into the same joint choice as the
@@ -273,7 +278,7 @@ def ground_conversation_allocation(personality: Personality, state: DecisionStat
     the opportunity cost.
     """
     current_self = json.loads(personality.self_state_json) if personality.self_state_json else {}
-    sources = conversation_sources(current_self, context, state.energy)
+    sources = conversation_sources(current_self, context, state.energy, include_questions=include_questions)
     commitments = {ref: record for ref, record in sources.items() if record["domain"] == "goals"}
     refs = tuple(dict.fromkeys(ref for key, record in commitments.items() for ref in (key, *record["evidence_refs"])))
     alternatives = [(sum(v for _, v in proposal_terms(p, personality, state))

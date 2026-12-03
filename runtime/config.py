@@ -183,12 +183,7 @@ class RuntimeConfig:
     mcp_tool_categories: dict[str, str] = field(default_factory=dict)
     mcp_strict_categories: bool = False
 
-    # Learning schedule (Sprint 5). The LearningBudget caps how often OpenRook can
-    # surface an open question to the user inside chat. Metabolism min elapsed
-    # days is the rate limit on the wall-clock reflection tick.
-    learning_budget_kind: str = "local"        # "local" | "cloud" (cloud not yet implemented)
-    learning_max_questions_per_day: int = 3
-    learning_max_seconds_per_day: float = 1800.0
+    # Metabolism min elapsed days is the rate limit on the wall-clock drive-decay tick.
     metabolism_min_elapsed_days: float = 1.0
 
     # Self-action layer (v0.30). The pipeline runs a self-intent proposer
@@ -276,17 +271,6 @@ class RuntimeConfig:
         if (isinstance(self.life_actions_per_wake, bool) or not isinstance(self.life_actions_per_wake, int)
                 or self.life_actions_per_wake < 0):
             raise ValueError("The most tool actions per wake is a whole number, zero or more")
-
-    def learning_budget(self):
-        """Build a LearningBudget instance from the configured settings."""
-        from runtime.learning_budget import from_config as _budget_from_config
-        return _budget_from_config({
-            "budget": self.learning_budget_kind,
-            "local": {
-                "max_questions_per_day": self.learning_max_questions_per_day,
-                "max_seconds_per_day": self.learning_max_seconds_per_day,
-            },
-        })
 
     @classmethod
     def from_yaml(cls, path: str) -> RuntimeConfig:

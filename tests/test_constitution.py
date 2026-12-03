@@ -111,7 +111,7 @@ def test_prompt_context_returns_empty_constitution_when_unset(tmp_path):
 # Generator section rendering
 # ---------------------------------------------------------------------------
 
-def test_life_history_section_renders_the_letter_above_beliefs():
+def test_life_history_section_renders_the_letter_without_legacy_beliefs():
     from core.dual_process.generator import _build_life_history_section
 
     class Stub:
@@ -126,18 +126,16 @@ def test_life_history_section_renders_the_letter_above_beliefs():
         skill_context = {}
 
     rendered = _build_life_history_section(Stub())
-    assert "## Life History / Evolving Worldview" in rendered
-    assert "## A letter from the owner (private)" in rendered
+    assert "## A letter from the owner" in rendered
+    assert "(private)" not in rendered
     assert "The owner wrote this to you:" in rendered
     assert "Stable orientation about architecture." in rendered
-    # The letter must appear before the beliefs section
-    constitution_idx = rendered.index("Stable orientation about architecture.")
-    beliefs_idx = rendered.index("Current beliefs:")
-    assert constitution_idx < beliefs_idx
+    assert "Current beliefs:" not in rendered
+    assert "I value autonomy." not in rendered
 
 
 def test_life_history_section_renders_when_only_the_letter_is_set():
-    """A letter alone should produce its section; empty beliefs/drives
+    """A letter alone should produce its section; empty drives
     must not collapse it to empty."""
     from core.dual_process.generator import _build_life_history_section
 
@@ -151,7 +149,8 @@ def test_life_history_section_renders_when_only_the_letter_is_set():
         skill_context = {}
 
     rendered = _build_life_history_section(Stub())
-    assert "## A letter from the owner (private)" in rendered
+    assert "## A letter from the owner" in rendered
+    assert "(private)" not in rendered
     assert "Care about clarity." in rendered
 
 

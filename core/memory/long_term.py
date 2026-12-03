@@ -13,8 +13,10 @@ No LLM calls. Database + math only.
 
 from __future__ import annotations
 
+import json
 import math
 import sqlite3
+from typing import Any
 from core.clock import clock as time
 
 from config.loader import get_config
@@ -31,6 +33,7 @@ from core.types import LongTermEntry, ModulatorState
 # ---------------------------------------------------------------------------
 
 SPIKE_WEIGHT = 3.0  # multiplier for spike entries (internal, not config-driven)
+PENDING_SESSION_ATTEMPTS = 3  # matches runtime.life_history.PENDING_ATTEMPTS
 
 
 def _constants():
@@ -103,6 +106,28 @@ class LongTermMemory:
             ON memories (spike, timestamp DESC)
             """
         )
+        self._conn.execute("""
+            CREATE TABLE IF NOT EXISTS pending_sessions (
+                episode_id TEXT PRIMARY KEY,
+                source_person TEXT NOT NULL DEFAULT '',
+                created_at REAL NOT NULL,
+                short_term_json TEXT NOT NULL,
+                conversation_json TEXT NOT NULL,
+                spikes_already_stored INTEGER NOT NULL DEFAULT 1,
+                attempts INTEGER NOT NULL DEFAULT 0,
+                status TEXT NOT NULL DEFAULT 'waiting',
+                reason TEXT NOT NULL DEFAULT '',
+                queue_seq INTEGER NOT NULL DEFAULT 0
+            )
+        """)
+        pending_cols = {
+            row["name"]
+            for row in self._conn.execute("PRAGMA table_info(pending_sessions)").fetchall()
+        }
+        if "queue_seq" not in pending_cols:
+            self._conn.execute(
+                "ALTER TABLE pending_sessions ADD COLUMN queue_seq INTEGER NOT NULL DEFAULT 0"
+            )
         self._conn.commit()
 
     # ------------------------------------------------------------------
@@ -341,6 +366,173 @@ class LongTermMemory:
             (f"%{topic}%",),
         ).fetchall()
         return [self._row_to_entry(row) for row in rows]
+
+    # ------------------------------------------------------------------
+    # Pending ended-session episodes (waiting for a reachable model)
+    # ------------------------------------------------------------------
+
+    def save_pending_session(
+        self,
+        *,
+        episode_id: str,
+        source_person: str,
+        short_term_entries: list[dict[str, Any]],
+        conversation_history: list[dict[str, str]],
+        spikes_already_stored: bool = True,
+        reason: str = "model_unreachable",
+        tried: bool = False,
+        max_attempts: int = PENDING_SESSION_ATTEMPTS,
+    ) -> str:
+        """Persist an ended session whose digest could not be made yet.
+
+        Stored separately from ``memories`` so nothing is fabricated in place
+        of a missing digest and future conversations never absorb its events.
+        ``tried`` is True only when a model was actually reached and answered
+        with unusable output; when no model could be reached, ``attempts`` stays
+        unchanged (0 on initial save).
+        """
+        increment = int(bool(tried))
+        self._conn.execute(
+            """
+            INSERT INTO pending_sessions
+            (episode_id, source_person, created_at, short_term_json,
+             conversation_json, spikes_already_stored, attempts, status, reason, queue_seq)
+            VALUES (?, ?, ?, ?, ?, ?, ?, 'waiting', ?, 0)
+            ON CONFLICT(episode_id) DO UPDATE SET
+                short_term_json = excluded.short_term_json,
+                conversation_json = excluded.conversation_json,
+                attempts = attempts + excluded.attempts,
+                reason = excluded.reason
+            """,
+            (
+                episode_id,
+                source_person,
+                time.time(),
+                json.dumps(short_term_entries, ensure_ascii=False),
+                json.dumps(conversation_history, ensure_ascii=False),
+                1 if spikes_already_stored else 0,
+                increment,
+                reason,
+            ),
+        )
+        row = self._conn.execute(
+            "SELECT attempts, status FROM pending_sessions WHERE episode_id = ?",
+            (episode_id,),
+        ).fetchone()
+        attempts = int(row["attempts"]) if row is not None else increment
+        current_status = str(row["status"]) if row is not None else "waiting"
+        next_status = "failed" if attempts >= max_attempts else current_status
+        if row is not None and next_status != current_status:
+            self._conn.execute(
+                "UPDATE pending_sessions SET status = ? WHERE episode_id = ?",
+                (next_status, episode_id),
+            )
+        self._conn.commit()
+        return next_status
+
+    def has_pending_sessions(self) -> bool:
+        row = self._conn.execute(
+            "SELECT 1 FROM pending_sessions WHERE status = 'waiting' LIMIT 1"
+        ).fetchone()
+        return row is not None
+
+    def get_pending_session(self, episode_id: str) -> dict[str, Any] | None:
+        row = self._conn.execute(
+            "SELECT * FROM pending_sessions WHERE episode_id = ?",
+            (episode_id,),
+        ).fetchone()
+        return self._row_to_pending_session(row) if row is not None else None
+
+    def list_pending_sessions(
+        self,
+        *,
+        status: str = "waiting",
+        queue_order: bool = False,
+    ) -> list[dict[str, Any]]:
+        order = (
+            "queue_seq ASC, created_at ASC, episode_id ASC"
+            if queue_order
+            else "created_at ASC, episode_id ASC"
+        )
+        if status:
+            rows = self._conn.execute(
+                f"SELECT * FROM pending_sessions WHERE status = ? ORDER BY {order}",
+                (status,),
+            ).fetchall()
+        else:
+            rows = self._conn.execute(
+                f"SELECT * FROM pending_sessions ORDER BY {order}"
+            ).fetchall()
+        return [self._row_to_pending_session(row) for row in rows]
+
+    def mark_pending_session_attempt(
+        self,
+        episode_id: str,
+        *,
+        reason: str = "unusable_answer",
+        max_attempts: int = PENDING_SESSION_ATTEMPTS,
+    ) -> str:
+        row = self._conn.execute(
+            "SELECT attempts FROM pending_sessions WHERE episode_id = ?",
+            (episode_id,),
+        ).fetchone()
+        if row is None:
+            return "missing"
+        attempts = int(row["attempts"]) + 1
+        next_status = "failed" if attempts >= max_attempts else "waiting"
+        self._conn.execute(
+            "UPDATE pending_sessions SET attempts = ?, status = ?, reason = ? WHERE episode_id = ?",
+            (attempts, next_status, reason, episode_id),
+        )
+        self._conn.commit()
+        return next_status
+
+    def defer_pending_session(self, episode_id: str) -> None:
+        """Move a waiting episode behind younger waiting episodes without counting an attempt."""
+        row = self._conn.execute(
+            "SELECT status FROM pending_sessions WHERE episode_id = ?",
+            (episode_id,),
+        ).fetchone()
+        if row is None or row["status"] != "waiting":
+            return
+        waiting_count = int(
+            self._conn.execute(
+                "SELECT COUNT(*) FROM pending_sessions WHERE status = 'waiting'"
+            ).fetchone()[0]
+        )
+        if waiting_count <= 1:
+            return
+        next_seq = int(
+            self._conn.execute(
+                "SELECT COALESCE(MAX(queue_seq), 0) + 1 FROM pending_sessions"
+            ).fetchone()[0]
+        )
+        self._conn.execute(
+            "UPDATE pending_sessions SET queue_seq = ? WHERE episode_id = ?",
+            (next_seq, episode_id),
+        )
+        self._conn.commit()
+
+    def delete_pending_session(self, episode_id: str) -> None:
+        self._conn.execute(
+            "DELETE FROM pending_sessions WHERE episode_id = ?",
+            (episode_id,),
+        )
+        self._conn.commit()
+
+    @staticmethod
+    def _row_to_pending_session(row: sqlite3.Row) -> dict[str, Any]:
+        return {
+            "episode_id": row["episode_id"],
+            "source_person": row["source_person"],
+            "created_at": row["created_at"],
+            "short_term": json.loads(row["short_term_json"]),
+            "conversation_history": json.loads(row["conversation_json"]),
+            "spikes_already_stored": bool(row["spikes_already_stored"]),
+            "attempts": int(row["attempts"]),
+            "status": row["status"],
+            "reason": row["reason"],
+        }
 
     # ------------------------------------------------------------------
     # Helpers

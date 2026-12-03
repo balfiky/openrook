@@ -64,18 +64,31 @@ class CharacterVector:
     trace_id: str = ""
 
 
+def is_legacy_evolution_event(item: Any) -> bool:
+    """Return True for old prepared belief or future-behaviour evolution rows."""
+    if not isinstance(item, dict):
+        return False
+    return item.get("domain") == "belief" or item.get("subject") == "future_behavior"
+
+
 def assemble_character_vector(ctx: PipelineContext) -> CharacterVector:
     """Assemble a pure deterministic vector from already-loaded context."""
     life = ctx.life_history_context if isinstance(ctx.life_history_context, dict) else {}
-    beliefs = [
-        WeightedBelief(
-            key=str(item.get("key") or item.get("subject") or "belief"),
-            statement=str(item.get("statement") or item.get("after_state") or ""),
-            confidence=_clamp_float(item.get("confidence"), 0.0),
-            evidence=str(item.get("evidence") or ""),
-        )
-        for item in _as_dicts(life.get("beliefs"))
-    ]
+    research = bool(getattr(ctx, "research_mode", False))
+
+    beliefs = (
+        [
+            WeightedBelief(
+                key=str(item.get("key") or item.get("subject") or "belief"),
+                statement=str(item.get("statement") or item.get("after_state") or ""),
+                confidence=_clamp_float(item.get("confidence"), 0.0),
+                evidence=str(item.get("evidence") or ""),
+            )
+            for item in _as_dicts(life.get("beliefs"))
+        ]
+        if research
+        else []
+    )
 
     drive_rows = _as_dicts(life.get("all_drives")) or _as_dicts(life.get("drives"))
     drives: dict[str, DriveSnapshot] = {}
@@ -111,6 +124,18 @@ def assemble_character_vector(ctx: PipelineContext) -> CharacterVector:
         relational.extend(loop.description for loop in ctx.relationship_context.active_loops)
         relational.extend(event.summary for event in ctx.relationship_context.recent_events)
 
+    raw_evolution = _as_dicts(life.get("recent_evolution"))
+    formative_experiences = (
+        raw_evolution
+        if research
+        else [item for item in raw_evolution if not is_legacy_evolution_event(item)]
+    )
+    dispositions = (
+        [str(item) for item in (life.get("dispositions") or []) if str(item).strip()]
+        if research
+        else []
+    )
+
     vector = CharacterVector(
         short_term=[
             entry.event.event_type.value for entry in ctx.short_term_history
@@ -120,13 +145,11 @@ def assemble_character_vector(ctx: PipelineContext) -> CharacterVector:
         modulator=dict(ctx.modulator_snapshot or {}),
         beliefs=beliefs,
         drives=drives,
-        formative_experiences=_as_dicts(life.get("recent_evolution")),
+        formative_experiences=formative_experiences,
         self_traits=self_traits,
         skill_state=ctx.skill_context if isinstance(ctx.skill_context, dict) else {},
         conflict_resolutions=_resolve_drive_conflicts(drives),
-        dispositions=[
-            str(item) for item in (life.get("dispositions") or []) if str(item).strip()
-        ],
+        dispositions=dispositions,
     )
     trace_id = _stable_hash(vector)
     return replace(vector, trace_id=trace_id)

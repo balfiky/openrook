@@ -29,6 +29,11 @@ from typing import Any, Callable
 
 import httpx
 
+from core.tool_failures import (
+    OPERATIONAL_FAILURE_KEY,
+    OperationalToolError,
+    classify_operational_exception,
+)
 from core.types import ToolCapability, ToolCategory, ToolResult
 from openrook_tools.executor import ToolHandler
 
@@ -157,6 +162,7 @@ def _no_data_dir(name: str) -> ToolResult:
         success=False,
         output="",
         error="No data_dir configured for self-actions.",
+        metadata={OPERATIONAL_FAILURE_KEY: "not_configured"},
     )
 
 
@@ -272,14 +278,34 @@ def _verify(context: SelfActionContext, args: dict[str, Any]) -> ToolResult:
         return ToolResult(tool_name=name, success=False, output="",
                           error="claim is required")
     if context.web_executor is None:
-        return ToolResult(tool_name=name, success=False, output="",
-                          error="web_executor not configured; cannot verify online")
+        return ToolResult(
+            tool_name=name,
+            success=False,
+            output="",
+            error="web_executor not configured; cannot verify online",
+            metadata={OPERATIONAL_FAILURE_KEY: "not_configured"},
+        )
     try:
         result = context.web_executor({"query": claim})
-    except Exception as exc:
+    except OperationalToolError as exc:
         return ToolResult(
-            tool_name=name, success=False, output="",
+            tool_name=name,
+            success=False,
+            output="",
             error=f"web.search failed: {type(exc).__name__}: {exc}",
+            metadata={OPERATIONAL_FAILURE_KEY: exc.code},
+        )
+    except Exception as exc:
+        metadata: dict[str, Any] = {}
+        op_code = classify_operational_exception(exc)
+        if op_code:
+            metadata[OPERATIONAL_FAILURE_KEY] = op_code
+        return ToolResult(
+            tool_name=name,
+            success=False,
+            output="",
+            error=f"web.search failed: {type(exc).__name__}: {exc}",
+            metadata=metadata,
         )
     return ToolResult(
         tool_name=name,
@@ -307,11 +333,17 @@ def _alert_owner(context: SelfActionContext, args: dict[str, Any]) -> ToolResult
             success=False,
             output="",
             error="owner_chat_id not configured",
+            metadata={OPERATIONAL_FAILURE_KEY: "not_configured"},
         )
     token = (context.telegram_token or "").strip()
     if not token:
-        return ToolResult(tool_name=name, success=False, output="",
-                          error="telegram_token not configured; cannot alert")
+        return ToolResult(
+            tool_name=name,
+            success=False,
+            output="",
+            error="telegram_token not configured; cannot alert",
+            metadata={OPERATIONAL_FAILURE_KEY: "missing_credential"},
+        )
     text = f"[OpenRook alert] {reason}\n\n{detail}"
     if len(text) > _MAX_ALERT_LEN:
         text = text[: _MAX_ALERT_LEN - 3] + "..."
@@ -322,9 +354,16 @@ def _alert_owner(context: SelfActionContext, args: dict[str, Any]) -> ToolResult
         )
         resp.raise_for_status()
     except httpx.HTTPError as exc:
+        metadata = {}
+        op_code = classify_operational_exception(exc)
+        if op_code:
+            metadata[OPERATIONAL_FAILURE_KEY] = op_code
         return ToolResult(
-            tool_name=name, success=False, output="",
+            tool_name=name,
+            success=False,
+            output="",
             error=f"telegram send failed: {type(exc).__name__}: {exc}",
+            metadata=metadata,
         )
     return ToolResult(
         tool_name=name,

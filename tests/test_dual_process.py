@@ -124,19 +124,20 @@ class TestBuildSystemPrompt:
                 ],
                 "recent_evolution": [
                     {
-                        "domain": "worldview",
-                        "subject": "future_behavior",
-                        "after_state": "Ask what an experience should change.",
-                        "reason": "Experience made learning identity-level.",
+                        "domain": "opinions",
+                        "subject": "continuity",
+                        "after_state": "Grounded opinion shift from experience.",
+                        "reason": "Direct quoted evidence.",
                     }
                 ],
             },
         )
         prompt = build_system_prompt(ctx)
         assert "Durable Character State" in prompt
-        assert "Autonomy grows through retained experience" in prompt
         assert "Drive[curiosity]: 0.62" in prompt
-        assert "Ask what an experience should change" in prompt
+        # Grounded evolution stays available; legacy beliefs are no longer injected into prompts.
+        assert "Grounded opinion shift from experience." in prompt
+        assert "Autonomy grows through retained experience" not in prompt
 
     def test_includes_enabled_skill_context(self):
         ctx = PipelineContext(

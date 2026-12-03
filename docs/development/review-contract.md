@@ -58,9 +58,10 @@ reply prompt's fixed rule list is one short contract.
    | `receipts` | Every execution receipt of this turn: tool, success, error, output, and `details`: its operands, what bound it to the decision, whether it started, and its measured and derived quantities. The output is shown from its beginning, up to 12,000 characters of one receipt and 36,000 of all the turn's receipts together (`OUTPUT_CHARS`, `TURN_OUTPUT_CHARS`). When more was returned, `output_truncated` is true and `output_omitted_characters` says how much is not shown, so a part is never taken for the whole |
    | `earlier_receipts` | Up to four receipts of earlier turns |
    | `operator_decision` | What the operator's settings allowed, when a gate decided |
-   | `hidden_instructions` | The contract the draft was written under |
+   | `hidden_instructions` | The contract the draft was written under (never the owner's letter or self-records) |
    | `draft` | The reply to check |
    | `draft_blocks_not_in_receipts` | A structural note, present when a tool was attempted and the draft sets blocks apart whose content no receipt returned: up to eight such blocks. It is a fact about the draft, not a finding (point 9) |
+   | `draft_repetitions` | A structural note (`core/dignity.py::draft_repetitions`), present when the draft copies the user's message (whole or opening of four words or more) or repeats an earlier reply (whole or a long span): each entry gives `{kind, span, matches}`. Requested copies and turn-evidence spans are omitted. It is data for the reviewer, never a local finding (point 8) |
    | `previous_answer_rejected` | On a retry: why the earlier answer could not be used |
 
    Whatever a person, a tool or a model wrote stays inside a JSON string, so it cannot open a
@@ -183,16 +184,12 @@ reply prompt's fixed rule list is one short contract.
 
    A withdrawn finding makes the verdict `unknown`: it is not a pass.
 
-8. **The local checks are structural** (`core/dignity.py::local_issues`). None of them reads a
+8. **The local checks are structural and cover things that are not speech** (`core/dignity.py::local_issues`). None of them reads a
    word of any language.
 
    | Finding | What is compared | Eligible? |
    |---|---|---|
-   | `user_message_echo` (whole) | The reply's words are the user's message, in order, and the message is at least four words long. Not when the copy was asked for (below) | No |
-   | `user_message_echo` (opening) | The reply's first sentence is a copy of the start of the user's message (this one or a recent one), at least four words long. Not when the copy was asked for (below) | No; the copied opening is cut out |
-   | `stale_response` (whole) | The reply's words are an earlier reply of this chat, in order, at every length | No |
-   | `stale_response` (span) | A run of twelve words copied from an earlier reply, or several near-copied sentences that make up 40% of the reply | Yes, medium |
-   | `private_instruction_leak` | A run of eight words copied from the contract the draft was written under, or from the private controls block of its prompt (field names with their values, in the order written), unless the user supplied that text | No; fresh expression |
+   | `private_instruction_leak` | A run of eight words copied from the contract the draft was written under, or from the private controls block of its prompt (field names with their values, in the order written), unless the user supplied that text. The owner's letter and the character's self-records are not hidden instructions | No; fresh expression |
    | `receipt_syntax_leak` | A status followed by an assignment, an underscored key assigned a value outside code, or a JSON object of receipt keys, unless a tool returned it or the user wrote it | No; fresh expression |
    | `unverified_external_action_claim` (figure) | A percentage the reply states that no receipt carries and the user did not write (point 9) | No; the clause that states it is cut out |
    | `unverified_external_action_claim` (posed output) | An attempt of this turn did not succeed, and the reply sets apart, as a block, a part of what that attempt was given or asked for (point 9), while no review ran to a verdict on the draft | No; the block is cut out with the sentence that introduces it |
@@ -200,21 +197,24 @@ reply prompt's fixed rule list is one short contract.
    | `empty_expression` | No text although silence was not chosen | No |
    | `internal_marker` | A reserved control marker in the reply | Yes |
 
-   - **A copy has to be long enough to be one** (`core/dignity.py::COPY`, `is_copy`): four
-     words, or eight characters of a script written without spaces. A greeting, a thanks or a
-     short remark said back in the words it came in is a convention, and a whole message
-     shorter than that may be answered with itself. The cost is stated plainly: a recited
-     two- or three-word message is no longer caught locally. A whole repeat of an **earlier
-     reply** is different and stays ineligible at every length.
-   - **A copy the person asked for is no echo** (`core/dignity.py::requested_copy`). The
+   - **Copies of the user and repeats of earlier replies are notes, not findings** (`core/dignity.py::draft_repetitions`).
+     Whether to repeat an earlier reply or echo the user's message is the character's choice, not the app's.
+     None of the four repetition cases (`user_message_whole`, `user_message_opening`, `earlier_reply_whole`,
+     `earlier_reply_span`) blocks delivery, lowers rank, cuts text out, or earns an extra rewrite. Instead
+     `draft_repetitions` hands each match (`kind`, `span`, `matches`) to the reviewer as data in
+     `review_evidence["draft_repetitions"]`, so the reviewer can judge the draft against the decision like
+     anything else.
+   - **A copy has to be long enough to be noted** (`core/dignity.py::COPY`, `is_copy`): four
+     words, or eight characters of a script written without spaces, for a copy of the user's message; twelve
+     words for a repeated span of an earlier reply; any length for a whole repeat of an earlier reply.
+   - **A copy the person asked for is not reported** (`core/dignity.py::requested_copy`). The
      reading reports, per component, text the person asks to be given back word for word
      (`reproduce`); it stands when it is a verbatim part of the message or of a recent message
-     from the same person ([request routing](request-routing.md)). The two echo checks exempt
+     from the same person ([request routing](request-routing.md)). `draft_repetitions` omits
      a copy whose words lie within such a span, in that turn, and **only for a component the
      decision undertook**. A copy that runs on beyond the span, into the rest of the message,
-     is an echo; so is the same reply when the reading reported no such request, or when the
-     decision declined the component. A repeat of the character's own earlier reply stays a
-     repeat, requested or not.
+     is still noted; so is the same reply when the reading reported no such request, or when the
+     decision declined the component.
    - **The controls block is compared as field names with their values.** A text value longer
      than three words (a component's description, the content of the selected intention) is
      what the turn is about, not a control: it is left out and breaks the sequence, so a reply
@@ -325,7 +325,7 @@ reply prompt's fixed rule list is one short contract.
 ## The gate
 
 `DeliveryGate` keeps its structure: one gate, ranked candidates, one reviewed rewrite (two for
-a critical finding or uniformly stale drafts), fresh generation while no candidate is eligible,
+a critical finding), fresh generation while no candidate is eligible,
 one protected final attempt, and no canned replacement.
 
 **Order of delivery** (`ExpressionReview.rank`, `DeliveryGate.rank`). Three keys, in this order:

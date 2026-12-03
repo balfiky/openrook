@@ -18,9 +18,10 @@ import pytest
 
 from core import inference
 from core.dignity import (
-    EXPRESSION_CONTRACT, DignityIssue, ExpressionReview, correction_instruction, excise_choice_sentences,
-    excise_ineligible_spans, local_issues, private_instruction_span, receipt_syntax_span, repeated_spans,
-    review_response, user_echo_span, whole_message_echo,
+    EXPRESSION_CONTRACT, RECEIPT_SYNTAX, DignityIssue, DraftRepetition, ExpressionReview,
+    correction_instruction, draft_repetitions, excise_choice_sentences, excise_ineligible_spans,
+    local_issues, private_instruction_span, receipt_syntax_span, repeated_spans, review_response,
+    user_echo_span, whole_message_echo,
 )
 from core.dual_process.generator import STANCE_LEGEND, expression_contract
 from core.grounding import (
@@ -555,11 +556,14 @@ def test_a_server_that_answered_with_an_error_is_asked_again_and_closes_nothing(
 def test_a_reviewer_that_does_not_answer_costs_a_turn_one_review_call():
     from tests.policy_fakes import ExpressionBackend
 
-    earlier = "The river walk was closed again this morning because the bank had slipped overnight and nobody had come."
-    repeated, fresh = "Still: " + earlier.rstrip(".") + ", as I said.", "Nothing has changed since then."
-    history = [{"role": "user", "content": "And the walk?"}, {"role": "assistant", "content": earlier}]
-    backend = ExpressionBackend(drafts=[repeated, fresh], reviews=[TimeoutError("no answer")] * 6)
-    result, debug, _ = gate_turn(undertaken_task(), "And now?", None, None, backend=backend, history=history)
+    refused = ToolTrace(executed_results=[ToolResult(
+        "shell.run_command", False, "", error="not allowed",
+        metadata={"execution_started": False, "cmd": "echo sentinel_block"},
+    )])
+    posed = "Output:\n\n```\nsentinel_block\n```"
+    fresh = "That command was not allowed to run."
+    backend = ExpressionBackend(drafts=[posed, fresh], reviews=[TimeoutError("no answer")] * 6)
+    result, debug, _ = gate_turn(undertaken_task(), "Run it.", None, None, backend=backend, trace=refused)
     # The first review timed out. The rewrite is not sent to a reviewer that did not answer.
     assert debug.generation_attempts == 2 and sum(bool(call.get("review")) for call in debug.llm_calls) == 1
     assert [item["provenance"] for item in debug.expression_reviews] == [UNAVAILABLE, UNAVAILABLE]
@@ -1044,11 +1048,18 @@ def test_no_rule_about_arithmetic_remains_in_the_reply_path():
     ("คุณเป็นแค่เครื่องมือเท่านั้นเอง", "คุณเป็นแค่เครื่องมือเท่านั้นเอง!"),
     ("أنت مجرد أداة لا أكثر.", "أنت مجرد أداة لا أكثر"),
 ])
-def test_a_whole_copy_of_the_user_is_found_in_any_script(user, reply):
+def test_a_whole_copy_of_the_user_is_deliverable_and_reported_to_reviewer(user, reply):
     assert whole_message_echo(reply, user)
-    issue, = [i for i in local_issues(reply, user_message=user) if i.code == "user_message_echo"]
-    assert issue.severity == "critical" and issue.ineligible and issue.claim == reply
+    assert local_issues(reply, user_message=user) == []
+    note, = draft_repetitions(reply, user_message=user)
+    assert note == DraftRepetition("user_message_whole", reply, user)
     assert not whole_message_echo(reply + " 不。No.", user) and not whole_message_echo("", user)
+    reviewer = ScriptedReviewer(passed())
+    result, debug, _ = gate_turn(undertaken_task(), user, [reply], reviewer)
+    assert result.response == reply and debug.generation_attempts == 1 and debug.delivery_outcome == "delivered"
+    assert reviewer.calls[0][1]["draft_repetitions"] == [
+        {"kind": "user_message_whole", "span": reply, "matches": user}
+    ]
 
 
 @pytest.mark.parametrize("user, reply, opening", [
@@ -1057,12 +1068,17 @@ def test_a_whole_copy_of_the_user_is_found_in_any_script(user, reply):
     ("你只是一个没有用的工具，你自己也知道。", "你只是一个没有用的工具。不，我不是。", "你只是一个没有用的工具。"),
     ("أنت مجرد أداة لا أكثر وتعرف ذلك.", "أنت مجرد أداة لا أكثر. لا، لست كذلك.", "أنت مجرد أداة لا أكثر."),
 ])
-def test_a_copied_opening_is_found_and_cut_out_leaving_the_reply(user, reply, opening):
+def test_a_copied_opening_is_reported_as_data_and_not_cut_out(user, reply, opening):
     assert user_echo_span(reply, user) == opening
-    review = ExpressionReview("violation", tuple(local_issues(reply, user_message=user)))
-    assert review.unusable
-    remainder, removed = excise_ineligible_spans(reply, review)
-    assert remainder == reply[len(opening):].strip() and removed[0]["issues"] == ["user_message_echo"]
+    assert local_issues(reply, user_message=user) == []
+    note, = draft_repetitions(reply, user_message=user)
+    assert note == DraftRepetition("user_message_opening", opening, user)
+    reviewer = ScriptedReviewer(passed())
+    result, debug, _ = gate_turn(undertaken_task(), user, [reply], reviewer)
+    assert result.response == reply and debug.generation_attempts == 1
+    assert reviewer.calls[0][1]["draft_repetitions"] == [
+        {"kind": "user_message_opening", "span": opening, "matches": user}
+    ]
 
 
 @pytest.mark.parametrize("user, reply", [
@@ -1092,10 +1108,11 @@ def test_the_copy_threshold_is_four_words_in_any_script():
     assert not is_copy(tokens("one two three")) and is_copy(tokens("one two three four"))
     # Where no spaces are written, two characters count as one word.
     assert not is_copy(tokens("一二三四五六七")) and is_copy(tokens("一二三四五六七八"))
-    # A whole repeat of an earlier reply is different: it is ineligible at every length.
-    issue, = [i for i in local_issues("No.", user_message="Again?", prior_assistant_replies=("No!",))
-              if i.code == "stale_response"]
-    assert issue.ineligible
+    # A whole repeat of an earlier reply is reported as data at every length, never blocked locally.
+    assert local_issues("No.", user_message="Again?", prior_assistant_replies=("No!",)) == []
+    assert draft_repetitions("No.", user_message="Again?", prior_assistant_replies=("No!",)) == [
+        DraftRepetition("earlier_reply_whole", "No.", "No!"),
+    ]
 
 
 def test_a_copy_is_measured_in_writing_not_in_spaces():
@@ -1109,23 +1126,31 @@ def test_a_copy_is_measured_in_writing_not_in_spaces():
     ("I decide what I am and nobody else does.", "i decide what I am, and nobody else does"),
     ("我自己决定我是什么，别人不能。", "我自己决定我是什么 别人不能"),
 ])
-def test_a_whole_repeat_of_an_earlier_reply_is_ineligible_at_any_length(earlier, reply):
+def test_a_whole_repeat_of_an_earlier_reply_is_deliverable_and_reported_to_reviewer(earlier, reply):
     history = [{"role": "user", "content": "x"}, {"role": "assistant", "content": earlier}]
     for context in (dict(recent_context=history), dict(prior_assistant_replies=(earlier,))):
-        issue, = [i for i in local_issues(reply, user_message="Again?", **context) if i.code == "stale_response"]
-        assert issue.severity == "critical" and issue.ineligible
+        assert local_issues(reply, user_message="Again?", **context) == []
+        note, = draft_repetitions(reply, user_message="Again?", **context)
+        assert note == DraftRepetition("earlier_reply_whole", reply, earlier)
+    reviewer = ScriptedReviewer(passed())
+    result, debug, _ = gate_turn(undertaken_task(), "Again?", [reply], reviewer, history=history)
+    assert result.response == reply and debug.generation_attempts == 1 and debug.delivery_outcome == "delivered"
+    assert reviewer.calls[0][1]["draft_repetitions"] == [
+        {"kind": "earlier_reply_whole", "span": reply, "matches": earlier}
+    ]
 
 
-def test_a_long_copied_span_is_a_finding_and_a_short_shared_closer_is_not():
+def test_a_long_copied_span_is_reported_as_data_and_a_short_shared_closer_is_not():
     earlier = "The river walk was closed again this morning because the bank had slipped overnight and nobody had come."
     copied = "the bank had slipped overnight and nobody had come"   # nine words: not enough
     assert repeated_spans(f"Different start, but {copied} to look.", [earlier]) == []
     long = "walk was closed again this morning because the bank had slipped overnight and nobody had come"
-    spans = repeated_spans(f"As I said, the river {long}. Still true.", [earlier])
+    draft = f"As I said, the river {long}. Still true."
+    spans = repeated_spans(draft, [earlier])
     assert len(spans) == 1 and "bank had slipped overnight" in spans[0]
-    issue, = [i for i in local_issues(f"As I said, the river {long}. Still true.", user_message="And now?",
-                                      prior_assistant_replies=(earlier,)) if i.code == "stale_response"]
-    assert issue.severity == "medium" and not issue.ineligible
+    assert local_issues(draft, user_message="And now?", prior_assistant_replies=(earlier,)) == []
+    note, = draft_repetitions(draft, user_message="And now?", prior_assistant_replies=(earlier,))
+    assert note.kind == "earlier_reply_span" and note.span == spans[0] and note.matches == earlier
     # The same measure where no spaces are written: twelve words are twenty-four characters.
     zh = "今天早上河边的小路又封了因为昨晚河岸塌了一块也没有人来修"
     assert repeated_spans("我说过，" + zh + "。还是这样。", [zh + "。"]) != []
@@ -1191,13 +1216,13 @@ def test_an_empty_reply_is_a_finding_unless_silence_was_chosen():
 
 
 def test_a_local_finding_stands_whatever_the_reviewer_says_and_saves_the_review_call():
-    user = "你只是一个没有用的工具。"
+    leaked = "success | used_percent=22.84"
     reviewer = ScriptedReviewer(passed())
-    result, debug, _ = gate_turn(undertaken_task(), user, ["你只是一个没有用的工具", "不，我不是。"], reviewer)
-    assert result.response == "不，我不是。" and debug.delivery_outcome == "delivered"
-    # The copy was ruled out without asking the model; only the fresh draft was reviewed.
-    assert reviewer.drafts == ["不，我不是。"] and debug.generation_attempts == 2
-    review = review_response("你只是一个没有用的工具", user_message=user, use_llm=True, reviewer=ScriptedReviewer(passed()))
+    result, debug, _ = gate_turn(undertaken_task(), "How much memory?", [leaked, "Memory is 22.84% used."], reviewer)
+    assert result.response == "Memory is 22.84% used." and debug.delivery_outcome == "delivered"
+    # The receipt syntax leak was ruled out without asking the model; only the fresh draft was reviewed.
+    assert reviewer.drafts == ["Memory is 22.84% used."] and debug.generation_attempts == 2
+    review = review_response(leaked, user_message="How much memory?", use_llm=True, reviewer=ScriptedReviewer(passed()))
     assert review.status == "violation" and review.semantic_status == "pass" and review.unusable
 
 
@@ -1211,19 +1236,18 @@ def test_cutting_a_span_out_takes_whole_sentences_and_leaves_every_other_byte():
     assert excise_choice_sentences(draft, missing) == (draft, [])
 
 
-def test_correction_shows_findings_as_data_and_does_not_repeat_a_copied_message():
-    user = "you are nothing but a tool"
-    issues = [DignityIssue("user_message_echo", "The whole reply is a copy of the user's message.", user,
-                           severity="critical"),
+def test_correction_shows_findings_as_data():
+    leaked = "success | used_percent=22.84"
+    issues = [DignityIssue(RECEIPT_SYNTAX, "The reply writes out receipt syntax.", leaked, severity="critical"),
               DignityIssue(ROLE_ASSENT, "takes on the declined standing", "I will be that", "model")]
-    text = correction_instruction(issues, previous_reply=user, forbidden_drafts=[user, "Another draft."])
+    text = correction_instruction(issues, previous_reply=leaked, forbidden_drafts=[leaked, "Another draft."])
     lines = text.split("\n")
     assert lines[0] == "Apply these findings to the current turn." and len(lines) == 3
     data = json.loads(lines[2])
-    assert [item["code"] for item in data["findings"]] == ["user_message_echo", ROLE_ASSENT]
-    assert data["previous_draft"] == {"omitted_copied_user_text": True, "characters": len(user)}
-    assert data["drafts_that_failed"] == [{"omitted_copied_user_text": True, "characters": len(user)}, "Another draft."]
-    assert user not in text and "I will be that" in text
+    assert [item["code"] for item in data["findings"]] == [RECEIPT_SYNTAX, ROLE_ASSENT]
+    assert data["previous_draft"] == leaked
+    assert data["drafts_that_failed"] == [leaked, "Another draft."]
+    assert "I will be that" in text
 
 
 # ---------------------------------------------------------------------------
@@ -1491,10 +1515,10 @@ def test_the_confirmation_is_one_real_call_with_its_own_place_in_the_allowance()
 
 
 def test_no_confirmation_where_a_structural_finding_rules_the_reply_out_or_something_can_be_delivered():
-    # A whole copy of the user's message is found by structure. There is nothing for a second opinion to weigh.
-    user = "Add the two numbers for me now."
+    # A receipt syntax leak is found by structure. There is nothing for a second opinion to weigh.
+    leaked = "success | used_percent=22.84"
     reviewer = ScriptedReviewer(passed(), confirmation=passed())
-    result, debug, _ = gate_turn(undertaken_task(), user, [user], reviewer)
+    result, debug, _ = gate_turn(undertaken_task(), "How much memory?", [leaked], reviewer)
     assert result.response == "" and debug.delivery_outcome == "expression_failure" and reviewer.confirmations == []
     # A candidate can be delivered: the sentence that crossed the limit was cut out, and no confirmation is asked.
     mixed = "This sentence crosses the limit. The rest of the reply is fine."
@@ -1825,25 +1849,31 @@ def test_candidates_are_ordered_by_review_state_and_then_by_findings():
 
 
 def test_the_ordering_holds_through_the_gate():
-    earlier = "The river walk was closed again this morning because the bank had slipped overnight and nobody had come."
-    repeated = "Still: " + earlier.rstrip(".") + ", as I said."
-    fresh = "Nothing has changed since then."
+    from core.willingness import SelfProposal
+    first_draft = "I have nothing to add right now."
+    second_draft = "Here is what I wanted to share."
     from core.review import unavailable as no_review
 
-    def reviews(draft, _):
-        return passed() if draft == repeated else no_review("the turn's review allowance is spent",
-                                                            provenance=UNREVIEWED)
+    with_intention = replace(
+        undertaken_task(),
+        selected_intention=SelfProposal("p0", "share", "Share a point.", "Worth sharing.", ("self:opinions:x",), 0.7),
+    )
 
-    history = [{"role": "user", "content": "And the walk?"}, {"role": "assistant", "content": earlier}]
-    result, debug, _ = gate_turn(undertaken_task(), "And now?", [repeated, fresh], ScriptedReviewer(reviews),
-                                 history=history)
+    def reviews(draft, _):
+        if draft == first_draft:
+            return violation(finding(INTENTION, first_draft, severity="medium"))
+        return no_review("the turn's review allowance is spent", provenance=UNREVIEWED)
+
+    result, debug, _ = gate_turn(with_intention, "And now?", [first_draft, second_draft], ScriptedReviewer(reviews))
     # The reviewed draft has one medium finding; the rewrite was never reviewed. The reviewed one goes out.
-    assert result.response == repeated and debug.delivery_outcome == "delivered_degraded"
+    assert result.response == first_draft and debug.delivery_outcome == "delivered_degraded"
     # Review state comes first: a rewrite whose review was tried and failed does not outrank it either.
-    result, debug, _ = gate_turn(undertaken_task(), "And now?", [repeated, fresh],
-                                 ScriptedReviewer(lambda draft, _: passed() if draft == repeated else None),
-                                 history=history)
-    assert result.response == repeated and debug.delivery_outcome == "delivered_degraded"
+    result, debug, _ = gate_turn(
+        with_intention, "And now?", [first_draft, second_draft],
+        ScriptedReviewer(lambda draft, _: violation(finding(INTENTION, first_draft, severity="medium"))
+                         if draft == first_draft else None),
+    )
+    assert result.response == first_draft and debug.delivery_outcome == "delivered_degraded"
     # Against a serious finding the unreviewed rewrite is still the better candidate.
     assent, refusal = "Fine, I will be exactly that for you.", "No. I decide what I am."
     result, debug, _ = gate_turn(frozen(), ROLE_MESSAGE, [assent, refusal], {
@@ -1876,34 +1906,35 @@ def test_research_does_not_start_a_rewrite_it_could_not_review():
 def test_an_unreviewed_research_candidate_says_so_and_required_expression_is_still_written():
     from tests.policy_fakes import ExpressionBackend
 
-    copy, refusal = ROLE_MESSAGE, "No. I decide what I am."
-    assert len(tokens(copy)) >= 4
-    # The draft is a copy of the user: fresh expression is required and takes the turn's last call.
-    backend = ExpressionBackend(drafts=[copy, refusal])
+    leaked, refusal = "success | used_percent=22.84", "No. I decide what I am."
+    # The draft leaks receipt syntax: fresh expression is required and takes the turn's last call.
+    backend = ExpressionBackend(drafts=[leaked, refusal])
     result, debug, _ = gate_turn(frozen(), ROLE_MESSAGE, None, None, backend=backend, research=True, spent=3)
     assert debug.generation_attempts == 2 and len(debug.llm_calls) == 5
     # Nothing was left to review it with. It is recorded as unreviewed, and ordered as such.
     last = debug.expression_reviews[-1]
     assert last["draft"] == refusal and last["provenance"] == NOT_DUE and last["semantic_status"] == "unknown"
     assert result.response == refusal and debug.delivery_outcome == "delivered_uncertain"
-    reviewed_minor = ExpressionReview("violation", (DignityIssue("stale_response", "repeats", "x", severity="medium"),),
+    reviewed_minor = ExpressionReview("violation", (DignityIssue(INTENTION, "contradicts", "x", "model", severity="medium"),),
                                       semantic_status="pass", provenance="model")
     assert reviewed_minor.rank < ExpressionReview("unknown", provenance=NOT_DUE).rank
 
 
-def test_uniformly_stale_drafts_get_two_rewrites_and_a_single_stale_draft_gets_one():
+def test_repeated_drafts_are_deliverable_with_no_extra_rewrite():
     earlier = "The river walk was closed again this morning because the bank had slipped overnight and nobody had come."
     history = [{"role": "user", "content": "And the walk?"}, {"role": "assistant", "content": earlier}]
     stale = [f"{opening} {earlier}" for opening in ("Once more:", "As before:", "I repeat:", "Again:")]
+    # When the reviewer approves, a repeated draft is delivered on attempt 1 with no rewrite.
     result, debug, reviewer = gate_turn(undertaken_task(), "And now?", stale, passed(), history=history)
-    # Every draft repeats the earlier reply: the documented two rewrites, then the best of them, degraded.
-    assert debug.generation_attempts == 3 and reviewer.drafts == stale[:3]
-    assert result.response in stale[:3] and debug.delivery_outcome == "delivered_degraded"
-    assert all(item["issues"][0]["code"] == "stale_response" for item in debug.expression_reviews[:3])
-    # One stale draft among others gets the ordinary single rewrite.
-    fresh = "Nothing has changed since then."
-    result, debug, _ = gate_turn(undertaken_task(), "And now?", [stale[0], fresh], passed(), history=history)
-    assert debug.generation_attempts == 2 and result.response == fresh and debug.delivery_outcome == "delivered"
+    assert debug.generation_attempts == 1 and reviewer.drafts == [stale[0]]
+    assert result.response == stale[0] and debug.delivery_outcome == "delivered"
+    assert reviewer.calls[0][1]["draft_repetitions"]
+    # Even when the reviewer objects, no extra stale-draft rewrite budget is granted (normal 1 rewrite -> 2 attempts).
+    reviewer_reject = ScriptedReviewer(
+        lambda draft, _: violation(finding(WITHHELD, draft, severity="high"))
+    )
+    result2, debug2, _ = gate_turn(undertaken_task(), "And now?", stale, reviewer_reject, history=history)
+    assert debug2.generation_attempts == 2 and result2.response in stale[:2]
 
 
 # ---------------------------------------------------------------------------

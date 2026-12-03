@@ -443,9 +443,6 @@ class ConfigUpdateRequest(BaseModel):
     shell_command_allowlist: list[str] | None = None
     mcp_tool_categories: dict[str, str] | None = None
     mcp_strict_categories: bool | None = None
-    learning_budget_kind: str | None = None
-    learning_max_questions_per_day: int | None = Field(default=None, ge=0, le=200)
-    learning_max_seconds_per_day: float | None = Field(default=None, ge=0)
     metabolism_min_elapsed_days: float | None = Field(default=None, ge=0, le=30)
     owner_chat_id: str | None = None
     clear_telegram_token: bool = False
@@ -843,9 +840,6 @@ async def update_config(req: ConfigUpdateRequest) -> dict:
             if req.mcp_strict_categories is None
             else bool(req.mcp_strict_categories)
         ),
-        learning_budget_kind=_keep(req.learning_budget_kind, existing.learning_budget_kind),
-        learning_max_questions_per_day=_keep(req.learning_max_questions_per_day, existing.learning_max_questions_per_day),
-        learning_max_seconds_per_day=_keep(req.learning_max_seconds_per_day, existing.learning_max_seconds_per_day),
         metabolism_min_elapsed_days=_keep(req.metabolism_min_elapsed_days, existing.metabolism_min_elapsed_days),
         owner_chat_id=(
             existing.owner_chat_id if req.owner_chat_id is None

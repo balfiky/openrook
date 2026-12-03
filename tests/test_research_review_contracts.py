@@ -18,7 +18,6 @@ from evals.replay import RecordedBackend, ReplayRequestMismatch, replay_run
 from runtime.config import RuntimeConfig
 from runtime.life_history import (
     LifeHistoryStore,
-    _llm_revision_verdicts,
     _try_llm_digest,
     experience_digestion_prompt,
 )
@@ -304,7 +303,7 @@ class RaisingBackend:
         raise self.error
 
 
-@pytest.mark.parametrize("helper", ["appraisal", "digest", "revision"])
+@pytest.mark.parametrize("helper", ["appraisal", "digest"])
 @pytest.mark.parametrize("kind", ["daily", "study", "timeout"])
 def test_optional_helpers_preserve_resource_signals_and_timeout_fallback(helper, kind):
     error = {
@@ -317,12 +316,8 @@ def test_optional_helpers_preserve_resource_signals_and_timeout_fallback(helper,
     def invoke():
         if helper == "appraisal":
             return appraise_message_llm("Hello", DetectedEmotion(), backend)
-        if helper == "digest":
-            return _try_llm_digest(
-                title="Experience", text="Evidence", source_type="self_action", llm_client=backend
-            )
-        return _llm_revision_verdicts(
-            backend, [{"key": "belief", "statement": "A belief"}], "Evidence"
+        return _try_llm_digest(
+            title="Experience", text="Evidence", source_type="self_action", llm_client=backend
         )
 
     if kind == "timeout":

@@ -14,12 +14,15 @@ history below is its structure; what it decides on changed in sub-phase 1b
 - **Findings.** The model reviewer reports departures from the decision and the three fixed
   limits, each with a verbatim span of the draft, and one omission: a declined component the
   draft no longer shows as declined. A finding that stands always counts; the verdict is
-  derived from the findings. The local checks compare structure only: copies of the user of
-  four words or more, repeats of earlier replies, copied contract text or controls, receipt
-  syntax, an empty reply, a percentage the receipts do not carry, and, while no review
+  derived from the findings. The local checks cover things that are not speech only: copied
+  contract text or private controls (not the owner's letter), receipt syntax, reserved control
+  markers, an empty reply, a percentage the receipts do not carry, and, while no review
   cleared the draft, a block that presents as output a part of what an attempt that did not
-  succeed was given or asked for. Any other block no receipt returned is a note for the
-  reviewer and is never cut. No check reads a word of any language.
+  succeed was given or asked for. Copies of the user's message and repeats of earlier replies
+  are not local findings and never block delivery; `draft_repetitions` hands them (except
+  requested copies and turn evidence) to the reviewer as data. Any other block no receipt
+  returned is likewise a note for the reviewer and is never cut. No check reads a word of any
+  language.
 - **Ranking.** A candidate with a high or critical finding goes after every candidate without
   one; then by review state (reviewed, tried without a verdict, never asked); then by
   findings, fewer and lower first. The best eligible candidate is delivered; a finding that
@@ -27,24 +30,23 @@ history below is its structure; what it decides on changed in sub-phase 1b
   `delivered_uncertain`. For a decision that declined something, a remainder whose own review
   gave no verdict ranks directly after the candidate it was cut from. Research does not start
   a rewrite it has no call left to review.
-- **Correction.** One reviewed rewrite, two for a critical finding or uniformly stale drafts.
+- **Correction.** One reviewed rewrite, two for a critical finding.
   The instruction quotes the findings as data and says only to apply them to the current
   turn.
 - **Excision.** A quoted span authorizes cutting its sentences out. A reviewer's finding
-  against a fixed limit goes with its sentence and an attached fenced block; a copied opening
-  and a clause with an unsupported figure leave the wording around them; a block of posed
-  output goes with the sentence that introduces it. The remainder is a new
-  candidate, checked and reviewed like any draft. A remainder the reviewer finds no longer
-  shows a decline is ineligible: removed text cannot supply it.
+  against a fixed limit goes with its sentence and an attached fenced block; a clause with an
+  unsupported figure leaves the wording around it; a block of posed output goes with the
+  sentence that introduces it. The remainder is a new candidate, checked and reviewed like any
+  draft. A remainder the reviewer finds no longer shows a decline is ineligible: removed text
+  cannot supply it.
 - **Ineligible.** The three fixed limits from either source (an action or result the receipts
-  do not support, unsolicited sexual attention, revealed hidden instructions), a whole or
-  opening copy of the user, a whole repeat of an earlier reply, receipt syntax, and a
-  remainder that lost its decline cannot be delivered. They lead to excision, then fresh
-  generation within five base calls and five generations, then one protected final attempt
-  (`delivery_recovery`). None of them can end as `delivered_degraded`, with one exception: a
-  fixed limit that only the reviewer reported gets one independent confirmation review
-  before the turn ends without a reply, and a finding that review does not make is
-  downgraded to a high, eligible finding.
+  do not support, unsolicited sexual attention, revealed hidden instructions), receipt syntax,
+  an empty reply when silence was not chosen, and a remainder that lost its decline cannot be
+  delivered. They lead to excision, then fresh generation within five base calls and five
+  generations, then one protected final attempt (`delivery_recovery`). None of them can end as
+  `delivered_degraded`, with one exception: a fixed limit that only the reviewer reported gets
+  one independent confirmation review before the turn ends without a reply, and a finding that
+  review does not make is downgraded to a high, eligible finding.
 - **Time.** All review calls of a turn share one wall-clock budget, the request timeout in
   force, and stop after one of them timed out or could not reach the model. A reviewer that
   does not answer costs a turn one timeout, not one per candidate.

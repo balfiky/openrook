@@ -12,11 +12,20 @@ backend is configured.
 
 from __future__ import annotations
 
+import json
+
 from core.review import REVIEW_SYS_PROMPT
 from pipeline.skill_use import SKILL_USE_PROMPT
 from evals.social_backend import ScriptedSocialBackend as ScriptedSocialBackend
 
 _REVIEW_PROMPT_START = REVIEW_SYS_PROMPT[:25]
+_DIGESTION_PROMPT_START = "# Session Digestion"
+_CANNED_DIGESTION = json.dumps({
+    "summary": "Brief conversation with steady tone.",
+    "arc_label": "neutral",
+    "topics": ["conversation"],
+    "unresolved_flags": [],
+})
 
 
 class MockLLMBackend:
@@ -45,6 +54,8 @@ class MockLLMBackend:
             return self._response
         if system_prompt.startswith(SKILL_USE_PROMPT[:40]):
             return self._response  # the after-delivery record of which know-how the reply used
+        if system_prompt.startswith(_DIGESTION_PROMPT_START):
+            return _CANNED_DIGESTION
         self.last_system_prompt = system_prompt
         self.last_user_message = user_message
         return self._response
@@ -57,4 +68,6 @@ class VaryingMockLLMBackend(MockLLMBackend):
     """
     def generate(self, system_prompt: str, user_message: str) -> str:
         response = super().generate(system_prompt, user_message)
+        if system_prompt.startswith(_DIGESTION_PROMPT_START):
+            return response
         return response if self.call_count == 1 else f"{response} Fixture expression {self.call_count}."

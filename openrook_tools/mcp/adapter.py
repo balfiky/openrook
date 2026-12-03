@@ -14,6 +14,11 @@ from __future__ import annotations
 import fnmatch
 from typing import Any, Mapping
 
+from core.tool_failures import (
+    OPERATIONAL_FAILURE_KEY,
+    OperationalToolError,
+    classify_operational_exception,
+)
 from core.types import ToolCapability, ToolCategory, ToolResult
 from openrook_tools.mcp.client import MCPClient, MCPToolInfo
 from openrook_tools.registry import ToolRegistry
@@ -278,20 +283,33 @@ class MCPAdapter:
                         success=False,
                         output="",
                         error=result.error_message or "MCP tool error",
-                        metadata=result.metadata,
+                        metadata=dict(result.metadata),
                     )
                 return ToolResult(
                     tool_name=nür_name,
                     success=True,
                     output=result.content,
-                    metadata=result.metadata,
+                    metadata=dict(result.metadata),
                 )
-            except Exception as exc:
+            except OperationalToolError as exc:
                 return ToolResult(
                     tool_name=nür_name,
                     success=False,
                     output="",
                     error=f"MCP call failed: {type(exc).__name__}: {exc}",
+                    metadata={OPERATIONAL_FAILURE_KEY: exc.code},
+                )
+            except Exception as exc:
+                metadata: dict[str, Any] = {}
+                op_code = classify_operational_exception(exc)
+                if op_code:
+                    metadata[OPERATIONAL_FAILURE_KEY] = op_code
+                return ToolResult(
+                    tool_name=nür_name,
+                    success=False,
+                    output="",
+                    error=f"MCP call failed: {type(exc).__name__}: {exc}",
+                    metadata=metadata,
                 )
 
         return handler

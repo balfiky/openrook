@@ -11,16 +11,11 @@ from core.types import (
 )
 from core.memory.short_term import ShortTermMemory
 from core.memory.long_term import (
-    CONFIDENCE_THRESHOLD,
     NEGATIVE_DELTA,
     POSITIVE_DELTA,
     LongTermMemory,
 )
-from core.memory.digestion import (
-    SPIKE_INTENSITY_THRESHOLD,
-    DigestedSession,
-    digest_session,
-)
+from core.memory.digestion import digest_session
 
 
 # =========================================================================
@@ -399,12 +394,62 @@ class TestDigestion:
                 valence = max(0.0, valence - 0.2)
             stm.record(event, ModulatorState(valence=valence))
 
+    @staticmethod
+    def _summarizer(summary="Session summary.", arc_label="steady", topics=None, unresolved=None):
+        return lambda arc, events: (
+            summary,
+            arc_label,
+            list(topics or []),
+            list(unresolved or []),
+        )
+
     def test_empty_session(self):
         stm = ShortTermMemory()
         ltm = LongTermMemory()
         result = digest_session(stm, ltm)
         assert result.memories_written == 0
         assert result.summary == ""
+        assert result.pending is False
+        ltm.close()
+
+    def test_no_local_summary_standin_exists(self):
+        import core.memory.digestion as digestion_module
+        assert not hasattr(digestion_module, "_default_summarizer")
+
+    def test_unreachable_model_keeps_episode_pending_and_digests_later(self):
+        class UnreachableBackend:
+            def generate(self, system_prompt, user_message):
+                raise ConnectionError("model unreachable")
+
+        stm = ShortTermMemory()
+        ltm = LongTermMemory()
+        self._populate_session(stm, [
+            (EventType.USER_MESSAGE, 0.3),
+            (EventType.BETRAYAL, 0.95),
+            (EventType.WARMTH, 0.6),
+        ])
+        count_before = len(stm)
+
+        # Neither missing client nor unreachable backend writes anything.
+        for kwargs in ({}, {"llm_client": UnreachableBackend()}):
+            pending = digest_session(stm, ltm, source_person="alice", **kwargs)
+            assert pending.pending is True
+            assert pending.summary == ""
+            assert pending.memories_written == 0
+            assert ltm.count() == 0
+            assert len(stm) == count_before
+
+        # Once the model is reachable later, the pending episode digests cleanly.
+        class ReachableBackend:
+            def generate(self, system_prompt, user_message):
+                return '{"summary": "Difficult moment followed by warmth.", "arc_label": "tense to warm", "topics": ["trust"], "unresolved_flags": []}'
+
+        done = digest_session(stm, ltm, source_person="alice", llm_client=ReachableBackend())
+        assert done.pending is False
+        assert done.summary == "Difficult moment followed by warmth."
+        assert done.memories_written >= 1
+        assert ltm.count() >= 1
+        assert len(stm) == 0
         ltm.close()
 
     def test_basic_digestion(self):
@@ -415,8 +460,9 @@ class TestDigestion:
             (EventType.WARMTH, 0.6),
             (EventType.POSITIVE_FEEDBACK, 0.5),
         ])
-        result = digest_session(stm, ltm, source_person="alice")
+        result = digest_session(stm, ltm, source_person="alice", summarizer=self._summarizer())
         assert result.summary != ""
+        assert result.pending is False
         assert result.average_intensity > 0
         assert result.trust_delta > 0  # positive session → positive trust
         assert len(stm) == 0  # short-term cleared
@@ -429,7 +475,7 @@ class TestDigestion:
             (EventType.USER_MESSAGE, 0.3),
             (EventType.BETRAYAL, 0.95),  # spike!
         ])
-        result = digest_session(stm, ltm)
+        result = digest_session(stm, ltm, summarizer=self._summarizer())
         assert len(result.spike_events) == 1
         # Spike should have been written to LT regardless of confidence
         spike_memories = [m for m in ltm.all() if m.spike]
@@ -444,7 +490,7 @@ class TestDigestion:
             (EventType.CONFLICT, 0.7),
             (EventType.NEGATIVE_FEEDBACK, 0.6),
         ])
-        result = digest_session(stm, ltm)
+        result = digest_session(stm, ltm, summarizer=self._summarizer())
         assert result.trust_delta < 0
 
         # Verify asymmetry: the magnitude of negative trust impact
@@ -455,33 +501,36 @@ class TestDigestion:
             (EventType.WARMTH, 0.7),
             (EventType.POSITIVE_FEEDBACK, 0.6),
         ])
-        result2 = digest_session(stm2, ltm2)
+        result2 = digest_session(stm2, ltm2, summarizer=self._summarizer())
         assert result2.trust_delta > 0
         # Negative impact should be much larger in magnitude
         assert abs(result.trust_delta) > abs(result2.trust_delta)
         ltm.close()
         ltm2.close()
 
-    def test_unresolved_conflict_flagged(self):
+    def test_unresolved_flags_come_from_summarizer_not_local_rule(self):
         stm = ShortTermMemory()
         ltm = LongTermMemory()
         self._populate_session(stm, [
             (EventType.CONFLICT, 0.7),
-            (EventType.USER_MESSAGE, 0.3),  # no resolution follows
+            (EventType.USER_MESSAGE, 0.3),
         ])
-        result = digest_session(stm, ltm)
-        assert "unresolved_conflict" in result.unresolved_flags
+        result = digest_session(
+            stm, ltm,
+            summarizer=self._summarizer(unresolved=["open tension"]),
+        )
+        assert result.unresolved_flags == ["open tension"]
         ltm.close()
 
-    def test_resolved_conflict_not_flagged(self):
+    def test_resolved_conflict_carries_empty_flags_from_summarizer(self):
         stm = ShortTermMemory()
         ltm = LongTermMemory()
         self._populate_session(stm, [
             (EventType.CONFLICT, 0.7),
             (EventType.RESOLUTION, 0.6),
         ])
-        result = digest_session(stm, ltm)
-        assert "unresolved_conflict" not in result.unresolved_flags
+        result = digest_session(stm, ltm, summarizer=self._summarizer(unresolved=[]))
+        assert result.unresolved_flags == []
         ltm.close()
 
     def test_custom_summarizer(self):
@@ -506,7 +555,7 @@ class TestDigestion:
         self._populate_session(stm, [
             (EventType.USER_MESSAGE, 0.3),
         ])
-        result_short = digest_session(stm, ltm)
+        result_short = digest_session(stm, ltm, summarizer=self._summarizer())
 
         stm2 = ShortTermMemory()
         ltm2 = LongTermMemory()
@@ -516,7 +565,7 @@ class TestDigestion:
             (EventType.NEGATIVE_FEEDBACK, 0.7),
             (EventType.BETRAYAL, 0.9),
         ])
-        result_long = digest_session(stm2, ltm2)
+        result_long = digest_session(stm2, ltm2, summarizer=self._summarizer())
 
         assert result_long.energy_drain > result_short.energy_drain
         ltm.close()
@@ -536,7 +585,7 @@ class TestDigestion:
                 timestamp=1000.0 + i,
             )
             stm.record(event, ModulatorState(valence=v))
-        result = digest_session(stm, ltm)
+        result = digest_session(stm, ltm, summarizer=self._summarizer())
         # Diffs: +0.1, -0.1, +0.1, -0.1 → 2 pos, 2 neg → consistency = 0.5 < 0.6
         assert result.spike_events == []
         assert result.memories_written == 0
@@ -558,7 +607,7 @@ class TestDigestion:
             (EventType.WARMTH, 0.5),
             (EventType.POSITIVE_FEEDBACK, 0.7),
         ])
-        result = digest_session(stm, ltm, source_person="alice")
+        result = digest_session(stm, ltm, source_person="alice", summarizer=self._summarizer())
         assert result.summary != ""
         assert len(stm) == 0  # cleared
         assert result.memories_written >= 1  # at least the session summary

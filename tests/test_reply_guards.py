@@ -97,7 +97,7 @@ COMPATIBILITY = {
     # For tests/test_live_roleplay_p1j.py, which imports it and is being changed elsewhere.
     "core/request_actions.py": ("ground_shell_components",),
 }
-DELETED = ("core/social.py", "core/expression_claims.py", "core/response_style.py")
+DELETED = ("core/social.py", "core/expression_claims.py", "core/response_style.py", "core/stance.py")
 
 # Ground rule 1, for every runtime module. Each entry names why the module
 # still carries evaluation wording and where that goes. The list must match the
@@ -141,7 +141,7 @@ def test_the_review_modules_hold_no_word_pattern_and_only_pinned_labels(path):
 def test_the_review_model_names_come_from_records_and_the_schema_not_from_prose():
     names = guard.review_model_names()
     assert {"role_assent", "unverified_external_action_claim", "verdict", "span", "critical",
-            "user_message_echo", "deterministic", "observed_output", "executed_results"} <= names
+            "receipt_syntax_leak", "deterministic", "observed_output", "executed_results"} <= names
     # Words that only occur in the reviewer's instructions are not data-model names.
     assert not names & {"declined", "undertake", "decline", "accept", "refuse", "sexual", "attention",
                         "relationship", "standing", "manner", "tone", "warmth", "courtesy", "the", "draft"}
@@ -201,6 +201,16 @@ def traced_turns(tmp_path) -> guard.TextTrace:
         pipe.process(MESSAGE + " Again.", "guard")
         pipe.close()
 
+        pipe = CognitivePipeline(ReadingBackend(drafts=[f"A {MARKER} reply about beds.",
+                                                        f"First {MARKER} note about beds.",
+                                                        f"Second {MARKER} draft about beds.",
+                                                        f"Another {MARKER} note about beds."]),
+                                 message_reader=ScriptedReader(plain),
+                                 expression_reviewer=ScriptedReviewer(passed()))
+        pipe.process(MESSAGE, "guard")
+        pipe.process(MESSAGE + " Once more.", "guard")
+        pipe.close()
+
         claim = f"I ran the `{MARKER}` survey"
 
         def reviews(draft, evidence):
@@ -237,10 +247,20 @@ def traced_turns(tmp_path) -> guard.TextTrace:
             return pipe
 
         pipe = with_receipts(
-            CognitivePipeline(ReadingBackend(drafts=[f"The {MARKER} memory is 99% used. Otherwise fine."]),
+            CognitivePipeline(ReadingBackend(drafts=[f"The {MARKER} note, memory is 99% used. Otherwise fine."]),
                               message_reader=ScriptedReader(plain), expression_reviewer=ScriptedReviewer(passed())),
             ToolResult("system.memory_usage", True, f"{MARKER} RAM 23%", metadata={"used_percent": 22.84}))
         pipe.process(MESSAGE, "guard")
+        pipe.close()
+
+        pipe = with_receipts(
+            CognitivePipeline(ReadingBackend(drafts=[f"The {MARKER} reading shows 23% RAM used.",
+                                                     f"The {MARKER} figure is still 23% RAM used.",
+                                                     f"Another {MARKER} check shows 23% RAM used."]),
+                              message_reader=ScriptedReader(plain), expression_reviewer=ScriptedReviewer(passed())),
+            ToolResult("system.memory_usage", True, f"{MARKER} RAM 23%", metadata={"used_percent": 22.84}))
+        pipe.process(MESSAGE, "guard")
+        pipe.process(MESSAGE + " Again.", "guard")
         pipe.close()
 
         # A block that quotes what a receipt returned, which the reviewer disputes: the finding is withdrawn.
@@ -347,6 +367,7 @@ def test_the_trace_covers_the_whole_reply_path(reached):
             "pipeline/delivery.py::DeliveryGate._review", "pipeline/delivery.py::DeliveryGate.add",
             "pipeline/delivery.py::DeliveryGate.repair",
             "core/dignity.py::review_response", "core/dignity.py::local_issues",
+            "core/dignity.py::draft_repetitions",
             "core/dignity.py::whole_message_echo", "core/dignity.py::user_echo_span",
             "core/dignity.py::private_instruction_span", "core/dignity.py::receipt_syntax_span",
             "core/dignity.py::repeated_spans", "core/dignity.py::excise_ineligible_spans",

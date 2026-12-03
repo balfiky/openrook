@@ -293,5 +293,13 @@ the reworded protocol is for the next live check.
 - A person who comes back in many separate conversations, with a digest that agrees each time, does
   change the character. That is development, not an attack the runtime can tell apart.
 - A slow step is still up to 0.03 per sitting, as before.
-- The legacy `beliefs` table and theme signatures of Life History are unchanged apart from the removed
-  negation fallback.
+- The old life-history path (`theme_signatures`, `consolidate_themes`, `_detect_drive_gaps`,
+  `revise_beliefs_against_evidence`, unquoted `beliefs` and `future_behavior` ingest writes, and the
+  daily question quota) has been removed from the normal app (kept isolated in
+  `runtime/research_life_history.py` for `research_mode=True`); stored legacy rows remain in SQLite as
+  history only and no longer feed prompts, reader context, proposals or decisions, while grounded
+  development events remain in `CharacterVector.formative_experiences`. Shared texts
+  (`runtime/learning_intake.py`) go through `development_only` in the normal app, and session digestion
+  (`core/memory/digestion.py`, `core/memory/long_term.py`) persists ended episodes (short-term events +
+  conversation snapshot) as isolated pending episodes when the model is unreachable, surviving restarts and
+  digesting against their own transcript once a model returns.

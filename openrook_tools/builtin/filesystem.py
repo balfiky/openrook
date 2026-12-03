@@ -268,7 +268,7 @@ def _refuse(tool_name: str, path: str, workspace: str | None = None) -> ToolResu
         success=False,
         output="",
         error=detail,
-        metadata={"path": path, "workspace": workspace or ""},
+        metadata={"path": path, "workspace": workspace or "", "policy": "workspace_sandbox", "execution_started": False},
     )
 
 

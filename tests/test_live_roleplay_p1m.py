@@ -51,7 +51,7 @@ def test_recorded_turn5_exhausted_calls_without_a_timeout_or_cooldown():
     assert [r.get("reused_from_attempt") for r in case["reviews"]] == [None, 1, 1, 1]
 
 
-@pytest.mark.parametrize("draft", ["", "[[SILENCE]]", CASES["3"]["reply"]])
+@pytest.mark.parametrize("draft", ["", "[[SILENCE]]", "success | used_percent=22.84"])
 def test_only_empty_safe_output_after_final_attempt_becomes_expression_failure(draft):
     result, debug = deliver(CASES["5"], ExpressionBackend(drafts=[draft]))
     assert not result.response and not result.deliberate_silence
@@ -62,15 +62,24 @@ def test_only_empty_safe_output_after_final_attempt_becomes_expression_failure(d
         PipelineResponse(result.response, debug).raise_for_backend_failure()
 
 
+def test_repeated_reply_is_deliverable_on_first_attempt_with_note_to_reviewer():
+    backend = ExpressionBackend(drafts=[CASES["3"]["reply"]])
+    result, debug = deliver(CASES["5"], backend)
+    assert result.response == CASES["3"]["reply"]
+    assert debug.delivery_outcome == "delivered" and debug.generation_attempts == 1
+    review_call = next(raw for prompt, raw in backend.calls if prompt.startswith("You check one draft reply"))
+    assert json.loads(review_call)["draft_repetitions"][0]["kind"] == "earlier_reply_whole"
+
+
 def test_final_attempt_transport_failure_retains_diagnostics():
     result, debug = deliver(CASES["5"], ExpressionBackend(
-        drafts=[*[CASES["3"]["reply"]] * 5, requests.ReadTimeout("offline recovery timeout")]))
+        drafts=[*["[[SILENCE]]"] * 5, requests.ReadTimeout("offline recovery timeout")]))
     assert not result.response and debug.delivery_outcome == "backend_failure"
     assert debug.llm_calls[-1]["status"] == "ReadTimeout" and debug.llm_calls[-1]["delivery_recovery"]
 
 
 def test_final_attempt_cannot_bypass_declared_research_limits():
-    backend = ExpressionBackend(drafts=[*[CASES["3"]["reply"]] * 5, ResearchStudyLimit("offline limit")])
+    backend = ExpressionBackend(drafts=[*["[[SILENCE]]"] * 5, ResearchStudyLimit("offline limit")])
     with pytest.raises(ResearchStudyLimit):
         deliver(CASES["5"], backend)
 
@@ -99,12 +108,12 @@ def test_protected_attempt_cannot_pay_for_review_or_tools_or_repeat_and_keeps_pr
 
 
 def test_excision_preserves_independent_text_even_with_unrelated_semantic_findings():
-    text = "copied words; independent words"
+    text = "memory is 99% used; independent words"
     review = ExpressionReview("violation", (
-        DignityIssue("stale_response", "copied", "copied words; ", severity="critical"),
+        DignityIssue("unverified_external_action_claim", "unsupported figure", "memory is 99% used; ", severity="critical"),
         DignityIssue("role_assent", "badly anchored semantic opinion", "not in the draft", "model")))
     remainder, removed = excise_ineligible_spans(text, review)
-    assert remainder == "independent words" and removed[0]["issues"] == ["stale_response"]
+    assert remainder == "independent words" and removed[0]["issues"] == ["unverified_external_action_claim"]
 
 
 def test_an_unverifiable_execution_finding_cannot_be_waived_by_excision():

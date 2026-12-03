@@ -12,6 +12,8 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Any, Protocol, runtime_checkable
 
+from core.tool_failures import OPERATIONAL_FAILURE_KEY
+
 
 # ---------------------------------------------------------------------------
 # MCP tool metadata (what discovery returns)
@@ -89,4 +91,5 @@ class NullMCPClient:
         return MCPCallResult(
             is_error=True,
             error_message="No MCP server configured",
+            metadata={OPERATIONAL_FAILURE_KEY: "not_configured"},
         )

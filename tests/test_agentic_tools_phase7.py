@@ -5,6 +5,8 @@ from __future__ import annotations
 
 
 
+import pytest
+
 from core.types import (
     ActionVariables,
     ModulatorState,
@@ -21,10 +23,10 @@ from core.task_planning import (
     execute_plan,
     summarize_plan_status,
 )
+import core.tool_memory as tool_memory_module
 from core.tool_memory import (
     create_task_long_term_entry,
     create_task_unresolved_item,
-    derive_task_self_observations,
 )
 from core.dual_process.tool_loop import continue_plan, run_tool_loop
 from core.types import ToolIntent
@@ -175,8 +177,9 @@ class TestExecutePlan:
         assert steps[1].result is not None
         assert steps[1].result.output == "hello"
 
-    def test_failure_blocks_with_low_persistence(self, tmp_path):
-        """Low persistence → plan blocks on first failure."""
+    @pytest.mark.parametrize("persistence", [0.1, 0.5, 0.9])
+    def test_failure_stops_plan_regardless_of_persistence(self, tmp_path, persistence):
+        """Any failed step stops the plan regardless of persistence_drive."""
         reg, exe = _make_executor_with_builtins()
 
         steps = [
@@ -188,42 +191,22 @@ class TestExecutePlan:
                      description="list dir"),
         ]
         plan = TaskPlan(id="p1", goal="will fail", steps=steps)
-        action_vars = _default_action_vars(persistence_drive=0.3)
+        action_vars = _default_action_vars(persistence_drive=persistence)
 
         trace = execute_plan(plan, exe, action_vars)
 
         assert trace.steps_executed == 1
         assert trace.steps_failed == 1
-        assert trace.plan_outcome == "blocked"
-        assert plan.status == TaskStatus.BLOCKED
+        assert trace.steps_succeeded == 0
+        assert trace.continued_after_failure is False
+        assert trace.plan_outcome == "failed"
+        assert plan.status == TaskStatus.FAILED
+        assert plan.completed_at is not None
         # Second step never executed
         assert steps[1].status == TaskStatus.PENDING
 
-    def test_failure_continues_with_high_persistence(self, tmp_path):
-        """High persistence → continues after failure."""
-        reg, exe = _make_executor_with_builtins()
-
-        steps = [
-            TaskStep(id="s1", tool_name="fs.read_file",
-                     arguments={"path": "/nonexistent_xyz"},
-                     description="read missing"),
-            TaskStep(id="s2", tool_name="fs.list_dir",
-                     arguments={"path": str(tmp_path)},
-                     description="list dir"),
-        ]
-        plan = TaskPlan(id="p1", goal="partial", steps=steps)
-        action_vars = _default_action_vars(persistence_drive=0.7)
-
-        trace = execute_plan(plan, exe, action_vars)
-
-        assert trace.steps_executed == 2
-        assert trace.steps_failed == 1
-        assert trace.steps_succeeded == 1
-        assert trace.continued_after_failure is True
-        assert trace.plan_outcome == "partial"
-
-    def test_all_fail(self):
-        """All steps fail."""
+    def test_first_step_failure_stops_before_second_failure(self):
+        """A plan stops at the first failing step without running later steps."""
         reg, exe = _make_executor_with_builtins()
 
         steps = [
@@ -239,10 +222,12 @@ class TestExecutePlan:
 
         trace = execute_plan(plan, exe, action_vars)
 
-        assert trace.steps_failed == 2
+        assert trace.steps_executed == 1
+        assert trace.steps_failed == 1
         assert trace.steps_succeeded == 0
         assert trace.plan_outcome == "failed"
         assert plan.status == TaskStatus.FAILED
+        assert steps[1].status == TaskStatus.PENDING
 
     def test_max_steps_per_turn(self, tmp_path):
         """Respects max_steps_per_turn limit."""
@@ -492,58 +477,30 @@ class TestTaskUnresolvedItem:
         assert item3.intensity > item1.intensity
 
 
-class TestTaskSelfObservations:
-    def test_completed_plan_methodical(self):
-        plan = TaskPlan(id="p1", goal="done", steps=[
-            TaskStep(id="s1", tool_name="fs.read_file", arguments={}, description="r"),
-        ], status=TaskStatus.COMPLETED)
-        trace = TaskTrace(plan=plan, steps_failed=0)
-        obs = derive_task_self_observations(plan, trace, _default_action_vars())
-        traits = [o[0] for o in obs]
-        assert "methodical" in traits
+class TestNoScriptedTaskSelfObservations:
+    def test_task_self_observation_helper_removed(self):
+        assert not hasattr(tool_memory_module, "derive_task_self_observations")
 
-    def test_continued_after_failure_persistent(self):
-        plan = TaskPlan(id="p1", goal="persisted", steps=[], status=TaskStatus.COMPLETED)
-        trace = TaskTrace(plan=plan, continued_after_failure=True, steps_failed=1)
-        obs = derive_task_self_observations(plan, trace, _default_action_vars())
-        traits = [o[0] for o in obs]
-        assert "persistent" in traits
-
-    def test_failed_plan_frustrated(self):
-        plan = TaskPlan(id="p1", goal="failed", steps=[], status=TaskStatus.FAILED)
-        trace = TaskTrace(plan=plan, steps_failed=2)
-        obs = derive_task_self_observations(plan, trace, _default_action_vars())
-        traits = [o[0] for o in obs]
-        assert "frustrated" in traits
-
-    def test_blocked_plan_hesitant(self):
-        plan = TaskPlan(id="p1", goal="blocked", steps=[], status=TaskStatus.BLOCKED)
-        trace = TaskTrace(plan=plan, steps_failed=1)
-        obs = derive_task_self_observations(plan, trace, _default_action_vars())
-        traits = [o[0] for o in obs]
-        assert "hesitant" in traits
-
-    def test_high_risk_reckless(self):
-        plan = TaskPlan(id="p1", goal="risky", steps=[
-            TaskStep(id="s1", tool_name="fs.write_file", arguments={}, description="w"),
-        ], status=TaskStatus.COMPLETED)
-        trace = TaskTrace(plan=plan, steps_failed=0)
-        obs = derive_task_self_observations(
-            plan, trace, _default_action_vars(risk_tolerance=0.8),
+    def test_pipeline_plan_completion_records_no_scripted_self_observations(self, tmp_path):
+        from pipeline import CognitivePipeline
+        reg, exe = _make_executor_with_builtins()
+        message = "carry on with it"
+        pipe = CognitivePipeline(
+            llm_backend=MockLLMBackend(),
+            tool_executor=exe,
+            message_reader=ScriptedReader(
+                reading(task(message, user_value=0.9, effort=0.05, plan="continue"))
+            ),
         )
-        traits = [o[0] for o in obs]
-        assert "reckless" in traits
-
-    def test_capped_at_three(self):
-        plan = TaskPlan(id="p1", goal="many obs", steps=[
-            TaskStep(id="s1", tool_name="fs.delete_path", arguments={}, description="d"),
-            TaskStep(id="s2", tool_name="shell.run_command", arguments={}, description="s"),
-        ], status=TaskStatus.COMPLETED)
-        trace = TaskTrace(plan=plan, continued_after_failure=True, steps_failed=0)
-        obs = derive_task_self_observations(
-            plan, trace, _default_action_vars(risk_tolerance=0.9),
+        pipe._active_task_plan = TaskPlan(
+            id="p1", goal="look around", status=TaskStatus.IN_PROGRESS, origin_decision_id="1",
+            steps=[TaskStep(id="s1", tool_name="fs.list_dir", arguments={"path": str(tmp_path)},
+                            description="list")],
         )
-        assert len(obs) <= 3
+        result = pipe.process(message)
+        assert result.debug.tool_memory_effects is not None
+        assert result.debug.tool_memory_effects.self_observations == []
+        pipe.close()
 
 
 class TestTaskLongTermEntry:

@@ -15,6 +15,7 @@ import subprocess
 import time
 from typing import Any
 
+from core.tool_failures import OPERATIONAL_FAILURE_KEY
 from core.types import ToolCapability, ToolCategory, ToolResult
 from openrook_tools.executor import ToolHandler
 
@@ -380,12 +381,15 @@ def _installed_dpkg_packages(*, prefix: str, limit: int) -> ToolResult:
             timeout=20,
         )
     except (OSError, subprocess.TimeoutExpired) as exc:
+        meta: dict[str, Any] = {"manager": "dpkg", "prefix": prefix, "limit": limit}
+        if isinstance(exc, subprocess.TimeoutExpired):
+            meta[OPERATIONAL_FAILURE_KEY] = "timeout"
         return ToolResult(
             tool_name="system.installed_packages",
             success=False,
             output="",
             error=f"{type(exc).__name__}: {exc}",
-            metadata={"manager": "dpkg", "prefix": prefix, "limit": limit},
+            metadata=meta,
         )
 
     if proc.returncode != 0:
@@ -422,12 +426,15 @@ def _installed_rpm_packages(*, prefix: str, limit: int) -> ToolResult:
             timeout=20,
         )
     except (OSError, subprocess.TimeoutExpired) as exc:
+        meta = {"manager": "rpm", "prefix": prefix, "limit": limit}
+        if isinstance(exc, subprocess.TimeoutExpired):
+            meta[OPERATIONAL_FAILURE_KEY] = "timeout"
         return ToolResult(
             tool_name="system.installed_packages",
             success=False,
             output="",
             error=f"{type(exc).__name__}: {exc}",
-            metadata={"manager": "rpm", "prefix": prefix, "limit": limit},
+            metadata=meta,
         )
 
     if proc.returncode != 0:

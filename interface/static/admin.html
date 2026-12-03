@@ -182,7 +182,7 @@
         <details class="settings-section" id="settings-advanced">
           <summary>
             <span>Advanced</span>
-            <small>Runtime tuning, character flags, learning budgets, reflection cadence, and maintenance.</small>
+            <small>Runtime tuning, character flags, reflection cadence, and maintenance.</small>
           </summary>
           <div class="settings-accordion">
             <details class="settings-section" id="settings-runtime" open>
@@ -201,15 +201,13 @@
             </details>
             <details class="settings-section" id="settings-learning" open>
               <summary>
-                <span>Learning Schedule</span>
-                <small>Daily ask-user budget and metabolism reflection cadence.</small>
+                <span>Metabolism</span>
+                <small>Drive-decay reflection cadence.</small>
               </summary>
               <form class="form-grid" id="learningForm"></form>
               <p class="muted">
-                <strong>Ask-user budget</strong> caps how often OpenRook surfaces an open question
-                during chat. <strong>Metabolism min elapsed days</strong> is the rate limit on
-                the wall-clock reflection tick (decay, theme→belief promotion, drive-gap and
-                low-confidence emission). Lower values reflect more often; raise them for
+                <strong>Metabolism min elapsed days</strong> is the rate limit on the
+                wall-clock drive-decay tick. Lower values tick more often; raise it for
                 quieter long-running deployments.
               </p>
             </details>
@@ -323,7 +321,7 @@
         <p class="muted">
           A letter from you. The character reads it as an experience and forms its own
           view of it; it may agree with parts and disagree with others. It is not a rule.
-          Changing the letter is a new experience. The letter stays private in chat.
+          Changing the letter is a new experience.
         </p>
         <p class="muted" id="constitutionStance"></p>
         <textarea id="constitutionText" spellcheck="false"

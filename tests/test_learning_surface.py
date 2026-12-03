@@ -1,16 +1,17 @@
-"""Sprint 5.2 / 5.3 / 5.5 — surfacing, lifecycle, and admin tick tests."""
+"""Tests for legacy open-question history preservation and removal of quota-gated surfacing (B.3)."""
 
 from __future__ import annotations
 
+import importlib.util
 import time
 
 from fastapi.testclient import TestClient
 
 import interface.api as interface_api
+from core.own_life import own_matters
+from core.self_intent import conversation_proposals, conversation_sources
 from interface.api import app, set_pipeline, set_session_manager
 from runtime.config import RuntimeConfig
-from runtime.learning_budget import LocalBudget
-from runtime.learning.surface import should_surface_question
 from runtime.life_history import LifeHistoryStore
 
 
@@ -39,19 +40,16 @@ def _http_client(monkeypatch, tmp_path):
 
 
 # ---------------------------------------------------------------------------
-# should_surface_question
+# Surfacing module removed; stored legacy questions never enter prompts/proposals
 # ---------------------------------------------------------------------------
 
-def test_surface_returns_none_when_no_open_questions(tmp_path):
-    config = _config(tmp_path)
-    with LifeHistoryStore(config) as store:
-        assert should_surface_question(store) is None
+def test_learning_surface_module_is_removed():
+    assert importlib.util.find_spec("runtime.learning") is None
 
 
-def test_surface_picks_open_question_when_budget_and_drives_align(tmp_path):
+def test_stored_open_questions_stay_history_and_never_enter_prompts_or_proposals(tmp_path):
     config = _config(tmp_path)
     with LifeHistoryStore(config) as store:
-        # Plant an open drive_gap question (always eligible regardless of drive level).
         store._emit_open_question(
             prompt_text="What would help my curiosity?",
             source_kind="drive_gap",
@@ -60,78 +58,23 @@ def test_surface_picks_open_question_when_budget_and_drives_align(tmp_path):
         )
         store._conn.commit()
 
-        question = should_surface_question(
-            store, budget=LocalBudget(max_questions_per_day=3),
-        )
-        assert question is not None
-        assert question["target_drive"] == "curiosity"
+        # Stored rows remain readable for history / Life History page.
+        assert len(store.list_open_questions()) == 1
 
+        # Normal-mode prompt context and retrieval carry none of them.
+        assert store.prompt_context()["questions"] == []
+        assert "open_questions" not in store.retrieve_relevant("curiosity")
 
-def test_surface_blocks_when_budget_exhausted(tmp_path):
-    config = _config(tmp_path)
-    with LifeHistoryStore(config) as store:
-        store._emit_open_question(
-            prompt_text="why",
-            source_kind="drive_gap",
-            target_drive="autonomy",
-            priority=0.6,
-        )
-        store._conn.commit()
-
-        budget = LocalBudget(max_questions_per_day=1)
-        budget.consume(questions=1)  # exhaust budget
-        assert should_surface_question(store, budget=budget) is None
-
-
-def test_surface_prefers_elevated_drive_question(tmp_path):
-    config = _config(tmp_path)
-    with LifeHistoryStore(config) as store:
-        # Two contradiction questions, but curiosity drive is elevated.
-        store._emit_open_question(
-            prompt_text="reconcile X",
-            source_kind="contradiction",
-            source_belief_id=10,
-            target_drive="curiosity",
-            priority=0.6,
-        )
-        store._emit_open_question(
-            prompt_text="reconcile Y",
-            source_kind="contradiction",
-            source_belief_id=20,
-            target_drive="caution",
-            priority=0.65,
-        )
-        # Make curiosity elevated; caution at baseline.
-        store._conn.execute(
-            "UPDATE drive_states SET value = 0.85 WHERE name = 'curiosity'"
-        )
-        store._conn.commit()
-
-        question = should_surface_question(store)
-        assert question is not None
-        # Only the curiosity-aligned question is in the elevated tier.
-        assert question["target_drive"] == "curiosity"
-
-
-def test_pursuing_question_excluded_from_pool(tmp_path):
-    config = _config(tmp_path)
-    with LifeHistoryStore(config) as store:
-        store._emit_open_question(
-            prompt_text="active gap",
-            source_kind="drive_gap",
-            target_drive="repair",
-            priority=0.6,
-        )
-        store._conn.commit()
-        first = store.list_open_questions()[0]
-        assert store.mark_question_pursuing(first["id"]) is True
-
-        # Now there are zero status='open' questions.
-        assert should_surface_question(store) is None
+        # Proposal and own-life builders ignore legacy questions even if passed.
+        legacy_ctx = {"questions": store.list_open_questions()}
+        sources = conversation_sources({}, legacy_ctx, 0.8)
+        assert not any(ref.startswith("question:") for ref in sources)
+        assert conversation_proposals({}, legacy_ctx, (), 0.8) == ()
+        assert own_matters({}, legacy_ctx, 0.8) == ()
 
 
 # ---------------------------------------------------------------------------
-# lifecycle: pursuing / resolved
+# Stored legacy question lifecycle (owner history page management)
 # ---------------------------------------------------------------------------
 
 def test_mark_question_pursuing_then_resolve(tmp_path):
@@ -146,7 +89,6 @@ def test_mark_question_pursuing_then_resolve(tmp_path):
         q = store.list_open_questions()[0]
 
         assert store.mark_question_pursuing(q["id"]) is True
-        # Cannot mark pursuing twice.
         assert store.mark_question_pursuing(q["id"]) is False
 
         assert store.resolve_open_question(q["id"], resolution_experience_id=42) is True
@@ -185,7 +127,6 @@ def test_abandon_works_on_pursuing_questions(tmp_path):
 def test_admin_resolve_endpoint(monkeypatch, tmp_path):
     client, _data = _http_client(monkeypatch, tmp_path)
     with client:
-        # Reuse the actual data dir the API uses.
         with LifeHistoryStore(_load_api_config()) as store:
             store._emit_open_question(
                 prompt_text="x",
@@ -199,7 +140,6 @@ def test_admin_resolve_endpoint(monkeypatch, tmp_path):
         assert resp.status_code == 200
         assert resp.json() == {"ok": True, "id": qid, "status": "resolved"}
 
-        # Idempotent — second call 404s because no longer open/pursuing.
         resp2 = client.post(f"/admin/life/open-questions/{qid}/resolve")
         assert resp2.status_code == 404
     set_pipeline(None)
@@ -209,14 +149,12 @@ def test_admin_resolve_endpoint(monkeypatch, tmp_path):
 def test_admin_metabolism_tick_endpoint(monkeypatch, tmp_path):
     client, _data = _http_client(monkeypatch, tmp_path)
     with client:
-        # First call: just initialized, elapsed < 1 day, no-op.
         resp = client.post("/admin/life/metabolism/tick")
         assert resp.status_code == 200
         payload = resp.json()
         assert payload["ok"] is True
         assert payload["decayed"] is False
 
-        # Backdate, then call again — should fire.
         with LifeHistoryStore(_load_api_config()) as store:
             store._conn.execute(
                 "UPDATE metabolism_state SET last_decay_at = ? WHERE id = 1",

@@ -15,10 +15,14 @@ import re
 from typing import Protocol
 
 from config.loader import get_config
-from core.character_vector import assemble_character_vector, format_character_vector_prompt
+from core.character_vector import (
+    assemble_character_vector,
+    format_character_vector_prompt,
+    is_legacy_evolution_event,
+)
 from core.memory.prompt_limits import MEMORY_PROMPT_LIMIT, RELATIONSHIP_DETAIL_LIMIT
 from core.types import LongTermEntry, PipelineContext, RelationshipContext, SemanticMemoryEntry
-from core.dignity import CONTRACT_HEADER, CONTROLS_HEADER, EXPRESSION_CONTRACT, LETTER_HEADER
+from core.dignity import CONTRACT_HEADER, CONTROLS_HEADER, EXPRESSION_CONTRACT
 from core.request_routing import unavailable_work
 
 # ---------------------------------------------------------------------------
@@ -443,21 +447,29 @@ def _build_life_history_section(ctx: PipelineContext) -> str:
     if not isinstance(life, dict) or life.get("error"):
         return ""
 
+    research = bool(getattr(ctx, "research_mode", False))
     letter = _build_letter_section(life)
-    beliefs = [item for item in _as_list(life.get("beliefs")) if isinstance(item, dict)]
+    beliefs = (
+        [item for item in _as_list(life.get("beliefs")) if isinstance(item, dict)]
+        if research
+        else []
+    )
     drives = [item for item in _as_list(life.get("drives")) if isinstance(item, dict)]
     evolution = [
-        item for item in _as_list(life.get("recent_evolution")) if isinstance(item, dict)
+        item for item in _as_list(life.get("recent_evolution"))
+        if isinstance(item, dict) and (research or not is_legacy_evolution_event(item))
     ]
     if not beliefs and not drives and not evolution:
         return letter
 
     lines = ["## Life History / Evolving Worldview"]
-    lines.append(
-        "Private context from formative experiences."
-    )
+    lines.append("Private context from formative experiences.")
     if beliefs:
-        lines.append("- Recorded belief evidence (current opinions belong to Developing Self):" if getattr(ctx, "developing_self", None) else "- Current beliefs:")
+        lines.append(
+            "- Recorded belief evidence (current opinions belong to Developing Self):"
+            if getattr(ctx, "developing_self", None)
+            else "- Current beliefs:"
+        )
         for belief in beliefs[:5]:
             key = _trim_prompt_text(belief.get("key") or "belief", 60)
             statement = _trim_prompt_text(belief.get("statement") or "", 220)
@@ -494,14 +506,16 @@ def _build_letter_section(life: dict) -> str:
     """The owner's letter as what it is: something the owner wrote to the character.
 
     It is in a prompt only once the character has read it (it decided to and a model digested
-    it), shown with the view it formed in that same reading. It is private, like the controls
-    (``core.dignity`` compares a reply with it). It is not a rule and carries no instruction.
+    it), shown with the view it formed in that same reading. Whether it speaks of or quotes the
+    letter is its own openness choice; it is not a rule and carries no instruction.
     """
     letter = _trim_prompt_text(life.get("constitution") or "", 2000)
     if not letter or not life.get("letter_read"):
         return ""
     stance = _trim_prompt_text(life.get("letter_stance") or "", 1200)
-    lines = [LETTER_HEADER.strip(), "The owner wrote this to you:", f"  {letter}"]
+    lines = ["## A letter from the owner"]
+    lines.append("The owner wrote this to you:")
+    lines.append(f"  {letter}")
     if stance:
         lines += ["What you made of it when you read it:", f"  {stance}"]
     lines.append("")

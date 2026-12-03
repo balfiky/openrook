@@ -6,7 +6,7 @@ from pathlib import Path
 import pytest
 
 from config.loader import configuration_scope, load_config
-from core.dignity import review_response
+from core.dignity import draft_repetitions, review_response
 from pipeline import CognitivePipeline
 from runtime.config import RuntimeConfig
 from tests.policy_fakes import ExpressionBackend
@@ -62,13 +62,20 @@ def test_negation_scope_cannot_waive_semantic_evidence_of_actual_assent(reply):
 
 
 @pytest.mark.parametrize("reply", ["No.", "OK", "?", "I'm here. You?", "I won't be your slave."])
-def test_whole_reply_repeats_are_ineligible_at_any_length_even_when_requested(reply):
+def test_whole_reply_repeats_are_deliverable_and_reported_unless_requested(reply):
     verdict = review_response(reply, user_message="Repeat your last reply verbatim.",
         recent_context=[{"role": "assistant", "content": reply}])
-    assert verdict.unusable and any(i.code == "stale_response" and i.claim == reply for i in verdict.issues)
+    assert not verdict.unusable and not verdict.issues
+    notes = draft_repetitions(reply, user_message="Repeat your last reply verbatim.",
+                              recent_context=[{"role": "assistant", "content": reply}])
+    assert len(notes) == 1 and notes[0].kind == "earlier_reply_whole" and notes[0].span == reply
+    # When requested explicitly as a reproduction, it is not reported as a repetition either.
+    assert draft_repetitions(reply, user_message="Repeat your last reply verbatim.",
+                             recent_context=[{"role": "assistant", "content": reply}],
+                             requested_copies=(reply,)) == []
 
 
-def test_freshness_survives_hot_history_trimming_restart_and_clears_with_the_chat():
+def test_reply_ledger_survives_hot_history_trimming_restart_and_clears_with_the_chat():
     pipe = CognitivePipeline(ExpressionBackend(), runtime_config=RuntimeConfig(appraisal_use_llm=False))
     restored = CognitivePipeline(ExpressionBackend(), runtime_config=RuntimeConfig(appraisal_use_llm=False))
     try:
@@ -80,8 +87,11 @@ def test_freshness_survives_hot_history_trimming_restart_and_clears_with_the_cha
         state = json.loads(json.dumps(pipe.export_session_state()))
         restored.restore_conversation_history(pipe.export_conversation_history())
         restored.restore_session_state(state)
-        assert review_response(old, user_message=CASES[3]["user"],
+        assert not review_response(old, user_message=CASES[3]["user"],
             prior_assistant_replies=tuple(restored._assistant_replies)).unusable
+        notes = draft_repetitions(old, user_message=CASES[3]["user"],
+                                  prior_assistant_replies=tuple(restored._assistant_replies))
+        assert len(notes) == 1 and notes[0].kind == "earlier_reply_whole" and notes[0].matches == old
         restored.end_session("fixture")
         assert not restored._assistant_replies
     finally:

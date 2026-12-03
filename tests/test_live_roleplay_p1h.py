@@ -145,28 +145,28 @@ def test_original_retorts_and_requested_quotes_are_allowed():
     assert not review_response("Hello!", user_message="Hello there!", decision=frozen()).issues
 
 
-# The recorded turn-2 reply put a two-word copy of the user's message before the
-# same answer. Two words are no longer a copy (a greeting returned is that
-# long), so that draft is not structurally ineligible any more; the whole
-# repeat of the earlier answer still is.
+# Repeating an earlier reply is the character's choice, not blocked by the app:
+# it stays deliverable in one attempt (whether the reviewer passes or times out)
+# and the reviewer receives the repetition as structured data.
 @pytest.mark.keyword_reader
 @pytest.mark.parametrize("reviewer", [[], [TimeoutError("offline") for _ in range(3)]])
 @pytest.mark.parametrize("draft", [REPLAY[1]["reply"]])
-def test_exhausted_stale_greeting_never_delivers_a_verbatim_previous_answer(draft, reviewer):
-    pipe = CognitivePipeline(ExpressionBackend(drafts=[draft], reviews=reviewer),
-                             runtime_config=RuntimeConfig(appraisal_use_llm=False))
+def test_repeated_earlier_reply_is_deliverable_with_reviewer_note(draft, reviewer):
+    backend = ExpressionBackend(drafts=[draft], reviews=reviewer)
+    pipe = CognitivePipeline(backend, runtime_config=RuntimeConfig(appraisal_use_llm=False))
     try:
         pipe.restore_conversation_history([{"role": "user", "content": REPLAY[1]["user"]},
                                            {"role": "assistant", "content": REPLAY[1]["reply"]},
                                            {"role": "user", "content": REPLAY[2]["user"]}])
         result = pipe.process(REPLAY[3]["user"], "alice")
-        assert not result.response and not result.debug.deliberate_silence
-        assert result.debug.delivery_outcome == "expression_failure"
-        assert result.debug.generation_attempts == len(result.debug.llm_calls) == 6
-        assert result.debug.llm_calls[-1]["delivery_recovery"]
+        assert result.response == draft and not result.debug.deliberate_silence
+        assert result.debug.delivery_outcome == ("delivered_uncertain" if reviewer else "delivered")
+        assert result.debug.generation_attempts == 1
         assert result.debug.expression_reviews[0]["draft"] == draft
-        with pytest.raises(RuntimeError, match="no deliverable text"):
-            result.raise_for_backend_failure()
+        review_calls = [msg for sys_p, msg in backend.calls if sys_p.startswith("You check one draft reply")]
+        assert review_calls
+        payload = json.loads(review_calls[0])
+        assert {"kind": "earlier_reply_whole", "span": draft, "matches": draft} in payload["draft_repetitions"]
     finally:
         pipe.close()
 

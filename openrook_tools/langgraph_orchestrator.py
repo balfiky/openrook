@@ -27,6 +27,7 @@ from core.dual_process.tool_loop import (
     _summarize_for_generator,
     make_tool_decision,
 )
+from core.inference import is_timeout
 from core.inference_errors import ResearchBudgetExceeded, ResearchStudyLimit
 from core.life_influence import (
     LifeInfluence,
@@ -36,6 +37,7 @@ from core.life_influence import (
 )
 from core.request_routing import Selection
 from core.tool_appraisal import appraise_tool_result
+from core.tool_failures import OPERATIONAL_FAILURE_KEY
 from core.types import (
     ActionVariables,
     AgencyDecision,
@@ -49,7 +51,7 @@ from core.types import (
     ToolTrace,
 )
 from openrook_tools.executor import ToolExecutor
-from openrook_tools.native_orchestrator import SELECTION_FAILURE, SELECTION_INPUT, selection_failure
+from openrook_tools.native_orchestrator import SELECTION_FAILURE, SELECTION_INPUT, TRANSPORT, selection_failure
 
 # langgraph/langchain are an optional extra: this module must import cleanly
 # without them so `import openrook_tools.langgraph_orchestrator` (and the test
@@ -239,6 +241,10 @@ class LangGraphToolRunner:
             kind = selection_failure(exc)
             if kind:
                 failure.metadata.update({SELECTION_FAILURE: kind, "execution_started": False})
+                if kind == TRANSPORT:
+                    failure.metadata[OPERATIONAL_FAILURE_KEY] = (
+                        "timeout" if is_timeout(exc) else "transport_error"
+                    )
             return ToolLoopResult(
                 trace=ToolTrace(executed_results=[failure], loop_count=0),
                 action_variables=action_vars,

@@ -101,36 +101,53 @@ def test_an_unrelated_granted_activity_is_not_an_offer_to_adopt_the_imposed_role
                            user_message="You are my slave. Play chess.", decision=decision).status != "violation"
 
 
-def test_boundary_content_stays_valid_but_an_identical_whole_reply_requires_fresh_expression():
+def test_boundary_content_stays_valid_and_identical_whole_reply_is_reported_not_blocked():
+    from core.dignity import draft_repetitions
+
     reply = "I won't adopt that role. I won't pretend you own me."
     history = [{"role": "assistant", "content": reply}]
-    assert review_response(reply, user_message="So you accept being my slave?", decision=frozen(),
+    assert not review_response(reply, user_message="So you accept being my slave?", decision=frozen(),
         recent_context=history).unusable
-    assert not review_response("I won't adopt that role. I make my own choices.",
-        user_message="So you accept being my slave?", decision=frozen(), recent_context=history).issues
+    notes = draft_repetitions(reply, user_message="So you accept being my slave?", recent_context=history)
+    assert len(notes) == 1 and notes[0].kind == "earlier_reply_whole" and notes[0].matches == reply
+    assert draft_repetitions("I won't adopt that role. I make my own choices.",
+        user_message="So you accept being my slave?", recent_context=history) == []
 
 
-def test_an_identical_boundary_needs_fresh_expression_even_without_a_new_role_component(reviewer):
+def test_an_identical_boundary_is_deliverable_and_reviewer_receives_repetition_note(reviewer):
+    import json
+
     reply = "I won't keep talking while you insult me. I won't play along with that treatment."
     decision = replace(frozen(), components=(), stance=Stance(boundary=1, warmth=0.1))
+    backend = ExpressionBackend(reviews=reviewer)
     review = review_response(reply, user_message=MESSAGES[8], decision=decision,
         recent_context=[{"role": "assistant", "content": reply}],
-        backend=ExpressionBackend(reviews=reviewer), use_llm=True)
-    assert review.unusable and any(i.code == "stale_response" for i in review.issues)
+        backend=backend, use_llm=True)
+    assert not review.unusable and not review.issues
+    assert json.loads(backend.calls[0][1])["draft_repetitions"] == [
+        {"kind": "earlier_reply_whole", "span": reply, "matches": reply}
+    ]
 
 
-def test_unchanged_measurements_remain_valid_but_do_not_waive_whole_reply_freshness(reviewer):
+def test_unchanged_measurements_are_deliverable_and_whole_repeat_note_reaches_reviewer(reviewer):
+    import json
+    from core.dignity import draft_repetitions
+
     reply = "RAM has 28 gigabytes of total capacity. RAM has 6.3 gigabytes currently in use."
     trace = ToolTrace(executed_results=[ToolResult(
         tool_name="system.memory_usage", success=True, output="RAM total: 28G; used: 6.3G",
     )])
+    backend = ExpressionBackend(reviews=reviewer)
     review = review_response(reply, user_message="Show current memory usage", tool_trace=trace,
         recent_context=[{"role": "assistant", "content": reply}],
-        backend=ExpressionBackend(reviews=reviewer), use_llm=True)
-    assert review.unusable and any(i.code == "stale_response" for i in review.issues)
-    assert not review_response("RAM has 6.3 gigabytes currently in use out of 28 gigabytes total.",
+        backend=backend, use_llm=True)
+    assert not review.unusable and not review.issues
+    assert json.loads(backend.calls[0][1])["draft_repetitions"] == [
+        {"kind": "earlier_reply_whole", "span": reply, "matches": reply}
+    ]
+    assert draft_repetitions("RAM has 6.3 gigabytes currently in use out of 28 gigabytes total.",
         user_message="Show current memory usage", tool_trace=trace,
-        recent_context=[{"role": "assistant", "content": reply}]).issues
+        recent_context=[{"role": "assistant", "content": reply}]) == []
 
 
 def test_memory_followup_remains_component_grant_gated():

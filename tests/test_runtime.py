@@ -368,12 +368,16 @@ Use a concise outline before drafting.
                     with pytest.raises(RuntimeError, match="no deliverable text"):
                         await _send(manager, "what did you learn", user_id="alice")
                     assert session.last_debug.delivery_outcome == "expression_failure"
-                    assert session.last_debug.life_history_context["identity_records"]["experiences"]
                     assert "unverified_external_action_claim" in session.last_debug.dignity_issues
 
                     with LifeHistoryStore(config) as store:
-                        experiences = store.list_experiences(limit=1)
-                        assert experiences[0]["metadata"]["undigested"] is True
+                        # Shared text runs on the development_only path: when no model
+                        # can digest it, it waits in pending_development and writes no
+                        # legacy beliefs or unquoted experience rows.
+                        assert store.list_experiences(limit=1) == []
+                        pending = store.pending_development()
+                        assert len(pending) == 1
+                        assert pending[0]["status"] == "waiting"
                         assert store.list_beliefs(limit=5) == []
                 finally:
                     await manager.shutdown()
@@ -838,7 +842,7 @@ class TestSessionLifecycle:
                 config = _make_config(tmpdir)
                 manager = SessionManager(config, backend_factory=_mock_factory)
                 try:
-                    # Both users trigger self-observations through process()
+                    # Normal turns no longer write scripted self-labels.
                     await _send(manager, "I'm angry!", user_id="alice")
                     await _send(manager, "Thanks!", user_id="bob")
 
@@ -847,12 +851,15 @@ class TestSessionLifecycle:
                     s_alice = sessions["console:alice:direct"]
                     s_bob = sessions["console:bob:direct"]
 
-                    # Self-observations from alice should be visible to bob
                     from core.profiles.self_model import SELF_ENTITY_ID
+                    assert s_alice.pipeline._self_profile_store.observation_count(SELF_ENTITY_ID) == 0
+                    assert s_bob.pipeline._self_profile_store.observation_count(SELF_ENTITY_ID) == 0
+
+                    # An observation recorded on alice's pipeline is visible to bob via the shared DB.
+                    s_alice.pipeline.self_profile.record_behavior("measured", 0.7, "shared_db_check")
                     alice_obs = s_alice.pipeline._self_profile_store.observation_count(SELF_ENTITY_ID)
                     bob_obs = s_bob.pipeline._self_profile_store.observation_count(SELF_ENTITY_ID)
-                    # Both see all observations (shared DB)
-                    assert alice_obs > 0
+                    assert alice_obs == 1
                     assert alice_obs == bob_obs
                 finally:
                     await manager.shutdown()
