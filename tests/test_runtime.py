@@ -206,7 +206,11 @@ class TestConsoleEndToEnd:
 
         asyncio.run(run())
 
-    def test_enabled_skills_reach_session_prompt(self):
+    def test_only_read_enabled_skills_reach_session_prompt(self):
+        from runtime.life_history import LifeHistoryStore
+        from runtime.skills import read_skill_text
+        from tests.support.digests import ScriptedDigest
+
         async def run():
             with tempfile.TemporaryDirectory() as tmpdir:
                 config = _make_config(tmpdir)
@@ -221,14 +225,43 @@ Use a concise outline before drafting.
 """,
                 )
                 set_skill_enabled(config, "report-writer", True)
-                backend = MockLLMBackend(response="Drafted.")
+                class RecordingBackend(MockLLMBackend):
+                    def __init__(self) -> None:
+                        super().__init__(response="Drafted.")
+                        self.reply_prompts: list[str] = []
+
+                    def generate(self, system_prompt: str, user_message: str) -> str:
+                        if system_prompt.startswith("Express the committed decision"):
+                            self.reply_prompts.append(system_prompt)
+                        return super().generate(system_prompt, user_message)
+
+                backend = RecordingBackend()
                 manager = SessionManager(config, backend_factory=lambda: backend)
                 try:
+                    # Enabled but never offered/read: absent from prompt.
                     await _send(manager, "Draft the report")
-                    assert "Enabled Skills" in backend.last_system_prompt
-                    assert "Use a concise outline before drafting" in (
-                        backend.last_system_prompt
-                    )
+                    assert backend.reply_prompts
+                    assert "Skills you have read" not in backend.reply_prompts[-1]
+                    assert "Use a concise outline before drafting" not in backend.reply_prompts[-1]
+
+                    # Once offered and read by the character, it enters the prompt with its stance.
+                    stance = "An outline helps on longer pieces; I leave it off for quick notes."
+                    with LifeHistoryStore(config) as store:
+                        offer = store.offer_skill(
+                            skill_id="report-writer",
+                            title="report-writer",
+                            text=read_skill_text(config, "report-writer"),
+                        )
+                        assert store.read_offer(
+                            offer["id"],
+                            llm_client=ScriptedDigest([], summary="Read report-writer.", stance=stance),
+                        )["read"] is True
+
+                    await _send(manager, "Draft the report again")
+                    assert len(backend.reply_prompts) >= 2
+                    assert "Skills you have read" in backend.reply_prompts[-1]
+                    assert "Use a concise outline before drafting" in backend.reply_prompts[-1]
+                    assert stance in backend.reply_prompts[-1]
                 finally:
                     await manager.shutdown()
 

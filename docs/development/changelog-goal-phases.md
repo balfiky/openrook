@@ -66,6 +66,32 @@ were not edited in this checkout because they carry uncommitted work elsewhere. 
   `learning_max_questions_per_day`, `learning_max_seconds_per_day`, plus `mcp_strict_categories`) from the
   configuration API and Settings page while keeping existing YAML files loading.
 
+## Goal follow-up, Round B (task B2): skills are offered, not installed
+
+- Skills now follow the same offer lifecycle as the owner's letter (`runtime/life_history.py`,
+  `runtime/evolution_policy.py`, `pipeline/offers.py`, `interface/routes_skills.py`): enabling a skill creates or
+  reuses a `document_offers` row (`kind="skill"`, keyed by `skill_id` and `SKILL.md` text hash) and asks the
+  character via `runtime.offers.consider` -> `CognitivePipeline.consider_offer` (one willingness decision in scope
+  `self`, recorded in the study log). If granted, `read_offer` digests the skill as data (`source_type="offered_skill"`,
+  ordinary weight, `SKILL_STANCE_PROMPT`) and stores the character's stance; consecutive edits of the same skill share
+  one sitting. Failed or downgraded offer reads (skill, letter, or document) write no `experience_events` row, and
+  pending skill reads whose skill is disabled, deleted, or edited on disk are skipped at once everywhere and cancelled
+  so they are never digested later.
+- Only enabled skills whose current `SKILL.md` text the character has read enter the reply prompt
+  (`## Skills you have read`, with what the character made of it; omitted from `## Durable Character State` outside
+  research mode) and `pipeline/skill_use.py` use tracking (`runtime/skills.py`, `core/dual_process/generator.py`,
+  `core/character_vector.py`, `pipeline/skill_use.py`, `pipeline/core.py`). Outside research mode, snapshots, reader
+  context, and proposals filter out undigested experiences and the text of unread, disabled, deleted, or superseded
+  skill offers without deleting stored rows. Unoffered, declined, edited, or pre-existing enabled skills stay out;
+  disabling removes a skill at once; `applies_when` keeps filtering read skills; tool hints grant no permissions;
+  research mode keeps its prior enabled-skill prompt behaviour (`## Enabled Skills` and `- Skill:` in the character
+  vector).
+- Added `POST /admin/skills/{skill_id}/offer` sharing one validation check (`runtime/skills.py::validate_skill_for_offer`
+  / `interface/routes_skills.py::check_skill_offer`) with `POST /admin/life/offers/{id}/offer` (exists, enabled, file
+  hash matches disk; 404/409 otherwise; unavailable in research mode), and updated the owner's Skills page
+  (`GET /admin/skills`, `interface/static/admin.html`, `admin.js`, `admin.css`) to display each skill's read-only
+  offer state and stance with no force-read control.
+
 ## Follow-up plan, Task A1: owner key and route boundaries (Round A items 2, 3, 4, 5, 6, 12)
 
 - **Owner token generated and enforced (A.2).** Both setup paths (`interface/setup.py` and the browser wizard)

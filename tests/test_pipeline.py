@@ -552,10 +552,10 @@ class TestCognitivePipeline:
         pipe.close()
         pipe.close()
 
-    def test_enabled_skill_context_surfaces_in_prompt(self):
-        backend = MockLLMBackend(response="Drafted.")
-        pipe = CognitivePipeline(
-            llm_backend=backend,
+    def test_read_skill_context_surfaces_in_prompt_and_unread_does_not(self):
+        unread_backend = MockLLMBackend(response="Drafted.")
+        unread_pipe = CognitivePipeline(
+            llm_backend=unread_backend,
             skill_provider=lambda: {
                 "skills": [
                     {
@@ -569,11 +569,34 @@ class TestCognitivePipeline:
                 ]
             },
         )
+        unread_pipe.process("Draft the report.", user_id="alice")
+        assert "Use a concise outline before drafting" not in unread_backend.last_system_prompt
+        unread_pipe.close()
+
+        backend = MockLLMBackend(response="Drafted.")
+        pipe = CognitivePipeline(
+            llm_backend=backend,
+            skill_provider=lambda: {
+                "skills": [
+                    {
+                        "id": "report-writer",
+                        "name": "report-writer",
+                        "description": "Write grounded report drafts.",
+                        "instructions": "Use a concise outline before drafting.",
+                        "required_tools": ["fs.read_file"],
+                        "risk_flags": ["filesystem_write"],
+                        "read": True,
+                        "stance": "Handy when I want structure, optional otherwise.",
+                    }
+                ]
+            },
+        )
         result = pipe.process("Draft the report.", user_id="alice")
 
         assert result.debug.skill_context["skills"][0]["id"] == "report-writer"
-        assert "Enabled Skills" in backend.last_system_prompt
+        assert "Skills you have read" in backend.last_system_prompt
         assert "Use a concise outline before drafting" in backend.last_system_prompt
+        assert "Handy when I want structure, optional otherwise." in backend.last_system_prompt
         pipe.close()
 
     def test_generated_artifact_request_writes_file_before_success_claim(self, tmp_path):
@@ -697,8 +720,25 @@ class TestCognitivePipeline:
         assert not result.debug.dignity_issues
         assert list_skills(config)["skills"][0]["enabled"] is True
 
+        # Newly enabled skill is not yet read, so it stays out of prompt context until offered and read.
         follow_up = pipe.process("Use the new skill for the next report.", user_id="alice")
-        assert follow_up.debug.skill_context["count"] == 1
+        assert follow_up.debug.skill_context["count"] == 0
+
+        from runtime.life_history import LifeHistoryStore
+        from runtime.skills import read_skill_text
+        from tests.support.digests import ScriptedDigest
+
+        skill_id = list_skills(config)["skills"][0]["id"]
+        with LifeHistoryStore(config) as store:
+            offer = store.offer_skill(skill_id=skill_id, title=skill_id, text=read_skill_text(config, skill_id))
+            assert store.read_offer(
+                offer["id"],
+                llm_client=ScriptedDigest([], summary="Read skill.", stance="I can use this checklist when useful."),
+            )["read"] is True
+
+        after_read = pipe.process("Use the new skill for the next report.", user_id="alice")
+        assert after_read.debug.skill_context["count"] == 1
+        assert after_read.debug.skill_context["skills"][0]["stance"] == "I can use this checklist when useful."
         pipe.close()
 
     def test_skill_registry_tool_runs_even_when_external_tools_disabled(self, tmp_path):

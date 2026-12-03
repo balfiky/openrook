@@ -139,8 +139,8 @@ class TestBuildSystemPrompt:
         assert "Grounded opinion shift from experience." in prompt
         assert "Autonomy grows through retained experience" not in prompt
 
-    def test_includes_enabled_skill_context(self):
-        ctx = PipelineContext(
+    def test_includes_only_read_skill_context_with_stance(self):
+        unread = PipelineContext(
             modulator_snapshot={},
             skill_context={
                 "skills": [
@@ -155,12 +155,90 @@ class TestBuildSystemPrompt:
                 ]
             },
         )
-        prompt = build_system_prompt(ctx)
+        unread_prompt = build_system_prompt(unread)
+        assert "Skills you have read" not in unread_prompt
+        assert "Enabled Skills" not in unread_prompt
+        assert "Use a concise outline before drafting" not in unread_prompt
 
-        assert "Enabled Skills" in prompt
+        read_ctx = PipelineContext(
+            modulator_snapshot={},
+            skill_context={
+                "skills": [
+                    {
+                        "id": "report-writer",
+                        "name": "report-writer",
+                        "description": "Write grounded report drafts.",
+                        "instructions": "Use a concise outline before drafting.",
+                        "required_tools": ["fs.read_file", "web.search"],
+                        "risk_flags": ["network_access"],
+                        "read": True,
+                        "stance": "Useful for long drafts; I skip outlines for short answers.",
+                    }
+                ]
+            },
+        )
+        prompt = build_system_prompt(read_ctx)
+
+        assert "## Skills you have read" in prompt
         assert "Write grounded report drafts" in prompt
         assert "Use a concise outline before drafting" in prompt
+        assert "what you made of it when you read it: Useful for long drafts; I skip outlines for short answers." in prompt
         assert "fs.read_file" in prompt
+
+    def test_prompt_without_turn_decision_omits_skills_from_durable_state_except_in_research_mode(self):
+        life_context = {
+            "drives": [
+                {
+                    "name": "curiosity",
+                    "value": 0.62,
+                    "baseline": 0.50,
+                    "delta": 0.12,
+                }
+            ]
+        }
+        skill_payload = {
+            "skills": [
+                {
+                    "id": "report-writer",
+                    "name": "report-writer",
+                    "description": "Write grounded report drafts.",
+                    "instructions": "Use a concise outline before drafting.",
+                    "required_tools": ["fs.read_file"],
+                    "risk_flags": [],
+                    "read": True,
+                    "stance": "Useful for long drafts; I skip outlines for short answers.",
+                }
+            ]
+        }
+
+        normal_prompt = build_system_prompt(
+            PipelineContext(
+                modulator_snapshot={},
+                life_history_context=life_context,
+                skill_context=skill_payload,
+                research_mode=False,
+            )
+        )
+        assert "## Durable Character State" in normal_prompt
+        durable_normal = normal_prompt.split("## Durable Character State", 1)[1].split("\n## ", 1)[0]
+        assert "Drive[curiosity]: 0.62" in durable_normal
+        assert "- Skill:" not in durable_normal
+        assert "report-writer" not in durable_normal
+        assert "## Skills you have read" in normal_prompt
+        assert "what you made of it when you read it: Useful for long drafts; I skip outlines for short answers." in normal_prompt
+
+        research_prompt = build_system_prompt(
+            PipelineContext(
+                modulator_snapshot={},
+                life_history_context=life_context,
+                skill_context=skill_payload,
+                research_mode=True,
+            )
+        )
+        assert "## Durable Character State" in research_prompt
+        durable_research = research_prompt.split("## Durable Character State", 1)[1].split("\n## ", 1)[0]
+        assert "- Skill: report-writer - Write grounded report drafts." in durable_research
+        assert "## Enabled Skills" in research_prompt
 
     def test_includes_memories(self):
         ctx = PipelineContext(

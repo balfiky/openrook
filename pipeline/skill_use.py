@@ -1,11 +1,12 @@
-"""Which offered know-how a reply drew on, recorded for the owner's study log.
+"""Which read skills in the reply prompt a reply drew on, recorded for the owner's study log.
 
-Skills are offered to the character as things it knows how to do (``Enabled Skills`` in
-its prompt). Whether it uses one is its own choice, shown only by what it said. After the
-reply is final, and after the turn's other optional work, one optional call asks the model,
-reading the reply, which of the offered items the reply drew on. The answer is ids only; an id that was not offered is dropped. When the
-call is not available the record says so (``used`` is null): nothing stands in for it, and
-no word of the reply or of the skill is compared.
+Skills the character has read appear in its prompt as things it knows how to do
+(``Skills you have read``; ``Enabled Skills`` in research mode). Whether it uses one is its
+own choice, shown only by what it said. After the reply is final, and after the turn's other
+optional work, one optional call asks the model, reading the reply, which of the skills in
+the prompt the reply drew on. The answer is ids only; an id that was not in the prompt is
+dropped. When the call is not available the record says so (``used`` is null): nothing stands
+in for it, and no word of the reply or of the skill is compared.
 """
 
 from __future__ import annotations
@@ -25,11 +26,15 @@ SKILL_USE_PROMPT = (
 )
 
 
-def offered_skills(skill_context: dict[str, Any] | None) -> list[dict[str, str]]:
+def offered_skills(skill_context: dict[str, Any] | None, *, research: bool = False) -> list[dict[str, str]]:
     items = (skill_context or {}).get("skills") if isinstance(skill_context, dict) else None
+    eligible = [
+        item for item in (items or [])
+        if isinstance(item, dict) and item.get("id") and (research or item.get("read"))
+    ]
     return [{"id": str(item.get("id") or ""), "name": str(item.get("name") or ""),
              "description": str(item.get("description") or "")[:300]}
-            for item in (items or [])[:5] if isinstance(item, dict) and item.get("id")]
+            for item in eligible[:5]]
 
 
 def parse_used(answer: Any, offered: list[str]) -> list[str] | None:
@@ -50,23 +55,23 @@ def parse_used(answer: Any, offered: list[str]) -> list[str] | None:
     return [item for item in dict.fromkeys(used) if isinstance(item, str) and item in offered]
 
 
-def note_skills_offered(st: Any) -> None:
-    """The offer, known before the reply is final: written into the turn record at once."""
-    offered = offered_skills(st.skill_context)
+def note_skills_offered(st: Any, *, research: bool = False) -> None:
+    """The skills in the prompt, known before the reply is final: written into the turn record at once."""
+    offered = offered_skills(st.skill_context, research=research)
     if offered:
         st.debug.skill_use = {"offered": [item["id"] for item in offered], "used": None,
                               "status": "unknown", "reason": "not_asked"}
 
 
 def record_skill_use(pipeline: Any, st: Any) -> None:
-    """Add which offered know-how the reply drew on to the turn's study entry.
+    """Add which skills in the prompt the reply drew on to the turn's study entry.
 
     It runs after the reply is final and after the other optional work of the turn, with whatever
     call is left, and it never raises. It is not free: the turn does not return until it has
     finished, like that other optional work, and it is skipped when no call is left. The record
     then says why it was not asked.
     """
-    offered = offered_skills(st.skill_context)
+    offered = offered_skills(st.skill_context, research=bool(pipeline._research_mode))
     if not offered:
         return
     ids = [item["id"] for item in offered]

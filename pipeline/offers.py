@@ -1,4 +1,4 @@
-"""A document or letter the owner offers: the character decides whether to read it.
+"""A document, letter, or skill the owner offers: the character decides whether to read it.
 
 Nothing is digested when something is offered. This is the character's own decision, in its
 own scope, made by ``core.willingness.decide`` like any other: the offer is one request
@@ -61,7 +61,13 @@ log = logging.getLogger(__name__)
 
 def offer_component(offer: dict[str, Any]) -> RequestComponent:
     effort = round(0.1 + 0.5 * min(1.0, float(offer.get("char_count") or 0) / LENGTH_SCALE), 3)
-    what = "the letter the owner wrote to it" if offer.get("kind") == "letter" else f"the document offered by the owner: {offer['title']}"
+    kind = offer.get("kind")
+    if kind == "letter":
+        what = "the letter the owner wrote to it"
+    elif kind == "skill":
+        what = f"the skill offered by the owner: {offer['title']}"
+    else:
+        what = f"the document offered by the owner: {offer['title']}"
     return RequestComponent(READ, f"Read {what}", effort=effort, evidence_refs=(f"offer:{offer['id']}",), **OFFER_PRICE)
 
 
@@ -101,8 +107,10 @@ def consider_offer(pipeline: Any, user_id: str, offer_id: int, *, relationship: 
 
 
 def _decide_and_read(pipeline: Any, user_id: str, offer: dict[str, Any], config: Any, *, known: bool) -> dict[str, Any]:
-    debug = DebugState(user_message="[offered document]", user_id=user_id)
-    st = _TurnState(user_message=f"{'A letter' if offer['kind'] == 'letter' else 'A document'} offered by the owner: {offer['title']}",
+    kind = offer.get("kind")
+    label = "A letter" if kind == "letter" else ("A skill" if kind == "skill" else "A document")
+    debug = DebugState(user_message="[offered skill]" if kind == "skill" else "[offered document]", user_id=user_id)
+    st = _TurnState(user_message=f"{label} offered by the owner: {offer['title']}",
                     user_id=user_id, debug=debug)
     st.self_prof = pipeline.self_profile.get_profile()
     st.appraisal = AppraisalFrame()
@@ -129,8 +137,10 @@ def _decide_and_read(pipeline: Any, user_id: str, offer: dict[str, Any], config:
     summary = {"turn_id": decision.turn_id, "willingness": round(chosen.willingness, 4),
                "margin": round(chosen.margin, 4), "granted": chosen.granted, "study_entry": st.study_entry,
                "relationship": which}
+    skill_id = str((offer.get("metadata") or {}).get("skill_id") or "")
     record: dict[str, Any] = {"offer": {"id": offer["id"], "kind": offer["kind"], "title": offer["title"],
-                                        "char_count": offer["char_count"], "times_offered_before": offer["times_offered"]},
+                                        "char_count": offer["char_count"], "times_offered_before": offer["times_offered"],
+                                        **({"skill_id": skill_id} if skill_id else {})},
                               "relationship": which}
     result: dict[str, Any] = {"offer_id": offer["id"], **summary}
     with LifeHistoryStore(config) as store:
@@ -146,7 +156,7 @@ def _decide_and_read(pipeline: Any, user_id: str, offer: dict[str, Any], config:
             store.record_offer_decision(offer["id"], {**summary, "decided": "read", "at": time.time(), "read": read["read"],
                                                       "status": read["status"],
                                                       "experience_id": (read.get("experience") or {}).get("id")})
-            if not read["read"]:
+            if read["status"] == "read_pending":
                 pipeline._development_backlog = True      # tried again with the other undigested material
             record["document_reading"] = {"read": read["read"], "status": read["status"], "development": development}
             debug.delivery_outcome = "read" if read["read"] else "read_unavailable"

@@ -3,6 +3,7 @@ from __future__ import annotations
 import pytest
 
 from runtime.config import RuntimeConfig
+from runtime.life_history import LifeHistoryStore
 from runtime.skills import (
     SkillError,
     audit_skill_text,
@@ -10,9 +11,19 @@ from runtime.skills import (
     enabled_skill_context,
     import_skill,
     list_skills,
+    read_skill_text,
     set_skill_enabled,
 )
 from runtime.tools import create_tool_executor
+from tests.support.digests import ScriptedDigest
+
+
+def _read_skill(config: RuntimeConfig, skill_id: str, *, stance: str = "Useful when I choose to use it.") -> None:
+    text = read_skill_text(config, skill_id)
+    with LifeHistoryStore(config) as store:
+        offer = store.offer_skill(skill_id=skill_id, title=skill_id, text=text)
+        result = store.read_offer(offer["id"], llm_client=ScriptedDigest([], summary="Read skill.", stance=stance))
+        assert result["read"] is True
 
 
 VALID_SKILL = """---
@@ -119,7 +130,7 @@ def test_import_skill_from_folder_audits_scripts(tmp_path):
     assert "shell.run_command" in audit["required_tools"]
 
 
-def test_enabled_skill_context_includes_only_enabled_bounded_guidance(tmp_path):
+def test_enabled_skill_context_includes_only_read_enabled_bounded_guidance(tmp_path):
     config = RuntimeConfig(data_dir=str(tmp_path / "data"))
     import_skill(config, skill_markdown=VALID_SKILL)
     import_skill(
@@ -134,16 +145,26 @@ This should not enter runtime context.
     )
 
     set_skill_enabled(config, "disk-helper", True)
+    # Enabled alone does not put a skill in the prompt context: it has not been read yet.
+    assert enabled_skill_context(config, max_instruction_chars=48)["count"] == 0
+
+    _read_skill(config, "disk-helper", stance="I will inspect files only when I decide to.")
     context = enabled_skill_context(config, max_instruction_chars=48)
 
     assert context["count"] == 1
     skill = context["skills"][0]
     assert skill["id"] == "disk-helper"
     assert skill["name"] == "disk-helper"
+    assert skill["read"] is True
+    assert skill["stance"] == "I will inspect files only when I decide to."
     assert "Use shell commands" in skill["instructions"]
     assert len(skill["instructions"]) <= 48
     assert "fs.read_file" in skill["required_tools"]
     assert "unused" not in {item["id"] for item in context["skills"]}
+
+    # Disabling removes it at once.
+    set_skill_enabled(config, "disk-helper", False)
+    assert enabled_skill_context(config, max_instruction_chars=48)["count"] == 0
 
 
 def test_skill_registry_tool_creates_and_enables_skill(tmp_path):
@@ -169,7 +190,11 @@ def test_skill_registry_tool_creates_and_enables_skill(tmp_path):
     record = listing["skills"][0]
     assert record["enabled"] is True
     assert record["status"] == "enabled"
+    assert record["offer_state"] == "not_offered"
 
+    # Not in prompt context until the character has read it.
+    assert enabled_skill_context(config)["count"] == 0
+    _read_skill(config, record["id"])
     context = enabled_skill_context(config)
     assert context["count"] == 1
     assert "action checklist" in context["skills"][0]["instructions"]

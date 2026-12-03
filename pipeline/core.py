@@ -95,7 +95,6 @@ from core.life_influence import LifeInfluence, curiosity_salience_bonus, derive_
 from core.character_vector import (
     assemble_character_vector,
     format_character_vector_prompt,
-    is_legacy_evolution_event,
 )
 from core.pipeline_features import PipelineFeatures
 from core.contagion import neutral_tone
@@ -1811,7 +1810,7 @@ class CognitivePipeline(OwnLifeMixin):
                 raise
             except Exception as exc:
                 log.warning("Pending session digestion skipped: %s", exc)
-        note_skills_offered(st)
+        note_skills_offered(st, research=self._research_mode)
         self._record_social_turn(st)
         record_skill_use(self, st)      # last: after the reply is final and the other optional work, with what call is left
 
@@ -2217,16 +2216,7 @@ class CognitivePipeline(OwnLifeMixin):
                 context["dispositions"] = []
             if context.get("questions"):
                 context["questions"] = []
-            if isinstance(context.get("recent_evolution"), list):
-                context["recent_evolution"] = [
-                    event for event in context["recent_evolution"]
-                    if isinstance(event, dict) and not is_legacy_evolution_event(event)
-                ]
-            if isinstance(context.get("evolution_events"), list):
-                context["evolution_events"] = [
-                    event for event in context["evolution_events"]
-                    if isinstance(event, dict) and not is_legacy_evolution_event(event)
-                ]
+            self._filter_life_history_records(context)
         if self._research_owner is not None:
             context.update(self._research_owner.conversation_context())
         return context
@@ -2244,17 +2234,56 @@ class CognitivePipeline(OwnLifeMixin):
         if not self._research_mode:
             snapshot = dict(snapshot)
             snapshot.pop("beliefs", None)
-            if isinstance(snapshot.get("evolution_events"), list):
-                snapshot["evolution_events"] = [
-                    event for event in snapshot["evolution_events"]
-                    if isinstance(event, dict) and not is_legacy_evolution_event(event)
-                ]
-            if isinstance(snapshot.get("recent_evolution"), list):
-                snapshot["recent_evolution"] = [
-                    event for event in snapshot["recent_evolution"]
-                    if isinstance(event, dict) and not is_legacy_evolution_event(event)
-                ]
+            self._filter_life_history_records(snapshot)
         return snapshot
+
+    def _filter_life_history_records(self, payload: dict[str, Any]) -> dict[str, Any]:
+        """Filter undigested experiences and unread/disabled/deleted/superseded skill text."""
+        experiences = payload.get("experiences")
+        evolution_events = payload.get("evolution_events")
+        recent_evolution = payload.get("recent_evolution")
+        self_traits = payload.get("self_traits")
+        identity_records = payload.get("identity_records")
+        has_nested = isinstance(identity_records, dict)
+        has_lists = (
+            (isinstance(experiences, list) and bool(experiences))
+            or (isinstance(evolution_events, list) and bool(evolution_events))
+            or (isinstance(recent_evolution, list) and bool(recent_evolution))
+            or (isinstance(self_traits, list) and bool(self_traits))
+        )
+        if not has_lists and not has_nested:
+            return payload
+        from runtime.life_history import (
+            experience_visibility,
+            filter_life_history_evolution,
+            filter_life_history_experiences,
+        )
+        visibility = experience_visibility(self._runtime_config)
+        if isinstance(experiences, list):
+            payload["experiences"] = filter_life_history_experiences(experiences, visibility)
+        if isinstance(evolution_events, list):
+            payload["evolution_events"] = filter_life_history_evolution(evolution_events, visibility)
+        if isinstance(recent_evolution, list):
+            payload["recent_evolution"] = filter_life_history_evolution(recent_evolution, visibility)
+        if isinstance(self_traits, list):
+            payload["self_traits"] = filter_life_history_evolution(self_traits, visibility)
+        if has_nested:
+            nested = dict(identity_records)
+            nested.pop("beliefs", None)
+            if isinstance(nested.get("experiences"), list):
+                nested["experiences"] = filter_life_history_experiences(
+                    nested["experiences"], visibility,
+                )
+            if isinstance(nested.get("evolution_events"), list):
+                nested["evolution_events"] = filter_life_history_evolution(
+                    nested["evolution_events"], visibility,
+                )
+            if isinstance(nested.get("recent_evolution"), list):
+                nested["recent_evolution"] = filter_life_history_evolution(
+                    nested["recent_evolution"], visibility,
+                )
+            payload["identity_records"] = nested
+        return payload
 
     def _load_skill_context(
         self,

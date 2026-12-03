@@ -2016,6 +2016,7 @@ from interface.routes_skills import (  # noqa: E402,F401
     admin_import_skill,
     admin_import_skill_upload,
     admin_list_skills,
+    admin_offer_skill,
 )
 
 app.include_router(_routes_admin.router)

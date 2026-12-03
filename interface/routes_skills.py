@@ -140,14 +140,83 @@ async def admin_audit_skill(skill_id: str) -> dict:
 
 
 @router.post("/admin/skills/{skill_id}/enable")
-async def admin_enable_skill(skill_id: str) -> dict:
-    from runtime.skills import SkillError, set_skill_enabled
+async def admin_enable_skill(skill_id: str, consider: bool = True, user_id: str = "") -> dict:
+    """Enable an imported skill and offer it to the character, which decides whether to read it."""
+    from runtime import offers
+    from runtime.life_history import LifeHistoryError, LifeHistoryStore
+    from runtime.skills import SkillError, get_skill, read_skill_text, set_skill_enabled
 
+    config = api_mod._load_runtime_config()
     try:
-        skill = set_skill_enabled(api_mod._load_runtime_config(), skill_id, True)
+        skill = set_skill_enabled(config, skill_id, True)
     except SkillError as exc:
         _raise_skill_http_error(exc)
-    return {"ok": True, "skill": skill}
+    if config.research_mode:
+        return {"ok": True, "skill": skill, "offer": None, "decision": None}
+    try:
+        skill_text = read_skill_text(config, skill_id)
+    except SkillError as exc:
+        _raise_skill_http_error(exc)
+    try:
+        with LifeHistoryStore(config) as store:
+            offer = store.offer_skill(
+                skill_id=skill["id"],
+                title=str(skill.get("name") or skill["id"]),
+                text=skill_text,
+            )
+            state = store.skill_offer_state(skill["id"], text=skill_text)
+    except LifeHistoryError as exc:
+        _raise_skill_http_error(exc)
+    decision = None
+    if consider and not state["read"]:
+        decision = await offers.consider(api_mod, offer["id"], user_id)
+        with LifeHistoryStore(config) as store:
+            offer = store.get_offer(offer["id"], with_text=False)
+    skill = get_skill(config, skill_id)
+    return {"ok": True, "skill": skill, "offer": offer, "decision": decision}
+
+
+@router.post("/admin/skills/{skill_id}/offer")
+async def admin_offer_skill(skill_id: str, user_id: str = "") -> dict:
+    """Offer an enabled skill to the character (or offer a declined or edited one again).
+
+    Each offer is a decision of the character's own; nothing forces it to read.
+    """
+    from runtime import offers
+    from runtime.life_history import LifeHistoryError, LifeHistoryStore
+    from runtime.skills import get_skill
+
+    config = api_mod._load_runtime_config()
+    checked = check_skill_offer(config, skill_id)
+    skill = checked["skill"]
+    if not checked["available"]:
+        return {
+            "ok": True,
+            "skill": skill,
+            "offer": None,
+            "decision": {"decided": "unavailable", "reason": checked["reason"]},
+        }
+    skill_text = checked["text"]
+    try:
+        with LifeHistoryStore(config) as store:
+            offer = store.offer_skill(
+                skill_id=skill["id"],
+                title=str(skill.get("name") or skill["id"]),
+                text=skill_text,
+            )
+            state = store.skill_offer_state(skill["id"], text=skill_text)
+    except LifeHistoryError as exc:
+        _raise_skill_http_error(exc)
+    if state["read"]:
+        raise HTTPException(
+            status_code=409,
+            detail="The character has already read this skill.",
+        )
+    decision = await offers.consider(api_mod, offer["id"], user_id)
+    with LifeHistoryStore(config) as store:
+        offer = store.get_offer(offer["id"], with_text=False)
+    skill = get_skill(config, skill_id)
+    return {"ok": True, "skill": skill, "offer": offer, "decision": decision}
 
 
 @router.post("/admin/skills/{skill_id}/disable")
@@ -172,8 +241,27 @@ async def admin_delete_skill(skill_id: str) -> dict:
     return {"ok": True, **result}
 
 
+def check_skill_offer(
+    config,
+    skill_id: str,
+    *,
+    expected_hash: str | None = None,
+) -> dict:
+    """Shared route check for offering a skill (used by /admin/skills and /admin/life/offers)."""
+    from runtime.skills import SkillError, validate_skill_for_offer
+
+    try:
+        return validate_skill_for_offer(config, skill_id, expected_hash=expected_hash)
+    except SkillError as exc:
+        _raise_skill_http_error(exc)
+
+
 def _raise_skill_http_error(exc: Exception) -> None:
+    from runtime.skills import SkillOfferConflict
+
     detail = str(exc)
+    if isinstance(exc, SkillOfferConflict):
+        raise HTTPException(status_code=409, detail=detail)
     code = 404 if "not found" in detail.lower() else 400
     raise HTTPException(status_code=code, detail=detail)
 

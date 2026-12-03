@@ -638,10 +638,23 @@ Skills without `applies_when` keep their always-on behavior for backward
 compatibility but the audit emits a warning. Code entry point:
 `runtime/skills.enabled_skill_context(context_hint=...)`.
 
-**Skills are know-how, not guidance.** An enabled skill is offered in the prompt as
-something the character knows how to do. After delivery one optional call records
-which offered skills the reply drew on (`pipeline/skill_use.py`, in the turn record
-as `skills`). The old skill-to-identity migration (`operator_directive`) is gone.
+**Skills are offered, not installed.** Like the owner's letter, enabling a skill
+creates an offer (`document_offers`, `kind="skill"`) and asks the character through
+`pipeline/offers.py` (`POST /admin/skills/{id}/enable`, or `POST /admin/skills/{id}/offer`
+/ `POST /admin/life/offers/{id}/offer` to offer again, sharing one validation check that
+the skill exists, is enabled, and matches its hash on disk). Only enabled skills whose
+current `SKILL.md` text the character has read enter the reply prompt
+(`## Skills you have read`, never under `## Durable Character State` outside research
+mode), together with the stance it formed when reading them; failed or downgraded offer
+reads write no experience row, snapshots and reader context filter out undigested
+experiences and inactive skill offers without deleting stored rows, and pending skill
+reads are cancelled at once if the skill is disabled, deleted, or edited. Declined,
+unread, edited, or pre-existing skills stay out, and disabling removes a skill at once.
+Research mode keeps its prior enabled-skill prompt behavior (`## Enabled Skills` and
+`- Skill:` in the character vector).
+After delivery one optional call records which skills actually in the prompt the reply
+drew on (`pipeline/skill_use.py`, in the turn record as `skills`). The old
+skill-to-identity migration (`operator_directive`) is gone.
 
 **Scope.** Birth and the developing self are persisted. Setup edits do not overwrite them. The owner's
 letter, skills and uploaded documents reach the character as offers it decides
@@ -781,11 +794,17 @@ entry point: `runtime/skills.py`.
 The admin console imports uploaded `SKILL.md`/Markdown files, zipped skill
 folders, server-side skill folders, or pasted `SKILL.md`, audits them for
 metadata, tool hints, scripts, risk flags, and unsupported platform features,
-then keeps them disabled until an operator enables them. Once enabled, the skill
-enters generation as bounded private guidance: name, description, instructions,
-tool hints, and risk flags. Scripts and resources are not executed by the
-skills module. Any real action still has to pass through
-normal tool policy, auth, workspace, and shell gates.
+then keeps them disabled until an operator enables them. Enabling a skill offers
+it to the character through `pipeline/offers.py`; only enabled skills whose
+current `SKILL.md` text the character chose to read (and a model digested) enter
+the reply prompt under `## Skills you have read` with the character's recorded
+stance (bounded name, description, instructions, stance, tool hints, and risk
+flags; research mode keeps its prior `## Enabled Skills` behavior). The Skills
+page shows each skill's read-only offer state and stance, with an "Offer" /
+"Offer again" control that uses the same willingness decision and never forces a
+read. Scripts and resources are not executed by the skills module. Any real
+action still has to pass through normal tool policy, auth, workspace, and shell
+gates.
 
 ## Admin And Setup Surface
 
@@ -936,8 +955,12 @@ writes or uploads reaches the character as experience it may take or leave. Deta
   `letter`; the character decides in its own scope (`pipeline/offers.py`, one request component priced by
   `core.willingness.decide`) whether to read it, forms its own view (`stance`) and may disagree. The prompt shows
   only a letter it has read, with that stance, and no sentence tells it to follow the letter.
-- **Skills** are know-how: the prompt says what it knows how to do and that nothing has run. Which offered skills a
-  reply drew on is recorded in the turn record (`skills`). No source gets a privileged weight.
+- **Skills are offered.** Enabling a skill offers it through the same `document_offers` / `pipeline/offers.py`
+  machinery (`kind="skill"`, `source_type="offered_skill"`). Only enabled skills whose current `SKILL.md` text the
+  character read enter the reply prompt (`## Skills you have read`) with its stance; declined, unread, edited, or
+  pre-existing enabled skills stay out, and disabling removes them at once. Which skills in the prompt a reply drew
+  on is recorded in the turn record (`skills`). The Skills page shows each skill's state and stance read-only. No
+  source gets a privileged weight.
 - **Uploads are offered.** The three upload routes keep the document (`document_offers`) and ask the character; a
   declined one stays and can be offered again. Nothing is written to its beliefs from the owner's material; only
   grounded `self_updates` of a digest can change it.

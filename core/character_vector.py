@@ -71,6 +71,22 @@ def is_legacy_evolution_event(item: Any) -> bool:
     return item.get("domain") == "belief" or item.get("subject") == "future_behavior"
 
 
+def is_undigested_experience(item: Any) -> bool:
+    """Return True for an experience record that no model digested usably."""
+    if not isinstance(item, dict):
+        return False
+    meta = item.get("metadata")
+    if not isinstance(meta, dict):
+        return False
+    if meta.get("undigested"):
+        return True
+    quality = meta.get("digest_quality")
+    if quality is not None and quality != "high":
+        return True
+    dev = meta.get("development")
+    return isinstance(dev, dict) and dev.get("status") == "undigested"
+
+
 def assemble_character_vector(ctx: PipelineContext) -> CharacterVector:
     """Assemble a pure deterministic vector from already-loaded context."""
     life = ctx.life_history_context if isinstance(ctx.life_history_context, dict) else {}
@@ -136,6 +152,14 @@ def assemble_character_vector(ctx: PipelineContext) -> CharacterVector:
         else []
     )
 
+    # Outside research mode, read skills are shown only under "Skills you have read"
+    # with the character's stance, never as durable-state constraints.
+    skill_state = (
+        dict(ctx.skill_context)
+        if research and isinstance(ctx.skill_context, dict)
+        else {}
+    )
+
     vector = CharacterVector(
         short_term=[
             entry.event.event_type.value for entry in ctx.short_term_history
@@ -147,7 +171,7 @@ def assemble_character_vector(ctx: PipelineContext) -> CharacterVector:
         drives=drives,
         formative_experiences=formative_experiences,
         self_traits=self_traits,
-        skill_state=ctx.skill_context if isinstance(ctx.skill_context, dict) else {},
+        skill_state=skill_state,
         conflict_resolutions=_resolve_drive_conflicts(drives),
         dispositions=dispositions,
     )
@@ -155,7 +179,11 @@ def assemble_character_vector(ctx: PipelineContext) -> CharacterVector:
     return replace(vector, trace_id=trace_id)
 
 
-def format_character_vector_prompt(vector: CharacterVector) -> str:
+def format_character_vector_prompt(
+    vector: CharacterVector,
+    *,
+    include_skills: bool = True,
+) -> str:
     """Return a compact prompt block for the generator."""
     content: list[str] = []
     for disposition in vector.dispositions[:7]:
@@ -187,7 +215,7 @@ def format_character_vector_prompt(vector: CharacterVector) -> str:
         elif conflict.winner:
             content.append(f"- Drive conflict: {conflict.winner} is dominant over {conflict.drives}")
     skills = vector.skill_state.get("skills") if isinstance(vector.skill_state, dict) else None
-    if isinstance(skills, list):
+    if include_skills and isinstance(skills, list):
         for skill in skills[:5]:
             if not isinstance(skill, dict):
                 continue

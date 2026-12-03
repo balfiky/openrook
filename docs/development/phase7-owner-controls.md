@@ -164,16 +164,43 @@ can offer it again.
 the reply contract and the private controls block; quoting the letter or stance is covered by the character's
 openness choice, and the Settings page does not promise the letter stays private in chat.
 
-## Skills are know-how
+## Skills are offered, not installed
 
-The prompt offers each enabled skill as something it knows how to do and says that nothing has run. `applies_when`
-is still the owner's data, matched as whole words. The turn record in the study log has
-`skills: {offered, used, status, reason}`. The offer is written with the turn. Which offered skills the reply drew on
-is read by one optional call (`pipeline/skill_use.py`) made last: after the reply is final, after the other optional
-after-reply work, and only if a call is left. It is not free, because the turn returns only when it finishes, like the
-other optional work; it then rewrites the entry. If it is not asked or fails, `used` is null and `reason` says why.
-`migrate_skill_to_life`, the `operator_directive` source and its larger weight are removed: no source gets a
-privileged weight.
+Updated in follow-up task B2: enabling a skill follows the same offer lifecycle as the owner's letter.
+
+- `POST /admin/skills/{skill_id}/enable` enables the skill in the registry, creates or reuses a `document_offers`
+  row (`kind="skill"`, matched by `skill_id` and `SKILL.md` SHA-256 hash) in `LifeHistoryStore`, and asks the
+  character via `runtime.offers.consider` -> `CognitivePipeline.consider_offer` (one willingness decision in scope
+  `self`, recorded in the study log). `POST /admin/skills/{skill_id}/offer` and `POST /admin/life/offers/{id}/offer`
+  share one skill validation check (`runtime/skills.py::validate_skill_for_offer` /
+  `interface/routes_skills.py::check_skill_offer`): the skill must exist, be enabled, and match its hash on disk
+  (otherwise 404 or 409; unavailable in research mode). Nothing forces a skill to be read.
+- If granted, `LifeHistoryStore.read_offer` digests the `SKILL.md` text as data (`source_type="offered_skill"`,
+  ordinary source weight, `SKILL_STANCE_PROMPT`) and keeps the character's recorded `stance` on the experience row.
+  Consecutive edits of the same skill share one sitting (`_skill_sitting`). Failed or downgraded offer reads (for
+  skills, letters, or documents) write no `experience_events` row — the offer record keeps the waiting text and
+  attempts — and leave the offer `read_pending` up to `PENDING_ATTEMPTS`. A pending skill read whose skill is
+  disabled, deleted, or edited on disk is skipped at once everywhere (`pending_reads()`, wake reflect proposals,
+  `_digest_backlog`, `own_reflection`, `read_offer`) and marked `cancelled` so it is never digested later.
+- `runtime/skills.py::enabled_skill_context` (in normal mode) and `core/dual_process/generator.py::_build_skill_section`
+  put only enabled skills whose current `SKILL.md` text the character has read into the reply prompt
+  (`## Skills you have read`), together with `what you made of it when you read it: <stance>` and no directive
+  wording. Outside research mode, `core/character_vector.py::format_character_vector_prompt` leaves skills out of
+  `## Durable Character State` (research mode keeps `- Skill:` there as before), and life-history snapshots,
+  reader context, and proposals filter out undigested experiences and the text of unread, disabled, deleted, or
+  superseded skill offers without deleting stored rows. Declined, not-yet-decided, edited, or pre-existing enabled
+  skills stay out; disabling removes a skill at once. `applies_when` keeps filtering read skills as whole words.
+  Research mode keeps its prior enabled-skill prompt behaviour (`## Enabled Skills`).
+- The Skills page (`GET /admin/skills`, `interface/static/admin.*`) shows each skill's read-only state
+  (`not_offered`, `declined`, `read`, `read_pending`, `read_failed`) and stance, with an "Offer" / "Offer again"
+  action on enabled unread skills.
+- The turn record in the study log has `skills: {offered, used, status, reason}` over only the skills that were
+  actually in the reply prompt. Which of those skills the reply drew on is read by one optional call
+  (`pipeline/skill_use.py`) made last: after the reply is final, after the other optional after-reply work, and
+  only if a call is left. It is not free, because the turn returns only when it finishes, like the other optional
+  work; it then rewrites the entry. If it is not asked or fails, `used` is null and `reason` says why.
+  `migrate_skill_to_life`, the `operator_directive` source and its larger weight are removed: no source gets a
+  privileged weight. Tool hints on a skill still grant no tool permissions.
 
 ## Uploads are offered
 

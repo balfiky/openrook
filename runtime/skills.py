@@ -1,10 +1,12 @@
 """Skill import, audit, and runtime prompt-context support.
 
 Imported Agent Skills are installed locally, audited, and disabled until an
-operator enables them. Enabled skills are offered to the character as know-how
-it may choose to use; nothing here tells it to. Skill scripts and resources are
-never executed by this module; real actions still go through OpenRook's normal
-tool gates.
+operator enables them. Enabling a skill offers it to the character like the
+owner's letter: the character decides whether to read it and forms its own
+stance. Only enabled skills the character has read enter the reply prompt, as
+know-how it remains free not to use; nothing here tells it to. Skill scripts
+and resources are never executed by this module; real actions still go through
+OpenRook's normal tool gates.
 
 A skill is a craft with a trigger (``applies_when``, the owner's own data,
 matched as whole words) so it is offered only when relevant. Values or
@@ -52,6 +54,98 @@ class SkillError(ValueError):
     """Raised when a skill import/audit operation cannot be completed."""
 
 
+class SkillOfferConflict(SkillError):
+    """Raised when an installed skill cannot be offered because it is disabled or changed."""
+
+
+def active_skill_hashes(config: RuntimeConfig) -> dict[str, str]:
+    """Return ``{skill_id: sha256(SKILL.md)}`` for skills currently enabled and valid on disk.
+
+    Read-only: never writes to the registry or touches the life-history store.
+    """
+    root = skills_root(config)
+    try:
+        registry = _read_registry(root)
+    except SkillError:
+        return {}
+    hashes: dict[str, str] = {}
+    for record in registry.get("skills", []):
+        if not record.get("enabled") or record.get("status") != "enabled":
+            continue
+        compatibility = record.get("compatibility") or {}
+        if compatibility.get("errors"):
+            continue
+        skill_id = str(record.get("id") or "")
+        if not skill_id:
+            continue
+        skill_file = Path(str(record.get("root") or "")) / SKILL_FILENAME
+        if not skill_file.is_file():
+            continue
+        try:
+            raw_text = skill_file.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            continue
+        metadata, _body, warnings = _parse_frontmatter(raw_text)
+        if warnings:
+            continue
+        if not str(metadata.get("name", "")).strip() or not str(metadata.get("description", "")).strip():
+            continue
+        text_hash = _skill_text_hash(raw_text)
+        if text_hash:
+            hashes[skill_id] = text_hash
+    return hashes
+
+
+def validate_skill_for_offer(
+    config: RuntimeConfig,
+    skill_id: str,
+    *,
+    expected_hash: str | None = None,
+) -> dict[str, Any]:
+    """Check that an installed skill exists, is enabled, and matches ``expected_hash`` on disk.
+
+    Shared by ``POST /admin/skills/{skill_id}/offer`` and
+    ``POST /admin/life/offers/{offer_id}/offer``. Raises :class:`SkillError` (404 when
+    missing) or :class:`SkillOfferConflict` (409 when disabled or changed on disk), and
+    reports ``available=False`` in research mode.
+    """
+    cleaned_id = str(skill_id or "").strip()
+    if not cleaned_id:
+        raise SkillError("Skill not found.")
+    if expected_hash is not None and not _SKILL_ID_RE.fullmatch(cleaned_id):
+        raise SkillError(f"Skill not found: {cleaned_id}")
+    skill = audit_installed_skill(config, cleaned_id)
+    if not skill.get("enabled") or skill.get("status") != "enabled":
+        raise SkillOfferConflict("Enable the skill before offering it to the character.")
+    skill_text = ""
+    current_hash = ""
+    if expected_hash is not None:
+        skill_text = read_skill_text(config, cleaned_id)
+        current_hash = _skill_text_hash(skill_text)
+        if not expected_hash or current_hash != expected_hash:
+            raise SkillOfferConflict(
+                "Skill text on disk has changed since this offer was created."
+            )
+    if config.research_mode:
+        return {
+            "skill": skill,
+            "text": "",
+            "text_hash": "",
+            "available": False,
+            "reason": "research",
+        }
+    if not skill_text:
+        skill_text = read_skill_text(config, cleaned_id)
+        current_hash = _skill_text_hash(skill_text)
+    return {
+        "skill": skill,
+        "text": skill_text,
+        "text_hash": current_hash,
+        "available": True,
+        "reason": "",
+    }
+
+
 def list_skills(config: RuntimeConfig) -> dict[str, Any]:
     root = skills_root(config)
     registry = _read_registry(root)
@@ -59,10 +153,11 @@ def list_skills(config: RuntimeConfig) -> dict[str, Any]:
         registry.get("skills", []),
         key=lambda item: (str(item.get("name", "")).lower(), str(item.get("id", ""))),
     )
+    enriched = _attach_offer_states(config, skills)
     return {
         "root": str(root),
-        "count": len(skills),
-        "skills": skills,
+        "count": len(enriched),
+        "skills": enriched,
     }
 
 
@@ -73,9 +168,11 @@ def enabled_skill_context(
     max_instruction_chars: int = 1200,
     context_hint: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """Return bounded know-how for enabled, compatible skills.
+    """Return bounded know-how for enabled, compatible skills the character has read.
 
-    The generator is offered this context as things the character knows how to do. It is deliberately
+    In normal mode only enabled skills whose current ``SKILL.md`` text the character
+    has read (via the offer decision) enter the prompt, together with its recorded
+    stance. Research mode keeps its prior enabled-skill behavior. It is deliberately
     text-only and omits bundled scripts/resources so importing a community skill
     cannot bypass runtime tool policy.
 
@@ -87,7 +184,8 @@ def enabled_skill_context(
     root = skills_root(config)
     registry = _read_registry(root)
     hint = _context_hint_text(context_hint)
-    skills: list[dict[str, Any]] = []
+    research = bool(getattr(config, "research_mode", False))
+    candidates: list[tuple[dict[str, Any], dict[str, Any], str, str, str]] = []
     for record in registry.get("skills", []):
         if not record.get("enabled") or record.get("status") != "enabled":
             continue
@@ -98,17 +196,30 @@ def enabled_skill_context(
         skill_file = skill_root / SKILL_FILENAME
         if not skill_file.is_file():
             continue
-        metadata, body, warnings = _parse_frontmatter(
-            skill_file.read_text(encoding="utf-8", errors="replace")
-        )
+        raw_text = skill_file.read_text(encoding="utf-8", errors="replace")
+        metadata, body, warnings = _parse_frontmatter(raw_text)
         if warnings:
             continue
         applies_when = str(metadata.get("applies_when") or "").strip()
         if applies_when and hint.strip() and not _trigger_matches(applies_when, hint):
             continue
-        skills.append({
-            "id": record.get("id") or "",
-            "name": metadata.get("name") or record.get("name") or record.get("id") or "",
+        candidates.append((record, metadata, body, applies_when, _skill_text_hash(raw_text)))
+
+    offer_states = (
+        {}
+        if research or not candidates
+        else _read_offer_states(
+            config,
+            {str(record.get("id") or ""): text_hash for record, _, _, _, text_hash in candidates},
+        )
+    )
+    skills: list[dict[str, Any]] = []
+    for record, metadata, body, applies_when, _text_hash in candidates:
+        skill_id = record.get("id") or ""
+        compatibility = record.get("compatibility") or {}
+        entry: dict[str, Any] = {
+            "id": skill_id,
+            "name": metadata.get("name") or record.get("name") or skill_id,
             "description": (
                 metadata.get("description")
                 or record.get("description")
@@ -118,7 +229,14 @@ def enabled_skill_context(
             "required_tools": list(compatibility.get("required_tools") or []),
             "risk_flags": list(compatibility.get("risk_flags") or []),
             "applies_when": applies_when,
-        })
+        }
+        if not research:
+            state = offer_states.get(skill_id)
+            if not state or not state.get("read"):
+                continue
+            entry["read"] = True
+            entry["stance"] = str(state.get("stance") or "")
+        skills.append(entry)
         if len(skills) >= max(1, limit):
             break
     return {
@@ -246,7 +364,7 @@ def import_skill(
         if item.get("id") != skill_id
     ] + [record]
     _write_registry(skills_root(config), registry)
-    return record
+    return _attach_offer_states(config, [record])[0]
 
 
 def get_skill(config: RuntimeConfig, skill_id: str) -> dict[str, Any]:
@@ -254,7 +372,22 @@ def get_skill(config: RuntimeConfig, skill_id: str) -> dict[str, Any]:
     record = _find_skill(config, skill_id)
     if record is None:
         raise SkillError(f"Skill not found: {skill_id}")
-    return record
+    return _attach_offer_states(config, [record])[0]
+
+
+def read_skill_text(config: RuntimeConfig, skill_id: str) -> str:
+    """Return the current SKILL.md text for an installed skill."""
+    skill_id = _validate_skill_id(skill_id)
+    record = _find_skill(config, skill_id)
+    if record is None:
+        raise SkillError(f"Skill not found: {skill_id}")
+    skill_file = Path(str(record.get("root") or "")) / SKILL_FILENAME
+    if not skill_file.is_file():
+        raise SkillError(f"{SKILL_FILENAME} not found for skill: {skill_id}")
+    text = skill_file.read_text(encoding="utf-8", errors="replace").strip()
+    if not text:
+        raise SkillError(f"{SKILL_FILENAME} is empty for skill: {skill_id}")
+    return text
 
 
 def audit_installed_skill(config: RuntimeConfig, skill_id: str) -> dict[str, Any]:
@@ -281,7 +414,7 @@ def audit_installed_skill(config: RuntimeConfig, skill_id: str) -> dict[str, Any
     else:
         record["status"] = "needs_review"
     _write_registry(skills_root(config), registry)
-    return record
+    return _attach_offer_states(config, [record])[0]
 
 
 def set_skill_enabled(config: RuntimeConfig, skill_id: str, enabled: bool) -> dict[str, Any]:
@@ -302,16 +435,20 @@ def set_skill_enabled(config: RuntimeConfig, skill_id: str, enabled: bool) -> di
         record["enabled"] = False
         record["status"] = "invalid"
         _write_registry(skills_root(config), registry)
+        _cancel_pending_skill_reads(config, skill_id)
         raise SkillError("Cannot enable a skill with audit errors.")
     if audit.get("errors"):
         record["enabled"] = False
         record["status"] = "invalid"
         _write_registry(skills_root(config), registry)
-        return record
+        _cancel_pending_skill_reads(config, skill_id)
+        return _attach_offer_states(config, [record])[0]
     record["enabled"] = bool(enabled)
     record["status"] = "enabled" if enabled else "disabled"
     _write_registry(skills_root(config), registry)
-    return record
+    if not record["enabled"]:
+        _cancel_pending_skill_reads(config, skill_id)
+    return _attach_offer_states(config, [record])[0]
 
 
 def delete_skill(config: RuntimeConfig, skill_id: str) -> dict[str, Any]:
@@ -343,6 +480,7 @@ def delete_skill(config: RuntimeConfig, skill_id: str) -> dict[str, Any]:
         if item.get("id") != skill_id
     ]
     _write_registry(root, registry)
+    _cancel_pending_skill_reads(config, skill_id)
     return {
         "id": skill_id,
         "name": record.get("name") or skill_id,
@@ -539,6 +677,57 @@ def _read_source_skill(source_path: str) -> tuple[Path, str]:
     if not skill_file.is_file():
         raise SkillError(f"{SKILL_FILENAME} not found at source path.")
     return skill_file.parent, skill_file.read_text(encoding="utf-8", errors="replace")
+
+
+def _skill_text_hash(text: str) -> str:
+    cleaned = str(text or "").strip()
+    return hashlib.sha256(cleaned.encode("utf-8")).hexdigest() if cleaned else ""
+
+
+def _record_skill_hash(record: dict[str, Any]) -> str:
+    skill_file = Path(str(record.get("root") or "")) / SKILL_FILENAME
+    if not skill_file.is_file():
+        return ""
+    try:
+        return _skill_text_hash(skill_file.read_text(encoding="utf-8", errors="replace"))
+    except OSError:
+        return ""
+
+
+def _read_offer_states(config: RuntimeConfig, skill_hashes: dict[str, str]) -> dict[str, dict[str, Any]]:
+    from runtime.life_history import read_skill_offer_states
+
+    return read_skill_offer_states(config, skill_hashes)
+
+
+def _cancel_pending_skill_reads(config: RuntimeConfig, skill_id: str) -> None:
+    from runtime.life_history import cancel_pending_skill_reads
+
+    cancel_pending_skill_reads(config, skill_id)
+
+
+def _attach_offer_states(
+    config: RuntimeConfig,
+    records: list[dict[str, Any]],
+) -> list[dict[str, Any]]:
+    """Return shallow copies of skill records enriched with the character's read-only offer state."""
+    hashes = {
+        str(record.get("id") or ""): _record_skill_hash(record)
+        for record in records
+        if record.get("id")
+    }
+    states = _read_offer_states(config, hashes) if hashes else {}
+    default_state = {
+        "offer_state": "not_offered",
+        "read": False,
+        "stance": "",
+        "experience_id": None,
+        "offer": None,
+    }
+    return [
+        {**record, **(states.get(str(record.get("id") or "")) or default_state)}
+        for record in records
+    ]
 
 
 def _tree_checksum(root: Path) -> str:
