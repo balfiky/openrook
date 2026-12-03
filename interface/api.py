@@ -45,8 +45,14 @@ from interface.auth import (
 )
 from interface import character_gate
 from interface.errors import llm_error_payload, redact_error
+from interface.notices import empty_kind_for_error, status_notice_for
 from interface.v1 import build_v1_router
 from pipeline import CognitivePipeline
+from pipeline.types import (
+    EMPTY_BACKEND_FAILURE,
+    EMPTY_CHOSEN_SILENCE,
+    EmptyReplyError,
+)
 from pipeline.pending_thought import (
     drain_pending_thoughts,
     schedule_pipeline_thought,
@@ -449,6 +455,11 @@ class ChatResponse(BaseModel):
     response: str
 
 
+class SilentChatResponse(ChatResponse):
+    """An empty chat response when the character chose silence."""
+    empty_kind: str = EMPTY_CHOSEN_SILENCE
+
+
 class EndSessionRequest(BaseModel):
     user_id: str = Field("default", min_length=1, max_length=_MAX_ID_CHARS)
     chat_id: str = Field("default", min_length=1, max_length=_MAX_ID_CHARS)
@@ -790,7 +801,9 @@ async def chat(req: ChatRequest, background_tasks: BackgroundTasks = None):
             _remember_override_turn(req.user_id, result.debug)
             result.raise_for_backend_failure()
             _schedule_bg()
-            return ChatResponse(response=result.response)
+            if result.response:
+                return ChatResponse(response=result.response)
+            return SilentChatResponse(response="", empty_kind=EMPTY_CHOSEN_SILENCE)
 
         manager = get_session_manager()
         response = await manager.handle_message(
@@ -800,16 +813,38 @@ async def chat(req: ChatRequest, background_tasks: BackgroundTasks = None):
             req.message,
         )
         _schedule_bg()
-        return ChatResponse(response=response)
+        if response:
+            return ChatResponse(response=response)
+        return SilentChatResponse(response="", empty_kind=EMPTY_CHOSEN_SILENCE)
     except HTTPException:
         raise
     except Exception as exc:
         config = _load_runtime_config()
         backend_error = llm_error_payload(exc, config)
+        empty_kind = empty_kind_for_error(exc, has_backend_diagnosis=backend_error is not None)
         if backend_error is not None:
             _log.warning("Chat unavailable: %s", backend_error["detail"])
             _schedule_bg()
-            return JSONResponse(status_code=503, content=backend_error)
+            return JSONResponse(
+                status_code=503,
+                content={**backend_error, "empty_kind": empty_kind or EMPTY_BACKEND_FAILURE},
+            )
+        if isinstance(exc, EmptyReplyError):
+            notice = status_notice_for(exc.empty_kind)
+            _log.warning("Chat unavailable (%s): %s", exc.empty_kind, notice)
+            _schedule_bg()
+            return JSONResponse(
+                status_code=503,
+                content={"detail": notice, "empty_kind": exc.empty_kind},
+            )
+        if empty_kind:
+            detail = status_notice_for(empty_kind, _redact_error(str(exc), config))
+            _log.warning("Chat unavailable (%s): %s", empty_kind, detail)
+            _schedule_bg()
+            return JSONResponse(
+                status_code=503,
+                content={"detail": detail, "empty_kind": empty_kind},
+            )
         if isinstance(exc, RuntimeError):
             detail = _redact_error(str(exc), config)
             _log.warning("Chat unavailable: %s", detail)
@@ -1369,7 +1404,11 @@ async def websocket_chat(ws: WebSocket) -> None:
                         result = await asyncio.to_thread(override.process, user_message, user_id=user_id)
                         _remember_override_turn(user_id, result.debug)
                         result.raise_for_backend_failure()
-                        payload = {"response": result.response}
+                        payload = (
+                            {"response": result.response}
+                            if result.response
+                            else {"response": "", "empty_kind": EMPTY_CHOSEN_SILENCE}
+                        )
                     else:
                         manager = get_session_manager()
                         response = await manager.handle_message(
@@ -1378,14 +1417,37 @@ async def websocket_chat(ws: WebSocket) -> None:
                             chat_id,
                             user_message,
                         )
-                        payload = {"response": response}
+                        payload = (
+                            {"response": response}
+                            if response
+                            else {"response": "", "empty_kind": EMPTY_CHOSEN_SILENCE}
+                        )
                 except character_gate.CharacterBusy as exc:
                     payload = {"type": "error", "detail": str(exc)}
                 except Exception as exc:
-                    backend_error = llm_error_payload(exc, _load_runtime_config())
-                    if backend_error is None:
+                    config = _load_runtime_config()
+                    backend_error = llm_error_payload(exc, config)
+                    empty_kind = empty_kind_for_error(exc, has_backend_diagnosis=backend_error is not None)
+                    if backend_error is not None:
+                        payload = {
+                            "type": "error",
+                            "empty_kind": empty_kind or EMPTY_BACKEND_FAILURE,
+                            **backend_error,
+                        }
+                    elif isinstance(exc, EmptyReplyError):
+                        payload = {
+                            "type": "error",
+                            "empty_kind": exc.empty_kind,
+                            "detail": status_notice_for(exc.empty_kind),
+                        }
+                    elif empty_kind:
+                        payload = {
+                            "type": "error",
+                            "empty_kind": empty_kind,
+                            "detail": status_notice_for(empty_kind, _redact_error(str(exc), config)),
+                        }
+                    else:
                         raise
-                    payload = {"type": "error", **backend_error}
 
                 await ws.send_text(json.dumps(payload))
             finally:

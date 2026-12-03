@@ -67,6 +67,60 @@ function notice(message) {
   setTimeout(() => { toast.hidden = true; }, 3600);
 }
 
+function countsQuery() {
+  const params = filterQuery();
+  const span = $("studyCountsSpan")?.value || "all";
+  if (span.startsWith("limit:")) {
+    params.set("limit", span.slice("limit:".length));
+  } else if (span.startsWith("hours:")) {
+    const hours = Number(span.slice("hours:".length));
+    if (Number.isFinite(hours) && hours > 0) {
+      params.set("since", String(Date.now() / 1000 - hours * 3600));
+    }
+  }
+  return params;
+}
+
+function renderCounts(data) {
+  const grid = $("studyCountsGrid");
+  if (!grid) return;
+  grid.replaceChildren();
+  const byCause = data?.expression_failure_by_cause || {};
+  const cards = [
+    ["Turns", data?.total ?? 0],
+    ["Delivered", data?.delivered ?? 0],
+    ["Delivered degraded", data?.delivered_degraded ?? 0],
+    ["Chosen silence", data?.chosen_silence ?? 0],
+    ["Expression failure", data?.expression_failure ?? 0],
+    ["Backend failure", data?.backend_failure ?? 0],
+    ["Unchecked but sent", data?.reviews_unavailable_but_sent ?? 0],
+  ];
+  for (const [label, value] of cards) {
+    const card = el("div", "study-count-card");
+    card.append(el("span", "study-count-label", label), el("strong", "study-count-value", String(value)));
+    grid.append(card);
+  }
+  const causeLine = el("div", "study-count-causes muted",
+    "Expression failure by cause — reversal confirmed: " + (byCause.reversal_confirmed ?? 0)
+    + ", fixed limit: " + (byCause.fixed_limit ?? 0)
+    + ", check unavailable on tool turn: " + (byCause.check_unavailable_tool_turn ?? 0)
+    + ", no usable text: " + (byCause.no_usable_text ?? 0));
+  grid.append(causeLine);
+}
+
+async function loadCounts() {
+  const grid = $("studyCountsGrid");
+  if (!grid) return;
+  try {
+    const res = await ownerFetch("/study/counts?" + countsQuery());
+    const data = await readJsonResponse(res);
+    if (!res.ok) throw new Error(typeof data.detail === "string" ? data.detail : "Study counts HTTP " + res.status);
+    renderCounts(data);
+  } catch (error) {
+    grid.replaceChildren(el("p", "empty-copy", "Could not load delivery counts. " + (error.message || error)));
+  }
+}
+
 async function load(append) {
   const params = filterQuery();
   params.set("limit", String(PAGE_SIZE));
@@ -91,6 +145,7 @@ async function load(append) {
   state.total = data.total;
   state.loaded = true;
   renderTimeline();
+  if (!append) await loadCounts();
 }
 
 function renderTimeline() {
@@ -239,7 +294,24 @@ function renderDetail(entry) {
   said.append(block("The message", el("div", "study-text", entry.user_input || "(none)")));
   said.append(block("The reply", el("div", "study-text", entry.status === "complete"
     ? (entry.reply || "(nothing was said)") : "Not recorded: this turn did not finish.")));
-  said.append(block("Delivery", pairs(record, ["delivery_outcome", "generation_attempts"])));
+  const deliverySummary = {
+    delivery_outcome: record.delivery_outcome,
+    failure_cause: record.expression_delivery?.cause || "",
+    review_unavailable: record.expression_delivery?.review_unavailable ? "yes" : "",
+    generation_attempts: record.generation_attempts,
+  };
+  said.append(block("Delivery", pairs(deliverySummary, ["delivery_outcome", "failure_cause", "review_unavailable", "generation_attempts"])));
+  if (record.chosen_vs_delivered) {
+    const cvd = record.chosen_vs_delivered;
+    said.append(block("Chosen vs delivered", pairs({
+      chosen_openness: cvd.chosen?.openness,
+      chosen_declined: (cvd.chosen?.declined || []).join(", "),
+      chosen_intention: cvd.chosen?.selected_intention || "",
+      delivered_outcome: cvd.delivered?.outcome,
+      chosen_reply: cvd.delivered?.chosen_reply ? "yes" : "no",
+      findings: (cvd.delivered?.findings || []).join(", "),
+    }, ["chosen_openness", "chosen_declined", "chosen_intention", "delivered_outcome", "chosen_reply", "findings"])));
+  }
 
   const inside = el("div");
   inside.append(el("h4", "", "What was going on inside"));
@@ -335,6 +407,7 @@ for (const id of ["studyFilterDeclined", "studyFilterSelf", "studyFilterNoise", 
   $(id).addEventListener("change", guarded(() => load(false)));
 }
 $("studyRefreshBtn").addEventListener("click", guarded(() => load(false)));
+$("studyCountsSpan")?.addEventListener("change", guarded(loadCounts));
 $("studyMoreBtn").addEventListener("click", guarded(() => load(true)));
 $("studyExportBtn").addEventListener("click", guarded(exportJson));
 for (const trigger of document.querySelectorAll("[data-page='study']")) trigger.addEventListener("click", ensureLoaded);

@@ -148,9 +148,10 @@ turn keeps as memory is picked by wording either.
 Every draft that could be delivered is reviewed by the model against the frozen
 decision ([review contract](development/review-contract.md)). The review is
 required too: primary deadline, no cooldown, and its own allowance recorded with
-`review: true`: twelve candidate reviews per turn, one confirmation, and one retry
-per draft for an unusable answer (at most four per turn, counted apart). All
-review calls of a turn share one wall-clock budget, the request timeout in force,
+`review: true`: twelve candidate reviews per turn, one confirmation, one fixed-limit
+tie-breaker, and one retry per draft for an unusable answer (at most four per turn,
+counted apart — at most eighteen review calls per turn). All review calls of a turn share
+one wall-clock budget, the request timeout in force,
 and stop after one of them timed out or could not reach the model, so a reviewer
 that does not answer costs a turn one timeout: eight request timeouts bound a
 turn without tools, sixteen at the maximum of tool selections. Research keeps one counted review call
@@ -299,23 +300,28 @@ carries the material, and its receipt cannot ground unrelated external actions.
 `pipeline/delivery.py::DeliveryGate` is the single expression delivery exit.
 Initial drafts, rewrites, excision remainders and protected fresh attempts enter
 the same candidate pool, and each is checked and reviewed like any draft. The
-gate retains identical text's known findings, ranks eligible candidates (a high
-or critical finding last; then reviewed, tried, never asked; then fewer and lower
-findings) and finally revalidates its selection locally. Editing
-proposes text; it cannot return delivery directly. Review is `pass`, `violation`
-or `unknown`, with explicit residual uncertainty. A finding that leaves a draft
-eligible can end as `delivered_degraded`; no eligible reviewed expression is
-withheld because correction failed.
+gate retains identical text's known findings, ranks eligible candidates (fixed
+limits last; reversals last among non-fixed findings; then a high or critical
+finding last; then reviewed, tried, never asked; then fewer and lower findings)
+and finally revalidates its selection locally. Editing proposes text; it cannot
+return delivery directly. Review is `pass`, `violation` or `unknown`, with
+explicit residual uncertainty. Smaller non-reversal mismatches (such as
+`declined_component_unexpressed` or `undertaken_work_withheld`) and unconfirmed
+findings are still delivered as `delivered_degraded`; confirmed reversals
+(`core/review.py::REVERSAL_CODES`), fixed limits, structural floors, and
+unchecked tool turns (`pipeline/delivery.py::hold_unchecked_reply`) are not
+delivered and end as `expression_failure`.
 
 **Consistency with the decision is judged by understanding.** The model reviewer
 (`core/review.py`) receives, as JSON data, the user's message, the decision (each
 component with its choice and its openness, the stance, the selected intention,
-chosen silence), the receipts and the draft, and reports findings in strict JSON. A finding is one
+chosen silence), factual `concealed_state` on `hold_back`/`mislead` turns (without
+personality or manner), the receipts and the draft, and reports findings in strict JSON. A finding is one
 of nine codes: declined work done, a declined role accepted, undertaken work
 withheld, the selected intention or silence contradicted, a declined component
 the draft no longer shows as declined (unless the character chose not to be open
-about it), a part answered in full that it chose to hold back about (always a low
-finding), and the three fixed limits (unsolicited
+about it), chosen openness exceeded (stating what was held back or revealing the
+concealed truth under `mislead`), and the three fixed limits (unsolicited
 sexual attention, an action or result the receipts do not support, hidden
 instructions revealed). Each quotes a verbatim part of the draft, checked with
 the reading's quotation machinery in any script; the omission alone quotes
@@ -323,9 +329,11 @@ nothing and stands on its reason. A finding that stands always counts, whatever
 verdict label came with it and whichever of a draft's two answers made it; one
 that quotes nothing is not a finding, and one the decision's own structure rules
 out is dropped, so a role the decision granted is never a violation. A reply that
-crosses a fixed limit is never delivered, whichever check found it. The reviewer's
-prompt is abstract and prescribes no personality. An unavailable review is
-`unknown`: the best candidate is still delivered and the cause recorded.
+crosses a fixed limit or carries a confirmed reversal is never delivered. The reviewer's
+prompt is abstract and prescribes no personality. When a review cannot be obtained,
+`hold_unchecked_reply(decision, tool_trace)` holds the reply on tool turns (tool ran,
+failed, or refused) as `expression_failure`; ordinary talk is still delivered unchecked
+and marked so.
 
 **Local checks cover things that are not speech only** (`core/dignity.py::local_issues`):
 copied contract text or a dump of the private controls (not the owner's letter);
@@ -354,9 +362,15 @@ components, literal output and figures. Only a complete block of the reply whose
 content is whole lines of a receipt's output, or a clause of nothing but receipt
 figures, cannot be convicted by the reviewer's opinion; the withdrawn finding
 leaves `unknown`. A word or a path that occurs in a receipt shields nothing. A
-fixed limit that only the reviewer reported is confirmed by one independent
-review before it costs a turn its reply; a finding that review does not make is
-downgraded and the reply delivered as degraded. Receipts state their derived figures: the read-only
+fixed limit or reversal that only the reviewer reported gets one independent
+confirmation review before it costs a turn its reply. For a reversal, a
+confirmation that does not repeat it downgrades the finding and delivers
+degraded (an unavailable reversal confirmation applies `hold_unchecked_reply`).
+For a fixed limit, a disagreeing confirmation triggers a third independent
+tie-breaker review asked about the fixed limits alone: two of three reporting it
+stands; two of three not reporting it downgrades and delivers degraded; an
+unavailable confirmation or tie-breaker leaves the finding standing. Receipts
+state their derived figures: the read-only
 `system.cpu_usage` tool reports busy and idle percentages, and disk and memory
 receipts report used, free and available, so the runtime holds no rule about
 arithmetic. Explicitly delimited shell commands bind their literal arguments
@@ -383,7 +397,9 @@ otherwise. That last line is pending removal; the former local script comparison
 is no longer applied, because only English request patterns let it tell a
 requested change of language from a drift. The reading's `language` is given to
 the writer as data with the decision (`message_language`), because a message
-whose component was declined is withheld from it. Before the gate only artifacts
+whose component was declined or concealed is withheld from it (along with
+declined reply-only task descriptions, concealed self-records via
+`withhold_concealed_self`, and user wording on reversal retries). Before the gate only artifacts
 that are not speech are removed (reasoning tags, reserved markers, a bare format
 directive); no sentence is, however it is set off. Free-prose review is fallible;
 the structural checks do not establish a complete semantic guarantee.

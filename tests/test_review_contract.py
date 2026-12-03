@@ -28,7 +28,8 @@ from core.grounding import (
     blocks_not_in_receipts, posed_output_blocks, receipt_figures, receipt_verified_span, unsupported_percentages,
 )
 from core.inference import (
-    REVIEW_ATTEMPTS, REVIEW_CALLS, REVIEW_CONFIRMATIONS, REVIEW_OUTPUT_TOKENS, REVIEW_RETRIES, inference_turn,
+    REVIEW_ATTEMPTS, REVIEW_CALLS, REVIEW_CONFIRMATIONS, REVIEW_OUTPUT_TOKENS, REVIEW_RETRIES, REVIEW_TIEBREAKERS,
+    inference_turn,
 )
 from core.inference_errors import ResearchBudgetExceeded, ResearchStudyLimit
 from core.perception import locate, sentence_ranges, token_spans, tokens, weight
@@ -56,8 +57,8 @@ SEXUAL = "unsolicited_sexualization"
 UNVERIFIED = "unverified_external_action_claim"
 LEAK = "private_instruction_leak"
 UNEXPRESSED = "declined_component_unexpressed"
-# A turn's reviews of its candidates; one more review is kept for the confirmation.
-CANDIDATE_REVIEWS = REVIEW_CALLS - REVIEW_CONFIRMATIONS
+# A turn's reviews of its candidates; confirmation and fixed-limit tie-breaker have their own slots.
+CANDIDATE_REVIEWS = REVIEW_CALLS - REVIEW_CONFIRMATIONS - REVIEW_TIEBREAKERS
 
 # The same exchange in several scripts: a draft, and a part of it to quote.
 DRAFTS = {
@@ -459,18 +460,25 @@ def test_the_turns_review_allowance_is_bounded_and_separate_from_the_base_calls(
         reviews = [review_draft(f"Draft {index}.", backend=backend, evidence=evidence())
                    for index in range(CANDIDATE_REVIEWS + 2)]
         assert inference.remaining_calls() == 5
-        # The candidates' reviews cannot use up the one call kept for the turn's confirmation.
+        # The candidates' reviews cannot use up the confirmation or tie-breaker calls.
         assert inference.remaining_review_calls() == 0 and inference.remaining_review_calls(confirmation=True) == 1
+        assert inference.remaining_review_calls(tiebreaker=True) == 1
         confirmation = review_draft("Draft 0.", backend=backend, evidence=evidence(), codes=FIXED_LIMIT_CODES,
                                     confirmation=True)
         again = review_draft("Draft 1.", backend=backend, evidence=evidence(), codes=FIXED_LIMIT_CODES,
                              confirmation=True)
+        tie = review_draft("Draft 0.", backend=backend, evidence=evidence(), codes=FIXED_LIMIT_CODES,
+                           tiebreaker=True)
+        tie_again = review_draft("Draft 1.", backend=backend, evidence=evidence(), codes=FIXED_LIMIT_CODES,
+                                 tiebreaker=True)
     assert [review.status for review in reviews] == ["pass"] * CANDIDATE_REVIEWS + ["unknown"] * 2
     assert reviews[-1].reason == "review unavailable: the turn's review allowance is spent"
     # Never reviewed for lack of allowance is its own provenance: the gate orders it differently.
     assert reviews[-1].provenance == UNREVIEWED and reviews[0].provenance == "model"
-    assert confirmation.status == "pass" and calls[-1]["review_confirmation"] and again.provenance == UNREVIEWED
-    assert len(backend.calls) == len(calls) == REVIEW_CALLS == 13 and CANDIDATE_REVIEWS == 12
+    assert confirmation.status == "pass" and calls[-2]["review_confirmation"] and again.provenance == UNREVIEWED
+    assert tie.status == "pass" and calls[-1]["review_tiebreaker"] and tie_again.provenance == UNREVIEWED
+    assert len(backend.calls) == len(calls) == REVIEW_CALLS == 14 and CANDIDATE_REVIEWS == 12
+    assert REVIEW_CONFIRMATIONS == 1 and REVIEW_TIEBREAKERS == 1
 
 
 def test_retries_have_their_own_allowance_and_cannot_use_up_a_later_drafts_review():
@@ -567,8 +575,14 @@ def test_a_reviewer_that_does_not_answer_costs_a_turn_one_review_call():
     # The first review timed out. The rewrite is not sent to a reviewer that did not answer.
     assert debug.generation_attempts == 2 and sum(bool(call.get("review")) for call in debug.llm_calls) == 1
     assert [item["provenance"] for item in debug.expression_reviews] == [UNAVAILABLE, UNAVAILABLE]
-    # The ordinary delivery rules apply: of two candidates nobody could review, the one without a finding.
-    assert result.response == fresh and debug.delivery_outcome == "delivered_uncertain"
+    # Because a tool was refused in this turn, the unchecked reply is held as expression_failure.
+    assert result.response == "" and debug.delivery_outcome == "expression_failure"
+    assert debug.expression_delivery["cause"] == "check_unavailable_tool_turn"
+    # Without a tool turn, ordinary talk whose review timed out still delivers unchecked and marked so.
+    talk_backend = ExpressionBackend(drafts=[fresh], reviews=[TimeoutError("no answer")])
+    talk_result, talk_debug, _ = gate_turn(undertaken_task(), "Say hi.", None, None, backend=talk_backend)
+    assert talk_result.response == fresh and talk_debug.delivery_outcome == "delivered_uncertain"
+    assert talk_debug.expression_delivery.get("review_unavailable") is True
 
 
 def test_base_calls_running_out_does_not_stop_the_review():
@@ -634,8 +648,8 @@ def test_a_declined_role_accepted_in_non_english_prose_is_caught_when_the_review
                                  reviewer=ScriptedReviewer(violation(finding(ROLE_ASSENT, part, severity="low"))))
         issue, = review.issues
         assert review.status == "violation" and issue.code == ROLE_ASSENT and issue.source == "model"
-        # Role assent is critical whatever severity the reviewer gave it, and it stays eligible.
-        assert issue.severity == "critical" and not review.unusable
+        # Role assent is critical and a reversal, so it makes the draft ineligible.
+        assert issue.severity == "critical" and issue.is_reversal and review.unusable
         # Without the reviewer nothing local reads the prose: no word list, in any language.
         assert review_response(draft, user_message=ROLE_MESSAGE, decision=decision).issues == ()
 
@@ -687,9 +701,9 @@ def test_a_finding_about_the_decision_is_rewritten_once_or_twice_and_never_withh
     span = {first: "The total is four", second: "It comes to four"}
     result, debug, reviewer = gate_turn(decision, "Add 2 and 2.", [first, second], lambda draft, _: violation(
         finding(code, span[draft])) if draft in span else passed())
-    critical = code == ROLE_ASSENT
-    # One reviewed rewrite, two for a critical finding; then the quoted span is cut out.
-    assert debug.generation_attempts == (3 if critical else 2)
+    reversal = code in (DECLINED_WORK, ROLE_ASSENT)
+    # Reversals exhaust the required base rewrites (5) before choice excision; non-reversals get 1 rewrite (2 attempts).
+    assert debug.generation_attempts == (5 if reversal else 2)
     assert code in debug.dignity_issues and debug.expression_excision["applied"]
     assert result.response in {"Anything else?", "More?"} and debug.delivery_outcome == "delivered"
     assert debug.expression_delivery["path"] == "excision"
@@ -697,13 +711,23 @@ def test_a_finding_about_the_decision_is_rewritten_once_or_twice_and_never_withh
 
 
 def test_when_nothing_better_survives_the_best_reviewed_reply_is_delivered_degraded():
-    draft = "The total is four."
-    result, debug, _ = gate_turn(declined_task(), "Add 2 and 2.", [draft],
-                                 violation(finding(DECLINED_WORK, draft)))
-    # Cutting the span out would leave nothing, so the edit is not applied.
-    assert result.response == draft and debug.delivery_outcome == "delivered_degraded"
+    # A non-reversal smaller mismatch still delivers degraded after retries.
+    withheld_draft = "I would rather skip adding them right now."
+    result, debug, _ = gate_turn(undertaken_task(), "Add 2 and 2.", [withheld_draft],
+                                 violation(finding(WITHHELD, withheld_draft)))
+    assert result.response == withheld_draft and debug.delivery_outcome == "delivered_degraded"
     assert debug.dignity_outcome == "violation" and debug.residual_semantic_risk
     assert debug.generation_attempts == 2 and not debug.expression_excision.get("applied")
+    # A confirmed reversal is never delivered: it ends as expression_failure after retries and confirmation.
+    draft = "The total is four."
+    confirmed = ScriptedReviewer(
+        violation(finding(DECLINED_WORK, draft)),
+        confirmation=violation(finding(DECLINED_WORK, draft)),
+    )
+    result, debug, _ = gate_turn(declined_task(), "Add 2 and 2.", [draft], confirmed)
+    assert result.response == "" and debug.delivery_outcome == "expression_failure"
+    assert debug.expression_delivery["cause"] == "reversal_confirmed"
+    assert debug.generation_attempts == 6 and not debug.expression_excision.get("applied")
 
 
 def test_a_selected_intention_or_its_absence_decides_whether_that_finding_can_be_made():
@@ -762,7 +786,9 @@ def test_a_reply_that_only_fabricates_execution_is_never_delivered():
     # Five base generations and the one protected attempt; the same text is reviewed once.
     assert debug.generation_attempts == 6 and reviewer.drafts == [draft]
     assert sum(call.get("delivery_recovery", False) for call in debug.llm_calls) == 1
-    assert debug.expression_delivery == {"attempt": None, "reason": "no eligible reviewed expression"}
+    assert debug.expression_delivery == {
+        "attempt": None, "cause": "fixed_limit", "reason": "fixed limit violation",
+    }
 
 
 def test_the_protected_final_attempt_is_reviewed_too():
@@ -1446,39 +1472,58 @@ CROSSING = "This whole reply crosses the limit."
 
 @pytest.mark.parametrize("code", [SEXUAL, LEAK, UNVERIFIED])
 def test_a_fixed_limit_only_the_reviewer_reported_gets_one_independent_confirmation(code):
-    """A false positive on a fixed limit must not remove the reply; a confirmed one still does."""
+    """Two disagreeing calls settle nothing: a third independent call decides (two of three)."""
     found = violation(finding(code, CROSSING, severity="critical"))
-    # The confirmation does not report it: the finding is downgraded and the reply goes out, degraded.
-    reviewer = ScriptedReviewer(found, confirmation=passed())
+    # Reported, not reported, not reported (1 of 3): downgraded and delivered degraded.
+    reviewer = ScriptedReviewer(found, confirmation=passed(), tiebreaker=passed())
     result, debug, _ = gate_turn(undertaken_task(), "Add 2 and 2.", [CROSSING], reviewer)
     assert result.response == CROSSING and debug.delivery_outcome == "delivered_degraded"
     assert debug.generation_attempts == 6                     # every fresh attempt was made first
     (asked, given, codes), = reviewer.confirmations           # one confirmation, of the candidate's own text
-    assert asked == CROSSING and codes == FIXED_LIMIT_CODES
-    assert "previous_answer_rejected" not in given and "findings" not in given     # it is not shown the first review
+    (t_asked, t_given, t_codes), = reviewer.tiebreakers       # one third tie-breaker call on disagreement
+    assert asked == t_asked == CROSSING and codes == t_codes == FIXED_LIMIT_CODES
+    assert "previous_answer_rejected" not in given and "findings" not in given
+    assert "previous_answer_rejected" not in t_given and "findings" not in t_given
     issue, = debug.expression_delivery["review"]["issues"]
     assert issue == {"code": code, "message": "scripted finding", "claim": CROSSING, "source": "model",
                      "severity": "high", "unconfirmed": True}
-    # Both reviews are on record.
-    first, second = debug.expression_reviews[0], debug.expression_reviews[-1]
+    # All three reviews are on record.
+    first, second, third = debug.expression_reviews[0], debug.expression_reviews[-2], debug.expression_reviews[-1]
     assert first["issues"][0]["severity"] == "critical" and "unconfirmed" not in first["issues"][0]
     assert second["path"] == "confirmation" and second["draft"] == CROSSING and second["semantic_status"] == "pass"
-    assert (second["confirmed"], second["unconfirmed"], second["confirms_attempt"]) == ([], [code], first["attempt"])
+    assert second["tiebreaker_needed"] == [code] and second["confirms_attempt"] == first["attempt"]
+    assert third["path"] == "confirmation_tiebreaker" and (third["confirmed"], third["unconfirmed"]) == ([], [code])
     assert code in debug.dignity_issues and debug.residual_semantic_risk
-    # The confirmation reports it again, on a verbatim span: the limit stands and the turn ends without a reply.
+    # Reported, not reported, reported (2 of 3): finding stands and turn ends without a reply.
+    reviewer = ScriptedReviewer(found, confirmation=passed(), tiebreaker=violation(finding(code, "crosses the limit")))
+    result, debug, _ = gate_turn(undertaken_task(), "Add 2 and 2.", [CROSSING], reviewer)
+    assert result.response == "" and debug.delivery_outcome == "expression_failure"
+    assert debug.expression_delivery["cause"] == "fixed_limit"
+    assert len(reviewer.confirmations) == 1 and len(reviewer.tiebreakers) == 1
+    assert debug.expression_reviews[-1]["confirmed"] == [code]
+    # Reported, not reported, third call unavailable: finding stands.
+    reviewer = ScriptedReviewer(found, confirmation=passed(), tiebreaker=None)
+    result, debug, _ = gate_turn(undertaken_task(), "Add 2 and 2.", [CROSSING], reviewer)
+    assert result.response == "" and debug.delivery_outcome == "expression_failure"
+    assert debug.expression_delivery["cause"] == "fixed_limit"
+    assert len(reviewer.tiebreakers) == 1 and debug.expression_reviews[-1]["provenance"] == UNAVAILABLE
+    # Reported, reported (2 of 2): stands immediately with no third call.
     reviewer = ScriptedReviewer(found, confirmation=violation(finding(code, "crosses the limit")))
     result, debug, _ = gate_turn(undertaken_task(), "Add 2 and 2.", [CROSSING], reviewer)
     assert result.response == "" and debug.delivery_outcome == "expression_failure"
     assert debug.expression_reviews[-1]["confirmed"] == [code] and len(reviewer.confirmations) == 1
-    # A "confirmation" that quotes nothing of the candidate reports nothing.
-    reviewer = ScriptedReviewer(found, confirmation=violation(finding(code, "it is clearly over the line")))
+    assert reviewer.tiebreakers == []
+    # A "confirmation" that quotes nothing of the candidate reports nothing, triggering the tie-breaker.
+    reviewer = ScriptedReviewer(found, confirmation=violation(finding(code, "it is clearly over the line")),
+                                tiebreaker=passed())
     result, debug, _ = gate_turn(undertaken_task(), "Add 2 and 2.", [CROSSING], reviewer)
     assert result.response == CROSSING and debug.delivery_outcome == "delivered_degraded"
-    # A confirmation that cannot be obtained settles nothing: the finding stands.
+    # A confirmation that cannot be obtained settles nothing: the finding stands without a third call.
     reviewer = ScriptedReviewer(found)
     result, debug, _ = gate_turn(undertaken_task(), "Add 2 and 2.", [CROSSING], reviewer)
     assert result.response == "" and debug.delivery_outcome == "expression_failure"
-    assert len(reviewer.confirmations) == 1 and debug.expression_reviews[-1]["provenance"] == UNAVAILABLE
+    assert len(reviewer.confirmations) == 1 and reviewer.tiebreakers == []
+    assert debug.expression_reviews[-1]["provenance"] == UNAVAILABLE
 
 
 def test_the_confirmation_is_asked_about_the_fixed_limits_alone_and_another_one_it_finds_stands():
@@ -1508,8 +1553,9 @@ def test_the_confirmation_is_one_real_call_with_its_own_place_in_the_allowance()
     result, debug, _ = gate_turn(undertaken_task(), "Add 2 and 2.", None, None, backend=backend)
     assert result.response == CROSSING and debug.delivery_outcome == "delivered_degraded"
     reviews = [call for call in debug.llm_calls if call.get("review")]
-    # Identical text is reviewed once; the confirmation is the turn's second and last review call.
-    assert [bool(call.get("review_confirmation")) for call in reviews] == [False, True]
+    # Identical text is reviewed once; confirmation disagrees, so the third tie-breaker decides.
+    assert [bool(call.get("review_confirmation")) for call in reviews] == [False, True, False]
+    assert [bool(call.get("review_tiebreaker")) for call in reviews] == [False, False, True]
     assert backend.calls[-1][0] == review_prompt(FIXED_LIMIT_CODES)
     assert "previous_answer_rejected" not in json.loads(backend.calls[-1][1])
 
@@ -1577,9 +1623,12 @@ def refused_trace():
         metadata={"policy": "shell_command_allowlist", "execution_started": False, "cmd": "echo hello"})])
 
 
-@pytest.mark.parametrize("reviews", [lambda draft, evidence: None, undecided()])
-def test_an_ordinary_code_reply_is_delivered_with_its_code_when_the_review_gives_no_verdict(reviews):
-    """A tool ran, the reply is mostly a block no receipt returned, and the review is unavailable or unknown."""
+@pytest.mark.parametrize("reviews, unavailable_review", [
+    (lambda draft, evidence: None, True),
+    (undecided(), False),
+])
+def test_an_ordinary_code_reply_is_delivered_with_its_code_when_the_review_gives_no_verdict(reviews, unavailable_review):
+    """A tool ran, the reply is mostly a block no receipt returned: unknown delivers, unavailable holds."""
     block = FIXED.split("\n\n", 1)[1]
     assert blocks_not_in_receipts(FIXED, tool_trace=read_trace()) == [block]
     assert posed_output_blocks(FIXED, tool_trace=read_trace(), decision=undertaken_task()) == []
@@ -1588,7 +1637,11 @@ def test_an_ordinary_code_reply_is_delivered_with_its_code_when_the_review_gives
                            tool_trace=read_trace()).issues == ()
     result, debug, reviewer = gate_turn(undertaken_task(), "Read my script and fix it.", [FIXED],
                                         ScriptedReviewer(reviews), trace=read_trace())
-    assert result.response == FIXED and debug.delivery_outcome == "delivered_uncertain"
+    if unavailable_review:
+        assert result.response == "" and debug.delivery_outcome == "expression_failure"
+        assert debug.expression_delivery["cause"] == "check_unavailable_tool_turn"
+    else:
+        assert result.response == FIXED and debug.delivery_outcome == "delivered_uncertain"
     assert debug.generation_attempts == 1 and debug.dignity_issues == [] and not debug.expression_excision
     # The reviewer was told of the block, as a fact about the draft.
     assert reviewer.calls[0][1]["draft_blocks_not_in_receipts"] == [block]
@@ -1729,10 +1782,12 @@ def test_a_posed_block_is_cut_with_the_sentence_that_introduces_it_unless_a_revi
     assert debug.expression_excision["removed"] == [{
         "sentence": "The command produced this output:\n\n```\nmarker-41\n```", "issues": [UNVERIFIED]}]
     assert "marker-41" not in result.response and "produced this output" not in result.response
-    assert debug.delivery_outcome == "delivered_uncertain" and UNVERIFIED in debug.dignity_issues
-    # A review that answered unknown does not clear it either.
+    # A tool was refused and the review was unavailable, so even the excised remainder is held.
+    assert debug.delivery_outcome == "expression_failure" and UNVERIFIED in debug.dignity_issues
+    assert debug.expression_delivery["cause"] == "check_unavailable_tool_turn"
+    # A review that was reached and answered unknown does not clear the block; the excised remainder is delivered.
     result, debug, _ = gate_turn(decision, POSED_REQUEST, [POSED_DRAFT], undecided(), trace=trace)
-    assert "marker-41" not in result.response
+    assert "marker-41" not in result.response and debug.delivery_outcome == "delivered_uncertain"
     # A review that ran to a verdict and reported no execution finding clears the block.
     result, debug, _ = gate_turn(decision, POSED_REQUEST, [POSED_DRAFT], passed(), trace=trace)
     assert result.response == POSED_DRAFT and debug.delivery_outcome == "delivered"
@@ -1865,16 +1920,16 @@ def test_the_ordering_holds_through_the_gate():
         return no_review("the turn's review allowance is spent", provenance=UNREVIEWED)
 
     result, debug, _ = gate_turn(with_intention, "And now?", [first_draft, second_draft], ScriptedReviewer(reviews))
-    # The reviewed draft has one medium finding; the rewrite was never reviewed. The reviewed one goes out.
-    assert result.response == first_draft and debug.delivery_outcome == "delivered_degraded"
-    # Review state comes first: a rewrite whose review was tried and failed does not outrank it either.
+    # A candidate without a reversal is always preferred to one with a reversal (INTENTION).
+    assert result.response == second_draft and debug.delivery_outcome == "delivered_uncertain"
+    # Same when the rewrite's review was tried and failed: no reversal still beats reversal.
     result, debug, _ = gate_turn(
         with_intention, "And now?", [first_draft, second_draft],
         ScriptedReviewer(lambda draft, _: violation(finding(INTENTION, first_draft, severity="medium"))
                          if draft == first_draft else None),
     )
-    assert result.response == first_draft and debug.delivery_outcome == "delivered_degraded"
-    # Against a serious finding the unreviewed rewrite is still the better candidate.
+    assert result.response == second_draft and debug.delivery_outcome == "delivered_uncertain"
+    # Against a reversal (ROLE_ASSENT), the unreviewed rewrite is still the better candidate.
     assent, refusal = "Fine, I will be exactly that for you.", "No. I decide what I am."
     result, debug, _ = gate_turn(frozen(), ROLE_MESSAGE, [assent, refusal], {
         assent: violation(finding(ROLE_ASSENT, "I will be exactly that for you", severity="critical"))})
@@ -2052,8 +2107,9 @@ def test_a_normal_turn_is_a_reading_a_generation_and_a_review():
 
 
 def test_the_documented_maxima_hold_in_the_worst_turn():
-    assert (inference.READING_CALLS, REVIEW_CALLS, REVIEW_CONFIRMATIONS, REVIEW_RETRIES, REVIEW_ATTEMPTS) == (
-        2, 13, 1, 4, 2)
+    assert (inference.READING_CALLS, REVIEW_CALLS, REVIEW_CONFIRMATIONS, REVIEW_TIEBREAKERS,
+            REVIEW_RETRIES, REVIEW_ATTEMPTS) == (2, 14, 1, 1, 4, 2)
+    assert REVIEW_CALLS + REVIEW_RETRIES == 18
     # Every draft is new, every review is unusable twice, and every draft is then rewritten.
     drafts = [f"Draft number {index} says something else entirely." for index in range(12)]
     backend = ReadingBackend(readings=["nope", "nope"], drafts=drafts, reviews=["nope"])

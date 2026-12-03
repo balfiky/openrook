@@ -36,6 +36,9 @@
   "this review was not asked about that",
   "why"
  ],
+ "core/dual_process/generator.py::ResponseGenerator.generate": [
+  "content"
+ ],
  "core/dual_process/generator.py::_expression_components": [
   "choice"
  ],
@@ -54,6 +57,8 @@
   "seed",
   "selected_intention",
   "selected_stance",
+  "self:attitudes:",
+  "self_weights",
   "turn_id",
   "{affect_agency}",
   "{character_vector}",
@@ -68,6 +73,14 @@
  ],
  "core/dual_process/generator.py::prompt_memory_context": [
   "{retrieved_memories}"
+ ],
+ "core/dual_process/generator.py::withhold_concealed_self": [
+  "attitudes",
+  "developing_self",
+  "identity_records",
+  "interests",
+  "opinions",
+  "preferences"
  ],
  "core/grounding.py": [
   "component_id",
@@ -91,22 +104,47 @@
  ],
  "core/review.py": [
   "arguments",
+  "attitudes",
+  "bonding",
   "choice",
   "chosen_silence",
   "cmd",
   "component_id",
   "components",
+  "covered_components",
   "decision_policy",
   "decision_turn_id",
+  "energy",
   "execution_scope",
   "execution_started",
+  "grievance",
+  "injury",
+  "interests",
   "openness",
+  "opinions",
   "policy",
+  "preferences",
   "selected_intention",
   "speaker",
   "stance",
   "text",
+  "trust",
+  "weight",
   "why"
+ ],
+ "core/review.py::concealed_state_projection": [
+  "attitudes",
+  "bonding",
+  "covered_components",
+  "energy",
+  "grievance",
+  "injury",
+  "interests",
+  "openness",
+  "opinions",
+  "preferences",
+  "trust",
+  "weight"
  ],
  "core/review.py::decision_projection": [
   "choice",
@@ -142,13 +180,24 @@
  "pipeline/delivery.py": [
   "applied",
   "attempt",
+  "cause",
+  "check_unavailable_tool_turn",
   "confirmation",
+  "confirmation_tiebreaker",
   "confirmed",
+  "confirmed decision reversal",
   "confirms_attempt",
   "draft",
+  "execute",
+  "fixed limit violation",
+  "fixed_limit",
   "no eligible reviewed expression",
+  "no usable expression text",
+  "no_usable_text",
   "removed",
+  "reversal_confirmed",
   "review",
+  "review unavailable on a tool turn",
   "source_attempt"
  ],
  "pipeline/delivery.py::DeliveryGate._review": [
@@ -159,5 +208,8 @@
   "applied",
   "removed",
   "source_attempt"
+ ],
+ "pipeline/delivery.py::hold_unchecked_reply": [
+  "execute"
  ]
 }

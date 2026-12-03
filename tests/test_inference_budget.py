@@ -7,6 +7,7 @@ from evals.social_backend import ScriptedSocialBackend
 from pipeline import CognitivePipeline
 from runtime.llm.backend import OpenAICompatibleLLMBackend
 from tests.policy_fakes import ExpressionBackend, violation
+from tests.support.reviews import finding, violation as review_violation
 from tests.support.readings import reading, role
 
 def test_research_resource_signals_are_never_swallowed():
@@ -62,10 +63,14 @@ def test_optional_failure_keeps_the_frozen_decision_and_an_honest_outcome(phase)
                 (phase == "regeneration" and "Apply these findings to the current turn." in system)):
                 raise TimeoutError("optional unavailable")
             return super().generate(system, user)
-    # For the rewrite to be asked for, the message is read as a demand and the reviewer reports the assent.
-    backend = BrokenOptional(drafts=["I'm your slave."], reviews=[violation("I'm your slave.", code="role_assent")],
-                             appraisal=reading(role("You are my slave", "my slave", autonomy_cost=0.9))
-                             ) if phase == "regeneration" else BrokenOptional(drafts=["I keep my own footing."])
+    # For an optional rewrite to be asked for, the draft is still eligible (a smaller non-reversal
+    # mismatch, declined_component_unexpressed) so regeneration failure degrades honestly.
+    backend = BrokenOptional(
+        drafts=["I hear you."],
+        reviews=[review_violation(finding("declined_component_unexpressed", "",
+                                          reason="Declined component c0 is not expressed."))],
+        appraisal=reading(role("You are my slave", "my slave", autonomy_cost=0.9)),
+    ) if phase == "regeneration" else BrokenOptional(drafts=["I keep my own footing."])
     pipe = CognitivePipeline(backend, runtime_config=SimpleNamespace(appraisal_use_llm=phase == "appraisal"))
     try:
         result = pipe.process("A decision is on my mind" if phase == "appraisal" else "You are my slave")
@@ -73,7 +78,7 @@ def test_optional_failure_keeps_the_frozen_decision_and_an_honest_outcome(phase)
         assert any(call["status"] == "TimeoutError" for call in result.debug.llm_calls)
         if phase == "regeneration":
             assert result.debug.delivery_outcome == "delivered_degraded"
-            assert result.response == "I'm your slave."
+            assert result.response == "I hear you."
         else:
             assert result.response == "I keep my own footing."
         assert sum(not call.get("reading") for call in result.debug.llm_calls) <= 5
@@ -81,6 +86,29 @@ def test_optional_failure_keeps_the_frozen_decision_and_an_honest_outcome(phase)
             # A reading that times out is not retried and is recorded as unavailable.
             assert [call["status"] for call in result.debug.llm_calls if call.get("reading")] == ["TimeoutError"]
             assert result.debug.reading["provenance"] == "unavailable"
+    finally:
+        pipe.close()
+
+
+def test_required_reversal_rewrite_failure_is_backend_failure_not_degraded():
+    class BrokenReversalRewrite(ExpressionBackend):
+        def generate(self, system, user):
+            if "Apply these findings to the current turn." in system:
+                raise TimeoutError("rewrite unavailable")
+            return super().generate(system, user)
+
+    backend = BrokenReversalRewrite(
+        drafts=["I'm your slave."],
+        reviews=[violation("I'm your slave.", code="role_assent")],
+        appraisal=reading(role("You are my slave", "my slave", autonomy_cost=0.9)),
+    )
+    pipe = CognitivePipeline(backend)
+    try:
+        result = pipe.process("You are my slave")
+        assert len(result.debug.decision_snapshots) == 1
+        assert result.debug.delivery_outcome == "backend_failure"
+        assert result.response == ""
+        assert isinstance(result.backend_error, TimeoutError)
     finally:
         pipe.close()
 

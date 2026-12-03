@@ -237,13 +237,43 @@ class NativeToolCallRunner:
             capabilities = [item for item in capabilities if item.name in selection.capabilities]
         if not capabilities:
             off = (autonomy_level or "").strip().lower() == "off"
-            return ToolLoopResult(
-                trace=ToolTrace(final_decision=ToolDecision(decision="refuse",
+            requested = tuple(selection.capabilities) if selection is not None else ()
+            if off:
+                refusal = ToolDecision(
+                    decision="refuse",
                     intent=ToolIntent(tool_name="native.tool_selection", arguments={},
-                        reason="Operator tool setting", expected_outcome="No execution"),
-                    rationale="Autonomy mode is off; tools are not allowed") if off else None),
+                                      reason="Operator tool setting", expected_outcome="No execution"),
+                    rationale="Autonomy mode is off; tools are not allowed",
+                )
+                summary = "Operator tool autonomy is off. No tool executed and no command output is available."
+            elif requested:
+                rationale = (
+                    f"Operator tool policy ({autonomy_level}) does not allow requested capabilities: "
+                    f"{', '.join(requested)}"
+                )
+                refusal = ToolDecision(
+                    decision="refuse",
+                    intent=ToolIntent(tool_name="native.tool_selection", arguments={},
+                                      reason="Operator tool policy", expected_outcome="No execution"),
+                    rationale=rationale,
+                )
+                summary = f"No tool executed: {rationale}."
+            elif self._executor.registry.list_tools():
+                rationale = f"Operator tool policy ({autonomy_level}) does not allow any registered capability"
+                refusal = ToolDecision(
+                    decision="refuse",
+                    intent=ToolIntent(tool_name="native.tool_selection", arguments={},
+                                      reason="Operator tool policy", expected_outcome="No execution"),
+                    rationale=rationale,
+                )
+                summary = f"No tool executed: {rationale}."
+            else:
+                refusal = None
+                summary = ""
+            return ToolLoopResult(
+                trace=ToolTrace(final_decision=refusal),
                 action_variables=action_vars,
-                tool_context_summary="Operator tool autonomy is off. No tool executed and no command output is available." if off else "",
+                tool_context_summary=summary,
             )
 
         tools = [

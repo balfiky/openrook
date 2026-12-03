@@ -26,6 +26,7 @@ from typing import Any, Iterable
 
 from core.clock import clock as time
 from core.clock import identifiers as uuid
+from core.review import FIXED_LIMIT_CODES, REVERSAL_CODES, UNAVAILABLE, UNREVIEWED
 from core.schema import ensure_schema_version
 
 log = logging.getLogger("openrook.study_log")
@@ -76,6 +77,48 @@ MIGRATION_BATCH = 300
 _FILTERS = {"declined": "declined = 1", "self_initiated": "self_initiated = 1", "noise_changed": "noise_changed = 1",
             "held_back": "openness = 'hold_back'", "misled": "openness = 'mislead'"}
 FILTER_NAMES = tuple(_FILTERS)
+EXPRESSION_FAILURE_CAUSES = (
+    "reversal_confirmed",
+    "fixed_limit",
+    "check_unavailable_tool_turn",
+    "no_usable_text",
+)
+
+
+def _infer_expression_failure_cause(delivery: dict[str, Any], reviews: list[Any]) -> str:
+    """Determine the machine cause of an expression failure, including pre-Round-D entries."""
+    explicit = str(delivery.get("cause") or "")
+    if explicit in EXPRESSION_FAILURE_CAUSES:
+        return explicit
+    nonempty = [r for r in reviews if isinstance(r, dict) and str(r.get("draft") or "").strip()]
+    if not nonempty:
+        return "no_usable_text"
+    has_fixed = False
+    has_reversal = False
+    for review in nonempty:
+        for issue in review.get("issues") or ():
+            if not isinstance(issue, dict) or issue.get("unconfirmed"):
+                continue
+            code = str(issue.get("code") or "")
+            if code in FIXED_LIMIT_CODES:
+                has_fixed = True
+            elif code in REVERSAL_CODES and issue.get("source") == "model":
+                has_reversal = True
+    if has_fixed:
+        return "fixed_limit"
+    if has_reversal:
+        return "reversal_confirmed"
+    return "no_usable_text"
+
+
+def _review_was_unavailable_when_sent(delivery: dict[str, Any]) -> bool:
+    """Whether a delivered turn's review or confirmation could not be obtained."""
+    if delivery.get("review_unavailable") or delivery.get("confirmation_unavailable"):
+        return True
+    review = delivery.get("review")
+    if isinstance(review, dict) and str(review.get("provenance") or "") in (UNAVAILABLE, UNREVIEWED):
+        return True
+    return False
 
 
 def _flags(decision: dict) -> tuple[bool, bool]:
@@ -746,6 +789,127 @@ class StudyLog:
         where, params = self._where(filters, kind, person)
         with self._lock:
             return int(self._conn.execute(f"SELECT COUNT(*) FROM entries{where}", params).fetchone()[0])
+
+    def delivery_counts(
+        self,
+        *,
+        since: float | None = None,
+        until: float | None = None,
+        limit: int | None = None,
+        filters: Iterable[str] = (),
+        kind: str = CHAT_TURN,
+        person: str = "",
+    ) -> dict[str, Any]:
+        """Count delivery outcomes over a chosen span of turns. Makes no model call.
+
+        Handles entries stored before Round D (without ``expression_delivery.cause``
+        or ``review_unavailable``) by inferring sensibly from stored review records.
+        """
+        where, params = self._where(filters, kind, person)
+        extra_clauses: list[str] = []
+        extra_params: list[Any] = list(params)
+        if since is not None:
+            extra_clauses.append("created_at >= ?")
+            extra_params.append(float(since))
+        if until is not None:
+            extra_clauses.append("created_at <= ?")
+            extra_params.append(float(until))
+        if extra_clauses:
+            where += (" AND " if where else " WHERE ") + " AND ".join(extra_clauses)
+        sql = f"SELECT created_at, status, reply, record FROM entries{where} ORDER BY created_at DESC, rowid DESC"
+        if limit is not None:
+            sql += " LIMIT ?"
+            extra_params.append(max(1, int(limit)))
+        with self._lock:
+            rows = self._conn.execute(sql, tuple(extra_params)).fetchall()
+
+        counts = {
+            "chosen_silence": 0,
+            "delivered": 0,
+            "delivered_degraded": 0,
+            "expression_failure": 0,
+            "backend_failure": 0,
+            "reviews_unavailable_but_sent": 0,
+            "unfinished": 0,
+            "other": 0,
+        }
+        by_cause = {cause: 0 for cause in EXPRESSION_FAILURE_CAUSES}
+        earliest_at = float(rows[-1]["created_at"]) if rows else None
+        latest_at = float(rows[0]["created_at"]) if rows else None
+
+        for row in rows:
+            try:
+                record = json.loads(row["record"])
+            except (TypeError, ValueError):
+                record = {}
+            if not isinstance(record, dict):
+                record = {}
+            outcome = str(record.get("delivery_outcome") or "")
+            delivery = record.get("expression_delivery")
+            delivery_dict = delivery if isinstance(delivery, dict) else {}
+            reviews = record.get("expression_reviews")
+            reviews_list = reviews if isinstance(reviews, list) else []
+            decision = record.get("decision")
+            decision_dict = decision if isinstance(decision, dict) else {}
+            reply_text = str(row["reply"] or record.get("delivered") or "")
+
+            if row["status"] != "complete" and not outcome:
+                counts["unfinished"] += 1
+                continue
+
+            if outcome == "chosen_silence":
+                counts["chosen_silence"] += 1
+            elif outcome in ("delivered", "delivered_uncertain"):
+                counts["delivered"] += 1
+                if _review_was_unavailable_when_sent(delivery_dict):
+                    counts["reviews_unavailable_but_sent"] += 1
+            elif outcome == "delivered_degraded":
+                counts["delivered_degraded"] += 1
+                if _review_was_unavailable_when_sent(delivery_dict):
+                    counts["reviews_unavailable_but_sent"] += 1
+            elif outcome == "expression_failure":
+                counts["expression_failure"] += 1
+                cause = _infer_expression_failure_cause(delivery_dict, reviews_list)
+                by_cause[cause] += 1
+            elif outcome == "backend_failure":
+                counts["backend_failure"] += 1
+            elif not outcome:
+                # Pre-delivery_outcome legacy entry.
+                if reply_text.strip():
+                    counts["delivered"] += 1
+                    if _review_was_unavailable_when_sent(delivery_dict):
+                        counts["reviews_unavailable_but_sent"] += 1
+                elif decision_dict.get("chosen_silence"):
+                    counts["chosen_silence"] += 1
+                else:
+                    counts["other"] += 1
+            elif record.get("empty_kind") == "chosen_silence" or outcome == "own_message_not_sent":
+                counts["chosen_silence"] += 1
+            else:
+                counts["other"] += 1
+
+        return {
+            "total": len(rows),
+            "span": {
+                "since": since,
+                "until": until,
+                "limit": limit,
+                "kind": kind,
+                "person": person,
+                "filters": list(filters),
+                "earliest_at": earliest_at,
+                "latest_at": latest_at,
+            },
+            "chosen_silence": counts["chosen_silence"],
+            "delivered": counts["delivered"],
+            "delivered_degraded": counts["delivered_degraded"],
+            "expression_failure": counts["expression_failure"],
+            "expression_failure_by_cause": by_cause,
+            "backend_failure": counts["backend_failure"],
+            "reviews_unavailable_but_sent": counts["reviews_unavailable_but_sent"],
+            "unfinished": counts["unfinished"],
+            "other": counts["other"],
+        }
 
     def get(self, entry_id: str) -> dict | None:
         with self._lock:

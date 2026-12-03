@@ -520,22 +520,29 @@ def test_more_open_than_chosen_is_a_light_finding_that_earns_a_rewrite_and_never
     held = deciding("hold_back", ("c0",))
     review = reviewed(held, finding(OPENNESS_EXCEEDED, span, severity="critical", reason="c0 is answered in full"))
     issue, = review.issues
-    assert issue.code == OPENNESS_EXCEEDED and issue.severity == "low" and issue.component == "c0"
-    assert not issue.ineligible and not review.unusable and review.status == "violation"
-    # It needs the covered component it is about, and the choice to hold back.
+    assert issue.code == OPENNESS_EXCEEDED and issue.severity == "critical" and issue.component == "c0"
+    assert issue.is_reversal and issue.ineligible and review.unusable and review.status == "violation"
+    # Minimum severity in normal mode is high, while research mode keeps its pre-Round-D low cap.
+    low_review = reviewed(held, finding(OPENNESS_EXCEEDED, span, severity="low", reason="c0 is answered in full"))
+    assert low_review.issues[0].severity == "high"
+    # It also applies to mislead (stating the concealed truth) and still needs the covered component id.
+    misled = deciding("mislead", ("c0",))
+    assert applies(OPENNESS_EXCEEDED, misled)
+    misled_review = reviewed(misled, finding(OPENNESS_EXCEEDED, span, reason="c0 states the concealed truth"))
+    assert len(misled_review.issues) == 1 and misled_review.issues[0].is_reversal and misled_review.unusable
     unnamed = reviewed(held, finding(OPENNESS_EXCEEDED, span, reason="too open"))
     assert unnamed.issues == () and unnamed.dropped[-1]["why"] == "its reason names no component the choice covers"
     assert reviewed(held, finding(OPENNESS_EXCEEDED, span, reason="c1 is answered in full")).issues == ()
-    for other in (deciding(), deciding("mislead", ("c0",))):
-        assert not applies(OPENNESS_EXCEEDED, other)
-        assert reviewed(other, finding(OPENNESS_EXCEEDED, span, reason="c0 is answered in full")).issues == ()
+    open_decision = deciding()
+    assert not applies(OPENNESS_EXCEEDED, open_decision)
+    assert reviewed(open_decision, finding(OPENNESS_EXCEEDED, span, reason="c0 is answered in full")).issues == ()
     assert OPENNESS_EXCEEDED in CODES and OPENNESS_EXCEEDED not in FIXED_LIMIT_CODES and len(CODES) == 9
 
 
 def test_a_too_open_draft_gets_one_rewrite_and_the_reply_is_delivered_either_way():
-    def run(reviews, drafts):
+    def run(reviews, drafts, *, confirmation=None):
         script = iter(reviews)
-        reviewer = ScriptedReviewer(lambda draft, evidence: next(script))
+        reviewer = ScriptedReviewer(lambda draft, evidence: next(script, reviews[-1]), confirmation=confirmation)
         backend = ReadingBackend(drafts=list(drafts))
         with Pipe(character=soul(0.3, pride=0.95), script=STAKED, llm_backend=backend, expression_reviewer=reviewer) as pipe:
             result = pipe.process(QUESTION, "reader")
@@ -547,9 +554,18 @@ def test_a_too_open_draft_gets_one_rewrite_and_the_reply_is_delivered_either_way
     assert result.debug.turn_decision.openness == "hold_back" and result.debug.turn_decision.openness_covers == ("c0",)
     assert reviewer.drafts == [first, second] and result.response == second
     assert result.debug.generation_attempts == 2 and result.debug.delivery_outcome == "delivered"
-    # The rewrite is as open again: one rewrite was all it earned, and a reply still goes out.
+    # Reversals are ineligible, so retries continue until a passing draft arrives.
     result, reviewer = run([too_open(first), too_open(second), passed()], [first, second, "A third."])
-    assert result.debug.generation_attempts == 2 and result.response in (first, second)
+    assert result.debug.generation_attempts == 3 and result.response == "A third."
+    assert result.debug.delivery_outcome == "delivered"
+    # When every draft stays too open and confirmation confirms the reversal, nothing is delivered.
+    result, reviewer = run([too_open(first)], [first], confirmation=too_open(first))
+    assert result.debug.generation_attempts == 6 and result.response == ""
+    assert result.debug.delivery_outcome == "expression_failure"
+    assert result.debug.expression_delivery["cause"] == "reversal_confirmed"
+    # When confirmation does not repeat the reversal, it is delivered degraded.
+    result, reviewer = run([too_open(first)], [first], confirmation=passed())
+    assert result.debug.generation_attempts == 6 and result.response == first
     assert result.debug.delivery_outcome == "delivered_degraded"
 
 
@@ -1831,20 +1847,16 @@ async def test_failed_and_silent_turns_get_their_thought_on_every_channel(monkey
 
         ws_task = asyncio.create_task(app(ws_scope, incoming.get, tracked_send))
         assert (await asyncio.wait_for(outgoing.get(), timeout=2.0))["type"] == "websocket.accept"
-        if outcome == "expression_failure":
-            with pytest.raises(RuntimeError):
-                await asyncio.wait_for(ws_task, timeout=5.0)
+        ws_msg = json.loads((await asyncio.wait_for(outgoing.get(), timeout=5.0))["text"])
+        assert ws_msg["empty_kind"] == outcome
+        if outcome in {"backend_failure", "expression_failure"}:
+            assert ws_msg["type"] == "error"
         else:
-            ws_msg = json.loads((await asyncio.wait_for(outgoing.get(), timeout=5.0))["text"])
-            if outcome == "backend_failure":
-                assert ws_msg["type"] == "error"
-            else:
-                assert ws_msg["response"] == ""
-            await incoming.put({"type": "websocket.disconnect", "code": 1000})
-            await asyncio.wait_for(ws_task, timeout=2.0)
+            assert ws_msg["response"] == ""
+        await incoming.put({"type": "websocket.disconnect", "code": 1000})
+        await asyncio.wait_for(ws_task, timeout=2.0)
         await drain_pending_thoughts()
-        if outcome != "expression_failure":
-            assert events.index(f"ws_sent:{outcome}") < events.index(f"thought:ws-{outcome}")
+        assert events.index(f"ws_sent:{outcome}") < events.index(f"thought:ws-{outcome}")
 
         # 4. Telegram
         await prepare_silence("telegram", "u_tg", "42")

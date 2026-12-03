@@ -16,7 +16,7 @@ from typing import Any
 from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.responses import StreamingResponse
 
-from core.memory.study_log import StudyLog, record_testing_entry, study_log_path
+from core.memory.study_log import CHAT_TURN, StudyLog, record_testing_entry, study_log_path
 from interface import api as api_mod
 from pipeline.pending_thought import mark_session_work_finished, mark_session_work_started
 
@@ -133,6 +133,21 @@ def study_entries(
                 "next_cursor": items[-1]["cursor"] if len(items) == limit else None}
 
     return _read(action)
+
+
+@router.get("/counts")
+def study_counts(
+    declined: bool = False, self_initiated: bool = False, noise_changed: bool = False,
+    held_back: bool = False, misled: bool = False,
+    kind: str = CHAT_TURN, person: str = "",
+    since: float | None = None, until: float | None = None,
+    limit: int | None = Query(None, ge=1, le=10000),
+) -> dict:
+    """Delivery outcome counts over a chosen span of turns, for the owner. No model call."""
+    filters = _selected(declined, self_initiated, noise_changed, held_back, misled)
+    return _read(lambda log: log.delivery_counts(
+        since=since, until=until, limit=limit, filters=filters, kind=kind, person=person,
+    ))
 
 
 @router.get("/entries/{entry_id}")

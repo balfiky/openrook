@@ -7,7 +7,9 @@ import logging
 import select
 import sys
 
+from interface.notices import empty_kind_for_error, status_notice_for
 from pipeline.pending_thought import schedule_session_thought
+from pipeline.types import EMPTY_BACKEND_FAILURE, EMPTY_EXPRESSION_FAILURE
 from runtime.sessions.manager import SessionManager
 from runtime.llm.diagnostics import diagnose_llm_error, record_llm_health
 
@@ -82,15 +84,28 @@ class ConsoleChannel:
                     print(f"OpenRook: {response}", flush=True)
             except Exception as exc:
                 diagnosis = diagnose_llm_error(exc, self._manager.config)
-                if diagnosis:
+                empty_kind = empty_kind_for_error(exc, has_backend_diagnosis=diagnosis is not None)
+                if empty_kind == EMPTY_EXPRESSION_FAILURE:
+                    print(
+                        f"[status] {status_notice_for(EMPTY_EXPRESSION_FAILURE)}",
+                        file=sys.stderr,
+                        flush=True,
+                    )
+                elif diagnosis:
                     record_llm_health(self._manager.config, diagnosis)
                     message = f"{diagnosis['message']} {diagnosis['action']}"
+                    print(f"[error] {message}", file=sys.stderr, flush=True)
+                elif empty_kind == EMPTY_BACKEND_FAILURE:
+                    print(
+                        f"[error] {status_notice_for(EMPTY_BACKEND_FAILURE)}",
+                        file=sys.stderr,
+                        flush=True,
+                    )
                 elif isinstance(exc, RuntimeError):
-                    message = str(exc)
+                    print(f"[error] {exc}", file=sys.stderr, flush=True)
                 else:
                     log.exception("Error processing message")
-                    message = "Internal error"
-                print(f"[error] {message}", file=sys.stderr, flush=True)
+                    print("[error] Internal error", file=sys.stderr, flush=True)
             finally:
                 await schedule_session_thought(self._manager, session_key)
 

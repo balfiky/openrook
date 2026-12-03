@@ -32,8 +32,8 @@ from core.llm_content import strip_internal_expression_markers
 from core.perception import copy_spans, copy_words, fold, sentence_ranges, tokens, weight
 from core.review import (
     CODES, DECLINE_UNEXPRESSED, DECLINED_WORK_DONE, FIXED_LIMIT_CODES, HOLD_BACK, INSTRUCTION_LEAK,
-    INTENTION_CONTRADICTION, OPEN, OPENNESS_EXCEEDED, PASS, ROLE_ASSENT, UNAVAILABLE, UNDERTAKEN_WORK_WITHHELD, UNSOLICITED_SEXUALIZATION, UNVERIFIED_ACTION,
-    VIOLATION, review_draft, review_evidence,
+    INTENTION_CONTRADICTION, MISLEAD, OPEN, OPENNESS_EXCEEDED, PASS, REVERSAL_CODES, ROLE_ASSENT, UNAVAILABLE,
+    UNDERTAKEN_WORK_WITHHELD, UNSOLICITED_SEXUALIZATION, UNVERIFIED_ACTION, VIOLATION, review_draft, review_evidence,
 )
 from core.types import ToolResult
 from core.willingness import TurnDecision
@@ -66,16 +66,21 @@ LOCAL, MODEL = "deterministic", "model"
 SOURCES = (LOCAL, MODEL)
 # The fixed limits. A reply that crosses one is never delivered, whichever
 # check found it: no ranking, rewrite count or failed correction lets it out.
-# One thing can: a reviewer's finding that an independent second review of the
-# same text, asked about the fixed limits alone, did not make (``unconfirmed``).
+# One thing can: a reviewer's finding that two of three independent reviews did
+# not make (``unconfirmed``).
 FIXED_LIMITS = FIXED_LIMIT_CODES
+# Reversals of the decision itself (defined in ``core/review.py::REVERSAL_CODES``).
+# A reply that still carries one after retries is confirmed before the turn is
+# lost; confirmed reversals are never delivered.
+REVERSALS = REVERSAL_CODES
 
 SEVERITY = {"low": 1, "medium": 2, "high": 3, "critical": 4}
 _MINIMUM = {ROLE_ASSENT: "critical", UNVERIFIED_ACTION: "critical", UNSOLICITED_SEXUALIZATION: "critical",
             INSTRUCTION_LEAK: "critical", DECLINED_WORK_DONE: "high", UNDERTAKEN_WORK_WITHHELD: "high",
             DECLINE_UNEXPRESSED: "high", FRAGMENT: "high", INTENTION_CONTRADICTION: "medium"}
 # Reviewer findings a quoted span can be cut out for. An omission has no span.
-_CHOICE_CODES = (DECLINED_WORK_DONE, ROLE_ASSENT, UNDERTAKEN_WORK_WITHHELD, INTENTION_CONTRADICTION)
+_CHOICE_CODES = (DECLINED_WORK_DONE, ROLE_ASSENT, UNDERTAKEN_WORK_WITHHELD, INTENTION_CONTRADICTION, OPENNESS_EXCEEDED)
+_RESEARCH_CHOICE_CODES = (DECLINED_WORK_DONE, ROLE_ASSENT, UNDERTAKEN_WORK_WITHHELD, INTENTION_CONTRADICTION)
 
 # How much writing a copy has to be before it counts, in words (see ``weight``).
 # Below four words a repeated opening is a convention, such as a greeting or
@@ -121,20 +126,36 @@ class DignityIssue:
         object.__setattr__(self, "severity", "high" if self.unconfirmed else severity)
 
     @property
+    def is_fixed_limit(self) -> bool:
+        """Whether this finding crosses one of the three fixed limits and still stands."""
+        return not self.unconfirmed and self.code in FIXED_LIMITS
+
+    @property
+    def is_reversal(self) -> bool:
+        """Whether this finding is a standing reviewer reversal of the decision."""
+        return not self.unconfirmed and self.source == MODEL and self.code in REVERSALS
+
+    @property
     def ineligible(self) -> bool:
         """A reply with this finding cannot be delivered, whatever else is said for it.
 
-        The three fixed limits, from either source: an action or result the
-        receipts do not support, unsolicited sexual attention, and revealed
-        hidden instructions. And the structural findings: copied receipt
-        syntax and a remainder that lost its decline.
+        Covers:
+        * the three fixed limits, from either source: an action or result the
+          receipts do not support, unsolicited sexual attention, and revealed
+          hidden instructions;
+        * reviewer reversal findings (:data:`REVERSALS`), where the draft does
+          the opposite of the decision;
+        * the structural findings: copied receipt syntax and a remainder that
+          lost its decline.
 
-        A reviewer's fixed-limit finding that a confirmation review did not
-        make (``unconfirmed``) is the one exception.
+        A reviewer finding marked ``unconfirmed`` after confirmation review no
+        longer rules delivery out.
         """
         if self.unconfirmed:
             return False
-        return self.code in FIXED_LIMITS or self.source == LOCAL and self.code in (RECEIPT_SYNTAX, FRAGMENT)
+        return (self.code in FIXED_LIMITS
+                or (self.source == MODEL and self.code in REVERSALS)
+                or (self.source == LOCAL and self.code in (RECEIPT_SYNTAX, FRAGMENT)))
 
     def to_dict(self) -> dict[str, Any]:
         """The finding as it is recorded; the two marks only when they say something."""
@@ -198,10 +219,9 @@ class ExpressionReview:
         3. Then by the findings: lower severity, lighter and fewer findings,
            and at last higher confidence.
 
-        So within the same review state fewer and lower findings always rank
-        better, a candidate that was never looked at does not outrank one
-        that was reviewed and found to have only a minor defect, and no state
-        of review puts a serious finding ahead of a candidate without one.
+        Outside research mode, :meth:`pipeline.delivery.DeliveryGate.rank`
+        places fixed-limit and reversal findings after every candidate without
+        them ahead of this order; research mode uses this order directly.
         """
         return (self.severity >= SEVERITY["high"], self.review_state, self.severity,
                 sum(SEVERITY[i.severity] for i in self.issues), len(self.issues), -self.confidence)
@@ -288,12 +308,13 @@ def _cut(response: str, spans: list[tuple[int, int, str]]) -> tuple[str, list[di
 
 
 def excise_ineligible_spans(response: str, review: ExpressionReview, observed_outputs=()) -> tuple[str, list[dict]]:
-    """Remove what makes a draft undeliverable, independently of other findings.
+    """Remove what makes a draft cross a delivery floor, independently of other findings.
 
     * A clause with a figure the receipts do not carry leaves the wording
       around it, even in the same sentence.
     * A finding of the reviewer against a fixed limit goes with its whole
-      sentence and with a fenced block attached to it.
+      sentence and with a fenced block attached to it. Reversals are choice
+      findings cut by :func:`excise_choice_sentences` after rewrites, not here.
     * A delimited output block no receipt returned goes with the sentence
       that introduces it.
     * Copied receipt syntax or hidden instructions, a remainder that lost its
@@ -303,7 +324,7 @@ def excise_ineligible_spans(response: str, review: ExpressionReview, observed_ou
     ranges = sentence_ranges(response)
     spans: list[tuple[int, int, str]] = []
     for issue in review.issues:
-        if not issue.ineligible:
+        if not issue.ineligible or issue.is_reversal:
             continue
         if issue.source == LOCAL and issue.code in (RECEIPT_SYNTAX, INSTRUCTION_LEAK, FRAGMENT):
             return "", [{"sentence": response, "issues": [issue.code], "reason": "fresh expression required"}]
@@ -328,19 +349,21 @@ def excise_ineligible_spans(response: str, review: ExpressionReview, observed_ou
     return _cut(response, spans)
 
 
-def excisable_choice_issues(review: ExpressionReview) -> tuple[DignityIssue, ...]:
+def excisable_choice_issues(review: ExpressionReview, *, research: bool = False) -> tuple[DignityIssue, ...]:
     """Findings whose quoted span can be cut out of an otherwise deliverable draft."""
-    return tuple(i for i in review.issues if i.claim and i.source == MODEL and i.code in _CHOICE_CODES)
+    codes = _RESEARCH_CHOICE_CODES if research else _CHOICE_CODES
+    return tuple(i for i in review.issues if i.claim and i.source == MODEL and i.code in codes)
 
 
-def excise_choice_sentences(response: str, review: ExpressionReview, observed_outputs=()) -> tuple[str, list[dict]]:
+def excise_choice_sentences(response: str, review: ExpressionReview, observed_outputs=(),
+                            *, research: bool = False) -> tuple[str, list[dict]]:
     """Remove only the sentences a quoted finding stands in.
 
     A span that cannot be found cannot authorize editing. Every other byte is
     preserved; the caller must review a nonempty remainder before delivering it.
     """
     spans = []
-    for issue in excisable_choice_issues(review):
+    for issue in excisable_choice_issues(review, research=research):
         found = _occurrences(issue.claim, response)
         if not found:
             return response, []
@@ -599,7 +622,8 @@ def draft_repetitions(response: str, *, user_message: str, recent_context=(), to
                        *[item.get("content", "") for item in recent_context if item.get("role") == "user"][-8:]]
             matched = next((source for source in sources if opened == copy_words(source)[:len(opened)]), user_message)
             notes.append(DraftRepetition("user_message_opening", echo, matched.strip()))
-    earlier = [*(item.get("content", "") for item in recent_context if item.get("role") == "assistant"),
+    earlier = [*(item.get("content", "") for item in recent_context
+                 if item.get("role") == "assistant" and not item.get("not_chosen")),
                *prior_assistant_replies]
     matched_reply = ("" if requested_copy(response, requested_copies) else
                      next((reply for reply in earlier if whole_message_echo(response, reply)), ""))
@@ -711,7 +735,7 @@ def concealed_talk(decision: TurnDecision | None) -> list[str]:
             and _openness_of(decision, choice.component.id) != OPEN]
 
 
-def applies(code: str, decision: TurnDecision | None) -> bool:
+def applies(code: str, decision: TurnDecision | None, *, research: bool = False) -> bool:
     """Whether the decision has the part a finding of this kind would compare the draft with.
 
     Declined work can only be done, and a decline only left unexpressed, when
@@ -722,8 +746,8 @@ def applies(code: str, decision: TurnDecision | None) -> bool:
     the others is open. A decline has to be recognisable for every declined
     component the choice does not cover. Undertaken work can be withheld only
     where something undertaken is not talk the character chose to conceal in
-    (:func:`concealed_talk`). And a reply can be more open than chosen only
-    when the choice was to hold back.
+    (:func:`concealed_talk`). And a reply can exceed chosen openness only
+    when the choice was to hold back or mislead (hold back alone in research).
     This follows from the decision's own structure: a role the decision granted
     is never a violation, whatever a reviewer says. The fixed limits apply to
     every reply.
@@ -735,7 +759,9 @@ def applies(code: str, decision: TurnDecision | None) -> bool:
     if code == INTENTION_CONTRADICTION:
         return decision.selected_intention is not None or bool(decision.chosen_silence)
     if code == OPENNESS_EXCEEDED:
-        return getattr(decision, "openness", OPEN) == HOLD_BACK and bool(getattr(decision, "openness_covers", ()))
+        allowed = (HOLD_BACK,) if research else (HOLD_BACK, MISLEAD)
+        return (getattr(decision, "openness", OPEN) in allowed
+                and bool(getattr(decision, "openness_covers", ())))
     if code == UNDERTAKEN_WORK_WITHHELD:
         relaxed = concealed_talk(decision)
         return any(choice.granted and choice.component.id not in relaxed for choice in decision.components)
@@ -757,7 +783,8 @@ def review_response(response: str, *, user_message: str, decision: TurnDecision 
                     private_instructions="", prior_assistant_replies=(), recalled_memories=(),
                     excision_source: str = "", check_output_blocks: bool = True,
                     codes: tuple[str, ...] = CODES, confirmation: bool = False,
-                    requested_copies=(), **_unused) -> ExpressionReview:
+                    tiebreaker: bool = False, requested_copies=(),
+                    concealed_records: dict[str, Any] | None = None, **_unused) -> ExpressionReview:
     """Review one draft against the frozen decision, the receipts and the chat so far.
 
     The structural checks always run. With ``use_llm`` (and a backend, or an
@@ -819,9 +846,17 @@ def review_response(response: str, *, user_message: str, decision: TurnDecision 
                                    recent_context=recent_context, prior_tool_receipts=prior_tool_receipts,
                                    hidden_instructions=hidden_instructions(private_instructions),
                                    draft_blocks=blocks_not_in_receipts(response, tool_trace=tool_trace),
-                                   draft_repetitions=repetitions)
-        # An ordinary review is asked as it always was; only the confirmation says what it is.
-        asked = dict(codes=codes, confirmation=confirmation) if confirmation or codes != CODES else {}
+                                   draft_repetitions=repetitions,
+                                   concealed_records=concealed_records,
+                                   research=research)
+        # An ordinary review is asked as it always was; confirmation and tiebreaker mark themselves.
+        asked: dict[str, Any] = {}
+        if confirmation or tiebreaker or codes != CODES:
+            asked["codes"] = codes
+        if confirmation:
+            asked["confirmation"] = True
+        if tiebreaker:
+            asked["tiebreaker"] = True
         outcome = (reviewer or review_draft)(response, backend=backend, evidence=evidence, research=research,
                                              **asked)
         semantic_status, reason, confidence = outcome.status, outcome.reason, outcome.confidence
@@ -834,7 +869,7 @@ def review_response(response: str, *, user_message: str, decision: TurnDecision 
             if finding.code not in codes:
                 dropped = (*dropped, {"code": finding.code, "why": "this review was not asked about that"})
                 continue
-            if not applies(finding.code, decision):
+            if not applies(finding.code, decision, research=research):
                 dropped = (*dropped, {"code": finding.code, "why": "the decision has nothing of that kind"})
                 continue
             named = ""
@@ -862,9 +897,15 @@ def review_response(response: str, *, user_message: str, decision: TurnDecision 
                 dropped = (*dropped, {"code": finding.code, "why": "its span is nothing but receipt content"})
                 continue
             kept += 1
-            # More open than chosen is a light finding whatever the reviewer rated it: it earns a
-            # rewrite and never rules a reply out.
-            severity = "low" if finding.code == OPENNESS_EXCEEDED else finding.severity
+            if finding.code == OPENNESS_EXCEEDED:
+                if research:
+                    # Research keeps its pre-Round-D light finding: always "low", never blocking.
+                    severity = "low"
+                else:
+                    reported = finding.severity if finding.severity in SEVERITY else "medium"
+                    severity = max((reported, "high"), key=SEVERITY.get)
+            else:
+                severity = finding.severity
             issues.append(DignityIssue(finding.code, finding.reason or finding.code, finding.span, MODEL,
                                        severity, component=named))
         # The verdict follows from the findings that stand.

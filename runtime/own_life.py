@@ -729,7 +729,18 @@ class OwnLife:
         finally:
             session.mark_work_finished()
         await manager._run_blocking(self.remember, key, record["rel_key"], target)
-        moment.record["message"] = {"to": key, "sent": sent}
+        msg_info: dict[str, Any] = {"to": key, "sent": sent}
+        if not sent and not stopped and not delivery:
+            last_outcome = getattr(getattr(target, "_last_own_message_debug", None), "delivery_outcome", "")
+            empty_kind = (
+                "chosen_silence" if last_outcome in {"own_message_not_sent", "chosen_silence"}
+                else "expression_failure" if last_outcome == "expression_failure"
+                else "backend_failure" if last_outcome == "backend_failure"
+                else ""
+            )
+            if empty_kind:
+                msg_info["empty_kind"] = empty_kind
+        moment.record["message"] = msg_info
         if stopped:
             moment.record["message"]["reason"] = stopped["reason"]
             moment.record["stopped"] = stopped["reason"]

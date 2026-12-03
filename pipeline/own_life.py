@@ -180,11 +180,16 @@ class OwnLifeMixin:
         decision = st.turn_decision
         if decision is None or decision.scope != "user" or not st.debug.delivery_outcome.startswith("delivered"):
             return
+        chosen_delivery = (
+            st.debug.delivery_outcome.startswith("delivered")
+            if self._research_mode
+            else st.debug.delivery_outcome in {"delivered", "delivered_uncertain"}
+        )
         self._own_unanswered = 0
         components = {item.component.id: item for item in decision.components}
         left = []
         chosen = decision.selected_intention
-        if chosen is not None and chosen.kind == "defer":
+        if chosen is not None and chosen.kind == "defer" and chosen_delivery:
             left += [components[cid].component for cid in chosen.instead_of if cid in components]
         trace = st.debug.tool_trace
         ran = {str(receipt.metadata.get("component_id") or "") for receipt in (trace.executed_results if trace else ())}
@@ -849,12 +854,21 @@ class OwnLifeMixin:
         st, intention, response = pending
         arrived = delivery.get("status") in DELIVERED
         if arrived:
-            self._append_conversation_history({"role": "assistant", "content": response.response})
+            chosen_delivery = (
+                st.debug.delivery_outcome.startswith("delivered")
+                if self._research_mode
+                else st.debug.delivery_outcome in {"delivered", "delivered_uncertain"}
+            )
+            entry = {"role": "assistant", "content": response.response}
+            if not chosen_delivery:
+                entry["not_chosen"] = True
+            self._append_conversation_history(entry)
             self._own_unanswered += 1
-            for ref in intention.evidence_refs:
-                self._follow_ups.pop(ref, None)
-                if ref.startswith("self:"):
-                    self._delivered_subjects[ref] = self._delivered_subjects.get(ref, 0) + 1
+            if chosen_delivery:
+                for ref in intention.evidence_refs:
+                    self._follow_ups.pop(ref, None)
+                    if ref.startswith("self:"):
+                        self._delivered_subjects[ref] = self._delivered_subjects.get(ref, 0) + 1
         else:
             st.debug.delivery_outcome = NOT_DELIVERED
         st.debug.modulator_snapshot = self.engine.snapshot()
@@ -878,6 +892,15 @@ class OwnLifeMixin:
         record = self._own_activity_record(st, delivered, outcome)
         record.update({"action": "message", "expression_reviews": st.debug.expression_reviews,
                        "expression_delivery": st.debug.expression_delivery})
+        if not delivered:
+            empty_kind = (
+                "chosen_silence" if outcome in {"own_message_not_sent", "chosen_silence"}
+                else "expression_failure" if outcome == "expression_failure"
+                else "backend_failure" if outcome == "backend_failure"
+                else ""
+            )
+            if empty_kind:
+                record["empty_kind"] = empty_kind
         if delivery is not None:
             record["delivery"] = delivery
         self._study_complete(st, record)
@@ -923,7 +946,18 @@ class OwnLifeMixin:
                 moment.record["pursuit"] = self.own_pursuit(moment)
             elif moment.action == "contact":
                 response = write()
-                moment.record["message"] = {"to": moment.target, "sent": response is not None}
+                msg_info: dict[str, Any] = {"to": moment.target, "sent": response is not None}
+                if response is None:
+                    last_outcome = getattr(getattr(self, "_last_own_message_debug", None), "delivery_outcome", "")
+                    empty_kind = (
+                        "chosen_silence" if last_outcome in {"own_message_not_sent", "chosen_silence"}
+                        else "expression_failure" if last_outcome == "expression_failure"
+                        else "backend_failure" if last_outcome == "backend_failure"
+                        else ""
+                    )
+                    if empty_kind:
+                        msg_info["empty_kind"] = empty_kind
+                moment.record["message"] = msg_info
                 if response is not None:
                     self.charge(moment, ENERGY_USE * chosen.effort)
         except CallCapReached:

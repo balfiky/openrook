@@ -61,19 +61,26 @@ class ScriptedReviewer:
     have looked at stand. ``confirmations`` lists the drafts it was asked about.
     """
 
-    def __init__(self, script: Script = None, *, confirmation: Script = None) -> None:
+    def __init__(self, script: Script = None, *, confirmation: Script = None,
+                 tiebreaker: Script = None) -> None:
         self.script = script
         self.confirmation = confirmation
+        self.tiebreaker = tiebreaker
         self.calls: list[tuple[str, dict[str, Any]]] = []
         self.confirmations: list[tuple[str, dict[str, Any], tuple[str, ...]]] = []
+        self.tiebreakers: list[tuple[str, dict[str, Any], tuple[str, ...]]] = []
 
     @property
     def drafts(self) -> list[str]:
         return [draft for draft, _ in self.calls]
 
     def __call__(self, draft: str, *, backend: object = None, evidence: dict[str, Any] | None = None,
-                 research: bool = False, codes: tuple[str, ...] = CODES, confirmation: bool = False) -> DraftReview:
-        if confirmation:
+                 research: bool = False, codes: tuple[str, ...] = CODES, confirmation: bool = False,
+                 tiebreaker: bool = False) -> DraftReview:
+        if tiebreaker:
+            self.tiebreakers.append((draft, dict(evidence or {}), tuple(codes)))
+            script = self.tiebreaker
+        elif confirmation:
             self.confirmations.append((draft, dict(evidence or {}), tuple(codes)))
             script = self.confirmation
         else:

@@ -1145,7 +1145,10 @@ class LifeHistoryStore:
                 if item.get("role") == "user":
                     answered = bool(str(item.get("content", "")).strip())
                 elif item.get("role") == "assistant" and answered:
-                    replies.append(str(item.get("content", "")))
+                    content = str(item.get("content", ""))
+                    if not item.get("not_chosen") and content.strip():
+                        replies.append(content)
+                    answered = False
         sitting = _sitting_of(metadata, source_type, source_ref)
         if (is_pursuit or is_episode) and not self.config.research_mode:
             excerpts = [item.strip()[:1200] for item in sources if isinstance(item, str) and item.strip()][:12]

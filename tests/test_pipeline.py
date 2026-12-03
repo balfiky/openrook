@@ -5,7 +5,9 @@ import pytest
 
 from config.loader import get_config
 from tests._fakes import MockLLMBackend
-from tests.support.readings import ScriptedReader, conversation, plain, reading, task, using
+from tests.policy_fakes import ExpressionBackend
+from tests.support.readings import ScriptedReader, conversation, is_review_prompt, plain, reading, task, using
+from tests.support.reviews import passed
 
 from core.pipeline_features import PipelineFeatures
 from core.types import SemanticMemoryEntry, OpenLoop
@@ -28,6 +30,8 @@ class ArtifactBackend(MockLLMBackend):
         self.last_system_prompt = system_prompt
         self.last_user_message = user_message
         self.call_count += 1
+        if is_review_prompt(system_prompt):
+            return json.dumps(passed())
         if system_prompt.startswith("Generate one complete file"):
             return json.dumps({
                 "path": "games/tetris.py",
@@ -686,11 +690,11 @@ class TestCognitivePipeline:
             autonomy_level="autonomous",
         )
         executor = create_tool_executor(config)
-        backend = MockLLMBackend(
-            response=(
+        backend = ExpressionBackend(
+            drafts=[
                 "Added. The requested capability is now part of my durable "
                 "runtime context."
-            )
+            ]
         )
         pipe = CognitivePipeline(
             llm_backend=backend,
@@ -715,8 +719,8 @@ class TestCognitivePipeline:
             "Added. The requested capability is now part of my durable "
             "runtime context."
         )
-        assert result.debug.dignity_outcome == "unknown"
-        assert result.debug.delivery_outcome == "delivered_uncertain"
+        assert result.debug.dignity_outcome == "pass"
+        assert result.debug.delivery_outcome == "delivered"
         assert not result.debug.dignity_issues
         assert list_skills(config)["skills"][0]["enabled"] is True
 
@@ -769,8 +773,12 @@ class TestCognitivePipeline:
         assert result.debug.tool_trace.executed_results
         assert result.debug.tool_trace.executed_results[0].tool_name == "skills.create_from_request"
         assert result.debug.tool_trace.executed_results[0].success is True
+        # Under Round D, when a tool ran and the review cannot be obtained (MockLLMBackend does not
+        # answer reviews), the tool consequence still stands while the unchecked reply is held.
         assert result.debug.dignity_outcome == "unknown"
-        assert result.debug.delivery_outcome == "delivered_uncertain"
+        assert result.debug.delivery_outcome == "expression_failure"
+        assert result.debug.expression_delivery["cause"] == "check_unavailable_tool_turn"
+        assert result.response == ""
         assert not result.debug.dignity_issues
         assert list_skills(config)["skills"][0]["enabled"] is True
         pipe.close()

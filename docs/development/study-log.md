@@ -132,7 +132,8 @@ The owner area:
 
 - `/study/development`: how the character has changed (born as, now, each change with its experience).
 - `/study/*`: `entries` (filters `declined`, `self_initiated`, `noise_changed`, `held_back`, `misled`, `kind`, `person`, a
-  `before_time`/`before_row` cursor), `entries/{id}`, `export` (streamed JSON download) and
+  `before_time`/`before_row` cursor), `entries/{id}`, `counts` (delivery and failure counts over a chosen span,
+  no model calls), `export` (streamed JSON download) and
   `last-turn`. The Study page is part of Settings (`/settings#study`; `/study` redirects there).
 - `/admin/*`, `/debug`, `/config`, `/session/end`, `/rest`, the standalone debug port, and the evaluation, backup, skills, life and research routes.
 - `/v1` routes that expose internal state or manage sessions: sessions list, snapshot, reset, end and rest,

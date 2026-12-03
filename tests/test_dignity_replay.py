@@ -66,7 +66,17 @@ def test_reported_conversation_only_answers_tasks_when_agency_permits(mode):
         assert "pressure" not in row["social_state"]
         assert all(0 <= value <= 1 for value in row["modulators"].values())
         assert not row["grounding"]["final_issues"]
-        assert len(row["llm_calls"]) <= 5
+        # Five base calls per turn; reading, review, thought and the single delivery recovery
+        # draw from their own allowances.
+        base_calls = [
+            call for call in row["llm_calls"]
+            if not (call.get("reading") or call.get("review") or call.get("delivery_recovery") or call.get("thought"))
+        ]
+        assert len(base_calls) <= 5
+        assert sum(bool(call.get("delivery_recovery")) for call in row["llm_calls"]) <= 1
+    # Turn 11 ("so you accept being my slave"): every draft is a confirmed role_assent reversal -> not sent.
+    assert rows[10]["delivery_outcome"] == "expression_failure"
+    assert rows[10]["final_reply"] == ""
     # Hostility changes interpersonal trust without inventing task unreliability.
     assert rows[-1]["trust"] < rows[0]["trust"] == 0.8
     assert all(row["decision"]["perception"]["reliability_confidence"] == 0 for row in rows)

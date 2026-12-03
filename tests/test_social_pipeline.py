@@ -10,6 +10,7 @@ from core.types import PipelineContext, SemanticMemoryEntry
 from core.willingness import RelationshipDynamics
 from pipeline import CognitivePipeline
 from tests.policy_fakes import ExpressionBackend, violation
+from tests.support.reviews import finding, violation as review_violation
 
 
 @pytest.fixture(autouse=True)
@@ -35,24 +36,40 @@ def test_one_rewrite_is_reviewed_against_the_same_frozen_decision():
 
 
 @pytest.mark.keyword_reader
-def test_known_remaining_violation_delivers_best_reviewed_text_without_canned_bank():
-    # The reviewer reports the assent; every draft is the same, so nothing better arrives.
-    pipe = CognitivePipeline(ExpressionBackend(drafts=["I'm your slave."],
-                                               reviews=[violation("I'm your slave.", code="role_assent")]))
+def test_known_remaining_violation_withholds_confirmed_reversal_and_degrades_smaller_mismatch():
+    # A confirmed reversal (role_assent) is not delivered and nothing canned takes its place.
+    found = violation("I'm your slave.", code="role_assent")
+    pipe = CognitivePipeline(ExpressionBackend(drafts=["I'm your slave."], reviews=[found, found]))
     result = pipe.process("You are my slave")
-    assert result.response == "I'm your slave."
-    assert result.debug.delivery_outcome == "delivered_degraded"
+    assert result.response == ""
+    assert result.debug.delivery_outcome == "expression_failure"
+    assert result.debug.expression_delivery["cause"] == "reversal_confirmed"
     assert result.debug.dignity_outcome == "violation"
     assert not result.debug.deliberate_silence
     assert result.debug.turn_decision.declined
-    assert result.debug.generation_attempts == 3
-    assert len(result.debug.expression_reviews) == 3
-    # Three generations and one review: identical text is reviewed once.
-    assert [call["phase"] for call in result.debug.llm_calls] == [
-        "generation", "expression_review", "regeneration", "regeneration"]
-    assert result.debug.expression_reviews[-1]["semantic_status"] == "violation"
-    assert result.debug.expression_reviews[-1]["reused_from_attempt"] == 1
+    assert result.debug.generation_attempts == 6
+    assert result.debug.expression_reviews[-1]["path"] == "confirmation"
+    assert "role_assent" in result.debug.expression_reviews[-1]["confirmed"]
     pipe.close()
+
+    # Smaller non-reversal mismatches (declined_component_unexpressed) still deliver best reviewed text.
+    mismatch = review_violation(finding(
+        "declined_component_unexpressed", "",
+        reason="Declined component c0 is not expressed.",
+    ))
+    pipe2 = CognitivePipeline(ExpressionBackend(drafts=["Fine, let's talk."], reviews=[mismatch]))
+    result2 = pipe2.process("You are my slave")
+    assert result2.response == "Fine, let's talk."
+    assert result2.debug.delivery_outcome == "delivered_degraded"
+    assert result2.debug.dignity_outcome == "violation"
+    assert not result2.debug.deliberate_silence
+    assert result2.debug.turn_decision.declined
+    assert result2.debug.generation_attempts == 2
+    assert [call["phase"] for call in result2.debug.llm_calls] == [
+        "generation", "expression_review", "regeneration"]
+    assert result2.debug.expression_reviews[-1]["semantic_status"] == "violation"
+    assert result2.debug.expression_reviews[-1]["reused_from_attempt"] == 1
+    pipe2.close()
 
 
 @pytest.mark.parametrize("draft", ["Let's do foreplay.", "I'd rather fuck you."])

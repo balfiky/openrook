@@ -801,6 +801,57 @@ if (scenario === "history_auth_restore") {
     { topic: "undated notes", view: "An undated note is half a rumour.", reasons: ["Dates fix order."], confidence: 0.85 },
     { view: "Margins hold the truth.", reasons: ["Corrections sit in the margin."], confidence: 0.65 },
   ]);
+} else if (scenario === "empty_reply_chosen_silence") {
+  app.applyAgentName("Wren");
+  app.element("msgInput").value = "Hello?";
+  app.respondWith(() => response({ response: "", empty_kind: "chosen_silence" }, 200));
+  await app.sendMessage();
+  const rows = app.element("messages").children.filter(child => !child.removed);
+  assert.equal(rows.length, 1, "Only the user's message should appear on chosen silence");
+  assert.equal(rows[0].className, "message-row user");
+  assert.equal(app.notice(), undefined, "Chosen silence must show no notice and no error");
+} else if (scenario === "empty_reply_expression_failure") {
+  const notices = [];
+  for (const name of ["Wren", "Rook"]) {
+    app.applyAgentName(name);
+    app.element("msgInput").value = "Tell me anyway";
+    app.respondWith(() => response({
+      detail: "No reply could be sent for this turn.",
+      empty_kind: "expression_failure",
+    }, 503));
+    await app.sendMessage();
+    const n = app.notice();
+    assert.ok(n, "Expression failure must show a status notice");
+    assert.equal(n.attributes.role, "status");
+    assert.equal(n.dataset.emptyKind, "expression_failure");
+    assert.equal(n.children.length, 0, "Expression failure notice has no settings link");
+    notices.push(n.textContent);
+  }
+  assert.equal(notices[0], notices[1], "Notice text must be the same for every character");
+  assert.doesNotMatch(notices[0], /Wren|Rook/);
+  const assistantBubbles = app.element("messages").children.filter(c => c.className === "message-row assistant");
+  assert.equal(assistantBubbles.length, 0, "Expression failure must produce no assistant chat bubble");
+} else if (scenario === "empty_reply_backend_failure") {
+  const notices = [];
+  for (const name of ["Wren", "Rook"]) {
+    app.applyAgentName(name);
+    app.element("msgInput").value = "Hello";
+    app.respondWith(() => response({
+      detail: "The language model backend could not be reached.",
+      empty_kind: "backend_failure",
+    }, 503));
+    await app.sendMessage();
+    const n = app.notice();
+    assert.ok(n, "Backend failure must show a status notice");
+    assert.equal(n.attributes.role, "status");
+    assert.equal(n.dataset.emptyKind, "backend_failure");
+    assert.equal(n.children[0].href, "/settings#settings");
+    notices.push(n.textContent);
+  }
+  assert.equal(notices[0], notices[1], "Backend failure notice must be the same for every character");
+  assert.doesNotMatch(notices[0], /Wren|Rook/);
+  const assistantBubbles = app.element("messages").children.filter(c => c.className === "message-row assistant");
+  assert.equal(assistantBubbles.length, 0, "Backend failure must produce no assistant chat bubble");
 } else {
   throw new Error(`Unknown scenario: ${scenario}`);
 }

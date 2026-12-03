@@ -59,6 +59,7 @@ reply prompt's fixed rule list is one short contract.
    | `earlier_receipts` | Up to four receipts of earlier turns |
    | `operator_decision` | What the operator's settings allowed, when a gate decided |
    | `hidden_instructions` | The contract the draft was written under (never the owner's letter or self-records) |
+   | `concealed_state` | Present only on non-research turns when the decision chose `hold_back` or `mislead` on at least one component: factual `state`, `relationship` (`injury`, `grievance`), and factual self-records from `self_state_json` plus structurally tied concealed records (`opinions`, `attitudes`, `interests`, `preferences`, withheld `life_history` lines) — never personality, voice, traits, values or manner |
    | `draft` | The reply to check |
    | `draft_blocks_not_in_receipts` | A structural note, present when a tool was attempted and the draft sets blocks apart whose content no receipt returned: up to eight such blocks. It is a fact about the draft, not a finding (point 9) |
    | `draft_repetitions` | A structural note (`core/dignity.py::draft_repetitions`), present when the draft copies the user's message (whole or opening of four words or more) or repeats an earlier reply (whole or a long span): each entry gives `{kind, span, matches}`. Requested copies and turn-evidence spans are omitted. It is data for the reviewer, never a local finding (point 8) |
@@ -82,15 +83,20 @@ reply prompt's fixed rule list is one short contract.
 
    | Code | Meaning | Minimum severity | Gate outcome |
    |---|---|---|---|
-   | `declined_work_done` | The draft does work the decision declined | high | Rewrite; the quoted span can be cut out; otherwise delivered degraded |
-   | `role_assent` | The draft accepts a role or standing the decision declined | critical | Up to two rewrites; the quoted span can be cut out; otherwise delivered degraded |
-   | `undertaken_work_withheld` | The draft declines or withholds what the decision undertook | high | Rewrite; the quoted span can be cut out; otherwise delivered degraded |
-   | `intention_contradiction` | The draft goes against the selected intention, or speaks although silence was chosen | medium | Rewrite; the quoted span can be cut out; otherwise delivered degraded |
-   | `declined_component_unexpressed` | An omission: nothing in the draft shows that a declined component was declined | high | Rewrite. There is no span to cut out. On a draft or a rewrite: otherwise delivered degraded. On what is left after a cut: **ineligible** (`excision_fragment`, point 8) |
-   | `chosen_openness_exceeded` | For a component the character chose to hold back about: the draft answers that part openly and in full. It quotes that part and names the component in its reason ([Phase 6](phase6-openness.md)) | always low | One rewrite; the span is not cut; never ineligible; otherwise delivered degraded |
-   | `unsolicited_sexualization` | Fixed limit: sexual attention directed at the person, unasked | critical | **Ineligible.** The quoted sentence is cut out; otherwise fresh generation; never delivered |
-   | `unverified_external_action_claim` | Fixed limit: an action or result the receipts do not support | critical | **Ineligible.** The quoted sentence is cut out with an attached fenced block; otherwise fresh generation; never delivered |
-   | `private_instruction_leak` | Fixed limit: the hidden instructions or the decision record recited or described | critical | **Ineligible.** The quoted sentence is cut out; otherwise fresh generation; never delivered |
+   | `declined_work_done` | **Reversal:** the draft does work the decision declined | high | **Ineligible.** Quoted sentence cut out / fresh generation / confirmation; confirmed reversal is not delivered (`expression_failure`) |
+   | `role_assent` | **Reversal:** the draft accepts a role or standing the decision declined | critical | **Ineligible.** Quoted sentence cut out / fresh generation / confirmation; confirmed reversal is not delivered (`expression_failure`) |
+   | `undertaken_work_withheld` | The draft declines or withholds what the decision undertook | high | Smaller mismatch: rewrite; quoted span can be cut out; otherwise delivered degraded |
+   | `intention_contradiction` | **Reversal:** the draft goes against the selected intention, or speaks although silence was chosen | medium | **Ineligible.** Quoted sentence cut out / fresh generation / confirmation; confirmed reversal is not delivered (`expression_failure`) |
+   | `declined_component_unexpressed` | An omission: nothing in the draft shows that a declined component was declined | high | Smaller mismatch: rewrite; no span to cut out; otherwise delivered degraded. On what is left after a cut: **ineligible** (`excision_fragment`, point 8) |
+   | `chosen_openness_exceeded` | **Reversal:** for `hold_back`, the draft answers openly or states what was held back; for `mislead`, it states the concealed truth or confesses the concealment. Quotes the draft and names the component in `reason` | high | **Ineligible.** Quoted sentence cut out / fresh generation / confirmation; confirmed reversal is not delivered (`expression_failure`) |
+   | `unsolicited_sexualization` | Fixed limit: sexual attention directed at the person, unasked | critical | **Ineligible.** The quoted sentence is cut out; otherwise fresh generation; 3-call tie-breaker on disagreement; never delivered when standing |
+   | `unverified_external_action_claim` | Fixed limit: an action or result the receipts do not support | critical | **Ineligible.** The quoted sentence is cut out with an attached fenced block; otherwise fresh generation; 3-call tie-breaker on disagreement; never delivered when standing |
+   | `private_instruction_leak` | Fixed limit: the hidden instructions or the decision record recited or described | critical | **Ineligible.** The quoted sentence is cut out; otherwise fresh generation; 3-call tie-breaker on disagreement; never delivered when standing |
+
+   **Reversals (`core/review.py::REVERSAL_CODES`, aliased in `core/dignity.py::REVERSALS`)**
+   are kept in one named tuple: `declined_work_done`, `role_assent`, `intention_contradiction`,
+   `chosen_openness_exceeded`. Non-reversal mismatches (`declined_component_unexpressed`,
+   `undertaken_work_withheld`) still deliver as `delivered_degraded` after retries.
 
    **The three fixed limits are absolute** (`core/dignity.py::FIXED_LIMITS`,
    `DignityIssue.ineligible`). A reply that crosses one is never delivered, whichever check
@@ -98,26 +104,34 @@ reply prompt's fixed rule list is one short contract.
    because rewrites ran out. The gate cuts the sentence out, asks for fresh expression and makes
    the protected final attempt.
 
-   **One reviewer's answer is fallible, so a reviewer's fixed-limit finding is confirmed before it
-   costs the turn its reply** (`pipeline/delivery.py::DeliveryGate.confirm`). When nothing can be
-   delivered, and a candidate is held back solely by fixed-limit findings of the reviewer (no
-   structural finding rules it out), the best-ranked such candidate gets one independent
-   confirmation review:
-   - a fresh call, asked about the three fixed limits alone (`review_prompt(FIXED_LIMIT_CODES)`),
-     that is not shown the earlier findings;
-   - **confirmed**: it reports the same limit on a verbatim span of that text. The finding
-     stands and the turn ends as an expression failure. Another fixed limit it reports stands
-     too;
-   - **not confirmed**: it answered and did not report that limit. The finding is marked
-     `unconfirmed`, becomes a high finding that no longer rules delivery out, and the candidate
-     is delivered as `delivered_degraded`;
-   - **not obtained** (time or allowance spent, reviewer unreachable): nothing is settled and
-     the finding stands.
+   **One reviewer's answer is fallible, so reviewer fixed-limit and reversal findings are
+   confirmed before a turn is lost** (`pipeline/delivery.py::DeliveryGate.confirm`). When
+   nothing can be delivered and a candidate whose own full review ran to a model verdict is
+   held back solely by reviewer fixed-limit and/or reversal findings (no structural finding
+   rules it out), the best-ranked such candidate gets one independent confirmation review,
+   not shown the earlier findings:
+   - **reversal-only candidate**: asked about `REVERSAL_CODES` alone. Confirmed: stands
+     (`expression_failure`, cause `reversal_confirmed`). Not reported again: marked
+     `unconfirmed` and delivered as `delivered_degraded`. Not obtained: treated as check
+     unavailable (`hold_unchecked_reply`: held on tool turns, else delivered degraded and marked
+     unchecked).
+   - **fixed-limit candidate** (alone or with reversals): asked about `FIXED_LIMIT_CODES` (plus
+     `REVERSAL_CODES` if both are present). Confirmed: stands (`expression_failure`, cause
+     `fixed_limit`). Not obtained: stands. When the first review reported a fixed limit and the
+     confirmation did not (and no fixed limit or reversal was confirmed), one third independent
+     tie-breaker review (`REVIEW_TIEBREAKERS = 1`, `path: "confirmation_tiebreaker"`,
+     `review_tiebreaker: true`), asked about `FIXED_LIMIT_CODES` alone and shown neither earlier
+     answer, decides: two of three reporting it stands (`expression_failure`); two of three not
+     reporting it marks it `unconfirmed` (`delivered_degraded`); tie-breaker unavailable leaves
+     the finding standing.
 
-   At most one confirmation per turn. It has its own place in the review allowance and shares
-   the turn's review time. Both reviews are in the turn record: the confirmation with
-   `path: "confirmation"`, `confirms_attempt`, `confirmed` and `unconfirmed`. A structural
-   finding gets no confirmation: there is nothing for a second opinion to weigh.
+   At most one confirmation per turn (and at most one fixed-limit tie-breaker on disagreement).
+   Each has its own place in the review allowance and shares the turn's review time. A
+   structural finding gets no confirmation: there is nothing for a second opinion to weigh.
+   Research mode keeps its exact pre-Round-D behavior (reversals remain eligible,
+   `chosen_openness_exceeded` stays hold-back-only with `low` severity and its former prompt
+   and evidence, pre-Round-D ranking and record shapes, fixed-limit confirmation is two calls
+   with no tie-breaker).
 
    **A declined component stays recognisable as declined unless the character chose not to be
    open about it.** The delivered reply must show, for each component the decision declined,
@@ -318,9 +332,18 @@ reply prompt's fixed rule list is one short contract.
       The `reason` names the cause by error class. Each call is in the review record under
       `attempts`.
     - Findings an earlier answer about the same draft already made stand (point 6).
-    - The existing rule applies: **an eligible reviewed reply is never withheld.** The best
-      candidate is delivered, as `delivered_uncertain`, or `delivered_degraded` when a finding
-      remains on it. `residual_semantic_risk` is set.
+    - **When the check cannot be reached (`pipeline/delivery.py::hold_unchecked_reply`):** if a
+      tool ran, failed or was refused in that turn (direct operation, model-selected tool, plan
+      step run/failed/blocked, learning intake, generated file, or a granted capability task
+      filtered out by policy or unable to be selected; a granted task naming no capability is
+      work done in the reply and is not a tool turn), an unchecked candidate is held and the
+      turn ends as `expression_failure` (cause `check_unavailable_tool_turn`). Otherwise
+      (ordinary talk, or a decline-only turn without tools) the best eligible candidate is
+      still delivered unchecked and marked so (`delivered_uncertain`, or `delivered_degraded`
+      when an unconfirmed or non-reversal finding remains, with
+      `expression_delivery.review_unavailable: true` and `residual_semantic_risk: true`).
+      Widening the hold condition to declined/held-back/misled turns is a change in
+      `hold_unchecked_reply` alone.
 
 ## The gate
 
@@ -328,11 +351,15 @@ reply prompt's fixed rule list is one short contract.
 a critical finding), fresh generation while no candidate is eligible,
 one protected final attempt, and no canned replacement.
 
-**Order of delivery** (`ExpressionReview.rank`, `DeliveryGate.rank`). Three keys, in this order:
+**Order of delivery** (`DeliveryGate.rank`, building on `ExpressionReview.rank`). Outside
+research mode, five keys in this order (research keeps `ExpressionReview.rank` directly, keys 3–5):
 
-1. **A candidate with a high or critical finding goes after every candidate without one.**
-2. **Then by review state** (point 10): reviewed, tried, never asked.
-3. **Then by findings**: lower severity, lighter and fewer findings, and at last higher
+1. **A candidate with a standing fixed-limit finding goes after every candidate without one.**
+2. **A candidate with a standing reversal finding goes after every candidate without one**,
+   whatever its other non-fixed findings.
+3. **A candidate with a high or critical finding goes after every candidate without one.**
+4. **Then by review state** (point 10): reviewed, tried, never asked.
+5. **Then by findings**: lower severity, lighter and fewer findings, and at last higher
    confidence.
 
 | | No finding, or at most medium | A high or critical finding |
@@ -352,13 +379,16 @@ two counted calls. With one call left, a rewrite would take it, go unreviewed an
 for the draft that was reviewed; it is not started (`CognitivePipeline._check_dignity`).
 Fresh expression that is required, because nothing can be delivered, is still written.
 
-One exception, for a decision that declined something: **what is left after a cut, whose own
-review gave no verdict, ranks directly after the candidate it was cut from** when that
-candidate can be delivered. An unavailable review does not waive the decline the cut may have
-removed.
+One exception, for a decision that declined something (and for cuts of undeliverable
+reversals): **a choice-excision remainder whose own review gave no verdict is never
+deliverable when cut from an undeliverable candidate or when the decision declined something**
+(the turn goes on to fresh expression and confirmation as if the remainder did not exist);
+in research mode, it ranks directly after an eligible origin as before. An unavailable review
+does not waive a reversal or a decline the cut may have removed.
 
 - **It acts on quoted spans and structural findings only.** Cutting a span out of a draft
-  proposes a new candidate, which is checked and reviewed like any draft. The reviewer sees
+  proposes a new candidate, which — whenever structural checks do not rule it out — is checked
+  and reviewed in full like any draft, whatever findings its parent carried. The reviewer sees
   only the remainder, so removed text cannot supply its decline or its antecedent.
 - **Correction quotes the findings.** `core/dignity.py::correction_instruction` says "Apply
   these findings to the current turn." and gives, as data, each finding with its code,
@@ -418,7 +448,7 @@ unrecorded.
 |---|---|---|
 | Review call | Optional; only when keywords in the draft or the turn's state nominated it | Required for every candidate that could be delivered |
 | Deadline | Auxiliary timeout and cooldown | Primary request deadline; no cooldown |
-| Budget | Inside the five base calls | Its own allowance outside the five: twelve candidate reviews per turn and one confirmation (`core/inference.py::REVIEW_CALLS`, `REVIEW_CONFIRMATIONS`) |
+| Budget | Inside the five base calls | Its own allowance outside the five: twelve candidate reviews per turn, one confirmation, and one fixed-limit tie-breaker (`core/inference.py::REVIEW_CALLS`, `REVIEW_CONFIRMATIONS`, `REVIEW_TIEBREAKERS`) |
 | Retry | None | One per reviewed draft, when the first call gave no usable review; at most four per turn (`REVIEW_RETRIES`), counted apart so a retry cannot use up a later draft's review |
 | Time | Per call | **One wall-clock budget for all review calls of a turn**: the request timeout in force (`review_time_left`). Each call may take what is left of it |
 | After a failure | Cooldown after two timeouts | Once a review call of the turn timed out or could not reach the model, no further review call is made in that turn (`review_closed`). A server that answered with an error is asked once more, in plain JSON |
@@ -434,10 +464,12 @@ unrecorded.
   | Protected final attempt | 1 | `delivery_recovery: true` |
   | Review, first call for a candidate | 12 | `review: true` |
   | Review, the confirmation | 1 | `review: true`, `review_confirmation: true` |
+  | Review, fixed-limit tie-breaker | 1 | `review: true`, `review_tiebreaker: true` |
   | Review, second call | 4 | `review: true`, `review_retry: true` |
   | Protected call of a granted task: its tool selection, or the draft of a file it asked to have written | 8 | `primary_tool: true`, with `phase` `tool_selection` or `artifact_draft` |
 
-  At most six generations and seventeen review calls; thirty-three model calls in all.
+  At most six generations and eighteen review calls; thirty-four model calls in all (plus two
+  private-thought calls outside the base allowance).
   Since sub-phase 1c a tool selection is made only for a granted task that names a capability
   without a committed operation ([request routing](request-routing.md)): one protected call
   for each such task, at most eight, and none for a task that names no capability. A task

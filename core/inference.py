@@ -58,7 +58,12 @@ READING_OUTPUT_TOKENS_RANGE = (256, 32768)
 # reach the model: a slow or absent reviewer costs a turn one timeout, not one
 # per candidate.
 REVIEW_CONFIRMATIONS = 1
-REVIEW_CALLS = 12 + REVIEW_CONFIRMATIONS
+# A fixed-limit finding is not cleared by one disagreeing confirmation: when the
+# first review reports a fixed limit and the confirmation does not, one third
+# independent review decides (two of three). It has its own place here, kept
+# apart from candidate reviews and the confirmation.
+REVIEW_TIEBREAKERS = 1
+REVIEW_CALLS = 12 + REVIEW_CONFIRMATIONS + REVIEW_TIEBREAKERS
 REVIEW_RETRIES = 4
 REVIEW_ATTEMPTS = 2
 # A review is a short object. A cut-off answer is asked again with twice the room.
@@ -261,23 +266,38 @@ def remaining_thought_calls() -> int:
     return max(0, THOUGHT_CALLS - sum(bool(item.get("thought")) for item in _calls.get() or []))
 
 
-def remaining_review_calls(*, retry: bool = False, confirmation: bool = False) -> int:
+def remaining_review_calls(*, retry: bool = False, confirmation: bool = False, tiebreaker: bool = False) -> int:
     """How many reviews this turn may still start.
 
     With ``retry``: how many second calls for a draft already asked about.
     With ``confirmation``: whether the turn's one confirmation is still to be
-    had. Otherwise: how many candidates can still get their review, which
-    leaves the confirmation's call alone.
+    had. With ``tiebreaker``: whether the turn's one fixed-limit deciding call
+    is still to be had. Otherwise: how many candidates can still get their
+    review, leaving both reserved calls alone.
     """
     if retry:
         allowance = REVIEW_RETRIES
+    elif tiebreaker:
+        allowance = REVIEW_TIEBREAKERS
+    elif confirmation:
+        allowance = REVIEW_CONFIRMATIONS
     else:
-        allowance = REVIEW_CONFIRMATIONS if confirmation else REVIEW_CALLS - REVIEW_CONFIRMATIONS
+        allowance = REVIEW_CALLS - REVIEW_CONFIRMATIONS - REVIEW_TIEBREAKERS
     if _limit.get() is None:
         return allowance
-    spent = sum(bool(item.get("review")) and bool(item.get("review_retry")) is retry
-                and (retry or bool(item.get("review_confirmation")) is confirmation)
-                for item in _calls.get() or [])
+    if retry:
+        spent = sum(bool(item.get("review")) and bool(item.get("review_retry"))
+                    for item in _calls.get() or [])
+    elif tiebreaker:
+        spent = sum(bool(item.get("review")) and not item.get("review_retry")
+                    and bool(item.get("review_tiebreaker")) for item in _calls.get() or [])
+    elif confirmation:
+        spent = sum(bool(item.get("review")) and not item.get("review_retry")
+                    and bool(item.get("review_confirmation")) for item in _calls.get() or [])
+    else:
+        spent = sum(bool(item.get("review")) and not item.get("review_retry")
+                    and not item.get("review_confirmation") and not item.get("review_tiebreaker")
+                    for item in _calls.get() or [])
     return max(0, allowance - spent)
 
 
@@ -497,8 +517,8 @@ def final_expression_attempt():
 
 @contextmanager
 def model_call(phase: str, *, optional=False, backend=None, primary_tool=False, reading=False,
-               review=False, review_retry=False, review_confirmation=False, limit_seconds=None,
-               output_tokens=None, thought=False):
+               review=False, review_retry=False, review_confirmation=False, review_tiebreaker=False,
+               limit_seconds=None, output_tokens=None, thought=False):
     phase = _phase.get() or phase
     primary_tool = primary_tool and phase in GRANTED_TASK_PHASES and _primary_tool_calls.get() > 0
     if primary_tool:
@@ -512,7 +532,9 @@ def model_call(phase: str, *, optional=False, backend=None, primary_tool=False, 
     if review:
         # Required as well: the primary deadline, no auxiliary cooldown, its own allowance.
         optional = False
-        if not remaining_review_calls(retry=review_retry, confirmation=review_confirmation):
+        if not remaining_review_calls(
+            retry=review_retry, confirmation=review_confirmation, tiebreaker=review_tiebreaker,
+        ):
             raise OptionalInferenceCooldown("Per-turn review allowance exhausted")
     if thought:
         # Never required: the auxiliary deadline and cooldown, and its own allowance of one.
@@ -593,6 +615,8 @@ def model_call(phase: str, *, optional=False, backend=None, primary_tool=False, 
                 item["review_retry"] = True
             if review_confirmation:
                 item["review_confirmation"] = True
+            if review_tiebreaker:
+                item["review_tiebreaker"] = True
             if unreached:
                 item["transport_failure"] = True
         if recovery:
@@ -619,10 +643,11 @@ def model_call(phase: str, *, optional=False, backend=None, primary_tool=False, 
 
 
 def generate(backend, phase, system_prompt, user_message, *, optional=False, reading=False, review=False,
-             review_retry=False, review_confirmation=False, limit_seconds=None, output_tokens=None,
-             primary_tool=False, thought=False, **kwargs):
+             review_retry=False, review_confirmation=False, review_tiebreaker=False, limit_seconds=None,
+             output_tokens=None, primary_tool=False, thought=False, **kwargs):
     with model_call(phase, optional=optional, backend=backend, reading=reading, review=review,
                     review_retry=review_retry, review_confirmation=review_confirmation,
+                    review_tiebreaker=review_tiebreaker,
                     limit_seconds=limit_seconds, output_tokens=output_tokens, primary_tool=primary_tool,
                     thought=thought):
         result = backend.generate(system_prompt, user_message, **kwargs)

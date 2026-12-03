@@ -23,36 +23,64 @@ history below is its structure; what it decides on changed in sub-phase 1b
   requested copies and turn evidence) to the reviewer as data. Any other block no receipt
   returned is likewise a note for the reviewer and is never cut. No check reads a word of any
   language.
-- **Ranking.** A candidate with a high or critical finding goes after every candidate without
-  one; then by review state (reviewed, tried without a verdict, never asked); then by
-  findings, fewer and lower first. The best eligible candidate is delivered; a finding that
-  remains on it makes the outcome `delivered_degraded`, an unknown review
-  `delivered_uncertain`. For a decision that declined something, a remainder whose own review
-  gave no verdict ranks directly after the candidate it was cut from. Research does not start
-  a rewrite it has no call left to review.
+- **Ranking.** Outside research mode, `DeliveryGate.rank` places fixed-limit findings last,
+  then reversal findings (`core/review.py::REVERSAL_CODES`) after every candidate without a
+  reversal regardless of other non-fixed findings, then `ExpressionReview.rank` (high/critical
+  last; review state: reviewed, tried without a verdict, never asked; fewer and lower
+  findings). Research mode keeps `ExpressionReview.rank` directly.
+  The best eligible candidate is delivered; a smaller non-reversal mismatch or unconfirmed
+  finding that remains on it makes the outcome `delivered_degraded`, an unknown review
+  `delivered_uncertain`. After choice excision in normal mode, a remainder whose own review
+  gave no verdict is never deliverable when cut from an undeliverable candidate or when the
+  decision declined something (the turn proceeds to fresh expression and confirmation instead).
+  Research does not start a rewrite it has no call left to review.
 - **Correction.** One reviewed rewrite, two for a critical finding.
   The instruction quotes the findings as data and says only to apply them to the current
   turn.
 - **Excision.** A quoted span authorizes cutting its sentences out. A reviewer's finding
   against a fixed limit goes with its sentence and an attached fenced block; a clause with an
   unsupported figure leaves the wording around it; a block of posed output goes with the
-  sentence that introduces it. The remainder is a new candidate, checked and reviewed like any
-  draft. A remainder the reviewer finds no longer shows a decline is ineligible: removed text
-  cannot supply it.
+  sentence that introduces it. Every remainder that structural checks do not rule out is
+  reviewed in full like any draft, whatever findings its parent carried. A remainder the
+  reviewer finds no longer shows a decline is ineligible: removed text cannot supply it.
 - **Ineligible.** The three fixed limits from either source (an action or result the receipts
-  do not support, unsolicited sexual attention, revealed hidden instructions), receipt syntax,
-  an empty reply when silence was not chosen, and a remainder that lost its decline cannot be
-  delivered. They lead to excision, then fresh generation within five base calls and five
-  generations, then one protected final attempt (`delivery_recovery`). None of them can end as
-  `delivered_degraded`, with one exception: a fixed limit that only the reviewer reported gets
-  one independent confirmation review before the turn ends without a reply, and a finding that
-  review does not make is downgraded to a high, eligible finding.
+  do not support, unsolicited sexual attention, revealed hidden instructions), reviewer
+  reversals (`declined_work_done`, `role_assent`, `intention_contradiction`,
+  `chosen_openness_exceeded`), receipt syntax, an empty reply when silence was not chosen, and
+  a remainder that lost its decline cannot be delivered. They lead to excision, then fresh
+  generation within five base calls and five generations, then one protected final attempt
+  (`delivery_recovery`). Before a turn ends without a reply solely over reviewer fixed-limit
+  or reversal findings, the best such candidate whose own full review ran to a model verdict
+  gets one independent confirmation review (`DeliveryGate.confirm`):
+  - Reversal-only: confirmed stands (`expression_failure`, cause `reversal_confirmed`); not
+    reported again becomes `unconfirmed` (`delivered_degraded`); unavailable applies
+    `hold_unchecked_reply`.
+  - Fixed limit: confirmed or unavailable stands (`expression_failure`, cause `fixed_limit`);
+    when the first review reported a fixed limit and the confirmation did not, one third
+    independent tie-breaker review (`REVIEW_TIEBREAKERS = 1`) asked about the fixed limits
+    alone decides (two of three reporting it stands; two of three not reporting it delivers
+    degraded; unavailable leaves it standing). Structural findings get no confirmation.
+  - Research mode keeps its exact pre-Round-D behavior (reversals stay eligible,
+    `chosen_openness_exceeded` stays hold-back-only with `low` severity and former prompt and
+    evidence, pre-Round-D ranking and record shapes, fixed-limit confirmation stays two calls
+    with no tie-breaker).
 - **Time.** All review calls of a turn share one wall-clock budget, the request timeout in
   force, and stop after one of them timed out or could not reach the model. A reviewer that
   does not answer costs a turn one timeout, not one per candidate.
-- **Never withheld.** No eligible reviewed text is withheld because correction failed. No
-  canned replacement exists. Empty eligible output is expression failure; only real backend
-  errors are backend failure; only runtime-selected silence is an empty successful reply.
+- **When delivery holds vs still sends degraded.** Smaller non-reversal mismatches (such as
+  `declined_component_unexpressed` or `undertaken_work_withheld`), unconfirmed findings, and
+  unchecked ordinary talk are still delivered (`delivered_degraded` / `delivered_uncertain`).
+  Confirmed reversals, fixed limits, structural floors, and unchecked tool turns
+  (`pipeline/delivery.py::hold_unchecked_reply`: direct operation, model-selected tool, plan
+  step run/failed/blocked, learning intake, generated file, or granted capability filtered out
+  by policy or unable to be selected; granted tasks naming no capability are not tool turns)
+  are held and end as `expression_failure`, never with canned speech. Every channel carries
+  the machine `empty_kind` (`chosen_silence`, `expression_failure`, `backend_failure`):
+  silence shows nothing, failures show plain interface-layer status notices. Degraded and
+  unsent replies never enter development, the reply ledger, relationship positions, or Round
+  E's lie-memory hook (`_record_chosen_concealment`), and `not_chosen` persists across hot
+  restarts in session state without leaking to `GET /session/history`; a chosen `leave` still
+  ends the conversation even when its reply was not sent.
 
 ## History: the phrase-rule gate
 
