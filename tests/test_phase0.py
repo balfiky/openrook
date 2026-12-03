@@ -181,12 +181,14 @@ class TestSharedSelfProfile:
                 self_db_path=shared_db,
             )
 
-            # Process a message through pipe1 — records self-observations
+            # Normal turns no longer write scripted self-labels.
             pipe1.process("I'm so angry about this argument!", user_id="user1")
+            assert pipe1._self_profile_store.observation_count(SELF_ENTITY_ID) == 0
+            assert pipe2._self_profile_store.observation_count(SELF_ENTITY_ID) == 0
 
-            # pipe2 should see the self-observations from pipe1
-            obs_count_pipe2 = pipe2._self_profile_store.observation_count(SELF_ENTITY_ID)
-            assert obs_count_pipe2 > 0
+            # Explicit self-profile writes through pipe1 are visible to pipe2 via the shared DB.
+            pipe1.self_profile.record_behavior("measured", 0.7, "shared_db_check")
+            assert pipe2._self_profile_store.observation_count(SELF_ENTITY_ID) == 1
 
             pipe1.close()
             pipe2.close()

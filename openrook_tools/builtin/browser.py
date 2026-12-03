@@ -12,6 +12,7 @@ from __future__ import annotations
 
 from typing import Any, Protocol
 
+from core.tool_failures import OperationalToolError
 from core.types import ToolCapability, ToolCategory, ToolResult
 from openrook_tools.executor import ToolHandler
 from runtime.security import validate_http_url
@@ -76,19 +77,19 @@ class NullBrowserProvider:
     """Placeholder provider — returns an error for all calls."""
 
     def open_url(self, url: str) -> str:
-        raise RuntimeError("No browser provider configured")
+        raise OperationalToolError("not_configured", "No browser provider configured")
 
     def get_page_text(self, url: str) -> str:
-        raise RuntimeError("No browser provider configured")
+        raise OperationalToolError("not_configured", "No browser provider configured")
 
     def click(self, selector: str) -> str:
-        raise RuntimeError("No browser provider configured")
+        raise OperationalToolError("not_configured", "No browser provider configured")
 
     def fill(self, selector: str, text: str) -> str:
-        raise RuntimeError("No browser provider configured")
+        raise OperationalToolError("not_configured", "No browser provider configured")
 
     def screenshot(self, url: str | None = None) -> str:
-        raise RuntimeError("No browser provider configured")
+        raise OperationalToolError("not_configured", "No browser provider configured")
 
 
 # ---------------------------------------------------------------------------

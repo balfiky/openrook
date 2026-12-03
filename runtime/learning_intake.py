@@ -229,6 +229,11 @@ def ingest_learning_from_message(
         except Exception:
             llm_client = None
 
+        intake_metadata = dict(metadata)
+        if not config.research_mode:
+            intake_metadata["development_only"] = True
+        if _sitting.get():
+            intake_metadata["sitting"] = _sitting.get()
         with LifeHistoryStore(config) as store:
             result = store.ingest_external_text(
                 title=title,
@@ -237,9 +242,14 @@ def ingest_learning_from_message(
                 source_ref=source_ref,
                 participants=[actor, "OpenRook"],
                 llm_client=llm_client,
-                metadata={**metadata, "sitting": _sitting.get()} if _sitting.get() else metadata,
+                metadata=intake_metadata,
             )
-        return _to_learning_result(result)
+        return _to_learning_result(
+            result,
+            title=title,
+            source_ref=source_ref,
+            source_type=source_type,
+        )
     finally:
         close = getattr(llm_client, "close", None)
         if callable(close):
@@ -354,8 +364,14 @@ def _read_github_repo_readme(provider: RequestsWebProvider, url: str) -> dict[st
     }
 
 
-def _to_learning_result(result: dict[str, Any]) -> LearningIntakeResult:
-    experience = result["experience"]
+def _to_learning_result(
+    result: dict[str, Any],
+    *,
+    title: str = "",
+    source_ref: str = "",
+    source_type: str = "",
+) -> LearningIntakeResult:
+    experience = result.get("experience")
     counts: dict[str, int] = {}
     for event in result.get("evolution_events", []):
         domain = str(event.get("domain") or "unknown")
@@ -368,6 +384,15 @@ def _to_learning_result(result: dict[str, Any]) -> LearningIntakeResult:
         reason = str(rejection.get("reason") or "unknown")
         count = int(rejection.get("count") or 1)
         rejection_counts[reason] = rejection_counts.get(reason, 0) + max(1, count)
+    if experience is None:
+        return LearningIntakeResult(
+            title=title,
+            source_ref=source_ref,
+            experience_id=0,
+            source_type=source_type,
+            evolution_counts=counts,
+            rejection_counts=rejection_counts,
+        )
     return LearningIntakeResult(
         title=str(experience["source_title"]),
         source_ref=str(experience["source_ref"]),

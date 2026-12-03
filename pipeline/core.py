@@ -54,7 +54,7 @@ from core.appraisal import (
 )
 from core.affect import resolve_affect
 from core.strategy import agency_summary, decision_trace, summarize_decision
-from core.dignity import STALE, correction_instruction, excisable_choice_issues
+from core.dignity import correction_instruction, excisable_choice_issues
 from core.review import ExpressionReviewer, receipt_projection, review_draft
 from core.action_variables import derive_action_variables
 from core.task_planning import summarize_plan_status
@@ -73,7 +73,13 @@ from core.willingness import (
 from core.emotional_engine import EmotionalEngine
 from core.memory.short_term import ShortTermMemory
 from core.memory.long_term import LongTermMemory
-from core.memory.digestion import digest_session, DigestedSession
+from core.memory.digestion import (
+    PENDING_MODEL_UNREACHABLE,
+    PENDING_UNUSABLE_ANSWER,
+    DigestedSession,
+    digest_pending_sessions,
+    digest_session,
+)
 from core.memory.relationship import NullRelationshipMemory, RelationshipMemory
 from core.memory.study_log import DEVELOPMENT, StudyLog, study_log_path
 from core.study_record import counterfactual
@@ -86,7 +92,11 @@ from core.memory.semantic import (
     derive_semantic_entries,
 )
 from core.life_influence import LifeInfluence, curiosity_salience_bonus, derive_life_influence
-from core.character_vector import assemble_character_vector, format_character_vector_prompt
+from core.character_vector import (
+    assemble_character_vector,
+    format_character_vector_prompt,
+    is_legacy_evolution_event,
+)
 from core.pipeline_features import PipelineFeatures
 from core.contagion import neutral_tone
 from core.profiles.base import ProfileStore
@@ -113,6 +123,10 @@ from core.dual_process.tool_loop import (
     run_tool_loop,
 )
 from core.tool_appraisal import appraise_tool_result
+from core.tool_failures import (
+    OPERATIONAL_FAILURE_KEY,
+    classify_operational_exception,
+)
 from core.tool_memory import (
     ToolMemoryEffects,
     create_long_term_entry,
@@ -121,8 +135,6 @@ from core.tool_memory import (
     create_task_unresolved_item,
     create_tool_event,
     create_tool_unresolved_item,
-    derive_task_self_observations,
-    derive_tool_self_observations,
     is_salient_episode,
 )
 
@@ -275,6 +287,7 @@ class CognitivePipeline(OwnLifeMixin):
         self.engine = EmotionalEngine(config=self._config if self._research_mode else None)
 
         # Memory
+        self._db_path = db_path
         self.short_term = ShortTermMemory()
         self.long_term = LongTermMemory(db_path=db_path)
         # Relationship and semantic memory honor the feature toggles.
@@ -458,6 +471,7 @@ class CognitivePipeline(OwnLifeMixin):
             return ToolResult(
                 tool_name="self.verify", success=False, output="",
                 error="No tool executor available for verification.",
+                metadata={OPERATIONAL_FAILURE_KEY: "not_configured"},
             )
         return executor.execute("web.search", args)
 
@@ -691,8 +705,12 @@ class CognitivePipeline(OwnLifeMixin):
             agent_context=reader_context(
                 state=self.engine.snapshot(), authored_values=self.values.values,
                 dispositions=st.developing_self["dispositions"], current_self=st.developing_self,
-                conversation_sources=conversation_sources(st.developing_self, life_history_context,
-                    self.engine.state.energy) if self._features.self_intent else {},
+                conversation_sources=conversation_sources(
+                    st.developing_self,
+                    life_history_context,
+                    self.engine.state.energy,
+                    include_questions=self._research_mode,
+                ) if self._features.self_intent else {},
                 available_capabilities=offers, identity=life_history_context,
                 running_plan=plan_report(plan),
                 # Things already found to be missing, in the words they were reported in, so that
@@ -1184,17 +1202,6 @@ class CognitivePipeline(OwnLifeMixin):
                     effects.long_term_written = True
                     effects.long_term_summary = lt_entry.summary
 
-                # Self-observations from tool behavior
-                self_obs = derive_tool_self_observations(
-                    result, observation, category,
-                    tool_loop_result.action_variables,
-                    trace.final_decision,
-                    failure_count=failure_count,
-                )
-                for trait, value, context in self_obs:
-                    self.self_profile.record_behavior(trait, value, context)
-                    effects.self_observations.append(f"{trait}={value:.2f}")
-
                 # Unresolved items from tool failures
                 unresolved = create_tool_unresolved_item(
                     result, observation, category, failure_count=failure_count,
@@ -1218,14 +1225,6 @@ class CognitivePipeline(OwnLifeMixin):
             if task_unresolved:
                 self.engine.add_unresolved(task_unresolved)
                 effects.unresolved_items_created.append(task_unresolved.id)
-
-            # Self-observations from multi-step behavior
-            task_obs = derive_task_self_observations(
-                plan, task_trace, tool_loop_result.action_variables,
-            )
-            for trait, value, context in task_obs:
-                self.self_profile.record_behavior(trait, value, context)
-                effects.self_observations.append(f"{trait}={value:.2f}")
 
             # Long-term memory for salient plans
             task_lt = create_task_long_term_entry(
@@ -1390,6 +1389,7 @@ class CognitivePipeline(OwnLifeMixin):
                         success=False,
                         output="",
                         error=blocked,
+                        metadata={"execution_started": False, "refused": True},
                     )
                     summary = f"self-action blocked: {intent.tool_name}: {blocked}"
                     if max_actions is not None:
@@ -1406,11 +1406,16 @@ class CognitivePipeline(OwnLifeMixin):
                     except (ResearchBudgetExceeded, ResearchStudyLimit):
                         raise
                     except Exception as exc:
+                        op_meta: dict[str, Any] = {}
+                        op_code = classify_operational_exception(exc)
+                        if op_code:
+                            op_meta[OPERATIONAL_FAILURE_KEY] = op_code
                         result = ToolResult(
                             tool_name=intent.tool_name,
                             success=False,
                             output="",
                             error=f"{type(exc).__name__}: {exc}",
+                            metadata=op_meta,
                         )
                     finally:
                         if self._research_owner is not None:
@@ -1653,22 +1658,20 @@ class CognitivePipeline(OwnLifeMixin):
         while True:
             best = gate.best()
             severe = best.review.severity >= 4
-            all_stale = all(any(i.code == STALE for i in c.review.issues) for c in gate.candidates)
             required = not gate.eligible
             # Research counts a rewrite and its review as two calls. A rewrite that
             # could not be reviewed is not started: it would go out unexamined in
             # place of the draft that was. Fresh expression that is required is.
             affordable = remaining_calls() >= (2 if self._research_mode and not required else 1)
             if (best.review.status != "violation"
-                    or debug.generation_attempts >= (5 if required else 3 if severe or all_stale else 2)
+                    or debug.generation_attempts >= (5 if required else 3 if severe else 2)
                     or not affordable):
                 break
             latest = gate.candidates[-1]
             correction = correction_instruction(
                 list(dict.fromkeys((*best.review.issues, *latest.review.issues))),
                 previous_reply=latest.result.response, reviewer_reason=latest.review.reason,
-                forbidden_drafts=[c.result.response for c in gate.candidates
-                    if c.review.unusable or any(i.code == STALE for i in c.review.issues)])
+                forbidden_drafts=[c.result.response for c in gate.candidates if c.review.unusable])
             debug.correction_note = correction
             try:
                 debug.generation_attempts += 1
@@ -1792,6 +1795,22 @@ class CognitivePipeline(OwnLifeMixin):
         self.person_profiles.save(person)
         debug.person_profile = person
         self._record_live_development(st)
+        if (not self._research_mode and not st.gen_result.deliberate_silence
+                and st.debug.delivery_outcome not in {"backend_failure", "expression_failure"}
+                and getattr(self, "_last_backlog_turn", None) != st.turn_id
+                and remaining_calls() and self.long_term.has_pending_sessions()):
+            try:
+                optional_backend = (
+                    None
+                    if self._llm_backend is None
+                    else SimpleNamespace(generate=lambda system, user: generate(
+                        self._llm_backend, "session_digestion", system, user, optional=True))
+                )
+                self.digest_pending_sessions(llm_client=optional_backend, limit=1)
+            except (ResearchBudgetExceeded, ResearchStudyLimit, CallCapReached):
+                raise
+            except Exception as exc:
+                log.warning("Pending session digestion skipped: %s", exc)
         note_skills_offered(st)
         self._record_social_turn(st)
         record_skill_use(self, st)      # last: after the reply is final and the other optional work, with what call is left
@@ -1833,13 +1852,15 @@ class CognitivePipeline(OwnLifeMixin):
         self._last_decision = st.turn_decision
         intention = st.turn_decision.selected_intention
         if intention and st.debug.delivery_outcome.startswith("delivered"):
+            subject_prefixes = ("self:", "question:") if self._research_mode else ("self:",)
+            pursuit_prefixes = ("self:interests:", "question:") if self._research_mode else ("self:interests:",)
             if intention.kind in OWN_SUBJECT:
                 for ref in intention.evidence_refs:
-                    if ref.startswith(("self:", "question:")):
+                    if ref.startswith(subject_prefixes):
                         self._delivered_subjects[ref] = self._delivered_subjects.get(ref, 0) + 1
             if intention.kind == "pursue":
                 for ref in intention.evidence_refs:
-                    if ref.startswith(("self:interests:", "question:")):
+                    if ref.startswith(pursuit_prefixes):
                         self._owned_pursuits[ref] = {"id": f"conversation:{ref}", "status": "active",
                             "description": intention.content, "reason": intention.reason,
                             "priority": intention.character_value, "source_ref": ref,
@@ -1906,12 +1927,17 @@ class CognitivePipeline(OwnLifeMixin):
                     state.energy, st.appraisal.self_proposals, delivered=self._delivered_subjects,
                     turn_away=turning_away(personality, state, st.dynamics),
                     # Only the life runtime ends a conversation (runtime/own_life.py::_observe_turn).
-                    can_leave=self._life_observer is not None)
-            state, components = ground_conversation_allocation(personality, state, st.life_history_context, components, proposals)
+                    can_leave=self._life_observer is not None,
+                    include_questions=self._research_mode)
+            state, components = ground_conversation_allocation(
+                personality, state, st.life_history_context, components, proposals,
+                include_questions=self._research_mode)
         else:
             # Independent execution retains its already grounded component,
             # while sharing the same active-commitment/resource projection.
-            state, _ = ground_conversation_allocation(personality, state, st.life_history_context, (), ())
+            state, _ = ground_conversation_allocation(
+                personality, state, st.life_history_context, (), (),
+                include_questions=self._research_mode)
         capabilities = {offer.name for offer in self._capability_offers()}
         components = tuple(replace(c, feasible=c.feasible and set(c.capability_requirements).issubset(capabilities))
                            for c in components)
@@ -2146,7 +2172,12 @@ class CognitivePipeline(OwnLifeMixin):
         """
         goals = list(st.life_history_context.get("goals", []))
         if self._features.self_intent:
-            sources = conversation_sources(st.developing_self, st.life_history_context, self.engine.state.energy)
+            sources = conversation_sources(
+                st.developing_self,
+                st.life_history_context,
+                self.engine.state.energy,
+                include_questions=self._research_mode,
+            )
             for ref, pursuit in self._owned_pursuits.items():
                 source = sources.get(ref)
                 if source and not source.get("negative"):
@@ -2179,6 +2210,23 @@ class CognitivePipeline(OwnLifeMixin):
             log.warning("Life history context unavailable: %s", exc)
             return {"error": exc.__class__.__name__}
         context = dict(context) if isinstance(context, dict) else {}
+        if not self._research_mode:
+            if context.get("beliefs"):
+                context["beliefs"] = []
+            if context.get("dispositions"):
+                context["dispositions"] = []
+            if context.get("questions"):
+                context["questions"] = []
+            if isinstance(context.get("recent_evolution"), list):
+                context["recent_evolution"] = [
+                    event for event in context["recent_evolution"]
+                    if isinstance(event, dict) and not is_legacy_evolution_event(event)
+                ]
+            if isinstance(context.get("evolution_events"), list):
+                context["evolution_events"] = [
+                    event for event in context["evolution_events"]
+                    if isinstance(event, dict) and not is_legacy_evolution_event(event)
+                ]
         if self._research_owner is not None:
             context.update(self._research_owner.conversation_context())
         return context
@@ -2191,7 +2239,22 @@ class CognitivePipeline(OwnLifeMixin):
         except Exception as exc:
             log.warning("Life history snapshot unavailable: %s", exc)
             return {"error": exc.__class__.__name__}
-        return snapshot if isinstance(snapshot, dict) else {}
+        if not isinstance(snapshot, dict):
+            return {}
+        if not self._research_mode:
+            snapshot = dict(snapshot)
+            snapshot.pop("beliefs", None)
+            if isinstance(snapshot.get("evolution_events"), list):
+                snapshot["evolution_events"] = [
+                    event for event in snapshot["evolution_events"]
+                    if isinstance(event, dict) and not is_legacy_evolution_event(event)
+                ]
+            if isinstance(snapshot.get("recent_evolution"), list):
+                snapshot["recent_evolution"] = [
+                    event for event in snapshot["recent_evolution"]
+                    if isinstance(event, dict) and not is_legacy_evolution_event(event)
+                ]
+        return snapshot
 
     def _load_skill_context(
         self,
@@ -2431,23 +2494,9 @@ class CognitivePipeline(OwnLifeMixin):
             if declined:
                 self.self_profile.record_behavior("expressed_refusal", 1.0, response[:200])
             return
-        observations: list[tuple[str, float, str]] = []  # (trait, value, context)
-
-        # Blunt: high certainty + directive response
-        if state.certainty > 0.7:
-            observations.append(("blunt", state.certainty, "high_certainty"))
-
-        # Empathetic: user distress that is not aimed at OpenRook
-        if detected.valence < 0.3 and not appraisal.targets_assistant:
-            observations.append(("empathetic", 0.6, "negative_user_emotion"))
-
-        # Avoidant: avoidance topic active and energy low
-        if state.energy < 0.3:
-            observations.append(("avoidant", 0.5, "low_energy"))
-
-        # Cap at 3 observations per turn
-        for trait, value, context in observations[:3]:
-            self.self_profile.record_behavior(trait, value, context)
+        # Normal mode records no scripted self-labels; self-development happens
+        # exclusively through grounded DevelopingSelf consolidation.
+        del detected, appraisal, state, response, declined
 
     # ------------------------------------------------------------------
     # Resolution source detection (v2)
@@ -2678,6 +2727,61 @@ class CognitivePipeline(OwnLifeMixin):
             - self._memory_write_baseline
         )
 
+    def digest_pending_sessions(
+        self,
+        llm_client=None,
+        *,
+        limit: int | None = None,
+    ) -> list[DigestedSession]:
+        """Digest waiting ended-session episodes against their own saved transcripts."""
+        before_rows = self.long_term.list_pending_sessions(status="waiting", queue_order=True)
+        before = {
+            ep["episode_id"]: (ep["attempts"], ep["status"], ep["reason"])
+            for ep in before_rows
+        }
+        before_order = [ep["episode_id"] for ep in before_rows]
+        client = self._llm_backend if llm_client is None else llm_client
+        digested = digest_pending_sessions(
+            self.long_term,
+            llm_client=client,
+            relationship_memory=self.relationship_memory,
+            limit=limit,
+        )
+        if (not self._research_mode and self._runtime_config is not None
+                and getattr(self._runtime_config, "data_dir", None) and before):
+            try:
+                from runtime.life_history import LifeHistoryStore
+                digested_ids = {episode["episode_id"] for episode, _ in digested}
+                after = {
+                    ep["episode_id"]: ep
+                    for ep in self.long_term.list_pending_sessions(status="")
+                }
+                after_order = [
+                    ep["episode_id"]
+                    for ep in self.long_term.list_pending_sessions(status="waiting", queue_order=True)
+                ]
+                with LifeHistoryStore(self._runtime_config) as store:
+                    for ep_id in digested_ids:
+                        store.clear_pending_session_digest(ep_id)
+                    for ep_id, prev in before.items():
+                        if ep_id in digested_ids:
+                            continue
+                        cur = after.get(ep_id)
+                        if cur is None:
+                            store.clear_pending_session_digest(ep_id)
+                        elif (cur["attempts"], cur["status"], cur["reason"]) != prev:
+                            store.sync_pending_session_digest(
+                                ep_id,
+                                attempts=cur["attempts"],
+                                status=cur["status"],
+                                reason=cur["reason"],
+                            )
+                        elif before_order and ep_id == before_order[0] and after_order != before_order:
+                            store.defer_pending_session_digest(ep_id)
+            except Exception as exc:
+                log.warning("Could not sync pending session mirror: %s", exc)
+        return [res for _, res in digested]
+
     def end_session(self, user_id: str = "default") -> DigestedSession:
         """Digest and clear the session, reporting all memory records it saved."""
         if self._research_owner is not None and not self._research_in_transition:
@@ -2692,6 +2796,52 @@ class CognitivePipeline(OwnLifeMixin):
             conversation_history=self._conversation_history,
             spikes_already_stored=True,
         )
+
+        # When no model was reachable, snapshot this ended episode (events +
+        # transcript) as its own pending episode and clear hot short-term state
+        # so a later chat by the same person never merges with or overwrites it.
+        if result.pending and self.short_term.all():
+            st_snapshot = self.short_term.export_state()
+            conv_snapshot = list(self._conversation_history)
+            tried = result.pending_reason == PENDING_UNUSABLE_ANSWER
+            reason = result.pending_reason or PENDING_MODEL_UNREACHABLE
+            self.long_term.save_pending_session(
+                episode_id=self._episode_id,
+                source_person=user_id,
+                short_term_entries=st_snapshot,
+                conversation_history=conv_snapshot,
+                spikes_already_stored=True,
+                reason=reason,
+                tried=tried,
+            )
+            self.short_term.clear()
+            if (not self._research_mode and self._runtime_config is not None
+                    and getattr(self._runtime_config, "data_dir", None)
+                    and self._db_path != ":memory:"):
+                try:
+                    from runtime.life_history import LifeHistoryStore
+                    with LifeHistoryStore(self._runtime_config) as store:
+                        store.hold_pending_session_digest(
+                            episode_id=self._episode_id,
+                            source_person=user_id,
+                            memory_db_path=self._db_path,
+                            short_term=st_snapshot,
+                            conversation_history=conv_snapshot,
+                            spikes_already_stored=True,
+                            relationship=self._study_relationship,
+                            reason=reason,
+                            tried=tried,
+                        )
+                    self._development_backlog = True
+                except Exception as exc:
+                    log.warning("Could not register pending session episode: %s", exc)
+        elif not result.pending and self.long_term.has_pending_sessions():
+            try:
+                self.digest_pending_sessions()
+            except (ResearchBudgetExceeded, ResearchStudyLimit):
+                raise
+            except Exception as exc:
+                log.warning("Pending session catch-up failed: %s", exc)
 
         # Trust is updated per-turn (in process()), not again at session end.
         # The digested trust_delta is informational only.
@@ -2789,10 +2939,10 @@ class CognitivePipeline(OwnLifeMixin):
         if self._runtime_config is None:
             return None
         backend = backend or self._llm_backend
-        summary = (result.summary or "").strip()
-        if not summary or not self._is_session_salient(result):
-            return None
         if self._research_owner is not None:
+            summary = (result.summary or "").strip()
+            if not summary or not self._is_session_salient(result):
+                return None
             self._research_owner.queue_autobiography(self._episode_id, result, user_id)
             return None
         # Checkpointed turns already supplied evidence. Session-end summaries
@@ -2800,6 +2950,9 @@ class CognitivePipeline(OwnLifeMixin):
         if self._development_history:
             return self._ingest_live_development(user_id, backend, ending=True)
         if self._development_checkpointed:
+            return None
+        summary = (result.summary or "").strip()
+        if not summary or not self._is_session_salient(result):
             return None
         from runtime.life_history import LifeHistoryStore
         agent_name = self.soul.name
@@ -2870,6 +3023,7 @@ class CognitivePipeline(OwnLifeMixin):
             elif self._description_due():
                 st.debug.self_development["description"] = self._describe_self(backend)
             elif self._development_backlog is not False or self._reads_pending():
+                self._last_backlog_turn = st.turn_id
                 digested = self._digest_backlog(backend)
                 if not digested:
                     return
@@ -2981,15 +3135,25 @@ class CognitivePipeline(OwnLifeMixin):
             waiting = [item for item in store.pending_development(status="waiting")
                        if item["occurrence_id"] != current]
             reads = store.pending_reads() if not waiting else []
-            if not waiting and not reads:
-                self._development_backlog = False
-                return []
-            if not waiting:
+            if waiting:
+                self._development_backlog = len(waiting) > 1 or None
+                return store.digest_pending_development(backend, limit=1, exclude=(current,))
+            if reads:
                 # A document or letter it decided to read that no model has digested yet.
                 self._development_backlog = len(reads) > 1 or None
                 return store.retry_pending_read(backend)
-            self._development_backlog = len(waiting) > 1 or None
-            return store.digest_pending_development(backend, limit=1, exclude=(current,))
+            self._development_backlog = False
+        if self.long_term.has_pending_sessions():
+            digested_sessions = self.digest_pending_sessions(llm_client=backend, limit=1)
+            return [
+                {
+                    "kind": "pending_session_digest",
+                    "summary": item.summary,
+                    "memories_written": item.memories_written,
+                }
+                for item in digested_sessions
+            ]
+        return []
 
     def _study_note(self, user_id: str, record: dict) -> None:
         """Development that happened outside a turn, for the owner's log."""

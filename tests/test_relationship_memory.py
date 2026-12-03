@@ -175,6 +175,7 @@ class TestRelationshipDigestion:
             ltm,
             source_person="alice",
             relationship_memory=rel,
+            summarizer=lambda arc, events: ("Deadline discussion.", "tense to resolved", ["deadline"], []),
             conversation_history=[
                 {"role": "user", "content": "I'm angry with you about the deadline."},
                 {"role": "assistant", "content": "I will follow up on the deadline. We can revisit this."},
@@ -193,6 +194,6 @@ class TestRelationshipDigestion:
     def test_the_phrase_and_stop_word_helpers_are_gone(self):
         import core.memory.digestion as digestion
 
-        for name in ("_extract_topic_hint", "_derive_related_key", "_extract_commitment",
+        for name in ("_default_summarizer", "_extract_topic_hint", "_derive_related_key", "_extract_commitment",
                      "_is_commitment_resolution", "_write_relationship_updates"):
             assert not hasattr(digestion, name), name

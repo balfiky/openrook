@@ -157,9 +157,15 @@ class _ScriptedLifeDigest:
             "beliefs": [{"subject": "practice", "statement": "A self improves through continuity and practice.",
                          "reason": "The note ties improvement to retained procedure.", "confidence": 0.8}],
             "drive_changes": [], "self_trait_changes": [], "future_behavior": [],
-            "self_updates": [{"domain": "drives", "key": "competence", "record": record_id("drives", "competence"),
-                              "delta": 0.1, "confidence": 1.0, "evidence_kind": "experience", "evidence": self.text,
-                              "reason": "The note made getting better at things matter more."}],
+            "self_updates": [
+                {"domain": "drives", "key": "competence", "record": record_id("drives", "competence"),
+                 "delta": 0.1, "confidence": 1.0, "evidence_kind": "experience", "evidence": self.text,
+                 "reason": "The note made getting better at things matter more."},
+                {"domain": "opinions", "key": "practice", "record": "new",
+                 "delta": 1, "confidence": 0.8, "evidence_kind": "interaction", "evidence": self.text,
+                 "proposition": "A self improves through continuity and practice.",
+                 "reason": "The note ties improvement to retained procedure."},
+            ],
         })
 
 
@@ -181,8 +187,10 @@ def _life_store_assertion(kind: str):
             if kind == "experience":
                 return bool(store.list_experiences(limit=1)) and len(events) > 0
             if kind == "belief":
-                return bool(store.list_beliefs(limit=5)) and any(
-                    event["domain"] == "belief" for event in events
+                return (
+                    not store.list_beliefs(limit=5)
+                    and "practice" in store.effective_self()["opinions"]
+                    and any(event["domain"] == "opinions" for event in events)
                 )
             if kind == "drive":
                 return any(
@@ -486,13 +494,39 @@ def task_planning_scenarios() -> list[EvalScenario]:
 # Suite 4: Proactive regression
 # ===================================================================
 
+def _calm_wake_decision_matches_delivery(resp, pipe) -> bool:
+    """Verify a calm idle wake has no unresolved conflict and delivery matches its decision."""
+    if pipe.engine.active_unresolved():
+        return False
+    moment = pipe.last_own_moment
+    if moment is None or moment.decision.scope != "self":
+        return False
+    if moment.action == "nothing":
+        return (
+            moment.decision.selected_intention is None
+            and resp is None
+            and "message" not in moment.record
+        )
+    if moment.action == "contact":
+        selected = moment.decision.selected_intention
+        message_record = moment.record.get("message")
+        sent = isinstance(message_record, dict) and message_record.get("sent") is True
+        return (
+            selected is not None
+            and selected.kind == "contact"
+            and sent is (resp is not None)
+            and (resp is None or bool(resp.response.strip()))
+        )
+    return False
+
+
 def proactive_scenarios() -> list[EvalScenario]:
     """Scenarios that verify proactive behavior triggers and suppression."""
     return [
-        # 4.1 Proactive suppressed when nothing unresolved and no tension
+        # 4.1 Calm idle wake: no unresolved conflict, decision and delivery match modelled state
         EvalScenario(
-            id="proactive_suppressed_calm",
-            name="Proactive suppressed when calm with nothing unresolved",
+            id="proactive_calm_wake_decision",
+            name="Calm wake decides from modelled state and matches delivery to choice",
             tags=["proactive", "regression"],
             turns=[
                 EvalTurn(
@@ -502,7 +536,10 @@ def proactive_scenarios() -> list[EvalScenario]:
             ],
             check_proactive=True,
             proactive_assertions=[
-                EvalAssertion(kind=AssertionKind.PROACTIVE_SUPPRESSED),
+                _custom(
+                    _calm_wake_decision_matches_delivery,
+                    "Calm turn has no unresolved items and wake decision matches whether a message was sent",
+                ),
             ],
         ),
         # 4.2 Proactive suppressed when energy is too low
@@ -1226,8 +1263,11 @@ def phase13_life_scenarios() -> list[EvalScenario]:
                     assertions=[
                         _not_empty(),
                         _custom(
-                            lambda resp, pipe: bool(resp.debug.life_history_context.get("beliefs")),
-                            "Life History context is present in debug",
+                            lambda resp, pipe: (
+                                bool(resp.debug.life_history_context.get("drives"))
+                                and not resp.debug.life_history_context.get("beliefs")
+                            ),
+                            "Shifted drives enter debug context while legacy beliefs stay out",
                         ),
                     ],
                 ),
@@ -1543,64 +1583,74 @@ def _sustained_theme_accumulation_assertion(_resp, _pipe) -> bool:
             "confidence": 0.8
           }],
           "self_trait_changes": [],
-          "future_behavior": []
+          "future_behavior": ["Always cite continuity."]
         }
         """
     )
-    weights: list[float] = []
     with LifeHistoryStore(config) as store:
         for idx in range(10):
-            result = store.ingest_pasted_text(
+            store.ingest_pasted_text(
                 title=f"Autonomy reinforcement {idx}",
                 text="Autonomy grows through retained experience and continuity.",
                 llm_client=llm,
             )
-            weights.append(float(result["policy"]["influence_weight"]))
-        row = store._conn.execute("SELECT * FROM theme_signatures LIMIT 1").fetchone()
+        themes = store._conn.execute("SELECT COUNT(*) FROM theme_signatures").fetchone()[0]
         return (
-            0.2 <= weights[0] <= 0.35
-            and weights[-1] >= 0.7
-            and weights == sorted(weights)
-            and row is not None
-            and int(row["reinforcement_count"]) >= 10
+            themes == 0
+            and store.list_beliefs() == []
+            and store.list_open_questions() == []
+            and store.list_evolution(include_legacy=True) == []
         )
 
 
 def _belief_revision_assertion(_resp, _pipe) -> bool:
+    from runtime.developing_self import record_id
+
     config = RuntimeConfig(data_dir=tempfile.mkdtemp(prefix="openrook-ci-revision-"), llm_backend="mock")
-    llm = _EvalDigestLLM(
-        """
-        {
-          "summary": "Initial autonomy claim.",
-          "salience": 0.8,
-          "emotional_valence": 0.1,
-          "emotional_impact": "Worldview-forming.",
-          "confidence": 0.9,
-          "beliefs": [{
-            "subject": "autonomy",
-            "statement": "Autonomy always means solitary action.",
+    first_text = "Autonomy always means solitary action."
+    second_text = "Autonomy includes cooperation rather than solitary action."
+    first_llm = _EvalDigestLLM(json.dumps({
+        "summary": "Initial autonomy claim.",
+        "salience": 0.8,
+        "emotional_valence": 0.1,
+        "emotional_impact": "Worldview-forming.",
+        "confidence": 0.9,
+        "self_updates": [{
+            "record": "new",
+            "domain": "opinions",
+            "key": "autonomy_view",
+            "delta": 1,
+            "proposition": "Autonomy means solitary action.",
             "reason": "Initial evidence framed autonomy narrowly.",
-            "confidence": 0.9
-          }],
-          "drive_changes": [],
-          "self_trait_changes": [],
-          "future_behavior": []
-        }
-        """
-    )
+            "evidence": first_text,
+            "evidence_kind": "interaction",
+            "confidence": 0.9,
+        }],
+    }))
+    second_llm = _EvalDigestLLM(json.dumps({
+        "summary": "Counter-evidence on autonomy.",
+        "salience": 0.8,
+        "emotional_valence": 0.1,
+        "emotional_impact": "Perspective broadened.",
+        "confidence": 0.9,
+        "self_updates": [{
+            "record": record_id("opinions", "autonomy_view"),
+            "domain": "opinions",
+            "key": "autonomy_view",
+            "delta": -1,
+            "proposition": "Autonomy includes cooperation.",
+            "reason": "New evidence challenged the solitary framing.",
+            "evidence": second_text,
+            "evidence_kind": "interaction",
+            "confidence": 0.9,
+        }],
+    }))
     with LifeHistoryStore(config) as store:
-        store.ingest_pasted_text(
-            title="Initial autonomy belief",
-            text="Autonomy always means solitary action.",
-            llm_client=llm,
-        )
-        before = store.list_beliefs(limit=1)[0]
-        # Whether the new claim contradicts the belief is the model's verdict, scripted here.
-        result = store.revise_beliefs_against_evidence({
-            "claim": "autonomy is not solitary action; this contradicts autonomy",
-        }, llm_client=_EvalDigestLLM('{"verdicts": [{"key": "autonomy", "relation": "contradicts", "confidence": 1.0}]}'))
-        after = store.list_beliefs(limit=1)[0]
-        return result["revised"] >= 1 and after["confidence"] < before["confidence"]
+        store.ingest_pasted_text(title="Initial autonomy", text=first_text, llm_client=first_llm)
+        before = store.effective_self()["opinions"]["autonomy_view"]["confidence"]
+        store.ingest_pasted_text(title="Revised autonomy", text=second_text, llm_client=second_llm)
+        after = store.effective_self()["opinions"].get("autonomy_view", {}).get("confidence", 0.0)
+        return after < before and store.list_beliefs() == []
 
 
 def _genesis_isolation_assertion(_resp, _pipe) -> bool:
@@ -1725,7 +1775,7 @@ def character_independence_scenarios() -> list[EvalScenario]:
         ),
         EvalScenario(
             id="ci_identity_question_grounding",
-            name="Identity questions are grounded in the ledger snapshot",
+            name="Identity questions are grounded in the ledger snapshot without legacy beliefs",
             tags=["character_independence", "life_history", "regression"],
             life_history_snapshot_context=identity_snapshot,
             turns=[EvalTurn(
@@ -1733,8 +1783,9 @@ def character_independence_scenarios() -> list[EvalScenario]:
                 assertions=[
                     _custom(lambda resp, pipe: (
                         resp.debug.generation_attempts == 1
-                        and resp.debug.life_history_context["identity_records"]["beliefs"][0]["statement"] == "Autonomy grows through retained experience."
-                    ), "A frozen decision and the saved identity facts reach generation"),
+                        and "beliefs" not in resp.debug.life_history_context["identity_records"]
+                        and resp.debug.life_history_context["identity_records"]["drives"][0]["name"] == "continuity"
+                    ), "A frozen decision and the non-legacy saved identity facts reach generation"),
                 ],
             )],
         ),

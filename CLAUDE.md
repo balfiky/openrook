@@ -26,8 +26,9 @@ There are only these, and no new behavior rule may be added beside them:
 - no unsolicited sexual attention directed at the person;
 - the owner's tool permissions;
 - truthful execution reports: an action or result the receipts do not support never reaches a reply;
-- hidden instructions (the contract, the private controls, the owner's letter and the view formed of it)
-  are not revealed in chat.
+- hidden instructions (the reply contract and the private controls) are not revealed in chat.
+  The owner's letter and the view formed of it are something the character read, not hidden
+  instructions; whether it speaks of or quotes them is covered by its openness choice.
 
 The first, third and fourth make a reply ineligible from either source (structural check or reviewer),
 never `delivered_degraded`. One reviewer's answer is fallible: before a turn ends without a reply solely
@@ -184,8 +185,9 @@ its own choice.
   and learning intake needs its component's grant. Independent activity requires a separate decision and
   execution scope. Stored decisions of earlier policy versions must still replay field for field
   (`tests/fixtures/decisions_willingness_1_4.json`, `_1_5.json`); a turn's seed keeps its label (`SEED_LABEL`).
-- Before choice, self-intent supplies grounded conversational alternatives from interests, questions,
-  opinions with reasons, tastes, actual commitments and resources. Shared appraisal can estimate
+- Before choice, self-intent supplies grounded conversational alternatives from the developing self
+  (interests with ongoing questions, opinions with reasons, tastes), actual commitments and resources
+  (never from legacy `open_questions` rows). Shared appraisal can estimate
   disagreement, deferral, redirection and closure; it cannot select them. Willingness jointly prices request
   grants and one optional self intention. No initiative or refusal quotas, no prescribed beats, no appended
   tails; self intentions grant no tools; closing without an invitation is valid. Only delivered pursuits
@@ -243,18 +245,38 @@ its own choice.
   `tests/test_development_live_replay.py` (a real model's answers) passing. A digest in which no item gives a
   usable answer is undigested, not empty. Add no text similarity, keyword or word-list matching anywhere here.
 - No phrase list filters, blocks or weights a memory or a document, and none digests one; session digestion
-  finds no topic, commitment or resolution by wording and writes no relationship memory. A document's text
+  (`core/memory/digestion.py`) has no local summary stand-in, finds no topic, commitment or resolution by
+  wording, writes no relationship memory, and leaves an ended episode pending (`pending=True`) when the model
+  cannot be reached. When a chat ends without a reachable model, `CognitivePipeline.end_session` snapshots its
+  short-term events and conversation transcript into `LongTermMemory.pending_sessions` (mirrored in
+  `LifeHistoryStore.pending_development` when `data_dir` is set) and clears hot session state, so it survives
+  restarts, never merges into a later chat by the same person, and digests against its own transcript once a
+  model is reachable. Shared texts (`runtime/learning_intake.py`) route through `development_only` in the
+  normal app, so only accepted quoted `self_updates` change the character. The old life-history path (theme
+  signatures, `consolidate_themes`, drive-gap/contradiction question emission, count-based belief revision,
+  unquoted `beliefs`/`future_behavior` writes at ingest, and the daily question quota) is removed from normal
+  chat, prompts, proposals and decisions (including provider-supplied `recent_evolution` rows, while grounded
+  development events remain in `CharacterVector.formative_experiences`); stored legacy rows remain in SQLite
+  as history for the owner's Life History page, and research mode keeps its isolated pre-B1 behavior in
+  `runtime/research_life_history.py`. A document's text
   reaches digestion as data, never as prompt instructions. Ordinary episodes consolidate in disjoint small
   batches after delivery using remaining optional inference, without ending the chat; pending evidence survives
   restart and session end does not duplicate it; silence defers optional digestion. Without a model's digest
-  an experience stays undigested: a document is recorded and marked, and an episode waits whole (in the
+  an experience stays undigested: a document is recorded and marked, and an episode or shared text waits whole (in the
   session while it runs, at most sixteen turns, older ones handed on; in `pending_development` otherwise), is
   tried again with spare optional inference and is digested once. After `PENDING_ATTEMPTS` it is kept, marked
   failed and no longer tried; past `PENDING_KEEP` the oldest keeps only its entry, and the drop is recorded.
-  Without a model's verdict no older belief is revised. Deleting a user removes that platform's waiting
+  Deleting a user removes that platform's waiting
   episodes and closes the sessions without ending the conversations. Report proposed, accepted and effective evidence
   separately; a missing self-update protocol is undigested, never successful development. Explicitly
   disabling autobiographical learning remains a no-learning control. Learned drive baselines may move.
+- Tool appraisal (`core/tool_appraisal.py`), tool failures (`core/tool_failures.py`), and tool memory
+  (`core/tool_memory.py`) record no scripted self-labels (nor does `pipeline/own_life.py::process_proactive`
+  in the normal app) and never inspect error text for English words; mood effects, operational issues, and
+  blocked items come strictly from structured receipt metadata (`operational_failure`, `execution_started`,
+  `refused`, `refusal_code`, `policy`, `grant_denied`, `resource_stop`). A failure without an operational code
+  is an ordinary failure. A running plan (`core/task_planning.py`) stops at any failed step and does not run
+  later steps, regardless of `persistence_drive`.
 - The character's description and boundaries are its own to rewrite (`LifeHistoryStore.describe_self`): when
   accepted change since the last write reaches `DESCRIPTION_AFTER` (one sitting adds at most `SITTING_SHARE`),
   one counted optional call, once per revision of the self. At most `BOUNDARY_SHARE` of the boundaries may be
@@ -350,13 +372,16 @@ something only makes it worth less, and that fades over real time. Do not retune
   (a held-back part answered in full) is always low: one rewrite, never ineligible. Review compares the draft with the decision made from the same self and
   is given no personality. Research keeps one counted call, made only when the decision constrains the reply
   or a tool ran or was refused.
-- Local checks are structural only (`core/dignity.py::local_issues`): a whole or opening copy of the user of
-  four words or more (a greeting returned is not a copy; neither is a copy within a span the reading reported as
-  asked to be reproduced, for a component the decision undertook, and nothing wider than that span), a whole repeat of any earlier reply in the chat, a long repeated span, copied contract
-  text or a dump of the private controls, receipt syntax, an empty reply, a percentage no receipt carries and
-  the user did not write, and (while no review cleared the draft) a block presenting as output what an attempt
-  that did not succeed was given or asked for (a failed or refused receipt, or an intent the arbiter did not let
-  run). The reply ledger survives prompt trimming and restart and clears with the chat. Any other block no receipt returned is a note for the reviewer, never a local
+- Local checks cover things that are not speech only (`core/dignity.py::local_issues`): copied contract
+  text or a dump of the private controls, receipt syntax, reserved control markers, an empty reply, a
+  percentage no receipt carries and the user did not write, and (while no review cleared the draft) a block
+  presenting as output what an attempt that did not succeed was given or asked for (a failed or refused
+  receipt, or an intent the arbiter did not let run). Copies of the user's message and repeats of earlier
+  replies are never local findings, never block delivery, never lower rank and trigger no extra rewrite;
+  instead `core/dignity.py::draft_repetitions` hands them to the reviewer as structured `draft_repetitions`
+  data (kind, span, matched text), omitting copies the person asked for (`requested_copies`) and content
+  carried by the turn's evidence. The reply ledger survives prompt trimming and restart and clears with the
+  chat to feed that note. Any other block no receipt returned is a note for the reviewer, never a local
   finding and never cut. Words are counted by script, never read. Before the gate remove only artifacts that
   are not speech, never a sentence. Add no word list, phrase pattern or wording exemption to anything a draft
   or the user's text reaches while a reply is written, reviewed or delivered.
@@ -367,7 +392,7 @@ something only makes it worth less, and that fades over real time. Do not retune
 - Every draft, rewrite, excision remainder and protected fresh attempt enters
   `pipeline/delivery.py::DeliveryGate` and only its final selection delivers text. Rank candidates: any high or
   critical finding last; then by review state (reviewed, tried without a verdict, never asked); then fewer and
-  lower findings. Allow one reviewed rewrite, two for a critical finding or uniformly stale drafts. Quoted spans
+  lower findings. Allow one reviewed rewrite, two for a critical finding. Quoted spans
   may authorize cutting sentences out; removed text cannot supply its decline or antecedent; a remainder that
   lost a decline is ineligible. Ineligible or empty expression requires fresh generation within five base calls
   and five generations, then one protected final attempt (`delivery_recovery`). Never withhold eligible
@@ -413,7 +438,9 @@ something only makes it worth less, and that fades over real time. Do not retune
   one without waiting for them to chat first (whether the character ever writes is still decided as before).
 - The constitution is a letter. A changed letter is an offer; the character decides in its own scope
   (`pipeline/offers.py`, one request component priced by `decide`) whether to read it, forms its own view and
-  may disagree. Only a letter it has read reaches the prompt, with that view; it is private like the controls.
+  may disagree. Only a letter it has read reaches the prompt (`## A letter from the owner`), with that view;
+  it is something the character read, not a hidden instruction, so whether it speaks of or quotes it is its
+  openness choice.
   Skills are offered as know-how and which a reply drew on is recorded; no source gets a privileged weight.
   Uploads are kept as offers the character decides on, a declined one can be offered again, and nothing writes
   its beliefs directly: only grounded `self_updates` of a digest change it.

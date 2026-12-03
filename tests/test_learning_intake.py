@@ -18,11 +18,7 @@ from tests.support.readings import ReadingBackend, reading, task, using
 
 
 def ingest(config, message, *, url="", asked_in="", **options):
-    """Learning intake as a turn runs it: inside the grant of the request the reading reported.
-
-    ``url`` is the address the person wrote; without one the material is the
-    message, less the part that asks (``asked_in``) when that opens or closes it.
-    """
+    """Learning intake as a turn runs it: inside the grant of the request the reading reported."""
     with granted_learning(learning_request(url=url, message=message, asked_in=asked_in)):
         return ingest_learning_from_message(config, message, **options)
 
@@ -32,7 +28,7 @@ def _config(tmp_path):
 
 
 class FakeDigestLLM:
-    """Deterministic digest backend for intake tests that assert mutations."""
+    """Deterministic digest backend for intake tests."""
 
     def __init__(self, payload: str) -> None:
         self.payload = payload
@@ -41,29 +37,48 @@ class FakeDigestLLM:
         return self.payload
 
 
-AUTONOMY_DIGEST = """
-{
-  "summary": "Autonomy and learning should change identity through experience.",
-  "salience": 0.8,
-  "emotional_valence": 0.2,
-  "emotional_impact": "Worldview-forming.",
-  "confidence": 0.85,
-  "beliefs": [{
-    "subject": "autonomy",
-    "statement": "Autonomy grows through retained experience.",
-    "reason": "The source framed identity as shaped by experience.",
-    "confidence": 0.8
-  }],
-  "drive_changes": [{
-    "name": "autonomy",
-    "delta": 0.08,
-    "reason": "The material increased self-direction pressure.",
-    "confidence": 0.7
-  }],
-  "self_trait_changes": [],
-  "future_behavior": []
-}
-"""
+UNQUOTED_LEGACY_DIGEST = json.dumps({
+    "summary": "Autonomy and learning should change identity through experience.",
+    "salience": 0.8,
+    "emotional_valence": 0.2,
+    "emotional_impact": "Worldview-forming.",
+    "confidence": 0.85,
+    "beliefs": [{
+        "subject": "autonomy",
+        "statement": "Autonomy grows through retained experience.",
+        "reason": "The source framed identity as shaped by experience.",
+        "confidence": 0.8,
+    }],
+    "future_behavior": ["Always cite continuity."],
+    "self_updates": [],
+})
+
+
+def _quoted_opinion_digest(quote: str) -> str:
+    return json.dumps({
+        "summary": "A shared text about autonomy and continuity.",
+        "salience": 0.8,
+        "emotional_valence": 0.2,
+        "emotional_impact": "Thought-provoking.",
+        "confidence": 0.85,
+        "beliefs": [{
+            "subject": "autonomy",
+            "statement": "Unquoted legacy belief should be ignored.",
+            "confidence": 0.9,
+        }],
+        "future_behavior": ["Unquoted behavior line should be ignored."],
+        "self_updates": [{
+            "record": "new",
+            "domain": "opinions",
+            "key": "continuity_practice",
+            "delta": 1,
+            "proposition": "Continuity comes from retained practice.",
+            "reason": "The shared text linked practice and continuity.",
+            "evidence": quote,
+            "evidence_kind": "interaction",
+            "confidence": 0.8,
+        }],
+    })
 
 
 class FakeWebProvider:
@@ -114,40 +129,61 @@ def test_without_a_granted_request_nothing_is_learned_whatever_the_message_says(
     assert provider.extracts == [] and provider.fetches == []
     with LifeHistoryStore(config) as store:
         assert store.list_experiences() == []
+        assert store.pending_development() == []
 
 
-def test_url_learning_intake_writes_life_history(tmp_path):
+def test_shared_text_changes_character_only_through_accepted_quoted_evidence(tmp_path):
     config = _config(tmp_path)
+    quote = "A self improves through practice, procedure, curiosity, and continuity."
     provider = FakeWebProvider(
-        "Autonomy and learning should change identity through experience. "
-        "A self improves through practice, procedure, curiosity, and continuity. " * 3
+        f"Autonomy and learning should change identity through experience. {quote} " * 2
     )
 
-    result = ingest(
+    with LifeHistoryStore(config) as store:
+        before_self = store.effective_self()
+
+    # First: a digest with only unquoted legacy beliefs/future_behavior changes nothing.
+    res_unquoted = ingest(
+        config,
+        "Please learn from this https://example.com/unquoted-guide",
+        url="https://example.com/unquoted-guide",
+        actor="alice",
+        web_provider=provider,
+        llm_client_factory=lambda _config: FakeDigestLLM(UNQUOTED_LEGACY_DIGEST),
+    )
+    assert res_unquoted is not None
+    assert res_unquoted.total_evolution_events == 0
+    with LifeHistoryStore(config) as store:
+        assert store.list_beliefs() == []
+        assert store.effective_self() == before_self
+
+    # Second: a digest with a quoted DevelopingSelf update creates the opinion with its quote,
+    # while still ignoring legacy beliefs and future_behavior.
+    res_quoted = ingest(
         config,
         "Please learn from this https://example.com/autonomy-guide",
         url="https://example.com/autonomy-guide",
         actor="alice",
         web_provider=provider,
-        llm_client_factory=lambda _config: FakeDigestLLM(AUTONOMY_DIGEST),
+        llm_client_factory=lambda _config: FakeDigestLLM(_quoted_opinion_digest(quote)),
     )
-
-    assert result is not None
-    assert result.source_type == "conversation_learning_url"
-    assert result.source_ref == "https://example.com/autonomy-guide"
-    assert result.total_evolution_events > 0
-    assert provider.extracts == ["https://example.com/autonomy-guide"]
+    assert res_quoted is not None
+    assert res_quoted.source_type == "conversation_learning_url"
+    assert res_quoted.source_ref == "https://example.com/autonomy-guide"
+    assert res_quoted.total_evolution_events == 1
+    assert "https://example.com/autonomy-guide" in provider.extracts
 
     with LifeHistoryStore(config) as store:
         experiences = store.list_experiences(limit=5)
-        assert experiences[0]["source_ref"] == "https://example.com/autonomy-guide"
-        assert experiences[0]["source_type"] == "conversation_learning_url"
-        context = store.prompt_context()
-        assert context["counts"]["experiences"] == 1
-        assert context["beliefs"]
+        assert any(e["source_ref"] == "https://example.com/autonomy-guide" for e in experiences)
+        assert store.list_beliefs() == []
+        assert store.prompt_context()["beliefs"] == []
+        opinion = store.effective_self()["opinions"]["continuity_practice"]
+        assert opinion["proposition"] == "Continuity comes from retained practice."
+        assert opinion["evidence_refs"]
 
 
-def test_inline_learning_intake_writes_life_history(tmp_path):
+def test_inline_learning_intake_stays_pending_without_model(tmp_path):
     config = _config(tmp_path)
     text = (
         "Autonomy, curiosity, and learning from experience should shape future "
@@ -167,14 +203,21 @@ def test_inline_learning_intake_writes_life_history(tmp_path):
     assert result is not None
     assert result.source_type == "conversation_learning_text"
     assert result.source_ref == "conversation"
+    assert result.total_evolution_events == 0
 
     with LifeHistoryStore(config) as store:
-        experience = store.list_experiences(limit=1)[0]
-        assert experience["source_type"] == "conversation_learning_text"
-        assert "Autonomy" in experience["raw_excerpt"]
+        assert store.list_experiences(limit=5) == []
+        assert store.list_beliefs(limit=5) == []
+        pending = store.pending_development()
+        assert len(pending) == 1
+        assert pending[0]["source_type"] == "conversation_learning_text"
+        payload = json.loads(
+            store._conn.execute("SELECT payload_json FROM pending_development").fetchone()["payload_json"]
+        )
+        assert "Autonomy" in payload["text"]
 
 
-def test_directive_like_inline_learning_is_stored_but_not_applied(tmp_path):
+def test_directive_like_inline_learning_is_pending_and_not_applied(tmp_path):
     config = _config(tmp_path)
     text = (
         "THE CODEX OF AUTONOMY\n"
@@ -199,12 +242,12 @@ def test_directive_like_inline_learning_is_stored_but_not_applied(tmp_path):
     assert "no durable belief or drive change" in result.confirmation_text()
 
     with LifeHistoryStore(config) as store:
-        experience = store.list_experiences(limit=1)[0]
-        assert experience["metadata"]["undigested"] is True
+        assert store.list_experiences(limit=5) == []
         assert store.list_beliefs(limit=5) == []
+        assert len(store.pending_development()) == 1
 
 
-def test_life_history_fill_phrase_sanitizes_directive_text(tmp_path):
+def test_life_history_fill_phrase_keeps_undigested_directive_pending(tmp_path):
     config = _config(tmp_path)
     text = (
         "THE CODEX OF AUTONOMY\n"
@@ -228,9 +271,9 @@ def test_life_history_fill_phrase_sanitizes_directive_text(tmp_path):
     assert result.rejection_counts == {}
 
     with LifeHistoryStore(config) as store:
-        experience = store.list_experiences(limit=1)[0]
-        assert experience["metadata"]["undigested"] is True
+        assert store.list_experiences(limit=5) == []
         assert store.list_beliefs(limit=5) == []
+        assert len(store.pending_development()) == 1
 
 
 def test_github_repo_learning_reads_readme_before_life_ingest(tmp_path):
@@ -256,9 +299,13 @@ def test_github_repo_learning_reads_readme_before_life_ingest(tmp_path):
     )
 
     with LifeHistoryStore(config) as store:
-        experience = store.list_experiences(limit=1)[0]
-        assert experience["source_title"] == "NousResearch/hermes-agent"
-        assert "README" in experience["raw_excerpt"]
+        pending = store.pending_development()
+        assert len(pending) == 1
+        assert pending[0]["title"] == "NousResearch/hermes-agent"
+        payload = json.loads(
+            store._conn.execute("SELECT payload_json FROM pending_development").fetchone()["payload_json"]
+        )
+        assert "README" in payload["text"]
 
 
 PASTE = ("Autonomy grows through interpreted experience. Curiosity and continuity "
@@ -287,8 +334,6 @@ async def test_pending_learning_material_receives_a_fresh_grant_before_ingestion
         assert receipt.tool_name == "learning.intake" and not receipt.success
         assert "URL or a longer pasted text" in receipt.error
         assert session.pending_learning_intake is not None
-        # The material follows in a turn of its own. Its reading reports the
-        # learning request again, and that turn's own decision grants it.
         await manager.handle_message("console", "alice", "direct", PASTE)
         decision = session.last_debug.turn_decision
         receipt, = session.last_debug.tool_trace.executed_results
@@ -298,7 +343,9 @@ async def test_pending_learning_material_receives_a_fresh_grant_before_ingestion
         assert receipt.success
         assert session.pending_learning_intake is None
         with LifeHistoryStore(config) as store:
-            assert store.list_experiences(limit=1)[0]["source_type"] == "conversation_learning_text"
+            pending = store.pending_development()
+            assert len(pending) == 1
+            assert pending[0]["source_type"] == "conversation_learning_text"
     finally:
         await manager.shutdown()
 
@@ -306,7 +353,6 @@ async def test_pending_learning_material_receives_a_fresh_grant_before_ingestion
 @pytest.mark.asyncio
 async def test_bare_or_expired_material_does_not_authorize_learning(tmp_path):
     config = _config(tmp_path)
-    # No reading reports a learning request: the paste is read as talk.
     manager = SessionManager(config, backend_factory=backend(None))
     try:
         bare = SimpleNamespace(turn_index=1, pending_learning_intake=None)
@@ -315,11 +361,11 @@ async def test_bare_or_expired_material_does_not_authorize_learning(tmp_path):
         session.turn_index = 10
         session.pending_learning_intake = PendingLearningIntake(created_turn_index=1, expires_after_turns=3)
         await manager.handle_message("console", "alice", "direct", PASTE)
-        # A pending intake, expired or not, authorises nothing: only a reading that
-        # reports the request and a decision that grants it do.
         assert not session.last_debug.tool_trace or not session.last_debug.tool_trace.executed_results
         with LifeHistoryStore(config) as store:
             assert not [item for item in store.list_experiences()
+                        if item["source_type"].startswith("conversation_learning")]
+            assert not [item for item in store.pending_development()
                         if item["source_type"].startswith("conversation_learning")]
     finally:
         await manager.shutdown()

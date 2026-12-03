@@ -328,7 +328,8 @@ class OwnLifeMixin:
         st.turn_id = f"wake:{self._turn_index}"
         whole = self._effective_self or st.developing_self
         state = DecisionState(**self.engine.snapshot(), trust=0.5)
-        matters = (*own_matters(st.developing_self, st.life_history_context, state.energy),
+        matters = (*own_matters(st.developing_self, st.life_history_context, state.energy,
+                                include_questions=self._research_mode),
                    *self.inner_matters(), *matters)
         matters = tuple({m.id: m for m in matters}.values())
         options = wake_options(whole, matters, tuple(people), state, tools=bool(self.own_tools()),
@@ -383,8 +384,12 @@ class OwnLifeMixin:
             return {"status": "unavailable", "reason": "no life history"}
         from runtime.developing_self import DevelopingSelf
         from runtime.life_history import LifeHistoryStore
-        backend = SimpleNamespace(generate=lambda system, user: generate(
-            self._llm_backend, "self_development", system, user, optional=True))
+        backend = (
+            None
+            if self._llm_backend is None
+            else SimpleNamespace(generate=lambda system, user: generate(
+                self._llm_backend, "self_development", system, user, optional=True))
+        )
         result: dict[str, Any] = {"status": "nothing_waiting"}
         try:
             with LifeHistoryStore(config) as store:
@@ -392,7 +397,8 @@ class OwnLifeMixin:
                              if (item.get("metadata") or {}).get("held_by_session"))
                 digested = store.digest_pending_development(backend, limit=1, exclude=held)
                 if digested:
-                    result = {"status": "digested", "backlog": digested}
+                    any_digested = any(item.get("status") != "undigested" for item in digested)
+                    result = {"status": "digested" if any_digested else "not_digested", "backlog": digested}
                 elif store.pending_reads():
                     # A document or letter it decided to read that no model has read yet is
                     # undigested experience too, tried within the same bounded attempts.
@@ -400,9 +406,17 @@ class OwnLifeMixin:
                     if reads:
                         digested = [item for item in reads if item.get("read")]
                         result = {"status": "digested" if digested else "not_digested", "reads": reads}
-                if DevelopingSelf.description_open(store.effective_self()):
+                if not digested and self.long_term.has_pending_sessions():
+                    sessions = self.digest_pending_sessions(llm_client=backend, limit=1)
+                    if sessions:
+                        digested = [
+                            {"kind": "pending_session_digest", "summary": item.summary}
+                            for item in sessions
+                        ]
+                        result = {"status": "digested", "backlog": digested}
+                if backend is not None and DevelopingSelf.description_open(store.effective_self()):
                     result["description"] = store.describe_self(backend)
-                    result["status"] = "digested" if digested else "described"
+                    result["status"] = "digested" if result.get("status") == "digested" else "described"
         except (ResearchBudgetExceeded, ResearchStudyLimit, CallCapReached):
             raise
         except Exception as error:
@@ -562,7 +576,8 @@ class OwnLifeMixin:
             semantic_memories=semantic, life_history_context=st.life_history_context,
             skill_context=self._load_skill_context(), turn_decision=decision,
             agency_decision=st.agency_decision, tool_context_summary=tool_context,
-            last_intake_receipt=self.last_intake_receipt)
+            last_intake_receipt=self.last_intake_receipt,
+            research_mode=self._research_mode)
         relationship = self.relationship_memory.build_context(user_id)
         if not relationship.is_empty():
             ctx.relationship_context = relationship
@@ -616,7 +631,7 @@ class OwnLifeMixin:
             self._own_unanswered += 1
             for ref in intention.evidence_refs:
                 self._follow_ups.pop(ref, None)
-                if ref.startswith(("self:", "question:")):
+                if ref.startswith("self:"):
                     self._delivered_subjects[ref] = self._delivered_subjects.get(ref, 0) + 1
         else:
             st.debug.delivery_outcome = NOT_DELIVERED
@@ -712,7 +727,8 @@ class OwnLifeMixin:
             self.last_own_moment = moment
             if response is not None:
                 response.debug.llm_calls = call_telemetry()
-                self.self_profile.record_behavior("proactive", 0.6, f"own_{moment.action}")
+                if self._research_mode:
+                    self.self_profile.record_behavior("proactive", 0.6, f"own_{moment.action}")
             return response
 
 

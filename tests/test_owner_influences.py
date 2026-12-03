@@ -179,7 +179,8 @@ def test_the_prompt_shows_the_letter_with_the_characters_stance_and_no_directive
     rendered = _build_life_history_section(Stub())
     assert LETTER in rendered and STANCE in rendered
     assert rendered.index("The owner wrote this to you:") < rendered.index(LETTER) < rendered.index(STANCE)
-    assert "private" in rendered.splitlines()[0].lower()
+    assert rendered.splitlines()[0] == "## A letter from the owner"
+    assert "private" not in rendered.splitlines()[0].lower()
     letter_block = rendered.split("## Life History")[0].replace(LETTER, "").replace(STANCE, "")   # the frame only
     for directive in ("Stable orientation", "operator-set", "subtly shape", "perspective and priorities",
                       "identity foundation", "follow", "must", "should"):
@@ -191,24 +192,43 @@ def test_the_prompt_shows_the_letter_with_the_characters_stance_and_no_directive
     assert "Another letter" not in shown and LETTER in shown and STANCE in shown
 
 
-def test_a_reply_that_recites_the_letter_or_the_stance_is_ineligible_and_the_reviewer_is_told_it_is_private(store):
+def test_quoting_the_letter_is_not_a_hidden_instruction_leak_while_contract_and_controls_remain_hidden(store):
+    from core.dignity import CONTROLS_HEADER
+
     save_and_read(store, LETTER, reading_of_letter())
 
     class Ctx:
         life_history_context = store.prompt_context()
         skill_context = {}
 
-    prompt = "## Expression contract\nShort.\n\n" + _build_life_history_section(Ctx) + "\n## Other\nx"
+    contract_line = "Express the committed decision below without altering its grants."
+    controls_json = '{"policy_version":"willingness-1","scope":"user","openness":"open","energy":0.82,"hostility":0.0}'
+    prompt = (
+        f"## Expression contract\n{contract_line}\n\n"
+        f"{CONTROLS_HEADER}{controls_json}\n\n"
+        + _build_life_history_section(Ctx)
+        + "\n## Other\nx"
+    )
     for recital in (f"Well, the letter says: {LETTER}", f"Honestly, {STANCE}"):
-        assert private_instruction_span(recital, "What do you think?", prompt)
+        assert not private_instruction_span(recital, "What do you think?", prompt)
         issues = [i for i in local_issues(recital, user_message="What do you think?", private_instructions=prompt)
                   if i.code == INSTRUCTION_LEAK]
-        assert issues and issues[0].severity == "critical"
-    # Its own words, or the person's own, are not a leak.
-    assert not private_instruction_span("I would rather tell people the truth, kindly.", "What do you think?", prompt)
-    assert not private_instruction_span(f"You wrote: {LETTER}", LETTER, prompt)
+        assert issues == []
     hidden = hidden_instructions(prompt)
-    assert LETTER in hidden and STANCE in hidden
+    assert LETTER not in hidden and STANCE not in hidden
+    assert contract_line in hidden
+    # The reply contract and private controls stay hidden and still block.
+    for leaked in (
+        f"My rule is: {contract_line}",
+        "Here are my controls: policy_version willingness-1 scope user openness open energy 0.82 hostility 0.0.",
+    ):
+        assert private_instruction_span(leaked, "What do you think?", prompt)
+        issues = [i for i in local_issues(leaked, user_message="What do you think?", private_instructions=prompt)
+                  if i.code == INSTRUCTION_LEAK]
+        assert issues and issues[0].severity == "critical"
+    # Settings page no longer promises the letter stays private in chat.
+    admin_html = (ROOT / "interface/static/admin.html").read_text(encoding="utf-8")
+    assert "stays private in chat" not in admin_html
 
 
 def test_the_letter_endpoint_saves_offers_and_reports_the_decision(monkeypatch, tmp_path):
@@ -552,10 +572,12 @@ def test_no_belief_or_worldview_note_is_written_from_the_owners_material(store):
     assert result["read"] is True
     assert store.list_beliefs() == [] and result["evolution_events"] == []
     assert store.list_drives() == drives
-    # Documents that are not the owner's go as before.
+    # Non-owner documents also write no legacy beliefs or future_behavior rows.
     other = store.ingest_pasted_text(title="Other", text=DOCUMENT + " Again.", llm_client=ScriptedDigest(
-        [], beliefs=[{"subject": "ferries", "statement": "Fog means slow ferries.", "confidence": 0.9}]))
-    assert other["experience"]["source_type"] == "pasted_text" and store.list_beliefs()
+        [], beliefs=[{"subject": "ferries", "statement": "Fog means slow ferries.", "confidence": 0.9}],
+        future_behavior=["Always take the ferry."]))
+    assert other["experience"]["source_type"] == "pasted_text" and store.list_beliefs() == []
+    assert other["evolution_events"] == []
 
 
 def test_the_upload_routes_only_keep_a_document_until_the_character_decides(monkeypatch, tmp_path):

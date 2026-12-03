@@ -8,7 +8,7 @@ how the plan stands are all reported by the reading of the message
 Responsibilities:
   1. Execute a plan's pending steps in order through the tool executor,
      bounded per turn, each step gated against its own risk category
-  2. Track plan state and handle failures based on the persistence drive
+  2. Track plan state and stop the plan at a step that fails
   3. Summarise how a plan stands
 """
 
@@ -74,9 +74,8 @@ def execute_plan(
     """Execute pending steps of a plan sequentially.
 
     Bounded by max_steps_per_turn per invocation.
-    Failure handling is driven by persistence_drive:
-      - persistence_drive >= 0.5 → continue after failure
-      - persistence_drive < 0.5 → block the plan on first failure
+    A running plan stops at a step that failed and does not run later steps
+    that depend on it.
 
     ``step_gate`` is an authorization callback invoked *before* each step
     executes, receiving the step and its own tool category. Returning False
@@ -145,14 +144,10 @@ def execute_plan(
         else:
             step.status = TaskStatus.FAILED
             trace.steps_failed += 1
-
-            # Persistence-driven failure handling
-            if action_vars.persistence_drive < 0.5:
-                plan.status = TaskStatus.BLOCKED
-                trace.plan_outcome = "blocked"
-                return trace
-            else:
-                trace.continued_after_failure = True
+            plan.status = TaskStatus.FAILED
+            plan.completed_at = time.time()
+            trace.plan_outcome = "failed"
+            return trace
 
         plan.current_step_index += 1
 

@@ -1,5 +1,6 @@
 """Run-3/replay-10 regressions, using isolated stores and offline transports."""
 from dataclasses import asdict, replace
+import json
 from pathlib import Path
 
 import pytest
@@ -224,11 +225,28 @@ def test_review_transport_disables_reasoning_caps_output_and_restores_primary_se
 GREETING = "Not great, but I'm holding together. What about you?"
 
 
-def test_replay10_entirely_stale_greeting_has_no_remainder_and_reports_expression_failure():
-    pipe = CognitivePipeline(ExpressionBackend(drafts=[GREETING]), runtime_config=RuntimeConfig(appraisal_use_llm=False))
+def test_replay10_repeated_greeting_is_deliverable_and_reported_to_reviewer():
+    backend = ExpressionBackend(drafts=[GREETING])
+    pipe = CognitivePipeline(backend, runtime_config=RuntimeConfig(appraisal_use_llm=False))
     try:
         pipe.restore_conversation_history([{"role": "user", "content": "how the fuck are you doing"},
                                            {"role": "assistant", "content": GREETING}])
+        result = pipe.process("what about memory", "alice")
+        assert result.response == GREETING
+        assert result.debug.delivery_outcome == "delivered"
+        assert result.debug.generation_attempts == 1
+        review_calls = [msg for sys_p, msg in backend.calls if sys_p.startswith("You check one draft reply")]
+        assert review_calls
+        payload = json.loads(review_calls[-1])
+        assert {"kind": "earlier_reply_whole", "span": GREETING, "matches": GREETING} in payload["draft_repetitions"]
+    finally:
+        pipe.close()
+
+
+def test_replay10_non_speech_receipt_only_draft_has_no_remainder_and_reports_expression_failure():
+    pipe = CognitivePipeline(ExpressionBackend(drafts=["success | used_percent=22.84"]),
+                             runtime_config=RuntimeConfig(appraisal_use_llm=False))
+    try:
         result = pipe.process("what about memory", "alice")
         assert not result.response
         assert result.debug.delivery_outcome == "expression_failure"

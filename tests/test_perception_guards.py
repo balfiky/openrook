@@ -113,16 +113,6 @@ MODEL_ANSWER_MARKUP = {
     "runtime/life_history.py::LifeHistoryStore._ingest_text": (
         "files a trait the digest proposes to change by that trait's own name, a field of the digest"),
 }
-# Functions that read the error text a tool or the runtime itself produced, to
-# file a failed execution. The text reaches them inside a receipt (an operand
-# the person wrote is noted on it); what they match is the error, never the
-# operand, and never anything a person wrote.
-TOOL_ERROR_TEXT = {
-    "core/tool_failures.py::is_operational_tool_failure": (
-        "tells an environment or configuration failure from a tool's own error message"),
-    "core/tool_memory.py::create_tool_unresolved_item": (
-        "tells a refused execution from a tool's own error message"),
-}
 # A pattern in a routing module that matches text the model wrote in a format
 # the runtime itself asked for, not anything a person wrote.
 MODEL_FORMAT_PATTERNS = {
@@ -434,7 +424,7 @@ def test_every_function_the_text_reaches_is_clean_or_named_as_pending(reached):
     flagged = reached.findings()
     assert len(reached.reached) > 120  # the trace really followed the message, through routing and execution
     functions = {label: pinned for label, pinned in REVIEWED_LABELS.items() if "::" in label}
-    assert set(flagged) == set(PENDING_WORDING) | set(MODEL_ANSWER_MARKUP) | set(TOOL_ERROR_TEXT) | set(functions)
+    assert set(flagged) == set(PENDING_WORDING) | set(MODEL_ANSWER_MARKUP) | set(functions)
     for label, pinned in functions.items():
         # Labels only: no pattern, nothing tested against the text, and no literal that is not pinned.
         assert {finding.kind for finding in flagged[label]} <= {"words", "probe"}, label
@@ -447,8 +437,6 @@ def test_every_function_the_text_reaches_is_clean_or_named_as_pending(reached):
     # what is left filters memories and digests an episode after the turn (a later phase), and is no
     # part of reading a message, of request or tool routing, or of what a turn keeps as memory.
     assert all(label.split("::")[0] in PENDING_FILES for label in PENDING_WORDING)
-    for label in TOOL_ERROR_TEXT:
-        assert not [finding for finding in flagged[label] if finding.on_text], label
     # The text reaches the reader, the parser, the checks and the decision. The
     # perception modules and the stage hold nothing; the decision holds pinned labels only.
     labels = {unit.label for unit, _, _ in reached.units()}

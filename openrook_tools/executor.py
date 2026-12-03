@@ -12,6 +12,11 @@ from typing import Any, Callable
 from core.types import ToolResult
 from core.grants import execution_denial, execution_metadata
 from core.inference_errors import ResearchBudgetExceeded, ResearchStudyLimit
+from core.tool_failures import (
+    OPERATIONAL_FAILURE_KEY,
+    OperationalToolError,
+    classify_operational_exception,
+)
 from openrook_tools.registry import ToolRegistry
 
 # Handler signature: takes arguments dict, returns ToolResult
@@ -140,6 +145,7 @@ class ToolExecutor:
                 success=False,
                 output="",
                 error=f"Unknown tool: {tool_name}",
+                metadata={OPERATIONAL_FAILURE_KEY: "unknown_tool"},
                 latency_ms=_elapsed_ms(start),
             )
 
@@ -151,6 +157,7 @@ class ToolExecutor:
                 success=False,
                 output="",
                 error=f"No handler registered for tool: {tool_name}",
+                metadata={OPERATIONAL_FAILURE_KEY: "no_handler"},
                 latency_ms=_elapsed_ms(start),
             )
 
@@ -161,12 +168,26 @@ class ToolExecutor:
             return result
         except (ResearchBudgetExceeded, ResearchStudyLimit):
             raise
-        except Exception as exc:
+        except OperationalToolError as exc:
             return ToolResult(
                 tool_name=tool_name,
                 success=False,
                 output="",
                 error=self._redact(f"{type(exc).__name__}: {exc}"),
+                metadata={OPERATIONAL_FAILURE_KEY: exc.code},
+                latency_ms=_elapsed_ms(start),
+            )
+        except Exception as exc:
+            metadata: dict[str, Any] = {}
+            op_code = classify_operational_exception(exc)
+            if op_code:
+                metadata[OPERATIONAL_FAILURE_KEY] = op_code
+            return ToolResult(
+                tool_name=tool_name,
+                success=False,
+                output="",
+                error=self._redact(f"{type(exc).__name__}: {exc}"),
+                metadata=metadata,
                 latency_ms=_elapsed_ms(start),
             )
 

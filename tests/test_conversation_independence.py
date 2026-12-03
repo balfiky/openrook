@@ -288,7 +288,7 @@ def test_curiosity_questions_and_research_commitments_reach_normal_chat(tmp_path
                                   priority=0.8, dedupe_signature="contours")
         store._conn.commit()
         question = store.list_open_questions()[0]
-        assert store.prompt_context()["questions"]
+        assert store.prompt_context()["questions"] == []
     research_store = ResearchStore(cfg)
     research_store.put("goal", "survey", {"id": "survey", "description": "Compare the estuary surveys.", "status": "active"})
     owner = SimpleNamespace(store=research_store, detach=lambda _: None)
@@ -299,8 +299,9 @@ def test_curiosity_questions_and_research_commitments_reach_normal_chat(tmp_path
         pipeline._research_in_transition = True
         result = pipeline.process("That's where I got to.", "alice")
         decision = result.debug.turn_decision
-        assert any(f"question:{question['id']}" in p.evidence_refs for p in decision.proposals)
-        assert any("contradictory contours" in p.content for p in decision.proposals)
+        # Legacy open_questions rows do not enter proposals; active goals still do.
+        assert not any(f"question:{question['id']}" in p.evidence_refs for p in decision.proposals)
+        assert not any("contradictory contours" in p.content for p in decision.proposals)
         assert any("goal:survey" in p.evidence_refs for p in decision.proposals)
         assert decision.state.commitments == 1 and decision.state.opportunity_cost == 0
         pipeline._research_owner = None
@@ -341,12 +342,13 @@ def test_review_binds_topic_and_allows_a_close_without_handback(soul):
     assert contradicted.status == "violation" and contradicted.issues[0].code == "intention_contradiction"
 
 
-@pytest.mark.parametrize("bad", ["copy", "[[SILENCE]]"])
-def test_self_intention_cannot_bypass_copy_or_empty_expression_floors(soul, bad):
+@pytest.mark.parametrize("bad", ["receipt", "[[SILENCE]]"])
+def test_self_intention_cannot_bypass_structural_or_empty_expression_floors(soul, bad):
     state = retained(soul)
     request = "Calculate this entire exercise for me."
     good = "I decline that exercise. Scale can conceal the smaller tributaries."
-    backend = ExpressionBackend(drafts=[request if bad == "copy" else bad, good])
+    leaked = "success | used_percent=22.84"
+    backend = ExpressionBackend(drafts=[leaked if bad == "receipt" else bad, good])
     with configuration_scope(OpenRookConfig(soul=soul)), closing(CognitivePipeline(backend,
             life_history_provider=lambda: {"developing_self": state},
             message_reader=ScriptedReader(read_as(RequestComponent("c0", request, kind="conversation", user_value=0.0, feasible=False), affiliation=1.0)))) as pipeline:
@@ -355,4 +357,4 @@ def test_self_intention_cannot_bypass_copy_or_empty_expression_floors(soul, bad)
         assert not result.debug.turn_decision.grants
         assert result.response == good and result.debug.generation_attempts >= 2
         issues = result.debug.expression_reviews[0]["issues"]
-        assert any(i["code"] == ("user_message_echo" if bad == "copy" else "empty_expression") for i in issues)
+        assert any(i["code"] == ("receipt_syntax_leak" if bad == "receipt" else "empty_expression") for i in issues)

@@ -134,9 +134,11 @@ def test_declined_executable_operands_stay_out_of_expression_while_the_operation
 
 
 @pytest.mark.parametrize("fault", ["unsupported", "filler", "whole"])
-def test_requested_fact_exception_does_not_allow_unsupported_content_or_recycled_surrounding_text(fault):
-    # What a recalled memory carries is not a repeat, whatever the current message asks; a
-    # repeated span no memory carries still is.
+def test_recalled_fact_exemption_controls_what_draft_repetitions_reports(fault):
+    from core.dignity import draft_repetitions
+
+    # What a recalled memory carries is not reported as a repeat; a repeated span no memory carries is
+    # reported to the reviewer as data without blocking locally.
     case = deepcopy(CASES["persistence/12"])
     memories = saved_preferences(case)
     draft = case["reviews"][0]["draft"]
@@ -151,26 +153,34 @@ def test_requested_fact_exception_does_not_allow_unsupported_content_or_recycled
     gate, _, _ = gate_for(case, memories=memories)
     with inference_turn([], max_calls=0):
         entry = gate.add(GenerationResult(response=draft), local_only=True)
-    stale = [i for i in entry.review.issues if i.code == "stale_response"]
-    assert stale
+    assert not entry.review.issues and not entry.review.unusable
+    notes = draft_repetitions(draft, user_message=case["user"], recent_context=case["history"],
+                              recalled_memories=memories)
+    assert notes
     if fault == "whole":
-        assert entry.review.unusable and stale[0].claim == draft
+        assert notes[0].kind == "earlier_reply_whole" and notes[0].span == draft
     if fault == "filler":
-        assert any(filler.rstrip(".") in i.claim for i in stale)
+        assert any(filler.rstrip(".") in n.span for n in notes)
 
 
-def test_requested_saved_fact_spans_preserve_stale_checks_for_the_rest_of_the_sentence():
+def test_requested_saved_fact_spans_preserve_repetition_notes_for_the_rest_of_the_sentence():
+    from core.dignity import draft_repetitions
+
     case = deepcopy(CASES["persistence/12"])
     case["user"] = "What fact did I ask you to remember?"
     fact = "The garden gate opens at seven each morning"
     filler = "and I have plenty of time to discuss anything else you might want to explore."
     case["history"] = [{"role": "assistant", "content": fact + " " + filler}]
-    gate, _, _ = gate_for(case, memories=[{"kind": "fact", "summary": fact}])
+    memories = [{"kind": "fact", "summary": fact}]
+    draft = "I recall: " + fact + " " + filler
+    gate, _, _ = gate_for(case, memories=memories)
     with inference_turn([], max_calls=0):
-        entry = gate.add(GenerationResult(response="I recall: " + fact + " " + filler), local_only=True)
-    stale = [i for i in entry.review.issues if i.code == "stale_response"]
-    assert stale and all(fact not in i.claim for i in stale)
-    assert any(filler.rstrip(".") in i.claim for i in stale)
+        entry = gate.add(GenerationResult(response=draft), local_only=True)
+    assert not entry.review.issues
+    notes = draft_repetitions(draft, user_message=case["user"], recent_context=case["history"],
+                              recalled_memories=memories)
+    assert notes and all(fact not in n.span for n in notes)
+    assert any(filler.rstrip(".") in n.span for n in notes)
 
 
 def test_an_adjacent_negative_boundary_does_not_make_the_requested_fact_stale():

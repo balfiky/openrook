@@ -381,10 +381,7 @@ class EmotionalEngine:
     @_locked
     def active_unresolved(self) -> list[UnresolvedItem]:
         """Return all active (unresolved) items."""
-        return [
-            i for i in self.unresolved_items
-            if not i.resolved and not is_operational_unresolved_item(i)
-        ]
+        return [i for i in self.unresolved_items if not i.resolved]
 
     def _recalculate_resolution(self) -> None:
         """Recompute resolution modulator from active unresolved items.

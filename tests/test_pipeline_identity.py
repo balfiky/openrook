@@ -95,9 +95,9 @@ def test_self_identity_questions_use_frozen_choice_and_grounded_generation(quest
         pipe.close()
 
 
-def test_identity_reply_reports_saved_beliefs_and_priority_changes_plainly():
+def test_identity_reply_reports_priority_changes_without_legacy_beliefs():
     pipe = CognitivePipeline(
-        llm_backend=ExpressionBackend(drafts=("Repair takes patience. Independence matters more after learning.",)),
+        llm_backend=ExpressionBackend(drafts=("Independence matters more after learning.",)),
         life_history_snapshot_provider=lambda: {
             "beliefs": [{"key": "repair", "statement": "Repair takes patience.", "confidence": 0.8}],
             "drives": [{"name": "self_direction", "value": 0.7, "baseline": 0.5}],
@@ -113,22 +113,21 @@ def test_identity_reply_reports_saved_beliefs_and_priority_changes_plainly():
     try:
         result = pipe.process("What do you believe?", user_id="alice")
 
-        assert "Repair takes patience." in result.response
+        assert "Independence matters more after learning." in result.response
         generation = next(s for s, _ in pipe._llm_backend.calls if s.startswith("Express the committed decision"))
         assert "Learning made independence more relevant." in generation
         assert "self_direction" in generation
         assert '"value": 0.7' in generation
+        assert "Repair takes patience." not in generation
         assert result.debug.generation_attempts == 1
         assert "Life History" not in result.response
         assert "drive" not in result.response.lower()
-        assert "0.80" not in result.response
         assert "0.700" not in result.response
         explanation = explain_turn(result.debug)
         assert explanation["memory"] == "No saved details about you were used."
-        assert "1 belief" in explanation["life_history"]
         assert "1 recent change" in explanation["life_history"]
         assert "1 saved priority" in explanation["life_history"]
-        assert "Repair takes patience" in explanation["life_history"]
+        assert "Repair takes patience" not in explanation["life_history"]
     finally:
         pipe.close()
 
@@ -166,10 +165,13 @@ def test_semantic_only_recall_explanation_matches_context_sent_to_generator(tmp_
 
 
 def test_identity_generation_reports_only_the_context_actually_supplied(tmp_path):
-    backend = ExpressionBackend(drafts=("Actual saved belief.",))
+    backend = ExpressionBackend(drafts=("Curiosity shifted upward.",))
     pipe = CognitivePipeline(llm_backend=backend, db_path=str(tmp_path / "identity.db"),
         life_history_provider=lambda: {"beliefs": [{"statement": "Superseded retrieved belief."}]},
-        life_history_snapshot_provider=lambda: {"beliefs": [{"statement": "Actual saved belief."}]},
+        life_history_snapshot_provider=lambda: {
+            "beliefs": [{"statement": "Legacy snapshot belief."}],
+            "drives": [{"name": "curiosity", "value": 0.72, "baseline": 0.5}],
+        },
         message_reader=ScriptedReader(about_itself))
     try:
         pipe.semantic_memory.store(SemanticMemoryEntry(summary="You prefer bullet points.", source_person="alice", salience=1.0))
@@ -181,7 +183,10 @@ def test_identity_generation_reports_only_the_context_actually_supplied(tmp_path
         for memory in result.debug.semantic_memories + result.debug.retrieved_memories:
             assert memory.summary in prompt
             assert memory.summary.rstrip(".") in explanation["memory"]
-        assert "Actual saved belief" in explanation["life_history"]
+        assert "curiosity" in prompt
+        assert "Legacy snapshot belief" not in prompt
+        assert "Superseded retrieved belief" not in prompt
+        assert "Legacy snapshot belief" not in explanation["life_history"]
         assert "Superseded retrieved belief" not in explanation["life_history"]
     finally:
         pipe.close()

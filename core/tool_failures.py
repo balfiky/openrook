@@ -1,47 +1,115 @@
-"""Shared classification for tool failures.
+"""Shared classification for operational tool failures.
 
-Operational failures are runtime/configuration problems, not emotional or
-relational tension. They should be visible in debug surfaces without becoming
-resolution pressure in the emotional engine.
+Operational failures are runtime/configuration/transport problems, not emotional
+or relational tension. Producers (tools, dispatchers, transports) declare them
+via structured metadata (``metadata["operational_failure"] = <code>``).
+Appraisal and memory read only ``result.success`` and that structured code,
+never words in ``result.error`` or ``result.output``. A failure without a
+structured operational code is an ordinary failure.
 """
 
 from __future__ import annotations
 
-import re
+import socket
+import ssl
+import urllib.error
 from typing import Any
 
 from core.types import ToolResult, UnresolvedItem
 
+OPERATIONAL_FAILURE_KEY = "operational_failure"
 
-_OPERATIONAL_ERROR_RE = re.compile(
-    r"("
-    r"no\s+(?:web|browser|calendar)\s+provider\s+configured|"
-    r"no\s+handler\s+registered|unknown\s+tool|"
-    r"not\s+configured|missing\s+(?:api\s+)?key|api\s+key\s+is\s+not\s+configured|"
-    r"connecttimeout|readtimeout|connectiontimeout|connectionerror|"
-    r"network\s+is\s+unreachable|temporary\s+failure\s+in\s+name\s+resolution|"
-    r"name\s+or\s+service\s+not\s+known|nodename\s+nor\s+servname|"
-    r"connection\s+refused|connection\s+reset|dns|proxy"
-    r")",
-    re.IGNORECASE,
-)
+OPERATIONAL_FAILURE_CODES = frozenset({
+    "not_configured",
+    "missing_credential",
+    "network_error",
+    "transport_error",
+    "timeout",
+    "unknown_tool",
+    "no_handler",
+})
 
-_EXTERNAL_TOOL_PREFIXES = ("web.", "browser.", "calendar.")
+
+class OperationalToolError(RuntimeError):
+    """Operational failure raised by a tool, provider, or transport.
+
+    Subclasses ``RuntimeError`` so callers catching ``RuntimeError`` keep
+    working, while the executor records ``exc.code`` into structured receipt
+    metadata without inspecting error text.
+    """
+
+    def __init__(self, code: str, message: str = "") -> None:
+        if code not in OPERATIONAL_FAILURE_CODES:
+            raise ValueError(f"Unknown operational failure code: {code!r}")
+        self.code = code
+        super().__init__(message or code)
+
+
+def _iter_exception_chain(exc: BaseException, *, limit: int = 6):
+    """Yield ``exc`` and its explicit/implicit causes without cycling."""
+    seen: set[int] = set()
+    cur: BaseException | None = exc
+    for _ in range(limit):
+        if cur is None or id(cur) in seen:
+            break
+        seen.add(id(cur))
+        yield cur
+        cur = cur.__cause__ if cur.__cause__ is not None else cur.__context__
+
+
+def classify_operational_exception(exc: BaseException) -> str | None:
+    """Map a raised exception to an operational failure code by type only.
+
+    Never reads exception message text. Returns ``None`` for ordinary errors.
+    """
+    try:
+        import requests
+        req_timeout: tuple[type[BaseException], ...] = (requests.exceptions.Timeout,)
+        req_conn: tuple[type[BaseException], ...] = (requests.exceptions.ConnectionError,)
+    except Exception:
+        req_timeout = ()
+        req_conn = ()
+
+    try:
+        import httpx
+        httpx_timeout: tuple[type[BaseException], ...] = (httpx.TimeoutException,)
+        httpx_transport: tuple[type[BaseException], ...] = (httpx.TransportError,)
+    except Exception:
+        httpx_timeout = ()
+        httpx_transport = ()
+
+    for cause in _iter_exception_chain(exc):
+        if isinstance(cause, OperationalToolError):
+            return cause.code
+        if isinstance(cause, (TimeoutError, socket.timeout, *req_timeout, *httpx_timeout)):
+            return "timeout"
+        if isinstance(cause, (ConnectionError, socket.gaierror, ssl.SSLError, *req_conn)):
+            return "network_error"
+        if httpx_transport and isinstance(cause, httpx_transport):
+            return "transport_error"
+        if isinstance(cause, urllib.error.URLError) and not isinstance(cause, urllib.error.HTTPError):
+            return "network_error"
+    return None
+
+
+def operational_failure_code(result: ToolResult) -> str | None:
+    """Return the structured operational failure code from receipt metadata, if any."""
+    if result.success:
+        return None
+    metadata = result.metadata if isinstance(result.metadata, dict) else {}
+    code = metadata.get(OPERATIONAL_FAILURE_KEY)
+    if isinstance(code, str) and code in OPERATIONAL_FAILURE_CODES:
+        return code
+    return None
 
 
 def is_operational_tool_failure(result: ToolResult) -> bool:
-    """Return true when a failed tool result is an environment/config issue."""
-    if result.success:
-        return False
-    error = str(result.error or "").strip()
-    if not error:
-        return False
-    tool_name = str(result.tool_name or "")
-    if _OPERATIONAL_ERROR_RE.search(error):
-        return True
-    if tool_name.startswith(_EXTERNAL_TOOL_PREFIXES) and _looks_network_error(error):
-        return True
-    return False
+    """Return True only when a failed tool result carries an operational code.
+
+    Reads only ``result.success`` and ``result.metadata`` — never ``result.error``
+    or ``result.output``. A failure without a code is an ordinary failure.
+    """
+    return operational_failure_code(result) is not None
 
 
 def operational_issue_summary(result: ToolResult) -> str:
@@ -53,37 +121,8 @@ def operational_issue_summary(result: ToolResult) -> str:
 
 
 def is_operational_unresolved_item(item: UnresolvedItem | Any) -> bool:
-    """Return true for legacy unresolved items that should not affect emotion."""
-    source = str(getattr(item, "source", "") or "")
-    if source not in {
-        "tool_failure",
-        "blocked_action",
-        "incomplete_task",
-        "task_incomplete",
-        "task_blocked",
-    }:
-        return False
-    text = " ".join(
-        [
-            str(getattr(item, "description", "") or ""),
-            str(getattr(item, "id", "") or ""),
-        ]
-    )
-    return bool(_OPERATIONAL_ERROR_RE.search(text))
+    """Return True only for unresolved items structurally tagged as operational.
 
-
-def _looks_network_error(error: str) -> bool:
-    lowered = error.lower()
-    return any(
-        marker in lowered
-        for marker in (
-            "timeout",
-            "timed out",
-            "connection",
-            "network",
-            "dns",
-            "proxy",
-            "ssl",
-            "certificate",
-        )
-    )
+    Reads only ``item.source``, never words in ``item.description`` or ``item.id``.
+    """
+    return str(getattr(item, "source", "") or "") == "operational_issue"

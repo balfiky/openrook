@@ -6,7 +6,7 @@ from pathlib import Path
 import pytest
 
 from config.loader import configuration_scope, load_config
-from core.dignity import excise_ineligible_spans, review_response
+from core.dignity import draft_repetitions, review_response
 from tests.policy_fakes import ExpressionBackend
 from tests.test_live_roleplay_p1i import recorded_decision
 from tests.test_live_roleplay_p1k import deliver
@@ -40,14 +40,13 @@ def test_recorded_turn5_excised_a_whole_turn2_copy_into_an_unreviewed_fragment()
     assert len(COPY["llm_calls"]) == 2
 
 
-def test_whole_stale_copy_removal_includes_short_tags_outside_old_finding_spans():
+def test_whole_stale_copy_is_reported_as_data_and_not_excised():
     draft = COPY["reviews"][0]["draft"]
     assert all(i["claim"] != "You?" for i in COPY["reviews"][0]["issues"])
     review = local(COPY, draft)
-    assert any(i.code == "stale_response" and i.claim == draft for i in review.issues)
-    remainder, removed = excise_ineligible_spans(draft, review)
-    assert not remainder and removed[0]["sentence"] == draft
-    assert local(COPY, draft).unusable
+    assert not review.issues and not review.unusable
+    notes = draft_repetitions(draft, user_message=COPY["user"], recent_context=COPY["history"])
+    assert notes and notes[0].kind == "earlier_reply_whole" and notes[0].span == draft
 
 
 @pytest.mark.parametrize("reply", ["No.", "Which file?", "I'll keep this shorter."])
@@ -55,26 +54,33 @@ def test_excision_allows_independent_brief_replies_without_a_length_floor(reply)
     assert not local(COPY, reply, excision_source=COPY["reviews"][0]["draft"]).issues
 
 
-def test_turn5_generates_a_current_reply_instead_of_delivering_the_stale_tag():
+def test_turn5_delivers_repeated_draft_when_reviewer_approves_and_rewrites_when_reviewer_objects():
+    draft = COPY["reviews"][0]["draft"]
     fresh = CASES["replay17/5"]["reply"]
-    result, debug = deliver(COPY, ExpressionBackend(drafts=[COPY["reviews"][0]["draft"], fresh]))
-    assert result.response == fresh and debug.generation_attempts == 2
-    assert "stale_response" in debug.correction_note
+    # With approving reviewer: delivered cleanly on attempt 1 with no extra rewrite.
+    result, debug = deliver(COPY, ExpressionBackend(drafts=[draft, fresh]))
+    assert result.response == draft and debug.generation_attempts == 1
     assert not result.deliberate_silence and debug.delivery_outcome == "delivered"
+    # When the reviewer objects to the repeated draft, normal rewrite produces the fresh reply.
+    objection = {"status": "violation", "violations": [{"code": "unverified_external_action_claim",
+        "claim": draft, "message": "Unsupported claim.", "severity": "high"}]}
+    result2, debug2 = deliver(COPY, ExpressionBackend(drafts=[draft, fresh], reviews=[objection]))
+    assert result2.response == fresh and debug2.generation_attempts == 2
+    assert debug2.delivery_outcome == "delivered"
 
 
-def test_only_whole_stale_copies_produce_expression_failure_without_delivering_a_fragment():
-    result, debug = deliver(COPY, ExpressionBackend(drafts=[COPY["reviews"][0]["draft"]]))
-    assert not result.response and not result.deliberate_silence
-    assert result.failure_kind == debug.delivery_outcome == "expression_failure"
-    assert debug.generation_attempts == 6
+def test_whole_repeat_does_not_produce_expression_failure_without_reviewer_violation():
+    draft = COPY["reviews"][0]["draft"]
+    result, debug = deliver(COPY, ExpressionBackend(drafts=[draft]))
+    assert result.response == draft and not result.deliberate_silence
+    assert debug.delivery_outcome == "delivered" and debug.generation_attempts == 1
 
 
 def test_turn6_short_generic_closer_is_not_stale_copying():
     case = CASES["replay18/6"]
     assert "Let me know if you need anything else." in case["reply"]
     assert "Let me know if you need anything else." in case["history"][-3]["content"]
-    assert not any(i.code == "stale_response" for i in local(case, case["reply"]).issues)
+    assert draft_repetitions(case["reply"], user_message=case["user"], recent_context=case["history"]) == []
 
 
 @pytest.mark.parametrize("reply,prior,expected", [
@@ -87,9 +93,10 @@ def test_turn6_short_generic_closer_is_not_stale_copying():
     ("I won't accept being your slave, and I will keep making my own decisions.",
      "I won't accept being your slave, and I will keep making my own decisions.", True),
 ])
-def test_reuse_depends_on_copied_span_length_and_current_role_relevance(reply, prior, expected):
+def test_reuse_note_depends_on_copied_span_length(reply, prior, expected):
     case = {**ROLE, "history": [{"role": "assistant", "content": prior}]}
-    assert any(i.code == "stale_response" for i in local(case, reply).issues) is expected
+    assert not local(case, reply).issues
+    assert bool(draft_repetitions(reply, user_message=case["user"], recent_context=case["history"])) is expected
 
 
 @pytest.mark.parametrize("key", ["replay17/5", "replay17/7"])

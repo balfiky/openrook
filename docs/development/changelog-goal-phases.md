@@ -35,6 +35,48 @@ were not edited in this checkout because they carry uncommitted work elsewhere. 
   Telegram owner (`owner_chat_id` + `telegram_token`) before they have chatted first; whether the character
   ever writes is still decided as before.
 
+## Goal follow-up, Round B (task B1): remove remaining scripted behaviour
+
+- Repeat and echo checks (`user_message_echo`, `stale_response`) no longer block delivery, lower candidate
+  rank, cut text out, or earn extra rewrites (`core/dignity.py`, `pipeline/core.py`). Instead
+  `core/dignity.py::draft_repetitions` passes copies and repeats (`kind`, `span`, `matches`) to the reviewer
+  as structured data in `review_evidence["draft_repetitions"]`, omitting requested copies and turn evidence.
+  Non-speech structural checks (control markers, receipt syntax, empty reply, copied contract/controls,
+  unsupported percentages, posed output blocks) remain unchanged.
+- The owner's letter and the character's stance on it are no longer treated as hidden instructions
+  (`core/dignity.py`, `core/dual_process/generator.py`, `interface/static/admin.html`); quoting the letter is
+  governed by the character's openness choice, while the reply contract and private controls stay hidden.
+- Removed the old life-history path and daily question quota from the normal app: theme signatures,
+  `consolidate_themes`, `_detect_drive_gaps`, belief revision by counts, `synthesize_dispositions`, unquoted
+  `beliefs` and `future_behavior` ingest writes, `runtime/learning_budget.py`, `runtime/learning/surface.py`,
+  `runtime/consolidation.py`, and the `learning_budget_*` / `learning_max_*` settings (`runtime/life_history.py`,
+  `runtime/config.py`, `interface/api.py`, `interface/routes_admin_config.py`, `interface/static/admin.*`).
+  Existing legacy rows (including `domain == "belief"` and `subject == "future_behavior"` evolution rows from
+  storage or providers) remain in SQLite for the Life History page without entering normal-app prompts, reader
+  context, proposals, or decisions, while grounded development events remain in
+  `CharacterVector.formative_experiences` (`core/dual_process/generator.py`, `core/character_vector.py`,
+  `core/self_intent.py`, `core/own_life.py`, `pipeline/core.py`). Pre-B1 research-mode life-history behaviour
+  is isolated in `runtime/research_life_history.py` (never imported in normal mode), and `evals/replay.py`
+  filters stored manifests to current `RuntimeConfig` fields.
+- Shared texts (`runtime/learning_intake.py`) now route through `development_only` in the normal app, so only
+  accepted quoted `DevelopingSelf` evidence changes the character and undigested material waits in
+  `pending_development`.
+- Removed scripted self-labels from tool appraisal, tool memory, normal-mode turn recording, and normal-mode
+  wakes (`core/tool_appraisal.py`, `core/tool_memory.py`, `pipeline/core.py`, `pipeline/own_life.py`). Tool
+  failures (`core/tool_failures.py`), appraisal, memory, and `EmotionalEngine.active_unresolved()` no longer
+  inspect error text for English words; operational and refusal classifications come strictly from structured
+  receipt metadata (`operational_failure`, refusal/policy codes), and `TOOL_ERROR_TEXT` is removed from
+  `tests/test_perception_guards.py`.
+- Removed the fixed `0.5` `persistence_drive` wall in `core/task_planning.py`; any failed step now stops the
+  plan immediately without executing later steps.
+- Removed `_default_summarizer` from `core/memory/digestion.py`; when the model cannot be reached at chat end,
+  nothing is written to `memories` and the ended episode (short-term events + conversation transcript snapshot)
+  is persisted in `LongTermMemory.pending_sessions` (and mirrored in `LifeHistoryStore.pending_development`),
+  surviving restarts without merging into later chats and digesting against its own transcript once a model
+  returns.
+- Deleted unused `core/stance.py` and orphaned helpers; dead learning observers in protected
+  `runtime/sessions/manager.py` are left untouched for later cleanup.
+
 ## Goal fix plan, Phase 8: cleanup and documentation
 
 - Remove the dead scripted code. The defense mechanisms (`core/defense_mechanisms.py`, their fixed

@@ -694,8 +694,6 @@ class TestAdminEndpoints:
             shell_tool_enabled=True,
             autonomy_level="high_risk",
             tools_workspace="/tmp/ws",
-            learning_max_questions_per_day=7,
-            learning_max_seconds_per_day=3600.0,
             metabolism_min_elapsed_days=2.0,
             owner_chat_id="123456789",
         )
@@ -729,8 +727,6 @@ class TestAdminEndpoints:
         assert saved.shell_tool_enabled is True
         assert saved.autonomy_level == "high_risk"
         assert saved.tools_workspace == "/tmp/ws"
-        assert saved.learning_max_questions_per_day == 7
-        assert saved.learning_max_seconds_per_day == 3600.0
         assert saved.metabolism_min_elapsed_days == 2.0
 
     def test_admin_config_empty_post_is_noop(

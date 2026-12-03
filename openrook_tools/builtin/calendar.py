@@ -12,6 +12,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any, Protocol
 
+from core.tool_failures import OperationalToolError
 from core.types import ToolCapability, ToolCategory, ToolResult
 from openrook_tools.executor import ToolHandler
 
@@ -64,16 +65,16 @@ class NullCalendarProvider:
     """Placeholder provider — returns an error for all calls."""
 
     def list_events(self, date: str, limit: int) -> list[CalendarEvent]:
-        raise RuntimeError("No calendar provider configured")
+        raise OperationalToolError("not_configured", "No calendar provider configured")
 
     def create_event(
         self, title: str, start: str, end: str,
         location: str = "", description: str = "",
     ) -> CalendarEvent:
-        raise RuntimeError("No calendar provider configured")
+        raise OperationalToolError("not_configured", "No calendar provider configured")
 
     def delete_event(self, event_id: str) -> bool:
-        raise RuntimeError("No calendar provider configured")
+        raise OperationalToolError("not_configured", "No calendar provider configured")
 
 
 # ---------------------------------------------------------------------------

@@ -4,21 +4,27 @@ After each conversation, analyze the emotional arc, extract patterns,
 and write distilled memories to long-term storage. Raw short-term data
 dies — only the residue survives.
 
-This module defines the digestion pipeline. Uses LLM for summarization
-when available, falls back to heuristic summarizer.
+This module defines the digestion pipeline. Uses the model (or an injected
+summarizer) for summarization; when the model cannot be reached, nothing is
+written and the episode stays pending in short-term memory to be digested later.
 """
 
 from __future__ import annotations
 
 import json
+import socket
+import ssl
+import urllib.error
 from core.clock import clock as time
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Callable
+from typing import TYPE_CHECKING, Any, Callable
 
 from config.loader import get_config
+from core.inference import CallCapReached, OptionalInferenceCooldown, is_transport_failure
+from core.inference_errors import ResearchBudgetExceeded, ResearchStudyLimit
 from core.types import EmotionalEvent, EventType, LongTermEntry
 from core.memory.short_term import ShortTermMemory
-from core.memory.long_term import LongTermMemory
+from core.memory.long_term import LongTermMemory, PENDING_SESSION_ATTEMPTS
 from core.memory.relationship import RelationshipMemory
 
 if TYPE_CHECKING:
@@ -49,6 +55,10 @@ def __getattr__(name: str):
 # Digestion output
 # ---------------------------------------------------------------------------
 
+PENDING_MODEL_UNREACHABLE = "model_unreachable"
+PENDING_UNUSABLE_ANSWER = "unusable_answer"
+
+
 @dataclass
 class DigestedSession:
     """Result of digesting a session's short-term memory."""
@@ -63,6 +73,73 @@ class DigestedSession:
     spike_events: list[EmotionalEvent] = field(default_factory=list)
     memories_written: int = 0
     energy_drain: float = 0.0
+    pending: bool = False
+    pending_reason: str = ""
+
+
+def _exception_causes(error: BaseException, *, limit: int = 6):
+    """Yield ``error`` and its explicit ``__cause__`` chain without cycling."""
+    seen: set[int] = set()
+    cur: BaseException | None = error
+    for _ in range(limit):
+        if cur is None or id(cur) in seen:
+            break
+        seen.add(id(cur))
+        yield cur
+        cur = cur.__cause__
+
+
+def _is_model_unreachable(error: BaseException) -> bool:
+    """Whether a failed model call never reached a model, by exception type alone.
+
+    Uses only exception classes, ``core.inference`` structured outcomes and
+    numeric HTTP status codes; never reads exception message text.
+    """
+    if isinstance(error, (OptionalInferenceCooldown, TimeoutError, ConnectionError)):
+        return True
+    if is_transport_failure(error):
+        return True
+
+    try:
+        from requests import exceptions as req_exceptions
+        req_transport: tuple[type[BaseException], ...] = (
+            req_exceptions.Timeout,
+            req_exceptions.ConnectionError,
+            req_exceptions.ChunkedEncodingError,
+        )
+        req_http: tuple[type[BaseException], ...] = (req_exceptions.HTTPError,)
+    except Exception:
+        req_transport = ()
+        req_http = ()
+
+    try:
+        import httpx
+        httpx_transport: tuple[type[BaseException], ...] = (
+            httpx.TimeoutException,
+            httpx.TransportError,
+        )
+    except Exception:
+        httpx_transport = ()
+
+    for cause in _exception_causes(error):
+        if isinstance(cause, (
+            OptionalInferenceCooldown,
+            TimeoutError,
+            ConnectionError,
+            socket.gaierror,
+            ssl.SSLError,
+            *req_transport,
+            *httpx_transport,
+        )):
+            return True
+        if isinstance(cause, urllib.error.URLError) and not isinstance(cause, urllib.error.HTTPError):
+            return True
+        if req_http and isinstance(cause, req_http):
+            response = cause.response
+            status = response.status_code if response is not None else None
+            if status is None or status in (408, 429) or status >= 500:
+                return True
+    return False
 
 
 # ---------------------------------------------------------------------------
@@ -76,55 +153,21 @@ LLMSummarizer = Callable[
 ]
 
 
-def _default_summarizer(
-    arc: list[dict[str, float]], events: list[EmotionalEvent]
-) -> tuple[str, str, list[str], list[str]]:
-    """Fallback summarizer when no LLM is available. Pure heuristic."""
-    if not events:
-        return ("Empty session.", "flat", [], [])
-
-    event_types = [e.event_type.value for e in events]
-    summary = f"Session with {len(events)} events: {', '.join(set(event_types))}"
-
-    # Arc label from valence trajectory
-    if len(arc) >= 2:
-        start_v = arc[0].get("valence", 0.5)
-        end_v = arc[-1].get("valence", 0.5)
-        if end_v - start_v > 0.15:
-            arc_label = "improving"
-        elif start_v - end_v > 0.15:
-            arc_label = "declining"
-        else:
-            arc_label = "stable"
-    else:
-        arc_label = "brief"
-
-    # Extract topics from event metadata
-    topics: list[str] = []
-    for e in events:
-        if "topic" in e.metadata:
-            t = e.metadata["topic"]
-            if t not in topics:
-                topics.append(t)
-
-    # Unresolved: conflicts without subsequent resolution
-    has_conflict = any(e.event_type == EventType.CONFLICT for e in events)
-    has_resolution = any(e.event_type == EventType.RESOLUTION for e in events)
-    unresolved = ["unresolved_conflict"] if has_conflict and not has_resolution else []
-
-    return (summary, arc_label, topics, unresolved)
-
-
 def _llm_summarizer(
     llm_client: LLMBackend,
     arc: list[dict[str, float]],
     events: list[EmotionalEvent],
     conversation_history: list[dict[str, str]] | None = None,
-) -> tuple[str, str, list[str], list[str]]:
-    """Use LLM for rich session summarization."""
+) -> tuple[tuple[str, str, list[str], list[str]] | None, str]:
+    """Use LLM for session summarization.
+
+    Returns ``(summary_tuple, "")`` on success, or ``(None, pending_reason)``
+    distinguishing ``PENDING_MODEL_UNREACHABLE`` (no model was reached) from
+    ``PENDING_UNUSABLE_ANSWER`` (a model answered with unusable output).
+    """
     template = get_config().digestion_prompt
     if not template:
-        return _default_summarizer(arc, events)
+        return None, PENDING_MODEL_UNREACHABLE
 
     # Format arc data
     arc_summary = []
@@ -161,24 +204,43 @@ def _llm_summarizer(
 
     try:
         result_text = llm_client.generate(prompt, "Analyze this session.")
-        result_text = result_text.strip()
+    except (ResearchBudgetExceeded, ResearchStudyLimit, CallCapReached):
+        raise
+    except Exception as exc:
+        if _is_model_unreachable(exc):
+            return None, PENDING_MODEL_UNREACHABLE
+        return None, PENDING_UNUSABLE_ANSWER
 
-        # Extract JSON from potential markdown wrapping
-        if "```json" in result_text:
-            result_text = result_text.split("```json")[1].split("```")[0].strip()
-        elif "```" in result_text:
-            result_text = result_text.split("```")[1].split("```")[0].strip()
+    if not isinstance(result_text, str):
+        return None, PENDING_UNUSABLE_ANSWER
+    result_text = result_text.strip()
+    if not result_text:
+        return None, PENDING_UNUSABLE_ANSWER
 
+    # Extract JSON from potential markdown wrapping
+    if "```json" in result_text:
+        result_text = result_text.split("```json")[1].split("```")[0].strip()
+    elif "```" in result_text:
+        result_text = result_text.split("```")[1].split("```")[0].strip()
+
+    try:
         data = json.loads(result_text)
+        if not isinstance(data, dict):
+            return None, PENDING_UNUSABLE_ANSWER
+        summary = str(data.get("summary") or "").strip()
+        if not summary:
+            return None, PENDING_UNUSABLE_ANSWER
         return (
-            data.get("summary", ""),
-            data.get("arc_label", ""),
-            data.get("topics", []),
-            data.get("unresolved_flags", []),
+            (
+                summary,
+                str(data.get("arc_label") or ""),
+                list(data.get("topics") or []),
+                list(data.get("unresolved_flags") or []),
+            ),
+            "",
         )
-    except (json.JSONDecodeError, KeyError, IndexError):
-        # Fall back to heuristic on parse failure
-        return _default_summarizer(arc, events)
+    except Exception:
+        return None, PENDING_UNUSABLE_ANSWER
 
 
 # ---------------------------------------------------------------------------
@@ -200,8 +262,9 @@ def digest_session(
 
     Steps:
     1. Analyze the emotional arc
-    2. Identify spike events for immediate heavy write
-    3. Summarize via LLM (or fallback heuristic)
+    2. Summarize via LLM (or injected summarizer); if no usable summary can be
+       obtained, write nothing and keep short-term memory pending for later
+    3. Identify spike events for immediate heavy write
     4. Compute trust delta (asymmetric)
     5. Write to long-term if confidence passes threshold
     6. Clear short-term memory
@@ -225,6 +288,27 @@ def digest_session(
         valence_drift=drift,
     )
 
+    # ---- Summarization: LLM or injectable; no local stand-in ----
+    summarized: tuple[str, str, list[str], list[str]] | None = None
+    pending_reason = ""
+    if llm_client is not None and summarizer is None:
+        summarized, pending_reason = _llm_summarizer(
+            llm_client, arc, events, conversation_history
+        )
+    elif summarizer is not None:
+        summarized = summarizer(arc, events)
+        if summarized is None or not str(summarized[0] or "").strip():
+            pending_reason = PENDING_UNUSABLE_ANSWER
+    else:
+        pending_reason = PENDING_MODEL_UNREACHABLE
+
+    if summarized is None or not str(summarized[0] or "").strip():
+        result.pending = True
+        result.pending_reason = pending_reason or PENDING_UNUSABLE_ANSWER
+        return result
+
+    summary, arc_label, topics, unresolved = summarized
+
     # ---- Spike events: bypass gradual, write heavy ----
     spike_events = [e for e in events if e.intensity >= _spike_threshold()]
     result.spike_events = spike_events
@@ -247,16 +331,6 @@ def digest_session(
             )
             long_term.store_spike(spike_entry)
             result.memories_written += 1
-
-    # ---- Summarization: LLM → injectable → heuristic fallback ----
-    if llm_client is not None and summarizer is None:
-        summary, arc_label, topics, unresolved = _llm_summarizer(
-            llm_client, arc, events, conversation_history
-        )
-    elif summarizer is not None:
-        summary, arc_label, topics, unresolved = summarizer(arc, events)
-    else:
-        summary, arc_label, topics, unresolved = _default_summarizer(arc, events)
 
     result.summary = summary
     result.emotional_arc_label = arc_label
@@ -313,6 +387,62 @@ def digest_session(
     short_term.clear()
 
     return result
+
+
+def digest_pending_sessions(
+    long_term: LongTermMemory,
+    *,
+    llm_client: LLMBackend | None = None,
+    summarizer: LLMSummarizer | None = None,
+    relationship_memory: RelationshipMemory | None = None,
+    limit: int | None = None,
+    max_attempts: int = PENDING_SESSION_ATTEMPTS,
+) -> list[tuple[dict[str, Any], DigestedSession]]:
+    """Digest waiting ended-session episodes against their own saved transcripts.
+
+    Each pending episode is reconstructed into an isolated ``ShortTermMemory``
+    so it is never merged into another conversation. Episodes whose digest
+    succeeds are deleted from ``pending_sessions``. An attempt is counted only
+    when a model was actually reached and returned unusable output; a pass in
+    which no model could be reached leaves the episode ``waiting`` with its
+    attempt count unchanged, rotates it behind younger waiting episodes, and
+    stops the pass.
+    """
+    if llm_client is None and summarizer is None:
+        return []
+    waiting = long_term.list_pending_sessions(status="waiting", queue_order=True)
+    if limit is not None:
+        waiting = waiting[: max(0, limit)]
+    digested: list[tuple[dict[str, Any], DigestedSession]] = []
+    for episode in waiting:
+        isolated = ShortTermMemory()
+        isolated.restore_state(episode["short_term"])
+        if not isolated.all():
+            long_term.delete_pending_session(episode["episode_id"])
+            continue
+        res = digest_session(
+            isolated,
+            long_term,
+            source_person=episode["source_person"],
+            relationship_memory=relationship_memory,
+            summarizer=summarizer,
+            llm_client=llm_client,
+            conversation_history=episode["conversation_history"],
+            spikes_already_stored=episode["spikes_already_stored"],
+        )
+        if res.pending:
+            if res.pending_reason == PENDING_UNUSABLE_ANSWER:
+                long_term.mark_pending_session_attempt(
+                    episode["episode_id"],
+                    reason=res.pending_reason,
+                    max_attempts=max_attempts,
+                )
+            else:
+                long_term.defer_pending_session(episode["episode_id"])
+            break
+        long_term.delete_pending_session(episode["episode_id"])
+        digested.append((episode, res))
+    return digested
 
 
 # ---------------------------------------------------------------------------

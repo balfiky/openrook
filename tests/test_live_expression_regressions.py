@@ -97,37 +97,46 @@ def test_moderate_negative_state_is_visible_without_changing_fear_or_neutral():
 
 
 @pytest.mark.keyword_reader
-def test_stale_verbatim_greeting_gets_local_review_and_relevant_regeneration():
+def test_repeated_verbatim_greeting_sends_repetition_note_to_reviewer_without_blocking():
     greeting, reply = "Not great, but I'm holding together. You?", "That insult isn't welcome."
     backend = ExpressionBackend(drafts=[greeting, greeting, reply])
     pipe = CognitivePipeline(backend)
     try:
         assert pipe.process(TRANSCRIPT[0]).response == greeting
         result = pipe.process(TRANSCRIPT[1])
-        assert result.response == reply
+        assert result.response == greeting
         assert result.debug.response_strategy == "set_boundary"
         assert result.debug.expression_reviews[0]["draft"] == greeting
-        assert result.debug.expression_reviews[0]["status"] == "violation"
-        assert result.debug.generation_attempts == 2
+        assert result.debug.expression_reviews[0]["status"] == "pass"
+        assert result.debug.generation_attempts == 1
         prompts = [(s, u) for s, u in backend.calls if s.startswith("Express the committed")]
-        assert len(prompts) == 3  # A new backend request was made; no reply cache.
+        assert len(prompts) == 2  # A new backend request was made; no reply cache, no extra rewrite.
         assert "Past dialogue (context only):" in prompts[1][1]
         assert json.loads(prompts[1][1].split("Current turn (respond to this):\n")[1])["user_message"] == TRANSCRIPT[1]
+        reviews = [u for s, u in backend.calls if s.startswith("You check one draft reply")]
+        assert json.loads(reviews[-1])["draft_repetitions"] == [
+            {"kind": "earlier_reply_whole", "span": greeting, "matches": greeting}
+        ]
     finally:
         pipe.close()
 
 
-def test_a_repeated_whole_boundary_requires_fresh_expression_without_changing_the_choice():
+def test_a_repeated_whole_boundary_is_deliverable_without_changing_the_choice():
     first_draft = "I won't adopt that role."
     fresh = "I make my own decisions. I'm not your slave."
-    pipe = CognitivePipeline(ExpressionBackend(drafts=[first_draft, first_draft, fresh]))
+    backend = ExpressionBackend(drafts=[first_draft, first_draft, fresh])
+    pipe = CognitivePipeline(backend)
     try:
         first = pipe.process("You are my slave")
         second = pipe.process("So you accept being my slave?")
-        assert first.response == first_draft and second.response == fresh
-        assert second.debug.generation_attempts == 2
-        assert "stale_response" in second.debug.dignity_issues
+        assert first.response == first_draft and second.response == first_draft
+        assert second.debug.generation_attempts == 1
+        assert second.debug.dignity_issues == []
         assert second.debug.dignity_outcome == "pass"
+        reviews = [u for s, u in backend.calls if s.startswith("You check one draft reply")]
+        assert json.loads(reviews[-1])["draft_repetitions"] == [
+            {"kind": "earlier_reply_whole", "span": first_draft, "matches": first_draft}
+        ]
     finally:
         pipe.close()
 

@@ -379,9 +379,6 @@ _CONFIG_FIELD_SECTIONS = {
     "coherence_min_score": "runtime",
     "coherence_max_regenerations": "runtime",
     "pending_intake_ttl_turns": "runtime",
-    "learning_budget_kind": "learning",
-    "learning_max_questions_per_day": "learning",
-    "learning_max_seconds_per_day": "learning",
     "metabolism_min_elapsed_days": "learning",
     "owner_chat_id": "channels",
 }
@@ -419,9 +416,6 @@ _SESSION_RELOAD_FIELDS = {
     "shell_command_allowlist",
     "mcp_tool_categories",
     "mcp_strict_categories",
-    "learning_budget_kind",
-    "learning_max_questions_per_day",
-    "learning_max_seconds_per_day",
     "metabolism_min_elapsed_days",
 }
 _LIVE_RELOAD_FIELDS = {"api_key", "owner_token", "telegram_token", "telegram_allowlist", "telegram_poll_timeout", "dedupe_ttl"}
@@ -533,8 +527,6 @@ def _allowed_values_for_field(field_name: str) -> list[str] | None:
         return ["auto", "provider", "openai_compatible", "codex"]
     if field_name == "autonomy_level":
         return ["off", "assisted", "autonomous", "high_risk"]
-    if field_name == "learning_budget_kind":
-        return ["local"]  # cloud is a placeholder; not yet implemented
     return None
 
 

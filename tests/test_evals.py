@@ -476,8 +476,9 @@ class TestIntegrationScenarios:
         assert result.passed, _failures(result)
         assert result.metrics.tool_call_count == 0
 
-    def test_proactive_suppressed_calm(self):
+    def test_proactive_calm_wake_decision(self):
         scenario = proactive_scenarios()[0]
+        assert scenario.id == "proactive_calm_wake_decision"
         result = run_scenario(scenario)
         assert result.passed, _failures(result)
 

@@ -42,9 +42,9 @@ def packaged_configuration():
         yield
 
 
-# A two-word echo of the user is no longer a copy (see the review contract); the
-# drafts here are ones the structural checks still rule out.
-@pytest.mark.parametrize("draft", ["Not great, but I'm holding up. You?", "", "[[SILENCE]]"])
+# Non-speech drafts that the structural checks rule out still spend bounded
+# fresh attempts and never turn into silence.
+@pytest.mark.parametrize("draft", ["success | used_percent=22.84", "", "[[SILENCE]]"])
 def test_no_deliverable_output_spends_bounded_fresh_attempts_and_never_becomes_silence(draft):
     result, debug = deliver(CASES["replay15/2"], ExpressionBackend(drafts=[draft]))
     assert not result.response and not result.deliberate_silence
@@ -55,8 +55,22 @@ def test_no_deliverable_output_spends_bounded_fresh_attempts_and_never_becomes_s
         PipelineResponse(result.response, debug).raise_for_backend_failure()
 
 
+def test_repeated_earlier_reply_is_deliverable_without_extra_rewrite():
+    repeated = "Not great, but I'm holding up. You?"
+    assert {"role": "assistant", "content": repeated} in CASES["replay15/2"]["history"]
+    backend = ExpressionBackend(drafts=[repeated])
+    result, debug = deliver(CASES["replay15/2"], backend)
+    assert result.response == repeated and not result.deliberate_silence
+    assert debug.delivery_outcome == "delivered"
+    assert debug.generation_attempts == 1
+    review_calls = [msg for sys_p, msg in backend.calls if sys_p.startswith("You check one draft reply")]
+    assert review_calls
+    payload = json.loads(review_calls[-1])
+    assert {"kind": "earlier_reply_whole", "span": repeated, "matches": repeated} in payload["draft_repetitions"]
+
+
 def test_required_fresh_generation_is_not_blocked_by_optional_cooldown():
-    backend = ExpressionBackend(drafts=["Not great, but I'm holding up. You?", "I heard you."])
+    backend = ExpressionBackend(drafts=["[[SILENCE]]", "I heard you."])
     for _ in range(2):
         with pytest.raises(requests.ReadTimeout), model_call("regeneration", optional=True, backend=backend):
             raise requests.ReadTimeout("offline")
@@ -67,12 +81,10 @@ def test_required_fresh_generation_is_not_blocked_by_optional_cooldown():
 @pytest.mark.keyword_reader
 def test_required_retry_backend_failure_keeps_its_exception_and_diagnostics():
     failure = requests.ReadTimeout("offline transport failure")
-    stale = "Not great, but I'm holding up. You?"
-    pipe = CognitivePipeline(ExpressionBackend(drafts=[stale, failure]),
+    pipe = CognitivePipeline(ExpressionBackend(drafts=["[[SILENCE]]", failure]),
                              runtime_config=RuntimeConfig(appraisal_use_llm=False))
     try:
         pipe.restore_conversation_history(CASES["replay15/2"]["history"])
-        assert {"role": "assistant", "content": stale} in CASES["replay15/2"]["history"]
         result = pipe.process(CASES["replay15/2"]["user"], "fixture")
         assert result.debug.delivery_outcome == "backend_failure" and result.backend_error is failure
         assert result.debug.generation_attempts == len(result.debug.llm_calls) == 3

@@ -3,11 +3,10 @@
 Handles:
   1. Short-term memory records for tool executions
   2. Long-term memory writes for salient tool episodes
-  3. Self-observations from tool behavior
-  4. Unresolved items from tool failures
-  5. Trust deltas from tool outcomes
+  3. Unresolved items from tool failures
+  4. Trust deltas from tool outcomes
 
-All logic is deterministic — zero LLM calls.
+All logic is deterministic — zero LLM calls. No scripted self-labels are written.
 """
 
 from __future__ import annotations
@@ -18,6 +17,7 @@ from dataclasses import dataclass, field
 from core.clock import datetime
 from datetime import timezone
 
+from core.tool_appraisal import is_refused_tool_result
 from core.tool_failures import (
     is_operational_tool_failure,
     operational_issue_summary,
@@ -32,7 +32,6 @@ from core.types import (
     TaskStatus,
     TaskTrace,
     ToolCategory,
-    ToolDecision,
     ToolObservation,
     ToolResult,
     UnresolvedItem,
@@ -177,57 +176,7 @@ def create_long_term_entry(
 
 
 # ---------------------------------------------------------------------------
-# 3. Self-observations from tool behavior
-# ---------------------------------------------------------------------------
-
-def derive_tool_self_observations(
-    result: ToolResult,
-    observation: ToolObservation,
-    category: ToolCategory,
-    action_vars: ActionVariables,
-    decision: ToolDecision | None,
-    failure_count: int = 0,
-) -> list[tuple[str, float, str]]:
-    """Derive self-observations from tool behavior.
-
-    Returns list of (trait, value, context) tuples for the self-profile.
-    """
-    obs: list[tuple[str, float, str]] = []
-
-    if result.success:
-        # Methodical: successful read/search
-        if category in (ToolCategory.READ_ONLY, ToolCategory.COGNITIVE):
-            obs.append(("methodical", 0.6, f"tool_success:{result.tool_name}"))
-        # Decisive: destructive action completed
-        if category == ToolCategory.DESTRUCTIVE:
-            obs.append(("decisive", 0.7, f"destructive_success:{result.tool_name}"))
-        # Technically competent: any success
-        obs.append(("technically_competent", 0.5, f"tool_success:{result.tool_name}"))
-        # Reckless: acted with high risk tolerance on a write/destructive
-        if category in (ToolCategory.WRITE, ToolCategory.DESTRUCTIVE):
-            if action_vars.risk_tolerance > 0.7:
-                obs.append(("reckless", action_vars.risk_tolerance, f"high_risk:{result.tool_name}"))
-    elif not is_operational_tool_failure(result):
-        # Frustrated: failure
-        obs.append(("frustrated", 0.5, f"tool_failure:{result.tool_name}"))
-        # Persistent: kept trying after failures
-        if failure_count >= 2:
-            obs.append(("persistent", 0.6, f"repeated_failure:{result.tool_name}"))
-
-    # Hesitant: decided to clarify instead of act
-    if decision and decision.decision == "clarify":
-        obs.append(("hesitant", 0.4, f"clarified_first:{decision.intent.tool_name if decision.intent else 'unknown'}"))
-
-    # Avoidant: refused or deferred
-    if decision and decision.decision in ("refuse", "defer"):
-        obs.append(("avoidant", 0.5, f"{decision.decision}:{decision.intent.tool_name if decision.intent else 'unknown'}"))
-
-    # Cap at 3 per turn
-    return obs[:3]
-
-
-# ---------------------------------------------------------------------------
-# 4. Unresolved items from tool outcomes
+# 3. Unresolved items from tool outcomes
 # ---------------------------------------------------------------------------
 
 def create_tool_unresolved_item(
@@ -240,7 +189,7 @@ def create_tool_unresolved_item(
 
     Sources:
       - tool_failure: execution error
-      - blocked_action: permission/environment block
+      - blocked_action: refused receipt (from structured receipt metadata)
       - incomplete_task: tool ran but produced no useful output
     """
     if result.success and result.output.strip():
@@ -249,10 +198,7 @@ def create_tool_unresolved_item(
         return None
 
     error_msg = result.error or ""
-    is_block = any(
-        kw in error_msg.lower()
-        for kw in ["permission", "denied", "forbidden", "not allowed", "blocked"]
-    )
+    is_block = is_refused_tool_result(result)
 
     if is_block:
         source = "blocked_action"
@@ -345,8 +291,8 @@ def create_task_unresolved_item(
     """Create an unresolved item from an incomplete or blocked plan.
 
     Sources:
-      - task_incomplete: plan had failures but partially completed
-      - task_blocked: plan blocked due to low persistence
+      - task_incomplete: plan stopped at a failed step
+      - task_blocked: plan blocked by authorization gate
     """
     if plan.status == TaskStatus.COMPLETED and task_trace.steps_failed == 0:
         return None  # fully successful — nothing unresolved
@@ -379,44 +325,6 @@ def create_task_unresolved_item(
         intensity=min(1.0, intensity),
         decay_rate=decay,
     )
-
-
-def derive_task_self_observations(
-    plan: TaskPlan,
-    task_trace: TaskTrace,
-    action_vars: ActionVariables,
-) -> list[tuple[str, float, str]]:
-    """Derive self-observations from multi-step task behavior.
-
-    Returns list of (trait, value, context) tuples.
-    """
-    obs: list[tuple[str, float, str]] = []
-
-    if plan.status == TaskStatus.COMPLETED and task_trace.steps_failed == 0:
-        # Completed a multi-step plan cleanly
-        obs.append(("methodical", 0.7, f"plan_complete:{plan.id}"))
-        # Decisive if any destructive steps
-        for step in plan.steps:
-            if step.tool_name.startswith("fs.delete") or step.tool_name.startswith("calendar.delete"):
-                obs.append(("decisive", 0.6, f"destructive_plan_step:{step.tool_name}"))
-                break
-
-    if task_trace.continued_after_failure:
-        obs.append(("persistent", 0.7, f"continued_after_failure:{plan.id}"))
-
-    if plan.status == TaskStatus.FAILED:
-        obs.append(("frustrated", 0.5, f"plan_failed:{plan.id}"))
-
-    if plan.status == TaskStatus.BLOCKED:
-        obs.append(("hesitant", 0.4, f"plan_blocked:{plan.id}"))
-
-    if action_vars.risk_tolerance > 0.7 and any(
-        s.tool_name.startswith(("fs.write", "fs.delete", "shell."))
-        for s in plan.steps
-    ):
-        obs.append(("reckless", action_vars.risk_tolerance, f"risky_plan:{plan.id}"))
-
-    return obs[:3]
 
 
 def create_task_long_term_entry(

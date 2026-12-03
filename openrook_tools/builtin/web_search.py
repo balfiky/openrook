@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from typing import Any, Protocol
 
+from core.tool_failures import OperationalToolError
 from core.types import ToolCapability, ToolCategory, ToolResult
 from openrook_tools.executor import ToolHandler
 
@@ -50,13 +51,13 @@ class NullWebProvider:
     """Placeholder provider — returns an error for all calls."""
 
     def search(self, query: str, limit: int) -> list[dict[str, str]]:
-        raise RuntimeError("No web provider configured")
+        raise OperationalToolError("not_configured", "No web provider configured")
 
     def fetch(self, url: str) -> str:
-        raise RuntimeError("No web provider configured")
+        raise OperationalToolError("not_configured", "No web provider configured")
 
     def extract_text(self, url: str) -> str:
-        raise RuntimeError("No web provider configured")
+        raise OperationalToolError("not_configured", "No web provider configured")
 
 
 # ---------------------------------------------------------------------------

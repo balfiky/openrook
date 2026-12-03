@@ -16,9 +16,8 @@ model. Five state categories plus deliberation and safety:
 - **identity** — immutable setup birth/provenance and one persisted developing
   self: traits, dispositions, values, opinions with reasons/confidence, ongoing
   interests, own tastes, attitudes toward people, style and learned drive baselines
-- **self-evolution** — wall-clock metabolism, theme→belief promotion,
-  drive-gap detection, open-question lifecycle, ask-user surfacing
-  (LearningBudget)
+- **self-evolution** — grounded two-lane self development (`DevelopingSelf`),
+  wall-clock drive metabolism, and pending-episode digestion
 - **skills** — imported, `applies_when`-filtered trigger-time loading; offered
   to the character as know-how it may use, with the offer and the use recorded
 - **affective state** — six emotion modulators with deterministic decay,
@@ -171,8 +170,8 @@ work done in the reply: it reaches no tool selection at all. A tool-calling
 request the backend fails as unsupported or at the transport level is not
 repeated in the turn and pauses selection for ten turns.
 A routine turn needs three calls: the reading, one expression and its review.
-A finding leads to one reviewed rewrite, two for a critical finding or uniformly
-stale drafts; a rewrite costs one base call, and its review comes out of the
+A finding leads to one reviewed rewrite, two for a critical finding;
+a rewrite costs one base call, and its review comes out of the
 review allowance. There is no mandatory social deliberation.
 Conversational self-intent estimates share the reading call; retained
 sources supply candidates even when the reading is unavailable. Independent
@@ -321,21 +320,25 @@ crosses a fixed limit is never delivered, whichever check found it. The reviewer
 prompt is abstract and prescribes no personality. An unavailable review is
 `unknown`: the best candidate is still delivered and the cause recorded.
 
-**Local checks compare structure only** (`core/dignity.py::local_issues`): a whole
-or opening copy of the user's message, of four words or more; a whole repeat of
-any earlier reply of the chat, at every length; a long repeated span; copied
-contract text or a dump of the private controls; receipt syntax; an empty reply;
-a percentage the receipts do not carry and the user did not write; and, while no
-review cleared the draft, a block that presents as output a part of what an
-attempt that did not succeed (a failed or refused receipt, or an intent the
-arbiter did not let run) was given or asked for. Any other block no receipt
-returned is a note for the reviewer, never a local finding: an ordinary code
-reply survives an unavailable review with its code. They count
-words by script, so the same thresholds hold where no spaces are written, and
-they read no vocabulary in any language. A unique session reply ledger survives
-hot-history trimming and persistence/restart outside model prompts, and clears
-with the chat. What the turn's own evidence carries (a tool's output, a recalled
-memory, the user's words, a freshly measured figure) is not a repeat.
+**Local checks cover things that are not speech only** (`core/dignity.py::local_issues`):
+copied contract text or a dump of the private controls (not the owner's letter);
+receipt syntax; reserved control markers; an empty reply; a percentage the
+receipts do not carry and the user did not write; and, while no review cleared
+the draft, a block that presents as output a part of what an attempt that did
+not succeed (a failed or refused receipt, or an intent the arbiter did not let
+run) was given or asked for. Copies of the user's message and repeats of earlier
+replies never block delivery, lower rank or earn an extra rewrite; instead
+`core/dignity.py::draft_repetitions` hands them (except requested copies and
+content carried by the turn's evidence) to the reviewer as structured data
+(`draft_repetitions`). Any other block no receipt returned is likewise a note
+for the reviewer, never a local finding: an ordinary code reply survives an
+unavailable review with its code. They count words by script, so the same
+thresholds hold where no spaces are written, and they read no vocabulary in any
+language. A unique session reply ledger survives hot-history trimming and
+persistence/restart outside model prompts, and clears with the chat, to feed
+`draft_repetitions`. What the turn's own evidence carries (a tool's output, a
+recalled memory, the user's words, a freshly measured figure) is not reported as
+a repeat.
 
 **Truthful execution is a fixed limit without vocabulary.** Whether a sentence
 claims an action or result is the reviewer's judgement, and a reply flagged for
@@ -509,45 +512,41 @@ canonical store is SQLite at
 deferred projections, not the source of truth.
 
 Identity mutations require an LLM digest. Each ingest batch (experience
-row, belief/drive/trait changes, theme reinforcement, emitted open
-questions) is applied in a single transaction — a mid-batch failure
-rolls back cleanly. Revision inference is prepared before acquiring the write
-transaction, so slow inference does not lock out concurrent readers. Legacy
-theme signatures are reconciled without losing reinforcement or references.
-If the LLM digest fails, the experience event is
-still recorded (marked `undigested`) but no beliefs or drives are mutated; an
-`undigested_experience` open question asks the operator to re-ingest
-when a model is available. Nothing stands in for the digest: the keyword
-digest and its opt-in are removed. An episode of the character's own
-conversations that no model digested is kept whole (`pending_development`)
-and digested once, later ([Phase 4](development/phase4-development.md)).
+row, grounded `DevelopingSelf` consolidation, drive/evolution events) is applied
+in a single transaction — a mid-batch failure rolls back cleanly. If the LLM
+digest fails, nothing is invented locally: a document is recorded (marked
+`undigested`) without mutating identity, while an episode or a shared text
+(`runtime/learning_intake.py`, via `development_only`) is kept whole in
+`pending_development` and digested once, later ([Phase 4](development/phase4-development.md)).
+Similarly, post-session memory digestion (`core/memory/digestion.py`) has no
+local summary stand-in: when the model cannot be reached, nothing is written to
+long-term memory and the episode stays pending in short-term memory.
 
 Core records:
 
 | Record | Purpose |
 |---|---|
 | `experience_events` | what OpenRook encountered: title, source, participants, summary, salience, emotional impact |
-| `evolution_events` | what changed afterward: belief, drive, self-trait, worldview/future behavior |
-| `beliefs` / `belief_revisions` | current worldview statements plus before/after revision history |
+| `evolution_events` | what changed afterward (drive and developing-self changes; legacy belief/future_behavior rows stay in storage as history only) |
+| `beliefs` / `belief_revisions` | legacy worldview rows preserved as read-only history for the Life History page; no longer written or fed into normal-chat prompts or decisions |
 | `drive_states` / `drive_changes` | authored/learned motivation values, developing baselines and change log |
-| `theme_signatures` | recurring topic signatures with reinforcement count + accrued weight; promote to beliefs at threshold |
-| `open_questions` | epistemic gaps surfaced by reflection (contradiction / low_confidence / drive_gap), with status lifecycle |
-| `identity_state` | single-row constitution + last-updated timestamp |
+| `theme_signatures` | legacy table preserved for history; no longer populated or consolidated |
+| `open_questions` | legacy table preserved for history on the Life History page; no longer emitted or fed into normal-chat prompts, proposals or decisions |
+| `identity_state` | single-row owner's letter + last-updated timestamp |
 | `metabolism_state` | single-row last-decay timestamp for the rate-limited tick |
 | `genesis_marker` | first-creation provenance hash for the soul and birth drives |
 | `developing_self` | immutable birth payload/provenance and consolidated effective self |
 | `self_evidence` | grounded proposals, source references and evidence weights, deduplicated per facet/material/quote |
 | `self_changes` | every accepted change of the self: lane, kind, size, before/after, reason, quote and experience; and each rewrite of its own description |
-| `pending_development` | episodes of its own conversations that no model has digested yet, kept whole under their occurrence id: waiting, failed after three attempts, or dropped (entry only) past the bound |
+| `pending_development` | episodes and shared texts no model has digested yet, kept whole under their occurrence id: waiting, failed after three attempts, or dropped (entry only) past the bound |
 
 The admin console exposes this as `/admin` → **Life**: summary counts,
-an evolution snapshot, experience ledger, evolution timeline, beliefs, and
-drives. The snapshot is deterministic and operator-facing: first/latest
-experience, strongest drive drift, dominant drive pressure, and change-type
-mix. This is the observability surface for character drift. Runtime sessions
-also load a compact prompt slice from this store — current beliefs, shifted
-drives, and recent evolution events — so normal chat can be shaped by
-identity-level experience without sending raw source material every turn.
+an evolution snapshot, experience ledger, evolution timeline, historical beliefs
+and open questions, and drives. The snapshot is deterministic and operator-facing:
+first/latest experience, strongest drive drift, dominant drive pressure, and
+change-type mix. Runtime sessions load only the owner's letter (once read) and
+shifted drives from Life History into the reply prompt; beliefs, opinions,
+interests, and ongoing questions come solely from `DevelopingSelf` (`runtime/developing_self.py`).
 
 Phase 2a adds `runtime/developing_self.py` as the consolidated self in this store.
 Digestion receives the current self and records its revision/hash. A single
@@ -594,60 +593,41 @@ and retirement of remaining legacy diagnostics are later-phase work.
 
 ## Self-Evolution Model
 
-The Life History store is the substrate; a small set of mechanics turns it
-from a write-only ledger into an evolving record. Code entry points:
-`runtime/life_history.py`, `core/dual_process/tool_loop.py`,
-`runtime/learning_budget.py`, `core/self_intent.py`.
+The Life History store and `DevelopingSelf` (`runtime/developing_self.py`) hold
+the character's evolving record. Code entry points: `runtime/life_history.py`,
+`runtime/developing_self.py`, `core/dual_process/tool_loop.py`, `core/self_intent.py`.
 
 **The owner's letter (formerly the constitution).** A single-row `identity_state`
 table holds the owner's letter (≤2000 chars). Saving a changed letter offers it to the
 character like a document; if it decides to read it, it is digested as an experience
 (`owner_letter`) and the character's own view (`stance`) is recorded. Only a letter that
-was read reaches the prompt ("A letter from the owner (private)", with that stance, no
-instruction), and it is private like the controls. Endpoints:
+was read reaches the prompt (`## A letter from the owner`, with that stance and no
+instruction). The letter is something the character read, not a hidden instruction:
+whether it speaks of or quotes the letter is governed by its openness choice. Endpoints:
 `GET/PUT /admin/identity/constitution`. UI: textarea + Save Letter on the Life page.
 
 **Metabolism tick.** A `metabolism_state` row tracks `last_decay_at`. On
 each session start (and via the operator endpoint
 `POST /admin/life/metabolism/tick`), the runtime calls `wall_clock_decay`,
-rate-limited to ≥1 day elapsed. When it fires, it:
+rate-limited to ≥1 day elapsed. When it fires, it decays drive deviations from
+learned baselines with a 30-day half-life; consolidated self development does
+not reset to birth, and stored legacy `beliefs` and `theme_signatures` rows are
+left untouched as history.
 
-1. Decays belief confidences and drive deviations from learned baselines with a
-   30-day half-life; consolidated self development does not reset to birth.
-2. Revokes beliefs whose confidence falls below 0.2 (matching the
-   contradiction-revision threshold).
-3. Decays `theme_signatures.accrued_weight` so saturated themes can drift
-   back into the low-confidence emission window.
-4. Runs `consolidate_themes`, which promotes strong recurring theme
-   signatures (≥5 reinforcements, weight ≥0.7) to beliefs and emits
-   open-question rows for weaker recurring themes (≥3 reinforcements,
-   weight in [0.3, 0.7)) and for drives running ≥0.2 below baseline.
+**Legacy open-questions history.** Existing rows in `open_questions` remain in
+SQLite so the owner's Life History page and admin endpoints
+(`GET /admin/life/open-questions`, `POST /admin/life/open-questions/{id}/abandon`,
+`POST /admin/life/open-questions/{id}/resolve`) can still view and close them as
+history. The normal app no longer emits scripted open questions, enforces no
+daily question quota, and never feeds `open_questions` into prompts, proposals,
+or decisions. What the character believes and wants to ask comes solely from
+`DevelopingSelf` (opinions with reasons, interests with ongoing questions).
 
-**Open questions queue.** A separate `open_questions` table holds epistemic
-gaps surfaced by reflection. Three emission paths:
-
-| Source kind | Trigger |
-|---|---|
-| `contradiction` | `revise_beliefs_against_evidence` reduces a belief's confidence on contradicting evidence — classified by one batched LLM call over token-overlap-prefiltered candidate beliefs (contradicts / supports / unrelated); without a usable model answer nothing is revised |
-| `low_confidence` | `consolidate_themes` finds a recurring theme below the promotion threshold |
-| `drive_gap` | `_detect_drive_gaps` finds a drive running well below baseline |
-
-Each row has a status (`open` / `pursuing` / `resolved` / `abandoned`),
-a priority, an optional target drive, and a deduplication signature so
-re-running reflection is idempotent. Endpoints:
-`GET /admin/life/open-questions` (with `?status=` filter and counts
-breakdown), `POST /admin/life/open-questions/{id}/abandon`,
-`POST /admin/life/open-questions/{id}/resolve`. UI: Life page panel with
-counts + Abandon button per question.
-
-**Conversational curiosity (Phase 2b).** Life History projects open/pursuing
-questions before choice. Their stored priority and current authored/learned drive
-provide motivation; there is no fixed elevated-drive threshold in chat. They
-compete with user work, self interests, goals and rest through willingness.
-Only selected content reaches expression, with no appended question, surfacing
-quota or post-generation agenda decision. Existing learning budgets and the
-standalone legacy surface selector remain available to their diagnostic callers;
-the pipeline's dead selector/formatter and pending-question state are removed.
+**Tool appraisal and running plans.** Tool outcomes (`core/tool_appraisal.py`,
+`core/tool_memory.py`) record no scripted self-labels and never read tool error
+text for English words; mood effects and blocked unresolved items come solely
+from structured receipt outcomes and refusal metadata. A running multi-step plan
+(`core/task_planning.py`) stops at any failed step without running later steps.
 
 Bounded research experiments separately use `evals/study_budget.py` for durable
 study-wide request, tool, token-reservation, declared-price, and elapsed-time limits.

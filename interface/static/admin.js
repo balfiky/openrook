@@ -55,9 +55,6 @@ const state = createSurfaceState({
       ["pending_intake_ttl_turns", "Pending Intake TTL", "number"],
     ],
     learning: [
-      ["learning_budget_kind", "Budget Kind", "select"],
-      ["learning_max_questions_per_day", "Max Questions Per Day", "number"],
-      ["learning_max_seconds_per_day", "Max Learning Seconds Per Day", "number"],
       ["metabolism_min_elapsed_days", "Metabolism Min Elapsed Days", "number"],
     ],
     models: [
@@ -116,9 +113,6 @@ const state = createSurfaceState({
     "autonomy_level",
     "tools_workspace",
     "shell_tool_enabled",
-    "learning_budget_kind",
-    "learning_max_questions_per_day",
-    "learning_max_seconds_per_day",
     "metabolism_min_elapsed_days",
   ];
 

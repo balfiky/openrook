@@ -393,10 +393,11 @@ class TestCognitivePipeline:
         )
         result = pipe.process("Tell me how this context should shape your answer.", user_id="alice")
 
-        assert result.debug.life_history_context["beliefs"][0]["key"] == "autonomy"
+        assert result.debug.life_history_context.get("beliefs") == []
         assert "continuous_state" in backend.last_system_prompt
         assert "personality" in backend.last_system_prompt
-        assert "Autonomy grows through retained experience" in backend.last_system_prompt
+        assert "Autonomy grows through retained experience" not in backend.last_system_prompt
+        assert "curiosity: 0.61 (+0.11)" in backend.last_system_prompt
         assert result.debug.life_influence.curiosity_pressure == pytest.approx(0.11)
         pipe.close()
 
@@ -431,7 +432,9 @@ class TestCognitivePipeline:
 
         assert queries[-1] == "Tell me about loneliness and repair."
         assert result.debug.character_vector is not None
-        assert result.debug.character_vector.formative_experiences[0]["subject"] == "loneliness"
+        assert result.debug.character_vector.beliefs == []
+        assert result.debug.character_vector.formative_experiences == []
+        assert "Loneliness changes how repair is interpreted." not in backend.last_system_prompt
         pipe.close()
 
     def test_life_history_context_feature_toggle_removes_context_and_influence(self):

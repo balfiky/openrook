@@ -110,11 +110,16 @@ def settle(dynamics: RelationshipDynamics, personality: Personality, state: Deci
     return settled
 
 
-def own_matters(current_self: dict, context: dict, energy: float) -> tuple[Matter, ...]:
-    """The character's own subjects: its interests, open questions and goals, as its retained self has them."""
-    kinds = {"interests": INTEREST, "questions": QUESTION, "goals": GOAL, "opinions": "opinion"}
+def own_matters(current_self: dict, context: dict, energy: float,
+                *, include_questions: bool = False) -> tuple[Matter, ...]:
+    """The character's own subjects: its interests, opinions and goals, as its retained self has them."""
+    kinds = (
+        {"interests": INTEREST, "questions": QUESTION, "goals": GOAL, "opinions": "opinion"}
+        if include_questions
+        else {"interests": INTEREST, "goals": GOAL, "opinions": "opinion"}
+    )
     matters = []
-    for ref, record in conversation_sources(current_self, context, energy).items():
+    for ref, record in conversation_sources(current_self, context, energy, include_questions=include_questions).items():
         kind = kinds.get(record["domain"])
         if kind is None or record.get("negative") or not record["strength"]:
             continue

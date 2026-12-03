@@ -349,11 +349,11 @@ def test_applies_when_filters_skills_in_chat_context(uat_server):
 
 
 # ---------------------------------------------------------------------------
-# Ask-user surfacing (Sprint 5)
+# Legacy open questions stay history only (never surface in chat)
 # ---------------------------------------------------------------------------
 
 
-def test_open_question_surfaces_in_chat_and_marks_pursuing(uat_server):
+def test_legacy_open_questions_do_not_surface_in_chat(uat_server):
     qid = _seed_open_question(
         uat_server,
         prompt="What does autonomy mean to you in collaborative work?",
@@ -374,50 +374,25 @@ def test_open_question_surfaces_in_chat_and_marks_pursuing(uat_server):
         )
     )
     effects = first["debug"].get("life_influence_effects") or {}
-    assert int(effects.get("open_question_surfaced", 0)) == qid, (
-        f"Expected question {qid} surfaced; effects={effects!r}"
+    assert "open_question_surfaced" not in effects, (
+        f"Legacy open question should not surface in chat; effects={effects!r}"
     )
-    assert "wondering" in first["response"].lower(), (
-        f"Surfacing follow-up missing from response: {first['response']!r}"
-    )
-    assert "autonomy mean to you in collaborative work" in first["response"]
+    assert first["debug"]["life_history_context"].get("questions") == []
 
-    # DB transitioned to pursuing — operator-driven resolution only from here.
-    pursuing = expect_json(
-        uat_server.get("/admin/life/open-questions?status=pursuing")
+    # Legacy row remains untouched in storage as history.
+    still_open = expect_json(
+        uat_server.get("/admin/life/open-questions?status=open")
     )
-    assert any(q["id"] == qid for q in pursuing["questions"])
-
-    # The same question does not re-surface on the next turn (it's no longer
-    # 'open'), and with no other eligible question, no surfacing happens.
-    second = expect_json(
-        uat_server.post(
-            "/v1/chat",
-            {
-                "message": "Got it. Continue.",
-                "user_id": "uat_ask_user",
-                "chat_id": "default",
-                "include_debug": True,
-            },
-        )
-    )
-    second_effects = second["debug"].get("life_influence_effects") or {}
-    assert "open_question_surfaced" not in second_effects, (
-        f"Second turn should not re-surface; effects={second_effects!r}"
-    )
+    assert any(q["id"] == qid for q in still_open["questions"])
 
 
 # ---------------------------------------------------------------------------
-# Constitution surfacing in the LLM prompt
+# Owner's letter in chat life-history context
 # ---------------------------------------------------------------------------
 
 
 def test_constitution_appears_in_chat_life_history_context(uat_server):
-    """The set constitution string is exposed on every chat turn's life context.
-
-    This is the contract that lets _build_life_history_section render it as
-    'Stable orientation (operator-set)' above evolving beliefs in the prompt.
-    """
+    """The owner's letter is exposed in chat life_history_context once read."""
     constitution_text = "Tell me what shifted, not just what's stable."
     expect_json(_put_constitution(uat_server, constitution_text))
 
@@ -437,83 +412,13 @@ def test_constitution_appears_in_chat_life_history_context(uat_server):
 
 
 # ---------------------------------------------------------------------------
-# LearningBudget exhaustion blocks surfacing
-# ---------------------------------------------------------------------------
-
-
-def test_learning_budget_caps_surfacing_at_three_per_session(uat_server):
-    """Default LocalBudget allows 3 questions/day. The 4th eligible turn must
-    not surface even though questions remain in the queue."""
-    qids: list[int] = []
-    for i, prompt in enumerate([
-        "What am I learning about my own pacing?",
-        "Where does curiosity come from when energy is low?",
-        "When does directness help vs. hurt?",
-        "What feels unfinished from the last session?",
-        "Which drive matters most this week?",
-    ]):
-        qids.append(_seed_open_question(
-            uat_server,
-            prompt=prompt,
-            source_kind="drive_gap",
-            target_drive="curiosity",
-            priority=0.95 - 0.01 * i,  # distinct priorities → stable order
-        ))
-
-    user_id = "uat_budget"
-    chat_id = "default"
-    surfaced_ids: list[int] = []
-    for turn in range(4):
-        resp = expect_json(
-            uat_server.post(
-                "/v1/chat",
-                {
-                    "message": f"Turn {turn} — share something brief.",
-                    "user_id": user_id,
-                    "chat_id": chat_id,
-                    "include_debug": True,
-                },
-            )
-        )
-        sid = (resp["debug"].get("life_influence_effects") or {}).get(
-            "open_question_surfaced"
-        )
-        if sid:
-            surfaced_ids.append(int(sid))
-
-    assert len(surfaced_ids) == 3, (
-        f"Expected exactly 3 surfacings (budget cap); got {len(surfaced_ids)}: "
-        f"{surfaced_ids!r}"
-    )
-    assert len(set(surfaced_ids)) == 3, "Each turn should surface a distinct question"
-
-    pursuing = expect_json(uat_server.get("/admin/life/open-questions?status=pursuing"))
-    pursuing_ids = {q["id"] for q in pursuing["questions"]}
-    assert set(surfaced_ids) <= pursuing_ids, (
-        f"Surfaced questions should be 'pursuing'; surfaced={surfaced_ids}, "
-        f"pursuing={pursuing_ids}"
-    )
-
-    # Two questions remain 'open' — they were never reached because budget
-    # exhausted before the 4th turn could surface anything.
-    remaining = expect_json(uat_server.get("/admin/life/open-questions?status=open"))
-    assert len(remaining["questions"]) == 2
-
-
-# ---------------------------------------------------------------------------
-# Multi-turn behavioral arc: belief revision, drive shift, question lifecycle
+# Multi-turn behavioral arc: developing self and legacy history separation
 # ---------------------------------------------------------------------------
 
 
 def _seed_belief(uat_server, *, subject: str, statement: str,
                  confidence: float = 0.7) -> int:
-    """Seed a belief directly. Returns the inserted belief id.
-
-    Subject becomes the slugified key used by ``revise_beliefs_against_evidence``;
-    callers should use a subject string whose slug is a single token if they
-    plan to trigger contradiction revision (the heuristic checks ``key in text``
-    on the lowercased serialized experience).
-    """
+    """Seed a legacy belief row directly in SQLite as history."""
     import time as _time
     from runtime.life_history import _slug
 
@@ -533,32 +438,35 @@ def _seed_belief(uat_server, *, subject: str, statement: str,
         return int(cursor.lastrowid)
 
 
-def test_multi_turn_arc_belief_revision_drives_and_question_resolution(uat_server):
-    """Long-form behavioral test against a live LLM.
+def test_multi_turn_arc_developing_self_and_legacy_history(uat_server):
+    """Long-form behavioral test against a live LLM under the developing-self contract.
 
     Stages:
-      1. Operator sets a constitution and seeds a strong belief.
-      2. Initial chat turn — verify constitution surfaces in life_history_context
-         and capture the baseline drive vector.
-      3. Operator ingests contradicting evidence. Both the digest path (LLM)
-         and revise_beliefs_against_evidence (heuristic) run.
-      4. Verify the seeded belief's confidence dropped and a contradiction
-         open question was emitted.
-      5. Follow-up chat turn — verify drives shifted and life_influence
-         pressures are non-zero.
-      6. Operator resolves the contradiction question. Verify final state.
+      1. Seed a legacy belief row and a legacy open question as history.
+      2. Initial chat turn — verify legacy beliefs and legacy open questions
+         do not enter chat life_history_context, while developing_self and
+         drives do.
+      3. Operator ingests a new experience via /admin/life/experiences/text.
+      4. Verify the legacy belief row stayed untouched as history and no
+         legacy contradiction open question was emitted.
+      5. Follow-up chat turn — verify developing_self remains present and
+         legacy beliefs still stay out of chat life_history_context.
+      6. Operator resolves the seeded legacy open question via admin API.
     """
     user_id = "uat_arc"
     chat_id = "default"
-    constitution_text = "Be direct and grounded in evidence."
-
-    # ---- 1. Seed constitution and a strong belief ----
-    expect_json(_put_constitution(uat_server, constitution_text))
     belief_id = _seed_belief(
         uat_server,
         subject="midnight",
         statement="Midnight sessions produce my best ideas.",
         confidence=0.85,
+    )
+    legacy_qid = _seed_open_question(
+        uat_server,
+        prompt="Legacy question kept as history.",
+        source_kind="contradiction",
+        target_drive="curiosity",
+        priority=0.8,
     )
 
     # ---- 2. Baseline turn ----
@@ -573,17 +481,14 @@ def test_multi_turn_arc_belief_revision_drives_and_question_resolution(uat_serve
             },
         )
     )
-    assert initial["debug"]["life_history_context"].get("constitution") == constitution_text
-    before_drives = {
-        d["name"]: float(d["value"])
-        for d in initial["debug"]["life_history_context"].get("all_drives") or []
-    }
-    assert before_drives, "Drives should be present in life_history_context"
+    initial_life = initial["debug"]["life_history_context"]
+    assert initial_life.get("beliefs") == []
+    assert initial_life.get("questions") == []
+    assert isinstance(initial_life.get("developing_self"), dict)
+    assert initial_life.get("all_drives"), "Drives should be present in life_history_context"
 
-    # ---- 3. Ingest contradicting evidence ----
-    # The text contains the belief key ("midnight") plus "not" and "false" so
-    # revise_beliefs_against_evidence triggers contradiction revision.
-    expect_json(
+    # ---- 3. Ingest new experience ----
+    ingested = expect_json(
         uat_server.post(
             "/admin/life/experiences/text",
             {
@@ -591,39 +496,35 @@ def test_multi_turn_arc_belief_revision_drives_and_question_resolution(uat_serve
                 "source_type": "admin_pasted_text",
                 "participants": ["operator", "OpenRook"],
                 "text": (
-                    "Midnight sessions are not better. The claim that midnight "
-                    "produces the best ideas turned out to be false. Mornings "
-                    "produced more focused output and fewer mistakes. Curiosity "
-                    "stayed high; competence at late hours was lower."
+                    "Midnight sessions are not better. Mornings produced more "
+                    "focused output and fewer mistakes than late hours."
                 ),
             },
         )
     )
+    assert ingested.get("experience") is not None
 
-    # ---- 4. Belief revision and contradiction question ----
+    # ---- 4. Legacy belief stays untouched; no contradiction question emitted ----
     beliefs = expect_json(uat_server.get("/admin/life/beliefs"))
-    revised = next(
+    kept = next(
         (b for b in beliefs["beliefs"] if int(b["id"]) == belief_id),
         None,
     )
-    assert revised is not None, f"Belief {belief_id} missing after ingest"
-    assert float(revised["confidence"]) < 0.85, (
-        f"Belief confidence should have dropped from 0.85; got {revised['confidence']}"
-    )
+    assert kept is not None, f"Legacy belief {belief_id} should remain in history"
+    assert float(kept["confidence"]) == pytest.approx(0.85)
+    assert kept["status"] == "active"
 
     questions = expect_json(uat_server.get("/admin/life/open-questions"))
-    contradictions = [
+    new_contradictions = [
         q for q in questions["questions"]
         if q.get("source_kind") == "contradiction"
-        and int(q.get("source_belief_id") or 0) == belief_id
+        and int(q["id"]) != legacy_qid
     ]
-    assert contradictions, (
-        f"Expected contradiction question for belief {belief_id}; "
-        f"got {[q['source_kind'] for q in questions['questions']]!r}"
+    assert new_contradictions == [], (
+        f"Normal ingest must not emit legacy contradiction questions; got {new_contradictions!r}"
     )
-    contradiction_qid = int(contradictions[0]["id"])
 
-    # ---- 5. Follow-up turn shifts drives + life_influence pressure ----
+    # ---- 5. Follow-up turn keeps developing_self and excludes legacy beliefs ----
     follow_up = expect_json(
         uat_server.post(
             "/v1/chat",
@@ -635,37 +536,23 @@ def test_multi_turn_arc_belief_revision_drives_and_question_resolution(uat_serve
             },
         )
     )
-    after_drives = {
-        d["name"]: float(d["value"])
-        for d in follow_up["debug"]["life_history_context"].get("all_drives") or []
-    }
-    drive_diffs = {
-        name: after_drives.get(name, 0.0) - before_drives.get(name, 0.0)
-        for name in set(before_drives) | set(after_drives)
-    }
-    assert any(abs(delta) > 0.01 for delta in drive_diffs.values()), (
-        f"No drive shifted after contradicting ingest. diffs={drive_diffs!r}"
-    )
+    follow_life = follow_up["debug"]["life_history_context"]
+    assert follow_life.get("beliefs") == []
+    assert isinstance(follow_life.get("developing_self"), dict)
 
-    life_influence = follow_up["debug"].get("life_influence") or {}
-    pressures = [v for k, v in life_influence.items() if k.endswith("_pressure")]
-    assert any(float(p) > 0 for p in pressures), (
-        f"life_influence pressures all zero — life context not propagating: {life_influence!r}"
-    )
-
-    # ---- 6. Resolve the contradiction question ----
+    # ---- 6. Operator can still resolve a legacy open question as history ----
     resolve = expect_json(
-        uat_server.post(f"/admin/life/open-questions/{contradiction_qid}/resolve")
+        uat_server.post(f"/admin/life/open-questions/{legacy_qid}/resolve")
     )
     assert resolve["status"] == "resolved"
 
     final_qs = expect_json(uat_server.get("/admin/life/open-questions?status=all"))
-    final_record = next(q for q in final_qs["questions"] if q["id"] == contradiction_qid)
+    final_record = next(q for q in final_qs["questions"] if q["id"] == legacy_qid)
     assert final_record["status"] == "resolved"
 
 
 # ---------------------------------------------------------------------------
-# Metabolism: actual decay, theme promotion, drive_gap & low_confidence emission
+# Metabolism: drive decay only; legacy beliefs, themes & questions untouched
 # ---------------------------------------------------------------------------
 
 
@@ -680,47 +567,57 @@ def _force_metabolism_elapsed(uat_server, *, days_ago: float) -> None:
         store._conn.commit()
 
 
-def test_metabolism_decay_drops_belief_confidence_and_revokes_weak_ones(uat_server):
-    """Force elapsed > 1 day, verify beliefs decay per the half-life formula
-    (30-day half-life) and that any beliefs falling below 0.2 confidence get
-    flipped from 'active' to 'revoked'."""
+def test_metabolism_decay_decays_drives_and_preserves_legacy_beliefs(uat_server):
+    """Force elapsed > 1 day, verify shifted drives decay toward baseline while
+    legacy belief rows remain untouched as history."""
+    import time as _time
+
     strong = _seed_belief(
         uat_server, subject="strong", statement="Strong claim.", confidence=0.9,
-    )
-    medium = _seed_belief(
-        uat_server, subject="medium", statement="Medium claim.", confidence=0.6,
     )
     weak = _seed_belief(
         uat_server, subject="weak", statement="Already-weak claim.", confidence=0.22,
     )
+    with _open_store(uat_server) as store:
+        store._conn.execute(
+            "UPDATE drive_states SET value = ?, updated_at = ? WHERE name = ?",
+            (0.90, _time.time(), "curiosity"),
+        )
+        store._conn.commit()
 
-    # 30 days = one half-life; weak (0.22) → ~0.11 < 0.2 → revoked.
     _force_metabolism_elapsed(uat_server, days_ago=30.0)
 
     tick = expect_json(uat_server.post("/admin/life/metabolism/tick"))
     assert tick["decayed"] is True
     decay_counts = tick["result"]
-    assert decay_counts["beliefs"] >= 3
-    assert decay_counts["revoked_beliefs"] >= 1
+    assert decay_counts["drives"] >= 1
+    assert "beliefs" not in decay_counts
+    assert "revoked_beliefs" not in decay_counts
+    assert "consolidation" not in tick
+
+    with _open_store(uat_server) as store:
+        curiosity = next(d for d in store.list_drives() if d["name"] == "curiosity")
+        assert float(curiosity["value"]) < 0.90
 
     beliefs = expect_json(uat_server.get("/admin/life/beliefs"))["beliefs"]
     by_id = {int(b["id"]): b for b in beliefs}
-    assert by_id[strong]["confidence"] < 0.9
-    assert by_id[medium]["confidence"] < 0.6
-    assert by_id[weak]["status"] == "revoked"
+    assert float(by_id[strong]["confidence"]) == pytest.approx(0.9)
+    assert by_id[strong]["status"] == "active"
+    assert float(by_id[weak]["confidence"]) == pytest.approx(0.22)
+    assert by_id[weak]["status"] == "active"
 
     # Second tick within the day is rate-limited (no double decay).
     second = expect_json(uat_server.post("/admin/life/metabolism/tick"))
     assert second["decayed"] is False
 
 
-def test_metabolism_promotes_strong_recurring_theme_to_belief(uat_server):
-    """A theme with reinforcement_count >= 5 and accrued_weight >= 0.7 must
-    promote into the beliefs table on the next metabolism tick."""
+def test_metabolism_does_not_promote_legacy_themes_to_beliefs(uat_server):
+    """Stored theme_signatures rows remain history only and are never promoted
+    into beliefs on a metabolism tick."""
     import time as _time
 
     signature = "operator:prefers-grounded-evidence"
-    expected_key = "operator"  # _safe_label(signature.split(":", 1)[0])
+    expected_key = "operator"
 
     with _open_store(uat_server) as store:
         now = _time.time()
@@ -734,37 +631,20 @@ def test_metabolism_promotes_strong_recurring_theme_to_belief(uat_server):
             (signature, now - 7 * 86400, now, 6, 0.85),
         )
         store._conn.commit()
-        # No belief exists with this key yet.
-        existing = store._conn.execute(
-            "SELECT 1 FROM beliefs WHERE key = ?", (expected_key,),
-        ).fetchone()
-        assert existing is None
 
     _force_metabolism_elapsed(uat_server, days_ago=2.0)
 
     tick = expect_json(uat_server.post("/admin/life/metabolism/tick"))
     assert tick["decayed"] is True
-    consolidation = tick.get("consolidation") or {}
-    assert consolidation.get("promoted", 0) >= 1
+    assert "consolidation" not in tick
 
     beliefs = expect_json(uat_server.get("/admin/life/beliefs"))["beliefs"]
-    promoted = next(
-        (b for b in beliefs if b.get("key") == expected_key),
-        None,
-    )
-    assert promoted is not None, (
-        f"Expected promoted belief with key={expected_key!r}; got {[b.get('key') for b in beliefs]!r}"
-    )
-    assert promoted["status"] == "active"
+    assert not any(b.get("key") == expected_key for b in beliefs)
 
 
-def test_metabolism_emits_drive_gap_and_low_confidence_questions(uat_server):
-    """Reflection (consolidate_themes) must emit:
-
-    - low_confidence questions for themes with reinforcement >=3 and
-      accrued_weight in [0.3, 0.7)
-    - drive_gap questions for drives at least 0.2 below baseline
-    """
+def test_metabolism_emits_no_drive_gap_or_low_confidence_questions(uat_server):
+    """Metabolism ticks decay drives only; neither legacy low-confidence themes
+    nor below-baseline drives emit prepared open questions."""
     import time as _time
 
     weak_theme = "operator:keeps-asking-about-pacing"
@@ -779,7 +659,6 @@ def test_metabolism_emits_drive_gap_and_low_confidence_questions(uat_server):
             """,
             (weak_theme, now - 3 * 86400, now),
         )
-        # Drop a drive well below baseline (0.5) — gap >= 0.2 triggers emission.
         store._conn.execute(
             "UPDATE drive_states SET value = ?, updated_at = ? WHERE name = ?",
             (0.20, now, "curiosity"),
@@ -792,15 +671,8 @@ def test_metabolism_emits_drive_gap_and_low_confidence_questions(uat_server):
 
     questions = expect_json(uat_server.get("/admin/life/open-questions"))["questions"]
     sources = {q["source_kind"] for q in questions}
-    assert "low_confidence" in sources, (
-        f"low_confidence emission missing; sources={sources!r}"
-    )
-    assert "drive_gap" in sources, (
-        f"drive_gap emission missing; sources={sources!r}"
-    )
-    drive_gap_q = next(q for q in questions if q["source_kind"] == "drive_gap")
-    assert drive_gap_q["target_drive"] == "curiosity"
-    assert "below baseline" in drive_gap_q["prompt_text"]
+    assert "low_confidence" not in sources
+    assert "drive_gap" not in sources
 
 
 # ---------------------------------------------------------------------------
@@ -1512,76 +1384,42 @@ def test_skill_import_rejects_plain_markdown_without_frontmatter(uat_server):
 
 
 # ---------------------------------------------------------------------------
-# Learning schedule: operator-tunable budget caps + metabolism cadence
+# Metabolism cadence persists via /admin/config without removed quota fields
 # ---------------------------------------------------------------------------
 
 
-def test_learning_schedule_persists_via_admin_config_and_changes_budget(uat_server):
-    """Operator-set learning budget must:
-    - persist via /admin/config (and survive restart)
-    - actually change the surfacing cap on a live pipeline
-    """
-    # Set a tight cap (1 question/day) and verify the API persisted it.
+def test_metabolism_cadence_persists_via_admin_config_without_quota_fields(uat_server):
+    """Operator-set metabolism cadence persists across restart; removed daily
+    question quota fields are neither exposed nor persisted."""
     current = expect_json(uat_server.get("/admin/config"))["config"]
+    for removed in (
+        "learning_budget_kind",
+        "learning_max_questions_per_day",
+        "learning_max_seconds_per_day",
+    ):
+        assert removed not in current
+
     saved = expect_json(uat_server.post("/admin/config", {
         **current,
-        "learning_max_questions_per_day": 1,
-        "learning_max_seconds_per_day": 90.0,
         "metabolism_min_elapsed_days": 0.5,
     }))
-    assert saved["config"]["learning_max_questions_per_day"] == 1
-    assert saved["config"]["learning_max_seconds_per_day"] == 90.0
     assert saved["config"]["metabolism_min_elapsed_days"] == 0.5
+    for removed in (
+        "learning_budget_kind",
+        "learning_max_questions_per_day",
+        "learning_max_seconds_per_day",
+    ):
+        assert removed not in saved["config"]
 
     uat_server.restart()
     after = expect_json(uat_server.get("/admin/config"))["config"]
-    assert after["learning_max_questions_per_day"] == 1
     assert after["metabolism_min_elapsed_days"] == 0.5
-
-    # Seed two open questions; with the tight cap, exactly one should surface
-    # across two chat turns.
-    qid_a = _seed_open_question(
-        uat_server,
-        prompt="What does autonomy mean to you?",
-        source_kind="drive_gap",
-        target_drive="curiosity",
-        priority=0.95,
-    )
-    qid_b = _seed_open_question(
-        uat_server,
-        prompt="Where does competence pressure come from?",
-        source_kind="drive_gap",
-        target_drive="competence",
-        priority=0.9,
-    )
-
-    user_id = "uat_learning_cap"
-    surfaced: list[int] = []
-    for turn in range(2):
-        resp = expect_json(uat_server.post("/v1/chat", {
-            "message": f"Turn {turn} — anything to share?",
-            "user_id": user_id,
-            "chat_id": "default",
-            "include_debug": True,
-        }))
-        sid = (resp["debug"].get("life_influence_effects") or {}).get(
-            "open_question_surfaced"
-        )
-        if sid:
-            surfaced.append(int(sid))
-
-    assert len(surfaced) == 1, (
-        f"Operator-set 1/day cap not enforced; surfaced={surfaced!r}"
-    )
-
-    # The other question is still 'open' — the cap stopped surfacing, not
-    # missing-eligibility.
-    open_after = expect_json(uat_server.get("/admin/life/open-questions"))
-    open_ids = {q["id"] for q in open_after["questions"]}
-    assert (qid_a in open_ids) ^ (qid_b in open_ids), (
-        f"Expected exactly one question still open; ids={open_ids}, "
-        f"qid_a={qid_a}, qid_b={qid_b}"
-    )
+    for removed in (
+        "learning_budget_kind",
+        "learning_max_questions_per_day",
+        "learning_max_seconds_per_day",
+    ):
+        assert removed not in after
 
 
 # ---------------------------------------------------------------------------

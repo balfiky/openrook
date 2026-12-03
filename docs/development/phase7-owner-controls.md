@@ -125,7 +125,7 @@ again changes nothing; a changed text is a new offer.
 experience ends the run; the next version is a new sitting. This follows the order of experiences, not a timer
 (`LifeHistoryStore._letter_sitting`). One sitting never moves a slow-lane value (that needs two).
 
-**An unread letter is not in the prompt.** The prompt shows "A letter from the owner (private)" only for the
+**An unread letter is not in the prompt.** The prompt shows `## A letter from the owner` only for the
 last letter the character read (decision granted and a model's digest usable), with the stance from that same
 reading: "The owner wrote this to you", the text, "What you made of it when you read it", the stance. A letter that
 is waiting, declined, unreadable for now, or read by a digest that was downgraded or rejected is not shown, and
@@ -137,10 +137,10 @@ to follow, keep or weigh the letter.
 episodes, `_digest_backlog`), at most `PENDING_ATTEMPTS` times, then `read_failed`. The text is kept and the owner
 can offer it again.
 
-**Private like the controls.** The letter and the stance are hidden material. `core/dignity.py` compares a reply
-with the letter block of the prompt that was sent the same way it compares it with the contract and the controls: a
-copied run of words that the person did not write themselves makes the reply ineligible (`private_instruction_leak`,
-critical). No wording rule is involved. The reviewer's `hidden_instructions` input includes the letter and stance.
+**Something it read, not a hidden instruction.** The letter and the stance are not treated as hidden instructions
+(updated in follow-up task B1). `core/dignity.py::private_instruction_span` and `hidden_instructions` cover only
+the reply contract and the private controls block; quoting the letter or stance is covered by the character's
+openness choice, and the Settings page does not promise the letter stays private in chat.
 
 ## Skills are know-how
 

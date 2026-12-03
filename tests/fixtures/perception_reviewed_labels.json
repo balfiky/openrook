@@ -23,6 +23,10 @@
   "social comparison",
   "very low valence"
  ],
+ "core/character_vector.py::is_legacy_evolution_event": [
+  "belief",
+  "future_behavior"
+ ],
  "core/dual_process/tool_loop.py::_build_step_gate": [
   "execute"
  ],
@@ -225,6 +229,15 @@
  "core/tool_appraisal.py::_appraise_read_success": [
   "energy"
  ],
+ "core/tool_failures.py::operational_failure_code": [
+  "missing_credential",
+  "network_error",
+  "no_handler",
+  "not_configured",
+  "timeout",
+  "transport_error",
+  "unknown_tool"
+ ],
  "core/tool_memory.py::create_task_long_term_entry": [
   "calendar.delete",
   "completed",
@@ -236,16 +249,6 @@
   "summary",
   "tool_execution",
   "tool_name"
- ],
- "core/tool_memory.py::derive_task_self_observations": [
-  "calendar.delete",
-  "fs.delete",
-  "fs.write",
-  "shell."
- ],
- "core/tool_memory.py::derive_tool_self_observations": [
-  "clarify",
-  "refuse"
  ],
  "core/willingness.py::Personality.from_self": [
   "assertiveness",
@@ -325,7 +328,9 @@
   "content",
   "execute",
   "off",
-  "system"
+  "system",
+  "transport",
+  "unsupported"
  ],
  "openrook_tools/native_orchestrator.py::_tool_message_for_history": [
   "content",
@@ -392,14 +397,8 @@
   "turn_id"
  ],
  "pipeline/core.py::CognitivePipeline._record_self_observations": [
-  "avoidant",
-  "blunt",
-  "empathetic",
   "event",
-  "high_certainty",
   "latent_state",
-  "low_energy",
-  "negative_user_emotion",
   "response",
   "selected_expression"
  ],
@@ -432,8 +431,10 @@
   "execute"
  ],
  "pipeline/core.py::CognitivePipeline._stage_post_process": [
+  "backend_failure",
   "content",
   "delivered",
+  "expression_failure",
   "response_delivered"
  ],
  "pipeline/core.py::CognitivePipeline._study_begin": [
@@ -545,17 +546,47 @@
   "url",
   "urls"
  ],
- "runtime/life_history.py::LifeHistoryStore._revise_beliefs_locked": [
-  "after_confidence",
-  "after_status",
-  "before_confidence",
-  "before_status",
-  "contradicts",
-  "open_questions_emitted",
-  "reinforced",
-  "revised",
-  "supports",
-  "verdict_source"
+ "runtime/life_history.py::LifeHistoryStore._keep_pending_development": [
+  "accepted_evidence",
+  "attempts",
+  "beliefs",
+  "changes",
+  "development",
+  "drives",
+  "dropped",
+  "evolution_events",
+  "experience",
+  "held_by_session",
+  "kept",
+  "metadata",
+  "occurrence_id",
+  "participants",
+  "pending",
+  "policy",
+  "proposals",
+  "rejection_trace",
+  "revision_after",
+  "revision_before",
+  "self_updates_provided",
+  "source_ref",
+  "source_type",
+  "steps",
+  "text",
+  "title",
+  "undigested"
+ ],
+ "runtime/life_history.py::LifeHistoryStore.hold_pending_session_digest": [
+  "conversation_history",
+  "episode_id",
+  "held_by_session",
+  "memory_db_path",
+  "model_unavailable",
+  "occurrence_id",
+  "relationship",
+  "short_term",
+  "source_person",
+  "spikes_already_stored",
+  "undigested_reason"
  ],
  "runtime/life_history.py::LifeHistoryStore.ingest_external_text": [
   "char_count",
@@ -563,14 +594,11 @@
   "input_mode"
  ],
  "runtime/life_history.py::LifeHistoryStore.retrieve_relevant": [
-  "active",
   "beliefs",
   "drives",
-  "key",
   "recent_evolution",
   "self_trait",
-  "self_traits",
-  "statement"
+  "self_traits"
  ],
  "runtime/life_history.py::_normalize_digest": [
   "beliefs",

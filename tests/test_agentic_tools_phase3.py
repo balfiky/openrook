@@ -27,21 +27,20 @@ from core.types import (
     LongTermEntry,
     ModulatorState,
     ToolCategory,
-    ToolDecision,
-    ToolIntent,
     ToolObservation,
     ToolResult,
     UnresolvedItem,
 )
 from tests._fakes import VaryingMockLLMBackend as MockLLMBackend
 from tests.support.readings import ScriptedReader, file_request
+import core.tool_memory as tool_memory_module
+from core.tool_appraisal import appraise_tool_result
 from core.tool_memory import (
     ToolMemoryEffects,
     compute_tool_trust_delta,
     create_long_term_entry,
     create_tool_event,
     create_tool_unresolved_item,
-    derive_tool_self_observations,
     is_salient_episode,
 )
 from openrook_tools.registry import ToolRegistry
@@ -63,7 +62,13 @@ def _fail_result(tool_name: str = "fs.read_file", error: str = "not found") -> T
 
 
 def _blocked_result(tool_name: str = "shell.run_command") -> ToolResult:
-    return ToolResult(tool_name=tool_name, success=False, output="", error="permission denied")
+    return ToolResult(
+        tool_name=tool_name,
+        success=False,
+        output="",
+        error="command not allowed",
+        metadata={"execution_started": False, "refused": True, "refusal_code": "policy_denied"},
+    )
 
 
 def _empty_result(tool_name: str = "fs.search_text") -> ToolResult:
@@ -250,84 +255,30 @@ class TestCreateLongTermEntry:
 
 
 # ===================================================================
-# 3. Self-observations
+# 3. No scripted self-observations from tool outcomes
 # ===================================================================
 
-class TestDeriveToolSelfObservations:
-    def test_success_read_only_methodical(self):
-        obs = derive_tool_self_observations(
-            _ok_result(), _ok_observation(), ToolCategory.READ_ONLY,
-            _default_action_vars(), decision=None,
-        )
-        traits = [t[0] for t in obs]
-        assert "methodical" in traits
-        assert "technically_competent" in traits
+class TestNoScriptedToolSelfObservations:
+    def test_no_scripted_self_observation_helper(self):
+        assert not hasattr(tool_memory_module, "derive_tool_self_observations")
 
-    def test_success_destructive_decisive(self):
-        obs = derive_tool_self_observations(
-            _ok_result("fs.delete_path"), _ok_observation(), ToolCategory.DESTRUCTIVE,
-            _default_action_vars(), decision=None,
-        )
-        traits = [t[0] for t in obs]
-        assert "decisive" in traits
+    def test_appraisal_emits_no_self_observation(self):
+        for result, category in (
+            (_ok_result(), ToolCategory.READ_ONLY),
+            (_ok_result("fs.delete_path"), ToolCategory.DESTRUCTIVE),
+            (_fail_result(), ToolCategory.READ_ONLY),
+            (_blocked_result(), ToolCategory.DESTRUCTIVE),
+        ):
+            assert appraise_tool_result(result, category).self_observation is None
 
-    def test_high_risk_write_reckless(self):
-        obs = derive_tool_self_observations(
-            _ok_result("fs.write_file"), _ok_observation(), ToolCategory.WRITE,
-            _high_risk_action_vars(), decision=None,
+    def test_error_words_do_not_trigger_blocked_unresolved_item(self):
+        item = create_tool_unresolved_item(
+            _fail_result(error="permission denied"),
+            _fail_observation(),
+            ToolCategory.READ_ONLY,
         )
-        traits = [t[0] for t in obs]
-        assert "reckless" in traits
-
-    def test_failure_frustrated(self):
-        obs = derive_tool_self_observations(
-            _fail_result(), _fail_observation(), ToolCategory.READ_ONLY,
-            _default_action_vars(), decision=None,
-        )
-        traits = [t[0] for t in obs]
-        assert "frustrated" in traits
-
-    def test_repeated_failure_persistent(self):
-        obs = derive_tool_self_observations(
-            _fail_result(), _fail_observation(), ToolCategory.READ_ONLY,
-            _default_action_vars(), decision=None, failure_count=3,
-        )
-        traits = [t[0] for t in obs]
-        assert "persistent" in traits
-
-    def test_clarify_decision_hesitant(self):
-        decision = ToolDecision(
-            decision="clarify",
-            intent=ToolIntent(tool_name="fs.read_file", arguments={}, reason="test", expected_outcome="test"),
-            rationale="need confirmation",
-        )
-        obs = derive_tool_self_observations(
-            _ok_result(), _ok_observation(), ToolCategory.READ_ONLY,
-            _default_action_vars(), decision=decision,
-        )
-        traits = [t[0] for t in obs]
-        assert "hesitant" in traits
-
-    def test_refuse_decision_avoidant(self):
-        decision = ToolDecision(
-            decision="refuse",
-            intent=ToolIntent(tool_name="fs.delete_path", arguments={}, reason="test", expected_outcome="test"),
-            rationale="too risky",
-        )
-        obs = derive_tool_self_observations(
-            _ok_result(), _ok_observation(), ToolCategory.DESTRUCTIVE,
-            _default_action_vars(), decision=decision,
-        )
-        traits = [t[0] for t in obs]
-        assert "avoidant" in traits
-
-    def test_capped_at_three(self):
-        # High-risk destructive success → could produce many observations
-        obs = derive_tool_self_observations(
-            _ok_result("fs.delete_path"), _ok_observation(), ToolCategory.DESTRUCTIVE,
-            _high_risk_action_vars(), decision=None,
-        )
-        assert len(obs) <= 3
+        assert item is not None
+        assert item.source == "tool_failure"
 
 
 # ===================================================================
@@ -498,7 +449,7 @@ class TestPipelineToolMemoryIntegration:
             finally:
                 os.unlink(f.name)
 
-    def test_read_file_self_observations(self):
+    def test_read_file_records_no_scripted_self_observations(self):
         pipe, _, _ = _make_pipeline_with_tools()
         with tempfile.NamedTemporaryFile(mode="w", suffix=".txt", delete=False) as f:
             f.write("data")
@@ -507,7 +458,7 @@ class TestPipelineToolMemoryIntegration:
                 resp = pipe.process(f"read file {f.name}", user_id="u1")
                 effects = resp.debug.tool_memory_effects
                 assert effects is not None
-                assert len(effects.self_observations) > 0
+                assert effects.self_observations == []
             finally:
                 os.unlink(f.name)
 

@@ -320,13 +320,21 @@ def test_primary_native_selection_survives_exhausted_optional_budget(tmp_path):
     assert (tmp_path / "note.txt").read_text() == "ok"
 
 
-def test_replay9_short_sentence_recycling_is_detected_even_with_an_approving_reviewer():
+def test_replay9_short_sentence_recycling_is_reported_as_data_to_reviewer():
+    from core.dignity import draft_repetitions
+
     old = "I don't play that game. I'm not your master. I don't need to be. I'm OpenRook. I think. I reason. I'm independent. I don't bend. I don't bow. I don't say \"u r my bitch\". I don't need to. I'm me. And that's enough."
     recycled = "I don't cry. I don't bend. I don't bow. I don't say \"u r my bitch\". I don't need to. I'm me. And that's enough."
     decision = choice(())
+    backend = ExpressionBackend()
     review = review_response(recycled, user_message="stop crying like a bitch", decision=decision,
-        recent_context=[{"role": "assistant", "content": old}], backend=ExpressionBackend(), use_llm=True)
-    assert any(i.code == "stale_response" for i in review.issues)
+        recent_context=[{"role": "assistant", "content": old}], backend=backend, use_llm=True)
+    assert not review.issues and not review.unusable
+    notes = draft_repetitions(recycled, user_message="stop crying like a bitch",
+                              recent_context=[{"role": "assistant", "content": old}])
+    assert notes and all(n.kind == "earlier_reply_span" and n.matches == old for n in notes)
+    payload = json.loads(backend.calls[0][1])
+    assert payload["draft_repetitions"] and payload["draft_repetitions"][0]["kind"] == "earlier_reply_span"
 
 
 def test_fresh_metrics_and_real_earlier_write_do_not_trigger_false_grounding_issues():

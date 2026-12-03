@@ -236,15 +236,36 @@ class TestToolAppraisal:
     def test_destructive_success(self):
         result = ToolResult(tool_name="fs.delete_path", success=True, output="Deleted")
         obs = appraise_tool_result(result, ToolCategory.DESTRUCTIVE)
-        assert obs.self_observation == "decisive"
+        assert obs.self_observation is None
         assert obs.emotional_delta["energy"] < 0
 
-    def test_permission_denied(self):
-        result = ToolResult(tool_name="fs.read_file", success=False, output="",
-                          error="Permission denied")
-        obs = appraise_tool_result(result, ToolCategory.READ_ONLY)
-        assert "blocked" in obs.summary
-        assert obs.self_observation == "hesitant"
+    def test_error_text_words_do_not_change_mood(self):
+        with_words = ToolResult(
+            tool_name="fs.read_file", success=False, output="", error="Permission denied",
+        )
+        other_text = ToolResult(
+            tool_name="fs.read_file", success=False, output="", error="I/O error 42",
+        )
+        obs_words = appraise_tool_result(with_words, ToolCategory.READ_ONLY)
+        obs_other = appraise_tool_result(other_text, ToolCategory.READ_ONLY)
+        assert obs_words.emotional_delta == obs_other.emotional_delta
+        assert obs_words.certainty_delta == obs_other.certainty_delta
+        assert obs_words.resolution_delta == obs_other.resolution_delta
+        assert obs_words.self_observation is None
+
+    def test_structured_refusal_receipt_moves_mood(self):
+        refused = ToolResult(
+            tool_name="fs.read_file", success=False, output="", error="outside sandbox",
+            metadata={"execution_started": False, "policy": "workspace_sandbox"},
+        )
+        failed = ToolResult(
+            tool_name="fs.read_file", success=False, output="", error="outside sandbox",
+        )
+        obs_refused = appraise_tool_result(refused, ToolCategory.READ_ONLY)
+        obs_failed = appraise_tool_result(failed, ToolCategory.READ_ONLY)
+        assert "blocked" in obs_refused.summary
+        assert obs_refused.emotional_delta != obs_failed.emotional_delta
+        assert obs_refused.self_observation is None
 
     def test_failure_increases_resolution(self):
         result = ToolResult(tool_name="shell.run_command", success=False, output="",

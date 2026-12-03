@@ -1,12 +1,10 @@
 {
  "core/dignity.py": [
-  "characters",
   "finding",
   "fresh expression required",
   "its reason names no component the choice covers",
   "its reason names no declined component",
   "its span is nothing but receipt content",
-  "omitted_copied_user_text",
   "previous_draft",
   "review not requested",
   "sentence",
@@ -20,9 +18,7 @@
   "sentence"
  ],
  "core/dignity.py::correction_instruction": [
-  "characters",
   "finding",
-  "omitted_copied_user_text",
   "previous_draft"
  ],
  "core/dignity.py::excise_ineligible_spans": [

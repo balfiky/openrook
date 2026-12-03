@@ -16,7 +16,7 @@ selection alone for a while.
 from __future__ import annotations
 
 from core.inference import (
-    call_with_deadline, is_transport_failure, model_call, request_timeout, tool_selection_available,
+    call_with_deadline, is_timeout, is_transport_failure, model_call, request_timeout, tool_selection_available,
 )
 
 import json
@@ -43,6 +43,7 @@ from core.life_influence import (
 )
 from core.request_routing import Selection
 from core.tool_appraisal import appraise_tool_result
+from core.tool_failures import OPERATIONAL_FAILURE_KEY
 from core.types import (
     ActionVariables,
     AgencyDecision,
@@ -393,6 +394,10 @@ class NativeToolCallRunner:
             kind = selection_failure(exc) if exc is request_error else ""
             if kind:
                 failure.metadata.update({SELECTION_FAILURE: kind, "execution_started": False})
+                if kind == TRANSPORT:
+                    failure.metadata[OPERATIONAL_FAILURE_KEY] = (
+                        "timeout" if is_timeout(exc) else "transport_error"
+                    )
             executed.append(failure)
             observations.append(ToolObservation(summary=failure.error or "Tool selection failed"))
 
