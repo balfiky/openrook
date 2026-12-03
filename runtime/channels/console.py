@@ -7,6 +7,7 @@ import logging
 import select
 import sys
 
+from pipeline.pending_thought import schedule_session_thought
 from runtime.sessions.manager import SessionManager
 from runtime.llm.diagnostics import diagnose_llm_error, record_llm_health
 
@@ -72,6 +73,7 @@ class ConsoleChannel:
                 print("Unknown command. Type /help to see console commands.", flush=True)
                 continue
 
+            session_key = f"{self._platform}:{self._user_id}:{self._chat_id}"
             try:
                 response = await self._manager.handle_message(
                     self._platform, self._user_id, self._chat_id, text,
@@ -89,6 +91,8 @@ class ConsoleChannel:
                     log.exception("Error processing message")
                     message = "Internal error"
                 print(f"[error] {message}", file=sys.stderr, flush=True)
+            finally:
+                await schedule_session_thought(self._manager, session_key)
 
     async def stop(self) -> None:
         self._running = False

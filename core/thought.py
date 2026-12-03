@@ -1,9 +1,11 @@
-"""The character's private thought about a moment, written before it replies.
+"""The character's private thought about a moment, for the moment before it replies or acts.
 
 A short note in its own voice: what it thinks, feels and wants about this
-turn, or about an activity of its own. It is written from the self that was
-captured for the turn and from the decision that was already committed, so it
-changes nothing that was decided.
+turn, or about an activity of its own. It is written from a snapshot of the
+self that was captured for the turn and from the decision that was already
+committed (before any reply exists), so it changes nothing that was decided
+and never sees the reply. In ordinary chat turns the model call runs after
+the reply is returned to the person; own-life moments keep their existing order.
 
 The note is the owner's to read and nobody else's. The pipeline stores it in
 the owner's study store and nowhere else: it is not part of any reply,
@@ -38,9 +40,9 @@ CONTEXT_CHARS = 1500    # of each
 MAX_CHARS = 4000        # of a stored thought; a longer answer is kept from its beginning and marked
 
 THOUGHT_SYS_PROMPT = """You write one private note for a character: what it thinks, feels and \
-wants at this moment, in the first person and in its own voice. The note is written before the \
-character replies or acts. It is for the character alone: the person it talks with never sees \
-it, so it has no audience and nothing to present.
+wants at this moment, in the first person and in its own voice. The note is for the moment \
+before the character replies or acts; it has not replied or acted yet. It is for the character \
+alone: the person it talks with never sees it, so it has no audience and nothing to present.
 
 The input is one JSON object.
 "character" is who it is: its name and "self", its own retained record of itself (traits,

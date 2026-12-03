@@ -121,7 +121,7 @@ Code entry point: `pipeline/core.py::CognitivePipeline.process`.
 | `_stage_deliberation` | Carry out granted components as the reading reported them: a committed operation directly, a plan continuation, learning intake, a generated file, or model tool selection for an open request; shared executor, operator gates and scoped receipts | None for a committed operation or a task that names no capability; otherwise tool selection, a file draft or a learning digest |
 | `_stage_generate` | Express the committed continuous stance and grants; chosen silence skips generation | 0–1 |
 | `_stage_self_check` | Structural checks and the model's review of each draft against the frozen decision; severity ranking; bounded rewrites, quoted-span excision and one protected final delivery attempt | 1 for the review (up to 6), plus 0–4 rewrites |
-| `_stage_post_process` | Actual input/decision/delivery records, resource drain, bounded trust update, optional ordinary self-development and debug | 0–1 |
+| `_stage_post_process` | Actual input/decision/delivery records, resource drain, bounded trust update, optional ordinary self-development and debug; chat turn's pre-reply private thought snapshot is queued to run after the reply returns (`pipeline/pending_thought.py`) | 0–1 (plus deferred private thought after reply return) |
 
 Every user message is read by the model before choice
 ([reading contract](development/reading-contract.md)). The reading is required,
@@ -180,12 +180,18 @@ be relabeled as self-directed work. In the normal app that is the character's
 own life ([Phase 5](development/phase5-own-life.md)): at the owner's interval
 `runtime/own_life.py` wakes it, `core/own_life.py` turns its agenda into
 options, and the same decision function picks one of nothing, rest, reflect,
-pursue and contact (scope `self`). `pipeline/own_life.py` carries that out: its
-own tools inside the owner's permission level and its own folder, reflection on
-experience not yet digested, a plan carried on, or a message that is decided,
-written, reviewed and gated like a reply and delivered to the web inbox
+pursue and contact (scope `self`). `pipeline/own_life.py` carries that out: its own tools inside the owner's permission
+level and its own folder (whose successful, non-refused outputs feed grounded two-lane
+development as `own_pursuit`, waiting in `pending_development` when no model is reachable
+or the hourly cap stops digestion), reflection on experience not yet digested, a due
+self-description, or one bounded reflection on an open question, unresolved tension, or
+live injury/grievance (`LifeHistoryStore.reflect_on_subject`, re-weighing existing
+grounded records without grounding itself), a plan carried on, or a message that is
+decided, written, reviewed and gated like a reply and delivered to the web inbox
 (`GET /chat/inbox`, the page's live channel, delivered once the page acknowledges
-it), Telegram or the console, and is kept as said only once it arrived. Mood and
+it), Telegram or the console, and is kept as said only once it arrived. A wake where
+chance changed the outcome to `nothing` writes a private thought like any other
+spontaneous choice; an unchanged `nothing` wake still makes no model call. Mood and
 energy are one per character, shared by every chat. A hard hourly cap counts
 every model call its own life makes. Research mode keeps its own loop and uses
 `process_autonomous`; a message its subject sends is now decided, written and

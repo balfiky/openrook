@@ -92,7 +92,10 @@ An item needs a reason, a kind of evidence that is an observation, and a quote.
   category with no word list. A single letter, a digit, part of a word or words that are not in a row
   are not quotes.
 - For any record it may come from what was actually said to the character or read by it: the other
-  person's turns, the document, or what a tool returned.
+  person's turns, the document, or what a tool returned (including successful, non-refused tool outputs
+  from an own-life pursuit, `source_type="own_pursuit"`, treated as data via `MATERIAL_IS_DATA`; failed
+  or refused tool calls conclude nothing beyond their receipt, and an unreachable model or hourly call
+  cap leaves the pursuit waiting in `pending_development`).
 - For the fast lane it may instead come from what the character itself said, and delivered, in reply
   to something said to it in the same episode. A view it argued or a question it asked is how it
   responded to a real experience, and that is what shows an opinion formed or an interest taken. The
@@ -100,7 +103,12 @@ An item needs a reason, a kind of evidence that is an observation, and a quote.
 - The slow lane takes no quote of its own words: a value, trait, disposition or drive is shown only
   by what was said to it or returned by a tool.
 - Never a source: serialized state, a session summary, its own description, a draft that was not
-  delivered, and anything it said with nothing before it that it answers (a self-claim).
+  delivered, a reflection's own conclusion, and anything it said with nothing before it that it answers
+  (a self-claim).
+- Bounded reflection (`LifeHistoryStore.reflect_on_subject`) supplies existing non-reflection grounded
+  records alongside their original sittings; it can re-weigh existing records or settle/sharpen open
+  questions on an existing interest (`resolved_questions`, recorded as `questions_updated` without
+  double-counting the sitting), but can never ground a change from its own thought.
 - A passage counts once per record however it is quoted again. Two quotes are the same passage when
   they resolve to the same run of words in the material, so changing a letter's case or a comma does
   not make a new one.

@@ -4,6 +4,45 @@ For the owner to paste into `CHANGELOG.md` under "Unreleased". `CHANGELOG.md` an
 were not edited in this checkout because they carry uncommitted work elsewhere. The plan is
 [goal-fix-plan.md](goal-fix-plan.md); the points it serves are in [goal-audit.md](goal-audit.md).
 
+## Goal follow-up, Round C: its own life, completed (items C.1–C.4)
+
+- **Pursuit tool outputs develop the character (C.1).** Successful, non-refused tool results from an own-life
+  pursuit (`pipeline/own_life.py::_develop_from_pursuit`) now enter grounded two-lane development
+  (`runtime/life_history.py`, `source_type="own_pursuit"`, `development_only`, `MATERIAL_IS_DATA`). Changes
+  require verbatim quotes from what the tools returned; failed or refused tool calls conclude nothing beyond
+  their receipts; when no model is reachable or the hourly call cap stops digestion, the material waits in
+  `pending_development` and digests later. The study log records what was read (`pursuit.read`) and what, if
+  anything, changed (`self_development`).
+- **Reflection without a backlog (C.2).** `core/own_life.py::wake_options` now offers `reflect` (only when
+  reflection can be carried out: `autobiographical_learning`, `life_history_context`, and a data folder are
+  enabled) not only for undigested backlog, but also when the character has an open question in its developing
+  self, unresolved tension (`unresolved:*`), a live injury/grievance, or a due self-description — priced from
+  state by the same decision function with no schedule or quota. Choosing a non-backlog subject runs one
+  bounded reflection (`LifeHistoryStore.reflect_on_subject`, `pipeline/own_life.py::own_reflection`) over the
+  subject and past external grounded records (what a person said, a document, or what a tool returned — never
+  its own earlier replies or reflections; origin recorded on new `self_evidence` rows and unknown older rows
+  excluded; each matched source hashed individually rather than hashing the bundle); any proposed update passes
+  through `DevelopingSelf.consolidate` (supporting opinion movement, settling/sharpening interest questions via
+  `resolved_questions` / `questions_updated` without double-counting sittings, or changing nothing) and can
+  never ground itself from the reflection's own text.
+- **Private thought when chance chose "nothing" (C.3).** At a wake where the recorded random draw changed the
+  outcome to `nothing` (`pipeline/core.py::_study_begin`, `pipeline/own_life.py::begin_wake`), a private
+  thought is written like for any other spontaneous choice; an unchanged `nothing` wake still skips the
+  thought and makes no model call.
+- **Chat-turn private thought written after the reply is sent (C.4).** In ordinary chat turns, the pre-reply
+  evidence snapshot is captured at decision commit (never seeing the reply; `core/thought.py` prompt stays true
+  to that moment), the study entry is marked `missing` (`not written`), the reply (or error, expression
+  failure, or chosen silence) is returned to the person first on every channel (`/chat`, `/v1/chat`, `/ws`,
+  Telegram, Console), and the thought runs afterward via `pipeline/pending_thought.py` in its own
+  `inference_turn` (preserving `THOUGHT_CALLS` and auxiliary timeouts without taking from the next turn). The
+  pending marker stays pending until the study-log write completes so readers never see `not written` for an
+  in-flight thought, active-session flushes mark the session busy for idle-timeout and wake-loop checks,
+  pipeline-override calls run off the event loop, and user deletion discards without blocking so a mid-call
+  discarded thought writes nothing when it returns. `CognitivePipeline.complete_pending_thought` also flushes
+  synchronously before the next turn, session end, idle digestion, own-life wakes/messages/offers, study-log
+  reads, and pipeline close, attaching to the same study entry. Research mode and own-life moments keep their
+  existing order.
+
 ## Follow-up plan, Task A1: owner key and route boundaries (Round A items 2, 3, 4, 5, 6, 12)
 
 - **Owner token generated and enforced (A.2).** Both setup paths (`interface/setup.py` and the browser wizard)

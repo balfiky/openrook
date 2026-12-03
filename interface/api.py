@@ -23,6 +23,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from fastapi import (
+    BackgroundTasks,
     Depends,
     FastAPI,
     HTTPException,
@@ -46,6 +47,11 @@ from interface import character_gate
 from interface.errors import llm_error_payload, redact_error
 from interface.v1 import build_v1_router
 from pipeline import CognitivePipeline
+from pipeline.pending_thought import (
+    drain_pending_thoughts,
+    schedule_pipeline_thought,
+    schedule_session_thought,
+)
 from runtime.config import RuntimeConfig
 from runtime.debug.api import _debug_to_dict as _serialize_debug
 from runtime.security import ensure_owner_token, is_setup_completed, tokens_equal
@@ -98,6 +104,7 @@ async def _lifespan(app: FastAPI):
     # Shutdown
     global _session_manager, _pipeline_override
     await _stop_telegram_channel()
+    await drain_pending_thoughts()
     if _session_manager is not None:
         await _session_manager.shutdown()
         _session_manager = None
@@ -113,8 +120,9 @@ async def _lifespan(app: FastAPI):
                 task.cancel()
             await asyncio.gather(*tasks, return_exceptions=True)
     if _pipeline_override is not None:
-        _pipeline_override.close()
+        override = _pipeline_override
         _pipeline_override = None
+        await asyncio.to_thread(override.close)
 
 
 async def _start_telegram(config: RuntimeConfig) -> None:
@@ -754,12 +762,30 @@ async def chat_status() -> dict:
 
 
 @app.post("/chat", dependencies=[Depends(_require_bearer)])
-async def chat(req: ChatRequest):
+async def chat(req: ChatRequest, background_tasks: BackgroundTasks = None):
+    override = _pipeline_override
+    manager = None
+    session_key = _session_key(req.user_id, req.chat_id)
+    scheduled_via_bg = False
+
+    def _schedule_bg() -> None:
+        nonlocal scheduled_via_bg
+        if background_tasks is None:
+            return
+        if override is not None:
+            background_tasks.add_task(schedule_pipeline_thought, override)
+        elif manager is not None:
+            background_tasks.add_task(schedule_session_thought, manager, session_key)
+        else:
+            return
+        scheduled_via_bg = True
+
     try:
-        if _pipeline_override is not None:
-            result = _pipeline_override.process(req.message, user_id=req.user_id)
-            result.raise_for_backend_failure()
+        if override is not None:
+            result = await asyncio.to_thread(override.process, req.message, user_id=req.user_id)
             _remember_override_turn(req.user_id, result.debug)
+            result.raise_for_backend_failure()
+            _schedule_bg()
             return ChatResponse(response=result.response)
 
         manager = get_session_manager()
@@ -769,6 +795,7 @@ async def chat(req: ChatRequest):
             req.chat_id,
             req.message,
         )
+        _schedule_bg()
         return ChatResponse(response=response)
     except HTTPException:
         raise
@@ -777,6 +804,7 @@ async def chat(req: ChatRequest):
         backend_error = llm_error_payload(exc, config)
         if backend_error is not None:
             _log.warning("Chat unavailable: %s", backend_error["detail"])
+            _schedule_bg()
             return JSONResponse(status_code=503, content=backend_error)
         if isinstance(exc, RuntimeError):
             detail = _redact_error(str(exc), config)
@@ -789,10 +817,17 @@ async def chat(req: ChatRequest):
         except Exception:
             # Config unreadable — don't risk echoing unredacted secrets.
             detail = "Internal server error"
+        _schedule_bg()
         return JSONResponse(
             status_code=500,
             content={"detail": detail},
         )
+    finally:
+        if not scheduled_via_bg:
+            if override is not None:
+                await schedule_pipeline_thought(override)
+            elif manager is not None:
+                await schedule_session_thought(manager, session_key)
 
 
 @app.get("/debug", dependencies=[Depends(_require_owner)])
@@ -1048,7 +1083,7 @@ async def chat_inbox_ack(req: InboxAcknowledgement) -> dict:
 
 async def _end_session_result(req: EndSessionRequest):
     if _pipeline_override is not None:
-        return _pipeline_override.end_session(user_id=req.user_id)
+        return await asyncio.to_thread(_pipeline_override.end_session, user_id=req.user_id)
     manager = get_session_manager()
     session = await manager.ensure_session(WEB_PLATFORM, req.user_id, req.chat_id)
     return await session.end_session()
@@ -1164,30 +1199,38 @@ async def websocket_chat(ws: WebSocket) -> None:
                 await ws.close(code=status.WS_1009_MESSAGE_TOO_BIG)
                 return
 
+            override = _pipeline_override
+            manager = None
             try:
-                if _pipeline_override is not None:
-                    result = _pipeline_override.process(user_message, user_id=user_id)
-                    result.raise_for_backend_failure()
-                    _remember_override_turn(user_id, result.debug)
-                    payload = {"response": result.response}
-                else:
-                    manager = get_session_manager()
-                    response = await manager.handle_message(
-                        WEB_PLATFORM,
-                        user_id,
-                        chat_id,
-                        user_message,
-                    )
-                    payload = {"response": response}
-            except character_gate.CharacterBusy as exc:
-                payload = {"type": "error", "detail": str(exc)}
-            except Exception as exc:
-                backend_error = llm_error_payload(exc, _load_runtime_config())
-                if backend_error is None:
-                    raise
-                payload = {"type": "error", **backend_error}
+                try:
+                    if override is not None:
+                        result = await asyncio.to_thread(override.process, user_message, user_id=user_id)
+                        _remember_override_turn(user_id, result.debug)
+                        result.raise_for_backend_failure()
+                        payload = {"response": result.response}
+                    else:
+                        manager = get_session_manager()
+                        response = await manager.handle_message(
+                            WEB_PLATFORM,
+                            user_id,
+                            chat_id,
+                            user_message,
+                        )
+                        payload = {"response": response}
+                except character_gate.CharacterBusy as exc:
+                    payload = {"type": "error", "detail": str(exc)}
+                except Exception as exc:
+                    backend_error = llm_error_payload(exc, _load_runtime_config())
+                    if backend_error is None:
+                        raise
+                    payload = {"type": "error", **backend_error}
 
-            await ws.send_text(json.dumps(payload))
+                await ws.send_text(json.dumps(payload))
+            finally:
+                if override is not None:
+                    await schedule_pipeline_thought(override)
+                elif manager is not None:
+                    await schedule_session_thought(manager, _session_key(user_id, chat_id))
     except WebSocketDisconnect:
         pass
 
@@ -1435,8 +1478,9 @@ async def _reload_runtime_from_config(config: RuntimeConfig) -> dict:
     reloaded_web_manager = False
 
     if _pipeline_override is not None:
-        _pipeline_override.close()
+        override = _pipeline_override
         _pipeline_override = None
+        await asyncio.to_thread(override.close)
         reloaded_web_manager = True
 
     if _session_manager is not None:
@@ -1502,8 +1546,9 @@ async def _drain_runtime_before_process_restart() -> dict:
     closed_pipeline_override = False
 
     if _pipeline_override is not None:
-        _pipeline_override.close()
+        override = _pipeline_override
         _pipeline_override = None
+        await asyncio.to_thread(override.close)
         closed_pipeline_override = True
 
     if _session_manager is not None:

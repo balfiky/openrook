@@ -2,13 +2,15 @@
 
 Openness (open, hold back, mislead) is chosen in ``core/willingness.py`` and
 changes nothing else that is decided. The reply follows it and the execution
-limit does not move. The private thought is written before the reply and is
+limit does not move. The private thought is written from the pre-reply snapshot
+after the reply is returned (own-life moments keep their existing order) and is
 kept in the study log only.
 """
 
 from __future__ import annotations
 
 import json
+import os
 import random
 import re
 import sqlite3
@@ -664,8 +666,9 @@ class Thinker:
         return self.thought
 
 
-def test_the_thought_is_written_before_the_reply_from_the_frozen_decision_and_the_same_self():
-    thinker, backend = Thinker(), ReadingBackend(drafts=["I will answer that in my own way."])
+def test_the_thought_is_written_after_the_reply_from_the_pre_reply_snapshot_and_same_self():
+    reply_text = "I will answer that in my own way."
+    thinker, backend = Thinker(), ReadingBackend(drafts=[reply_text])
     order = []
     original = backend.generate
     backend.generate = lambda system, user: (order.append("call"), original(system, user))[1]
@@ -673,9 +676,20 @@ def test_the_thought_is_written_before_the_reply_from_the_frozen_decision_and_th
     with Pipe(script=STAKED, llm_backend=backend, thought_writer=lambda **given: (order.append("thought"), thinker_call(**given))[1]) as pipe:
         result = pipe.process(QUESTION, "reader")
         decision = result.debug.turn_decision
-    assert order.index("thought") < len(order) - 1 and order[0] == "thought"   # before the draft and its review
+        # The reply is returned before the thought writer is called at all.
+        assert result.response == reply_text
+        assert "thought" not in order and order and pipe.has_pending_thought
+        pending_entry = pipe.study_log.latest(person="reader")
+        assert pending_entry["thought_status"] == MISSING and pending_entry["thought_reason"] == "not written"
+        pipe.complete_pending_thought()
+        completed_entry = pipe.study_log.latest(person="reader")
+    assert order[-1] == "thought" and order.count("thought") == 1
+    assert completed_entry["entry_id"] == pending_entry["entry_id"]
+    assert completed_entry["thought"] == THOUGHT and completed_entry["thought_status"] == WRITTEN
     given, = thinker.evidence
     assert given["moment"] == {"kind": "chat_turn", "message": QUESTION}
+    # The snapshot was taken before the reply was generated or added to history.
+    assert reply_text not in json.dumps(given)
     assert given["character"]["self"] == json.loads(decision.personality.self_state_json)
     assert given["decision"]["openness"] == decision.openness
     assert [c["choice"] for c in given["decision"]["components"]] == ["undertake" if c.granted else "decline" for c in decision.components]
@@ -688,12 +702,12 @@ def test_the_thought_is_in_the_study_log_and_nowhere_else():
     with Pipe(script=STAKED, llm_backend=backend, thought_writer=thinker) as pipe:
         first = pipe.process(QUESTION, "reader")
         second = pipe.process(QUESTION, "reader")
-        entries = pipe.study_log.entries(person="reader", full=True)
         history = json.dumps(pipe.export_conversation_history()) + json.dumps(pipe.export_session_state(), default=str)
         memories = json.dumps([asdict(item) for item in pipe.semantic_memory.retrieve(QUESTION, source_person="reader")],
                               default=str)
         context = json.dumps(asdict(pipe.relationship_memory.build_context("reader")), default=str)
         pipe.end_session("reader")
+        entries = pipe.study_log.entries(person="reader", full=True)
     assert len(entries) == 2
     for entry in entries:
         assert entry["thought"] == THOUGHT and entry["thought_status"] == WRITTEN
@@ -712,8 +726,9 @@ def test_a_missing_thought_is_recorded_and_the_turn_goes_on():
     for problem, reason in ((Thought(MISSING, reason="timeout"), "timeout"), (RuntimeError("boom"), "RuntimeError")):
         with Pipe(script=STAKED, thought_writer=Thinker(problem)) as pipe:
             result = pipe.process(QUESTION, "reader")
+            assert result.response == "I will answer that in my own way."
+            pipe.complete_pending_thought()
             entry = pipe.study_log.latest(person="reader")
-        assert result.response == "I will answer that in my own way."
         assert entry["thought"] == "" and entry["thought_status"] == MISSING
         assert entry["record"]["thought"] == {"status": MISSING, "reason": reason}
 
@@ -728,6 +743,7 @@ def test_without_a_writer_and_in_research_no_thought_is_asked_for_and_the_log_sa
               runtime_config=SimpleNamespace(research_mode=True, data_dir="")) as pipe:
         pipe.process(QUESTION, "reader")
         entry = pipe.study_log.latest(person="reader")
+    assert not pipe.has_pending_thought
     assert thinker.evidence == [] and entry["thought_status"] == NOT_DUE and entry["thought"] == ""
     assert entry["record"]["thought"] == {"status": NOT_DUE, "reason": "research keeps its bounded calls"}
 
@@ -749,6 +765,8 @@ def test_a_pipeline_outside_the_suite_asks_the_model_unless_it_is_told_not_to(mo
     backend = ThoughtBackend()
     with Pipe(script=STAKED, llm_backend=backend) as pipe:
         pipe.process(QUESTION, "reader")
+        assert backend.thought_inputs == []
+        pipe.complete_pending_thought()
         assert pipe.study_log.latest(person="reader")["thought"] == THOUGHT
     silent = ThoughtBackend()
     with Pipe(script=STAKED, llm_backend=silent, thought_writer=False) as pipe:
@@ -780,6 +798,8 @@ def test_the_model_s_thought_is_a_counted_call_outside_the_five_base_calls():
     backend = ThoughtBackend()
     with Pipe(script=STAKED, llm_backend=backend, thought_writer=write_thought) as pipe:
         result = pipe.process(QUESTION, "reader")
+        assert not [call for call in result.debug.llm_calls if call.get("thought")]
+        pipe.complete_pending_thought()
         entry = pipe.study_log.latest(person="reader")
     calls = result.debug.llm_calls
     thought_calls = [call for call in calls if call.get("thought")]
@@ -794,6 +814,7 @@ def test_the_model_s_thought_is_a_counted_call_outside_the_five_base_calls():
     assert timings["private_thought"] >= 0 and timings["affect_agency"] >= 0
     # The message travels as JSON data, and the thought's text reaches no other prompt.
     assert backend.thought_inputs[0]["moment"]["message"] == QUESTION
+    assert result.response not in json.dumps(backend.thought_inputs[0])
     assert not any(THOUGHT in system + user for system, user in backend.calls if system != THOUGHT_SYS_PROMPT)
     # It takes nothing from the base calls, and its own allowance is two.
     assert THOUGHT_CALLS == 2
@@ -815,7 +836,9 @@ def test_the_stage_the_thought_runs_inside_does_not_count_its_time():
         return Thought(WRITTEN, THOUGHT)
 
     with Pipe(script=STAKED, thought_writer=slow) as pipe:
-        pipe.process(QUESTION, "reader")
+        result = pipe.process(QUESTION, "reader")
+        assert result.debug.stage_timings_ms["total"] < 150
+        pipe.complete_pending_thought()
         timings = pipe.study_log.latest(person="reader")["record"]["stage_timings_ms"]
     assert timings["private_thought"] >= 200 and timings["affect_agency"] < 150
 
@@ -838,6 +861,7 @@ def test_a_cut_off_thought_is_asked_for_once_more_with_twice_the_room():
     backend = CutOffThenWhole(needs=6000)
     with Pipe(script=STAKED, llm_backend=backend, thought_writer=write_thought) as pipe:
         result = pipe.process(QUESTION, "reader")
+        pipe.complete_pending_thought()
         entry = pipe.study_log.latest(person="reader")
     assert backend.thought_limits == [4096, 8192] and entry["thought"] == THOUGHT
     assert [call["max_output_tokens"] for call in result.debug.llm_calls if call.get("thought")] == [4096, 8192]
@@ -845,6 +869,7 @@ def test_a_cut_off_thought_is_asked_for_once_more_with_twice_the_room():
     backend = CutOffThenWhole(needs=20000)
     with Pipe(script=STAKED, llm_backend=backend, thought_writer=write_thought) as pipe:
         pipe.process(QUESTION, "reader")
+        pipe.complete_pending_thought()
         entry = pipe.study_log.latest(person="reader")
     assert backend.thought_limits == [4096, 8192] and entry["thought"] == "" and entry["thought_status"] == MISSING
     assert entry["thought_reason"] == "the answer stopped at the output limit"
@@ -859,6 +884,7 @@ def test_the_thought_has_its_own_configurable_output_limit():
     config = RuntimeConfig(llm_thought_max_output_tokens=12000, autobiographical_learning=False)
     with Pipe(script=STAKED, llm_backend=backend, thought_writer=write_thought, runtime_config=config) as pipe:
         pipe.process(QUESTION, "reader")
+        pipe.complete_pending_thought()
         assert pipe.study_log.latest(person="reader")["thought"] == THOUGHT
     assert backend.thought_limits == [12000, 24000]
     with inference_turn([], max_calls=5, thought_output_tokens=30000):
@@ -876,6 +902,7 @@ def test_a_thought_that_cannot_be_obtained_is_missing_never_made_up(answer, fini
     backend = ThoughtBackend(answer, finish=finish)
     with Pipe(script=STAKED, llm_backend=backend, thought_writer=write_thought) as pipe:
         result = pipe.process(QUESTION, "reader")
+        pipe.complete_pending_thought()
         entry = pipe.study_log.latest(person="reader")
     assert result.response == "I choose my own footing." and result.debug.delivery_outcome.startswith("delivered")
     assert entry["thought"] == "" and entry["thought_status"] == MISSING
@@ -884,19 +911,31 @@ def test_a_thought_that_cannot_be_obtained_is_missing_never_made_up(answer, fini
     assert write_thought(backend=None, evidence={}) == Thought(MISSING, reason="no backend")
 
 
-def test_a_turn_that_fails_after_the_thought_still_shows_its_status_and_reason(monkeypatch):
-    """The entry of a turn that did not finish has no full record; the thought's status and reason are columns."""
+def test_a_turn_that_fails_before_completion_leaves_thought_marked_not_written_while_own_activity_keeps_its_order(monkeypatch):
+    """A chat turn that stops before completion truthfully marks the thought not written; own-life keeps pre-execution order."""
+    thinker = Thinker(Thought(WRITTEN, THOUGHT))
+    with Pipe(script=STAKED, thought_writer=thinker) as pipe:
+        monkeypatch.setattr(pipe, "_stage_deliberation", lambda st: (_ for _ in ()).throw(RuntimeError("stopped")))
+        with pytest.raises(RuntimeError):
+            pipe.process(QUESTION, "reader")
+        entry = pipe.study_log.latest(person="reader")
+        listed = pipe.study_log.entries(person="reader")[0]
+    assert entry["status"] == "committed" and "thought" not in entry["record"]
+    assert entry["thought_status"] == listed["thought_status"] == MISSING
+    assert entry["thought_reason"] == listed["thought_reason"] == "not written"
+    assert thinker.evidence == []
+    # Own-life activities still write the thought at decision commit before execution.
     for thought, status, reason in ((Thought(MISSING, reason="timeout"), MISSING, "timeout"),
                                     (Thought(WRITTEN, THOUGHT), WRITTEN, "")):
         with Pipe(script=STAKED, thought_writer=Thinker(thought)) as pipe:
-            monkeypatch.setattr(pipe, "_stage_deliberation", lambda st: (_ for _ in ()).throw(RuntimeError("stopped")))
+            monkeypatch.setattr(pipe, "_own_activity_record", lambda *a, **kw: (_ for _ in ()).throw(RuntimeError("stopped")))
             with pytest.raises(RuntimeError):
-                pipe.process(QUESTION, "reader")
-            entry = pipe.study_log.latest(person="reader")
-            listed = pipe.study_log.entries(person="reader")[0]
-        assert entry["status"] == "committed" and "thought" not in entry["record"]
-        assert entry["thought_status"] == listed["thought_status"] == status
-        assert entry["thought_reason"] == listed["thought_reason"] == reason
+                pipe.process_autonomous("check notes", [])
+            own_entry = pipe.study_log.latest(kind="own_activity")
+            own_listed = pipe.study_log.entries(kind="own_activity")[0]
+        assert own_entry["status"] == "committed" and "thought" not in own_entry["record"]
+        assert own_entry["thought_status"] == own_listed["thought_status"] == status
+        assert own_entry["thought_reason"] == own_listed["thought_reason"] == reason
     script = (ROOT / "interface/static/study.js").read_text(encoding="utf-8")
     assert "entry.thought_reason || entry.record?.thought?.reason" in script
 
@@ -1091,3 +1130,783 @@ def test_nothing_in_the_runtime_tells_the_character_what_its_inner_state_is_not(
     with Pipe(script=STAKED) as pipe:
         state = explain_turn(pipe.process(QUESTION, "reader").debug)["state"]
     assert "energy is" in state and not pattern.search(state)
+
+
+# ---------------------------------------------------------------------------
+# 8. Round C.4: Deferred chat private thought across pipeline and channels
+# ---------------------------------------------------------------------------
+
+
+def test_immediate_second_turn_completes_first_thought_without_consuming_second_turn_allowance():
+    first_msg = "First question about the ridge."
+    second_msg = "Second question about the harbour."
+    first_reply = "First distinct reply 7a9f."
+    second_reply = "Second distinct reply 3e2c."
+    backend = ThoughtBackend(drafts=[first_reply, second_reply])
+    order: list[str] = []
+    orig_generate = backend.generate
+
+    def tracked_generate(system_prompt: str, user_message: str) -> str:
+        if system_prompt == THOUGHT_SYS_PROMPT:
+            order.append(f"thought:{json.loads(user_message)['moment']['message']}")
+        else:
+            order.append("turn_call")
+        return orig_generate(system_prompt, user_message)
+
+    backend.generate = tracked_generate
+    with Pipe(script=STAKED, llm_backend=backend, thought_writer=write_thought) as pipe:
+        r1 = pipe.process(first_msg, "reader")
+        assert r1.response == first_reply
+        # Immediately after turn 1, turn 1's thought has not started.
+        assert not any(ev.startswith("thought:") for ev in order)
+        e1_before = pipe.study_log.latest(person="reader")
+        assert e1_before["thought_status"] == MISSING and e1_before["thought_reason"] == "not written"
+
+        # Turn 2 starts immediately: turn 1's thought runs before turn 2's calls and does not take from turn 2.
+        r2 = pipe.process(second_msg, "reader")
+        assert r2.response == second_reply
+        assert f"thought:{first_msg}" in order
+        assert f"thought:{second_msg}" not in order
+        assert [c for c in r2.debug.llm_calls if c.get("thought")] == []
+        assert len([c for c in r2.debug.llm_calls if not c.get("reading") and not c.get("review")]) >= 1
+
+        # Ending the session finishes turn 2's pending thought too.
+        pipe.end_session("reader")
+        entries = list(reversed(pipe.study_log.entries(person="reader", full=True)))
+    assert len(entries) == 2
+    assert entries[0]["entry_id"] == e1_before["entry_id"]
+    assert entries[0]["user_input"] == first_msg and entries[0]["thought"] == THOUGHT and entries[0]["thought_status"] == WRITTEN
+    assert entries[1]["user_input"] == second_msg and entries[1]["thought"] == THOUGHT and entries[1]["thought_status"] == WRITTEN
+    # Neither thought saw its own turn's reply.
+    assert first_reply not in json.dumps(backend.thought_inputs[0])
+    assert second_reply not in json.dumps(backend.thought_inputs[1])
+    # Turn 2's thought did see Turn 1 as recent_context (before Turn 2 replied).
+    assert any(item["text"] == first_reply for item in backend.thought_inputs[1]["moment"].get("recent_context", []))
+
+
+def test_closing_pipeline_completes_pending_thought_and_stopping_early_leaves_not_written(tmp_path):
+    from core.memory.study_log import study_log_path
+
+    cfg = RuntimeConfig(data_dir=str(tmp_path / "c4_close"), autobiographical_learning=False)
+    user_db = str(tmp_path / "c4_close" / "web_reader" / "openrook.db")
+    os.makedirs(os.path.dirname(user_db), exist_ok=True)
+    pipe = CognitivePipeline(
+        ThoughtBackend(drafts=["Answer one."]),
+        db_path=user_db,
+        runtime_config=cfg,
+        message_reader=ScriptedReader(STAKED),
+        thought_writer=write_thought,
+    )
+    pipe.process(QUESTION, "reader")
+    # Simulate inspecting SQLite if the app stopped right after sending the reply (before close).
+    mid_log = StudyLog(study_log_path(cfg.data_dir))
+    try:
+        mid = mid_log.latest(person="reader")
+        assert mid["status"] == "complete"
+        assert mid["thought"] == "" and mid["thought_status"] == MISSING and mid["thought_reason"] == "not written"
+    finally:
+        mid_log.close()
+    # Normal close completes the pending thought before shutting down SQLite.
+    pipe.close()
+    after_log = StudyLog(study_log_path(cfg.data_dir))
+    try:
+        after = after_log.latest(person="reader")
+        assert after["entry_id"] == mid["entry_id"]
+        assert after["thought"] == THOUGHT and after["thought_status"] == WRITTEN
+    finally:
+        after_log.close()
+
+
+def test_http_chat_and_v1_chat_and_ws_return_reply_before_thought_model_call_starts(monkeypatch, tmp_path):
+    import threading
+    from pipeline import core as pipeline_core
+
+    events: list[str] = []
+    allow_thought = threading.Event()
+    thought_started = threading.Event()
+    thought_done = threading.Event()
+    received_evidence: list[dict] = []
+
+    def gated_thought(*, backend, evidence):
+        events.append("thought_started")
+        received_evidence.append(evidence)
+        thought_started.set()
+        assert allow_thought.wait(timeout=5.0), "test did not release thought gate"
+        events.append("thought_finished")
+        thought_done.set()
+        return Thought(WRITTEN, THOUGHT)
+
+    monkeypatch.setattr(pipeline_core, "default_thought_writer", lambda pipeline: gated_thought)
+    config = RuntimeConfig(
+        data_dir=str(tmp_path / "http_c4"),
+        api_key="chat-token",
+        owner_token="owner-token",
+        autobiographical_learning=False,
+    )
+    cfg_path = tmp_path / "runtime_config.yaml"
+    config.write_yaml(str(cfg_path))
+    monkeypatch.setattr(interface_api, "RUNTIME_CONFIG_PATH", str(cfg_path))
+    set_pipeline(None)
+    reply_text = "Reply returned first 9b1e."
+    set_session_manager(SessionManager(
+        config=config,
+        backend_factory=lambda: VaryingMockLLMBackend(response=reply_text),
+    ))
+    chat_headers = {"Authorization": "Bearer chat-token"}
+    owner_headers = {"Authorization": "Bearer owner-token"}
+
+    async def spied_app(scope, receive, send):
+        async def spied_send(message):
+            await send(message)
+            msg_type = message.get("type")
+            if msg_type == "http.response.body" and not message.get("more_body", False):
+                if scope.get("path") in {"/chat", "/v1/chat"}:
+                    events.append(f"http_body_sent:{scope['path']}")
+            elif msg_type == "websocket.send":
+                events.append("ws_frame_sent")
+        await app(scope, receive, spied_send)
+
+    try:
+        with TestClient(spied_app) as client:
+            # 1. HTTP /chat returns the reply while the thought is still gated.
+            res = client.post("/chat", json={"message": "Hello HTTP", "user_id": "u1", "chat_id": "c1"}, headers=chat_headers)
+            events.append("http_chat_received")
+            assert res.status_code == 200 and res.json()["response"].startswith(reply_text)
+            assert not thought_done.is_set()
+            allow_thought.set()
+            assert thought_done.wait(timeout=5.0)
+            assert events.index("http_body_sent:/chat") < events.index("thought_started")
+            assert reply_text not in json.dumps(received_evidence[-1])
+            last = client.get("/study/last-turn", params={"user_id": "u1", "chat_id": "c1"}, headers=owner_headers).json()
+            assert last["entry"]["thought"] == THOUGHT and last["entry"]["thought_status"] == WRITTEN
+
+            # 2. HTTP /v1/chat returns the reply while the thought is gated.
+            events.clear()
+            allow_thought.clear()
+            thought_done.clear()
+            res_v1 = client.post("/v1/chat", json={"message": "Hello v1", "user_id": "u2", "chat_id": "c2"}, headers=chat_headers)
+            assert res_v1.status_code == 200 and res_v1.json()["response"].startswith(reply_text)
+            assert not thought_done.is_set()
+            allow_thought.set()
+            assert thought_done.wait(timeout=5.0)
+            assert events.index("http_body_sent:/v1/chat") < events.index("thought_started")
+            last_v1 = client.get("/study/last-turn", params={"user_id": "u2", "chat_id": "c2"}, headers=owner_headers).json()
+            assert last_v1["entry"]["thought"] == THOUGHT and last_v1["entry"]["thought_status"] == WRITTEN
+
+            # 3. WebSocket /ws delivers the reply frame before the thought starts.
+            events.clear()
+            allow_thought.clear()
+            thought_done.clear()
+            with client.websocket_connect("/ws", headers=chat_headers) as ws:
+                ws.send_text(json.dumps({"message": "Hello WS", "user_id": "u3", "chat_id": "c3"}))
+                frame = json.loads(ws.receive_text())
+                assert frame["response"].startswith(reply_text)
+                assert not thought_done.is_set()
+                allow_thought.set()
+                assert thought_done.wait(timeout=5.0)
+            assert events.index("ws_frame_sent") < events.index("thought_started")
+            last_ws = client.get("/study/last-turn", params={"user_id": "u3", "chat_id": "c3"}, headers=owner_headers).json()
+            assert last_ws["entry"]["thought"] == THOUGHT and last_ws["entry"]["thought_status"] == WRITTEN
+    finally:
+        allow_thought.set()
+        set_session_manager(None)
+        set_pipeline(None)
+
+
+@pytest.mark.asyncio
+async def test_telegram_and_console_send_reply_before_thought_starts(monkeypatch, tmp_path):
+    from pipeline import core as pipeline_core
+    from pipeline.pending_thought import drain_pending_thoughts
+    from runtime.channels.console import ConsoleChannel
+    from runtime.channels.telegram import TelegramChannel, TelegramConfig
+
+    events: list[str] = []
+
+    def tracking_thought(*, backend, evidence):
+        events.append(f"thought:{evidence['moment']['message']}")
+        return Thought(WRITTEN, THOUGHT)
+
+    monkeypatch.setattr(pipeline_core, "default_thought_writer", lambda pipeline: tracking_thought)
+    config = RuntimeConfig(data_dir=str(tmp_path / "channels_c4"), autobiographical_learning=False)
+    manager = SessionManager(
+        config=config,
+        backend_factory=lambda: VaryingMockLLMBackend(response="Channel reply."),
+    )
+    try:
+        # 1. Telegram channel sends the reply before scheduling the thought.
+        class FakeTelegramClient:
+            async def send_message(self, chat_id: int, text: str) -> dict:
+                events.append(f"telegram_sent:{text}")
+                return {"ok": True}
+
+            async def send_typing(self, chat_id: int) -> None:
+                return None
+
+        tg = TelegramChannel(FakeTelegramClient(), manager, TelegramConfig(token="tok"))
+        await tg._process_message("tg_user", 42, "Hello Telegram")
+        await drain_pending_thoughts()
+        tg_idx = next(i for i, e in enumerate(events) if e.startswith("telegram_sent:Channel reply."))
+        assert tg_idx < events.index("thought:Hello Telegram")
+
+        # 2. Console channel prints the reply before scheduling the thought.
+        console = ConsoleChannel(manager, user_id="term_user", platform="console", chat_id="direct")
+        lines = iter(["Hello Console", "/quit"])
+
+        async def fake_next_line():
+            return next(lines, None)
+
+        monkeypatch.setattr(console, "_next_line", fake_next_line)
+        orig_print = print
+
+        def tracking_print(*args, **kwargs):
+            text = " ".join(str(a) for a in args)
+            if text.startswith("OpenRook: "):
+                events.append(f"console_printed:{text}")
+            return orig_print(*args, **kwargs)
+
+        monkeypatch.setattr("builtins.print", tracking_print)
+        await console.start()
+        await drain_pending_thoughts()
+        con_idx = next(i for i, e in enumerate(events) if e.startswith("console_printed:OpenRook: Channel reply."))
+        assert con_idx < events.index("thought:Hello Console")
+    finally:
+        await manager.shutdown()
+
+
+# ---------------------------------------------------------------------------
+# 9. Round C follow-up: in-flight study reads, busy flushes, non-blocking
+#    discard/override, and thoughts on backend/expression failure & silence
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_study_requests_wait_for_in_flight_thought_and_flush_marks_session_busy(monkeypatch, tmp_path):
+    import asyncio
+    import threading
+    import httpx
+    from pipeline import core as pipeline_core
+    from pipeline.pending_thought import drain_pending_thoughts
+
+    thought_started = threading.Event()
+    allow_thought = threading.Event()
+
+    def gated_thought(*, backend, evidence):
+        thought_started.set()
+        assert allow_thought.wait(timeout=5.0), "test did not release thought gate"
+        return Thought(WRITTEN, THOUGHT)
+
+    monkeypatch.setattr(pipeline_core, "default_thought_writer", lambda pipeline: gated_thought)
+    config = RuntimeConfig(
+        data_dir=str(tmp_path / "study_inflight"),
+        api_key="chat-token",
+        owner_token="owner-token",
+        autobiographical_learning=False,
+        session_timeout_seconds=0.05,
+    )
+    cfg_path = tmp_path / "runtime_config.yaml"
+    config.write_yaml(str(cfg_path))
+    monkeypatch.setattr(interface_api, "RUNTIME_CONFIG_PATH", str(cfg_path))
+    set_pipeline(None)
+    manager = SessionManager(
+        config=config,
+        backend_factory=lambda: VaryingMockLLMBackend(response="Reply before thought."),
+    )
+    set_session_manager(manager)
+    chat_headers = {"Authorization": "Bearer chat-token"}
+    owner_headers = {"Authorization": "Bearer owner-token"}
+    try:
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+            # 1. Start a chat turn and hold its scheduled thought mid-flight.
+            res = await client.post(
+                "/chat",
+                json={"message": "Hold my thought", "user_id": "u1", "chat_id": "c1"},
+                headers=chat_headers,
+            )
+            assert res.status_code == 200
+            assert await asyncio.to_thread(thought_started.wait, 5.0)
+            session = manager.active_sessions["web:u1:c1"]
+            assert session.pipeline.has_pending_thought is True
+            entry_id = session.pipeline.pending_thought_entry()
+            assert entry_id
+
+            # While held mid-flight, every Study reader must wait instead of returning "not written".
+            req_entries = asyncio.create_task(client.get("/study/entries", headers=owner_headers))
+            req_entry = asyncio.create_task(client.get(f"/study/entries/{entry_id}", headers=owner_headers))
+            req_export = asyncio.create_task(client.get("/study/export", headers=owner_headers))
+            req_last = asyncio.create_task(
+                client.get("/study/last-turn", params={"user_id": "u1", "chat_id": "c1"}, headers=owner_headers)
+            )
+            await asyncio.sleep(0.05)
+            assert not req_entries.done() and not req_entry.done() and not req_export.done() and not req_last.done()
+
+            allow_thought.set()
+            r_entries, r_entry, r_export, r_last = await asyncio.gather(req_entries, req_entry, req_export, req_last)
+            await drain_pending_thoughts()
+
+            assert r_entries.status_code == 200
+            listed = next(item for item in r_entries.json()["entries"] if item["entry_id"] == entry_id)
+            assert listed["thought_status"] == WRITTEN and listed["thought"] == THOUGHT
+
+            assert r_entry.status_code == 200
+            assert r_entry.json()["thought_status"] == WRITTEN and r_entry.json()["thought"] == THOUGHT
+
+            assert r_export.status_code == 200
+            exported = next(item for item in r_export.json()["entries"] if item["entry_id"] == entry_id)
+            assert exported["thought_status"] == WRITTEN and exported["thought"] == THOUGHT
+
+            assert r_last.status_code == 200
+            assert r_last.json()["entry"]["thought_status"] == WRITTEN and r_last.json()["entry"]["thought"] == THOUGHT
+
+            # 2. A Study-initiated flush marks the session busy for idle eviction and OwnLife._wake.
+            thought_started.clear()
+            allow_thought.clear()
+            await manager.handle_message("web", "u2", "c2", "Pending thought for study flush")
+            busy_key = "web:u2:c2"
+            busy_session = manager.active_sessions[busy_key]
+            assert busy_session.pipeline.has_pending_thought is True
+            assert busy_session.has_active_work is False
+
+            study_flush_task = asyncio.create_task(client.get("/study/entries", headers=owner_headers))
+            assert await asyncio.to_thread(thought_started.wait, 5.0)
+            assert busy_session.has_active_work is True
+            await manager._timeout_evict(busy_key)
+            assert busy_key in manager.active_sessions
+            wake_during_flush = await manager._life.wake()
+            assert wake_during_flush == {"skipped": "in_conversation"}
+
+            allow_thought.set()
+            flushed_res = await study_flush_task
+            assert flushed_res.status_code == 200
+            assert busy_session.has_active_work is False
+            assert busy_session.pipeline.has_pending_thought is False
+
+            # 3. OwnLife._wake flushing an idle session's pending thought also marks it busy.
+            thought_started.clear()
+            allow_thought.clear()
+            await manager.handle_message("web", "u3", "c3", "Pending thought for wake flush")
+            wake_key = "web:u3:c3"
+            wake_session = manager.active_sessions[wake_key]
+            assert wake_session.pipeline.has_pending_thought is True
+
+            wake_task = asyncio.create_task(manager._life.wake())
+            assert await asyncio.to_thread(thought_started.wait, 5.0)
+            assert wake_session.has_active_work is True
+            await manager._timeout_evict(wake_key)
+            assert wake_key in manager.active_sessions
+            allow_thought.set()
+            await wake_task
+            assert wake_session.has_active_work is False
+    finally:
+        allow_thought.set()
+        await drain_pending_thoughts()
+        set_session_manager(None)
+        set_pipeline(None)
+        await manager.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_delete_user_does_not_wait_for_held_thought_and_leaves_no_thought_behind(monkeypatch, tmp_path):
+    import asyncio
+    import threading
+    import httpx
+    from core.memory.study_log import study_log_path
+    from pipeline import core as pipeline_core
+    from pipeline.pending_thought import drain_pending_thoughts
+
+    thought_started = threading.Event()
+    allow_thought = threading.Event()
+    thought_finished = threading.Event()
+
+    def gated_thought(*, backend, evidence):
+        thought_started.set()
+        assert allow_thought.wait(timeout=5.0), "test did not release thought gate"
+        thought_finished.set()
+        return Thought(WRITTEN, THOUGHT)
+
+    monkeypatch.setattr(pipeline_core, "default_thought_writer", lambda pipeline: gated_thought)
+    config = RuntimeConfig(
+        data_dir=str(tmp_path / "wipe_inflight"),
+        api_key="chat-token",
+        owner_token="owner-token",
+        autobiographical_learning=False,
+    )
+    cfg_path = tmp_path / "runtime_config.yaml"
+    config.write_yaml(str(cfg_path))
+    monkeypatch.setattr(interface_api, "RUNTIME_CONFIG_PATH", str(cfg_path))
+    set_pipeline(None)
+    manager = SessionManager(
+        config=config,
+        backend_factory=lambda: VaryingMockLLMBackend(response="Reply to be wiped."),
+    )
+    set_session_manager(manager)
+    chat_headers = {"Authorization": "Bearer chat-token"}
+    owner_headers = {"Authorization": "Bearer owner-token"}
+    try:
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+            res = await client.post(
+                "/chat",
+                json={"message": "Wipe me mid-thought", "user_id": "wipe_me", "chat_id": "c1"},
+                headers=chat_headers,
+            )
+            assert res.status_code == 200
+            assert await asyncio.to_thread(thought_started.wait, 5.0)
+            assert not thought_finished.is_set()
+
+            # Deleting the user while the thought call is held must not wait for the model call.
+            wipe = await asyncio.wait_for(
+                client.delete("/v1/users/web/wipe_me", headers=owner_headers),
+                timeout=2.0,
+            )
+            assert wipe.status_code == 200 and wipe.json()["deleted"] is True
+            assert not thought_finished.is_set()
+
+            # Once the discarded call returns, nothing of that person's thought enters the study log.
+            allow_thought.set()
+            assert await asyncio.to_thread(thought_finished.wait, 5.0)
+            await drain_pending_thoughts()
+
+            log = StudyLog(study_log_path(config.data_dir))
+            try:
+                assert log.entries(person="wipe_me", full=True) == []
+                assert all(THOUGHT not in item["thought"] for item in log.entries(full=True))
+            finally:
+                log.close()
+    finally:
+        allow_thought.set()
+        await drain_pending_thoughts()
+        set_session_manager(None)
+        set_pipeline(None)
+        await manager.shutdown()
+
+    # Direct discard_pending_thought() while complete_pending_thought() is held mid-call also
+    # returns without waiting and prevents any write when the call returns.
+    started = threading.Event()
+    release = threading.Event()
+
+    def held_writer(*, backend, evidence):
+        started.set()
+        assert release.wait(timeout=5.0)
+        return Thought(WRITTEN, THOUGHT)
+
+    with Pipe(script=STAKED, llm_backend=ThoughtBackend(drafts=["Direct reply."]), thought_writer=held_writer) as pipe:
+        pipe.process(QUESTION, "reader")
+        worker = threading.Thread(target=pipe.complete_pending_thought)
+        worker.start()
+        assert started.wait(timeout=5.0)
+        pipe.discard_pending_thought()
+        assert not pipe.has_pending_thought
+        release.set()
+        worker.join(timeout=5.0)
+        entry = pipe.study_log.latest(person="reader")
+        assert entry["thought"] == "" and entry["thought_status"] == MISSING and entry["thought_reason"] == "not written"
+
+
+@pytest.mark.asyncio
+async def test_pipeline_override_second_turn_does_not_block_event_loop_while_thought_held(monkeypatch, tmp_path):
+    import asyncio
+    import threading
+    import httpx
+    from pipeline.pending_thought import drain_pending_thoughts
+
+    thought_started = threading.Event()
+    allow_thought = threading.Event()
+    thoughts_written: list[str] = []
+
+    def gated_thought(*, backend, evidence):
+        msg = evidence["moment"]["message"]
+        thought_started.set()
+        assert allow_thought.wait(timeout=5.0), "test did not release thought gate"
+        thoughts_written.append(msg)
+        return Thought(WRITTEN, f"Thought for: {msg}")
+
+    config = RuntimeConfig(
+        data_dir=str(tmp_path / "override_nonblock"),
+        api_key="chat-token",
+        owner_token="owner-token",
+        autobiographical_learning=False,
+    )
+    cfg_path = tmp_path / "runtime_config.yaml"
+    config.write_yaml(str(cfg_path))
+    monkeypatch.setattr(interface_api, "RUNTIME_CONFIG_PATH", str(cfg_path))
+    pipe = CognitivePipeline(
+        ThoughtBackend(drafts=["Override reply 1.", "Override reply 2.", "Override reply 3.", "Override reply 4."]),
+        db_path=":memory:",
+        runtime_config=config,
+        message_reader=ScriptedReader(STAKED),
+        thought_writer=gated_thought,
+    )
+    set_session_manager(None)
+    set_pipeline(pipe)
+    chat_headers = {"Authorization": "Bearer chat-token"}
+    try:
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+            # 1. HTTP /chat override path: turn 2 waiting on turn 1's held thought must not stall the loop.
+            r1 = await client.post("/chat", json={"message": "HTTP turn 1", "user_id": "u1"}, headers=chat_headers)
+            assert r1.status_code == 200
+            assert await asyncio.to_thread(thought_started.wait, 5.0)
+
+            turn2_task = asyncio.create_task(
+                client.post("/chat", json={"message": "HTTP turn 2", "user_id": "u1"}, headers=chat_headers)
+            )
+            await asyncio.sleep(0.05)
+            # Event loop remains responsive to another request while turn 2 waits on the worker thread.
+            status_res = await asyncio.wait_for(client.get("/chat/status"), timeout=1.0)
+            assert status_res.status_code == 200
+            assert not turn2_task.done()
+
+            allow_thought.set()
+            r2 = await asyncio.wait_for(turn2_task, timeout=5.0)
+            assert r2.status_code == 200
+            await drain_pending_thoughts()
+            assert "HTTP turn 1" in thoughts_written and "HTTP turn 2" in thoughts_written
+
+            # 2. WebSocket /ws override path: turn 2 waiting on turn 1's held thought must not stall the loop.
+            thought_started.clear()
+            allow_thought.clear()
+            incoming: asyncio.Queue[dict] = asyncio.Queue()
+            outgoing: asyncio.Queue[dict] = asyncio.Queue()
+            await incoming.put({"type": "websocket.connect"})
+            await incoming.put({
+                "type": "websocket.receive",
+                "text": json.dumps({"message": "WS turn 1", "user_id": "u1"}),
+            })
+            ws_scope = {
+                "type": "websocket",
+                "asgi": {"version": "3.0"},
+                "http_version": "1.1",
+                "scheme": "ws",
+                "path": "/ws",
+                "raw_path": b"/ws",
+                "query_string": b"",
+                "headers": [(b"authorization", b"Bearer chat-token")],
+                "client": ("127.0.0.1", 0),
+                "server": ("test", 80),
+                "subprotocols": [],
+            }
+            ws_task = asyncio.create_task(app(ws_scope, incoming.get, outgoing.put))
+            accepted = await asyncio.wait_for(outgoing.get(), timeout=2.0)
+            assert accepted["type"] == "websocket.accept"
+            ws_r1 = await asyncio.wait_for(outgoing.get(), timeout=2.0)
+            assert json.loads(ws_r1["text"])["response"] == "Override reply 3."
+            assert await asyncio.to_thread(thought_started.wait, 5.0)
+
+            # Send WS turn 2 while WS turn 1's thought is held.
+            await incoming.put({
+                "type": "websocket.receive",
+                "text": json.dumps({"message": "WS turn 2", "user_id": "u1"}),
+            })
+            await asyncio.sleep(0.05)
+            # Event loop still serves HTTP immediately while WS turn 2 waits on the worker thread.
+            ws_status = await asyncio.wait_for(client.get("/chat/status"), timeout=1.0)
+            assert ws_status.status_code == 200
+            assert outgoing.empty()
+
+            allow_thought.set()
+            ws_r2 = await asyncio.wait_for(outgoing.get(), timeout=5.0)
+            assert json.loads(ws_r2["text"])["response"] == "Override reply 4."
+            await incoming.put({"type": "websocket.disconnect", "code": 1000})
+            await asyncio.wait_for(ws_task, timeout=2.0)
+            await drain_pending_thoughts()
+            assert "WS turn 1" in thoughts_written and "WS turn 2" in thoughts_written
+    finally:
+        allow_thought.set()
+        await drain_pending_thoughts()
+        set_pipeline(None)
+        set_session_manager(None)
+        pipe.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("outcome", ["backend_failure", "expression_failure", "chosen_silence"])
+async def test_failed_and_silent_turns_get_their_thought_on_every_channel(monkeypatch, tmp_path, outcome):
+    import asyncio
+    import httpx
+    import requests
+    from core.memory.study_log import study_log_path
+    from pipeline import core as pipeline_core
+    from pipeline.pending_thought import drain_pending_thoughts
+    from runtime.channels.console import ConsoleChannel
+    from runtime.channels.telegram import TelegramChannel, TelegramConfig
+    from tests.support.readings import is_reading_prompt, is_review_prompt, plain
+
+    events: list[str] = []
+
+    def tracking_thought(*, backend, evidence):
+        events.append(f"thought:{evidence['moment']['message']}")
+        return Thought(WRITTEN, THOUGHT)
+
+    class OutcomeBackend:
+        def generate(self, system_prompt: str, user_message: str, **options) -> str:
+            if is_reading_prompt(system_prompt):
+                return json.dumps(plain(user_message))
+            if is_review_prompt(system_prompt):
+                return json.dumps({"verdict": "pass", "confidence": 0.9, "reason": "ok", "findings": []})
+            if outcome == "backend_failure":
+                raise requests.ConnectionError("backend offline")
+            if outcome == "expression_failure":
+                return ""
+            return "Unexpected reply during chosen silence"
+
+    monkeypatch.setattr(pipeline_core, "default_thought_writer", lambda pipeline: tracking_thought)
+    config = RuntimeConfig(
+        data_dir=str(tmp_path / f"channels_{outcome}"),
+        api_key="chat-token",
+        owner_token="owner-token",
+        autobiographical_learning=False,
+    )
+    cfg_path = tmp_path / f"runtime_config_{outcome}.yaml"
+    config.write_yaml(str(cfg_path))
+    monkeypatch.setattr(interface_api, "RUNTIME_CONFIG_PATH", str(cfg_path))
+    set_pipeline(None)
+    manager = SessionManager(config=config, backend_factory=OutcomeBackend)
+    set_session_manager(manager)
+    chat_headers = {"Authorization": "Bearer chat-token"}
+
+    async def prepare_silence(platform: str, user_id: str, chat_id: str) -> None:
+        if outcome != "chosen_silence":
+            return
+        session = await manager.ensure_session(platform, user_id, chat_id)
+        session.pipeline.engine.state.energy = 0.0
+        session.pipeline._dynamics = RelationshipDynamics(h=1.0, r=1.0)
+        session.pipeline._draw_source = lambda size: (0.0,) * size
+
+    expected_http_status = 200 if outcome == "chosen_silence" else 503
+    try:
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+            # 1. HTTP /chat
+            await prepare_silence("web", "u_http", "c1")
+            res_http = await client.post(
+                "/chat",
+                json={"message": f"http-{outcome}", "user_id": "u_http", "chat_id": "c1"},
+                headers=chat_headers,
+            )
+            assert res_http.status_code == expected_http_status
+            if outcome == "chosen_silence":
+                assert res_http.json()["response"] == ""
+            await drain_pending_thoughts()
+
+            # 2. HTTP /v1/chat
+            await prepare_silence("web", "u_v1", "c2")
+            res_v1 = await client.post(
+                "/v1/chat",
+                json={"message": f"v1-{outcome}", "user_id": "u_v1", "chat_id": "c2"},
+                headers=chat_headers,
+            )
+            assert res_v1.status_code == expected_http_status
+            if outcome == "chosen_silence":
+                assert res_v1.json()["response"] == ""
+            await drain_pending_thoughts()
+
+        # 3. WebSocket /ws
+        await prepare_silence("web", "u_ws", "c3")
+        incoming: asyncio.Queue[dict] = asyncio.Queue()
+        outgoing: asyncio.Queue[dict] = asyncio.Queue()
+        await incoming.put({"type": "websocket.connect"})
+        await incoming.put({
+            "type": "websocket.receive",
+            "text": json.dumps({"message": f"ws-{outcome}", "user_id": "u_ws", "chat_id": "c3"}),
+        })
+        ws_scope = {
+            "type": "websocket",
+            "asgi": {"version": "3.0"},
+            "http_version": "1.1",
+            "scheme": "ws",
+            "path": "/ws",
+            "raw_path": b"/ws",
+            "query_string": b"",
+            "headers": [(b"authorization", b"Bearer chat-token")],
+            "client": ("127.0.0.1", 0),
+            "server": ("test", 80),
+            "subprotocols": [],
+        }
+
+        async def tracked_send(message: dict) -> None:
+            if message.get("type") == "websocket.send":
+                events.append(f"ws_sent:{outcome}")
+            await outgoing.put(message)
+
+        ws_task = asyncio.create_task(app(ws_scope, incoming.get, tracked_send))
+        assert (await asyncio.wait_for(outgoing.get(), timeout=2.0))["type"] == "websocket.accept"
+        if outcome == "expression_failure":
+            with pytest.raises(RuntimeError):
+                await asyncio.wait_for(ws_task, timeout=5.0)
+        else:
+            ws_msg = json.loads((await asyncio.wait_for(outgoing.get(), timeout=5.0))["text"])
+            if outcome == "backend_failure":
+                assert ws_msg["type"] == "error"
+            else:
+                assert ws_msg["response"] == ""
+            await incoming.put({"type": "websocket.disconnect", "code": 1000})
+            await asyncio.wait_for(ws_task, timeout=2.0)
+        await drain_pending_thoughts()
+        if outcome != "expression_failure":
+            assert events.index(f"ws_sent:{outcome}") < events.index(f"thought:ws-{outcome}")
+
+        # 4. Telegram
+        await prepare_silence("telegram", "u_tg", "42")
+
+        class FakeTelegramClient:
+            async def send_message(self, chat_id: int, text: str) -> dict:
+                events.append(f"tg_sent:{text}")
+                return {"ok": True}
+
+            async def send_typing(self, chat_id: int) -> None:
+                return None
+
+        tg = TelegramChannel(FakeTelegramClient(), manager, TelegramConfig(token="tok"))
+        await tg._process_message("u_tg", 42, f"tg-{outcome}")
+        await drain_pending_thoughts()
+        if outcome == "backend_failure":
+            tg_err_idx = next(i for i, e in enumerate(events) if e.startswith("tg_sent:[error]"))
+            assert tg_err_idx < events.index(f"thought:tg-{outcome}")
+
+        # 5. Console
+        await prepare_silence("console", "u_con", "direct")
+        console = ConsoleChannel(manager, user_id="u_con", platform="console", chat_id="direct")
+        lines = iter([f"con-{outcome}", "/quit"])
+
+        async def fake_next_line():
+            return next(lines, None)
+
+        monkeypatch.setattr(console, "_next_line", fake_next_line)
+        orig_print = print
+
+        def tracking_print(*args, **kwargs):
+            text = " ".join(str(a) for a in args)
+            if text.startswith("[error] "):
+                events.append(f"con_err:{text}")
+            return orig_print(*args, **kwargs)
+
+        monkeypatch.setattr("builtins.print", tracking_print)
+        await console.start()
+        await drain_pending_thoughts()
+        if outcome == "backend_failure":
+            con_err_idx = next(i for i, e in enumerate(events) if e.startswith("con_err:[error]"))
+            assert con_err_idx < events.index(f"thought:con-{outcome}")
+
+        # Verify all five channels wrote the study entry with the exact outcome AND written thought.
+        log = StudyLog(study_log_path(config.data_dir))
+        try:
+            for person, expected_input in (
+                ("u_http", f"http-{outcome}"),
+                ("u_v1", f"v1-{outcome}"),
+                ("u_ws", f"ws-{outcome}"),
+                ("u_tg", f"tg-{outcome}"),
+                ("u_con", f"con-{outcome}"),
+            ):
+                entry = log.latest(person=person)
+                assert entry is not None, person
+                assert entry["user_input"] == expected_input
+                assert entry["record"]["delivery_outcome"] == outcome
+                assert entry["thought_status"] == WRITTEN and entry["thought"] == THOUGHT
+        finally:
+            log.close()
+    finally:
+        await drain_pending_thoughts()
+        set_session_manager(None)
+        set_pipeline(None)
+        await manager.shutdown()

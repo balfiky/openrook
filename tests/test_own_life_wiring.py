@@ -539,3 +539,45 @@ def test_delivered_inbox_rows_are_kept_recent_and_bounded(tmp_path, monkeypatch)
     assert store.delivered("web:ann", [late]) == 1
     assert count("web:ann") == 1                                      # older delivered rows are let go
     assert [item["id"] for item in store.waiting("web:bo")] == [other]   # undelivered ones stay
+
+
+# ---------------------------------------------------------------------------
+# 12. Documented Own moments tables match life_sim output
+# ---------------------------------------------------------------------------
+
+def _doc_own_moments_tables() -> dict[str, list[list[str]]]:
+    """Parse the five 'Own moments' tables from docs/development/phase5-own-life.md."""
+    text = (ROOT / "docs/development/phase5-own-life.md").read_text(encoding="utf-8")
+    section = text.split("### What it does, by character and state", 1)[1].split("What the table shows:", 1)[0]
+    tables: dict[str, list[list[str]]] = {}
+    current: str | None = None
+    for line in section.splitlines():
+        heading = re.match(r"^\*\*(.+?)\*\*$", line.strip())
+        if heading:
+            current = heading.group(1)
+            tables[current] = []
+            continue
+        if current is None or not line.startswith("|"):
+            continue
+        cells = [cell.strip() for cell in line.strip().strip("|").split("|")]
+        if not cells or cells[0] == "State" or set(cells[0]) <= {"-"}:
+            continue
+        tables[current].append(cells)
+    return tables
+
+
+def test_documented_own_moments_tables_match_life_sim():
+    from openrook_tools import life_sim
+
+    doc_tables = _doc_own_moments_tables()
+    assert list(doc_tables) == list(life_sim.CHARACTERS)
+    for name in life_sim.CHARACTERS:
+        expected = [
+            [
+                row["state"],
+                row["without_noise"],
+                *(f"{100 * row[action]:.0f}%" for action in life_sim.ACTIONS),
+            ]
+            for row in life_sim.own_moments(name, wakes=2000, seed=20261201)
+        ]
+        assert doc_tables[name] == expected, f"Own moments table mismatch for {name}"

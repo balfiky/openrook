@@ -26,7 +26,7 @@ import sqlite3
 import time
 from typing import Any
 
-from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request, status
+from fastapi import APIRouter, BackgroundTasks, Depends, Header, HTTPException, Query, Request, status
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
@@ -36,6 +36,7 @@ from interface.auth import (
     build_require_owner,
 )
 from interface.errors import llm_error_payload, redact_error
+from pipeline.pending_thought import schedule_session_thought
 from runtime.debug.api import _debug_to_dict
 from runtime.debug.persona_view import build_persona_view
 from runtime.sessions.manager import SessionManager
@@ -222,6 +223,7 @@ def build_v1_router(
         req: V1ChatRequest,
         request: Request,
         authorization: str | None = Header(default=None),
+        background_tasks: BackgroundTasks = None,
     ) -> dict[str, Any]:
         if req.include_debug:
             # The full turn record is the owner's: the chat token alone does not open it.
@@ -229,31 +231,48 @@ def build_v1_router(
         _validate_path_token("platform", req.platform)
         _validate_path_token("user_id", req.user_id)
         _validate_path_token("chat_id", req.chat_id)
+        mgr = None
+        session_key = _session_key(req.platform, req.user_id, req.chat_id)
+        scheduled_via_bg = False
+
+        def _schedule_bg() -> None:
+            nonlocal scheduled_via_bg
+            if background_tasks is None or mgr is None:
+                return
+            background_tasks.add_task(schedule_session_thought, mgr, session_key)
+            scheduled_via_bg = True
+
         try:
-            mgr = get_manager()
-            response = await mgr.handle_message(
-                req.platform, req.user_id, req.chat_id, req.message,
-            )
-            session = await mgr.ensure_session(req.platform, req.user_id, req.chat_id)
-        except Exception as exc:
-            config = config_getter()
-            backend_error = llm_error_payload(exc, config)
-            if backend_error is not None:
-                return JSONResponse(status_code=503, content=backend_error)
-            if isinstance(exc, RuntimeError):
-                raise HTTPException(
-                    status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-                    detail=redact_error(str(exc), config),
-                ) from exc
-            raise
-        payload: dict[str, Any] = {
-            "response": response,
-            "session_key": _session_key(req.platform, req.user_id, req.chat_id),
-            "user_id": req.user_id,
-        }
-        if req.include_debug and session.last_debug is not None:
-            payload["debug"] = _debug_to_dict(session.last_debug)
-        return payload
+            try:
+                mgr = get_manager()
+                response = await mgr.handle_message(
+                    req.platform, req.user_id, req.chat_id, req.message,
+                )
+                session = await mgr.ensure_session(req.platform, req.user_id, req.chat_id)
+            except Exception as exc:
+                config = config_getter()
+                backend_error = llm_error_payload(exc, config)
+                if backend_error is not None:
+                    _schedule_bg()
+                    return JSONResponse(status_code=503, content=backend_error)
+                if isinstance(exc, RuntimeError):
+                    raise HTTPException(
+                        status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                        detail=redact_error(str(exc), config),
+                    ) from exc
+                raise
+            payload: dict[str, Any] = {
+                "response": response,
+                "session_key": session_key,
+                "user_id": req.user_id,
+            }
+            if req.include_debug and session.last_debug is not None:
+                payload["debug"] = _debug_to_dict(session.last_debug)
+            _schedule_bg()
+            return payload
+        finally:
+            if not scheduled_via_bg and mgr is not None:
+                await schedule_session_thought(mgr, session_key)
 
     # ------------------------------------------------------------------
     # Sessions
@@ -363,7 +382,10 @@ def build_v1_router(
         evict_keys = [k for k in list(mgr.active_sessions.keys()) if k.startswith(prefix)]
         for key in evict_keys:
             # The conversation is not ended first: ending it would digest the dialogue that is
-            # being deleted into the character.
+            # being deleted into the character. Discard any deferred thought before closing too.
+            session = mgr.active_sessions.get(key)
+            if session is not None and hasattr(session.pipeline, "discard_pending_thought"):
+                session.pipeline.discard_pending_thought()
             await mgr.evict_session(key, end_conversation=False)
 
         # Count session-state files before the wipe.
