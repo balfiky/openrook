@@ -63,17 +63,17 @@ extra scrutiny:
 
 ## Agentic Tool Runtime
 
-OpenRook ships with a builtin agentic tool layer (`openrook_tools/builtin/`) that can
-match user text to actions like `fs.read_file`, `fs.write_file`,
-`fs.delete_path`, `shell.run_command`, and web/browser/calendar calls via
-regex heuristics in `core/dual_process/tool_loop.py`. **External tools are
-off by default** (`tools_enabled: false`). With `tools_enabled: false`,
-`runtime/tools.py` still wires OpenRook's internal **skill-registry tools**
-(`skills.create`, `skills.audit`, `skills.enable`, etc.) into the executor
-so the assistant can manage durable skills through the observable tool
-trace; filesystem, browser, web, calendar, and shell capabilities remain
-excluded until `tools_enabled: true`, and `shell.run_command` additionally
-requires `shell_tool_enabled: true`.
+OpenRook ships with a builtin agentic tool layer (`openrook_tools/builtin/`) covering
+`fs.*`, `web.*`, `browser.*`, `calendar.*`, `system.*`, `self.*`, and `shell.run_command`.
+**External tools are on by default** (`tools_enabled: true`) at the `assisted`
+permission level, while `shell.run_command` remains a separate opt-in
+(`shell_tool_enabled: false`). A configuration file that states
+`tools_enabled: false` keeps external tools disabled while `runtime/tools.py`
+still wires OpenRook's internal **skill-registry tools** (`skills.*`). At the
+default `assisted` level, the character's own between-chat activity may read
+locally, write only inside its own `<workspace>/own` folder, and use
+`web.search` and `web.fetch`; browser tools, the shell, and writes outside
+`own/` remain refused at that level.
 
 Additionally, the native tool-controller system prompt
 (`openrook_tools/native_orchestrator.py`) only emits the "diagnose, install,
@@ -111,19 +111,15 @@ When you turn external tools on:
   plain about the alternative: with an **empty** allowlist and
   `autonomy_level: high_risk`, the shell tool is full remote code
   execution as the server user — by design.
-- MCP tools are categorized (read-only / write / destructive /
-  external-action) by keyword inference over the **server-supplied** tool
-  name and description (`openrook_tools/mcp/adapter.py`). That inference is a
-  trust decision on strings the MCP server controls: a misleadingly named
-  `get_*` tool with side effects would be treated as read-only and skip
-  the confirmation gate. Two operator controls counter this:
-  `mcp_tool_categories` pins categories per tool (exact name or fnmatch
-  pattern → `read_only`/`write`/`destructive`/`external_action`; pins are
-  applied before inference, and invalid values fail at config load), and
-  `mcp_strict_categories: true` disables inference entirely so every
-  unpinned MCP tool is `external_action` and confirmation-gated under
-  assisted autonomy. Use strict mode for any MCP server you do not fully
-  trust.
+- MCP tool categories are never guessed from English words in the tool name or
+  description (`openrook_tools/mcp/adapter.py`). An external tool whose kind
+  the server does not explicitly state (and that has no operator pin) is
+  always treated as `external_action`, so it requires confirmation under
+  `assisted` autonomy regardless of its name. Operators can pin categories per
+  tool via `mcp_tool_categories` (exact name or fnmatch pattern →
+  `read_only`/`write`/`destructive`/`external_action`; invalid values fail at
+  config load). Legacy `mcp_strict_categories` entries in older config files
+  are ignored on load.
 - Outbound web access (`web.fetch`, `web.extract_text`, browser tools,
   and LLM backend base URLs) is guarded against SSRF by
   `runtime/security.py::validate_http_url`: literal private/loopback/

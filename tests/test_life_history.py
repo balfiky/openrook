@@ -711,7 +711,9 @@ def test_record_introspection_routes_through_life_history_intake(tmp_path):
     assert result["experience"]["metadata"]["introspection"]["trigger_turn_id"] == "turn-42"
 
 
-def test_genesis_reset_deletes_life_history_database(tmp_path, capsys):
+def test_genesis_reset_archives_whole_character_instead_of_deleting(tmp_path, capsys):
+    from runtime import character_archive
+
     config = _config(tmp_path)
     config_path = tmp_path / "runtime_config.yaml"
     config.write_yaml(str(config_path))
@@ -719,12 +721,29 @@ def test_genesis_reset_deletes_life_history_database(tmp_path, capsys):
         pass
     db_path = life_history_db_path(config)
     assert Path(db_path).exists()
+    # Character's own notes and workspace own/ folder must archive too.
+    self_note = Path(config.data_dir) / "self" / "note.txt"
+    self_note.parent.mkdir(parents=True, exist_ok=True)
+    self_note.write_text("private note", encoding="utf-8")
+    own_file = Path(config.resolved_tools_workspace) / "own" / "draft.md"
+    own_file.parent.mkdir(parents=True, exist_ok=True)
+    own_file.write_text("my own draft", encoding="utf-8")
 
     exit_code = genesis_reset_main(["--config", str(config_path), "--yes"])
 
     assert exit_code == 0
     assert not Path(db_path).exists()
-    assert "Deleted character state" in capsys.readouterr().out
+    assert not self_note.exists()
+    assert not own_file.exists()
+    out = capsys.readouterr().out
+    assert "replaces the current character" in out
+    assert "Archived character state" in out
+    archives = character_archive.list_archives(config.data_dir)
+    assert len(archives) == 1 and archives[0]["complete"] is True
+    archived_root = character_archive.archive_root(config.data_dir) / archives[0]["id"]
+    assert (archived_root / "data" / "shared" / "life_history.db").is_file()
+    assert (archived_root / "data" / "self" / "note.txt").read_text(encoding="utf-8") == "private note"
+    assert (archived_root / "workspace_own" / "draft.md").read_text(encoding="utf-8") == "my own draft"
 
 
 def test_rollback_is_disabled_outside_testing(tmp_path, monkeypatch):

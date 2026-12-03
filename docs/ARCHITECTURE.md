@@ -608,8 +608,8 @@ instruction), and it is private like the controls. Endpoints:
 `GET/PUT /admin/identity/constitution`. UI: textarea + Save Letter on the Life page.
 
 **Metabolism tick.** A `metabolism_state` row tracks `last_decay_at`. On
-each session start (and via the operator endpoint
-`POST /admin/life/metabolism/tick`), the runtime calls `wall_clock_decay`,
+each session start (and via the Testing endpoint
+`POST /admin/testing/metabolism/tick`), the runtime calls `wall_clock_decay`,
 rate-limited to ≥1 day elapsed. When it fires, it:
 
 1. Decays belief confidences and drive deviations from learned baselines with a
@@ -634,11 +634,13 @@ gaps surfaced by reflection. Three emission paths:
 
 Each row has a status (`open` / `pursuing` / `resolved` / `abandoned`),
 a priority, an optional target drive, and a deduplication signature so
-re-running reflection is idempotent. Endpoints:
+re-running reflection is idempotent. Read-only listing endpoint:
 `GET /admin/life/open-questions` (with `?status=` filter and counts
-breakdown), `POST /admin/life/open-questions/{id}/abandon`,
-`POST /admin/life/open-questions/{id}/resolve`. UI: Life page panel with
-counts + Abandon button per question.
+breakdown). Controls that abandon or resolve a question live under Testing
+(`POST /admin/testing/open-questions/{id}/abandon`,
+`POST /admin/testing/open-questions/{id}/resolve`, recorded in the Study log).
+UI: Life History shows open questions read-only; Settings > Testing holds the
+Resolve, Abandon and manual decay tick controls.
 
 **Conversational curiosity (Phase 2b).** Life History projects open/pursuing
 questions before choice. Their stored priority and current authored/learned drive
@@ -742,7 +744,7 @@ Independent authentication and tool controls:
 |---|---|
 | `api_key` | optional HTTP bearer auth for chat routes (`/chat`, `/v1/chat`, `/ws`, `/session/history`, `/chat/inbox*`) |
 | `owner_token` | required bearer token for Study, Settings, `/admin/*`, `/debug`, `/config`, session end/rest, the standalone debug port, evaluation and internal `/v1/*` routes |
-| `tools_enabled` | external tool registration; internal skill-registry tools remain available when false |
+| `tools_enabled` | external tool registration (on by default; internal skill-registry tools remain available when explicitly set to false) |
 | `tools_workspace` | filesystem sandbox root for file tools |
 | `shell_tool_enabled` | second explicit opt-in for shell execution |
 
@@ -790,7 +792,7 @@ Every selected tool must be registered and pass its execution policy.
 Filesystem paths outside `tools_workspace` are refused; network tools retain
 their own policies. Shell execution additionally follows its configured
 allowlist and shell policy. Tracked starter settings are `api_key=''`,
-`cors_origins=[]`, `tools_enabled=false`, `tools_workspace=''`, and
+`cors_origins=[]`, `tools_enabled=true`, `tools_workspace=''`, and
 `shell_tool_enabled=false`.
 
 ## Skills
@@ -933,17 +935,25 @@ writes or uploads reaches the character as experience it may take or leave. Deta
 [owner controls](development/phase7-owner-controls.md).
 
 - **A character is authored once.** `runtime/character_archive.py` archives a whole character
-  (everything in the data directory except `archives`, `backups`, `workspace`, `skills` and
-  `admin_state.json`) under `<data_dir>/archives/<id>/` and restores one by copying.
-  `interface/routes_character.py` serves the owner-only `/admin/character` routes
+  (`shared/`, `self/`, every person's folder, and the character's own `<workspace>/own` folder;
+  the owner's `archives`, `backups`, rest of `workspace`, `skills` and `admin_state.json` stay in place)
+  under `<data_dir>/archives/<id>/` and restores one by copying (older archives without `workspace_own`
+  still restore). `interface/routes_character.py` serves the owner-only `/admin/character` routes
   (`replace` needs the confirmation `REPLACE`, a restore `RESTORE`); `interface/character_gate.py` holds
   every request but the page shells and health while files move. Settings shows the living character
-  read-only (born as, and now). "Create a new character" opens setup with a warning that it replaces the
-  current one, which is archived first. `POST /admin/soul` refuses with 409 once the character has lived.
-  Terminal setup asks the same question.
-- **Testing area.** Settings > Testing holds Rest, End session, Reset session and Memory wipe, and is the one
-  place that shows modelled mood and energy. The chat bar has none of them. Rest needs the owner token; Telegram
-  `/new` and `/reset` are owner-only. An idle session is digested before it is evicted.
+  read-only (born as, and now). "Create a new character" (and reopening the wizard from the chat drawer
+  once a character has lived) opens setup with a warning that it replaces the current one, which is archived
+  first. `POST /admin/soul` and changing `data_dir` or `soul_path` via `POST /config` / `POST /admin/config`
+  refuse with 409 once the character has lived. `openrook-genesis-reset` and terminal setup go through the
+  same warning and archive path; nothing deletes character records without archiving first.
+- **Testing area.** Settings > Testing holds Rest, End session, Reset session, Memory wipe, Open questions
+  (Resolve / Abandon) and the manual Metabolism decay tick, and is the one place that shows modelled mood
+  and energy. The chat bar has none of them; Life History shows open questions read-only. Memory wipe
+  (`POST /admin/users/delete` and `DELETE /v1/users/{platform}/{user_id}`, one shared implementation)
+  evicts sessions without digesting first and deletes the person's folder, sessions, study-log entries,
+  pending episodes and own-life records (without undoing earlier digested development). Testing actions
+  that reach inside the character are recorded in the owner's Study log (`kind="testing"`). Rest needs the
+  owner token; Telegram `/new` and `/reset` are owner-only. An idle session is digested before it is evicted.
 - **The letter.** The owner's constitution is a letter (`identity_state`). A changed letter is an offer of kind
   `letter`; the character decides in its own scope (`pipeline/offers.py`, one request component priced by
   `core.willingness.decide`) whether to read it, forms its own view (`stance`) and may disagree. The prompt shows

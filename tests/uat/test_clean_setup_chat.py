@@ -1,9 +1,8 @@
 from __future__ import annotations
 
 import pytest
-from playwright.sync_api import expect
 
-from tests.uat.conftest import assert_no_browser_errors, expect_json
+from tests.uat.conftest import assert_no_browser_errors, expect, expect_json
 
 pytestmark = pytest.mark.uat
 
@@ -39,6 +38,7 @@ def test_clean_web_chat_exposes_debug_panels(uat_server, page):
     expect(page.locator(".response-explanation")).to_have_count(0)
     expect(page.locator("#whyBtn")).to_be_disabled()
 
+    uat_server.authenticate_page(page)
     page.goto(uat_server.base_url + "/settings#observability")
     expect(page.locator("#page-observability")).to_be_visible(timeout=15_000)
     expect(page.locator("#personaAdminPage")).to_contain_text("web:", timeout=15_000)

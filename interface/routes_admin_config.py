@@ -366,22 +366,14 @@ _CONFIG_FIELD_SECTIONS = {
     "shell_tool_enabled": "tools",
     "shell_command_allowlist": "tools",
     "mcp_tool_categories": "tools",
-    "mcp_strict_categories": "tools",
     "proactive_enabled": "runtime",
     "proactive_check_interval": "runtime",
     "life_enabled": "runtime",
     "life_wake_interval_seconds": "runtime",
     "life_calls_per_hour": "runtime",
     "life_actions_per_wake": "runtime",
-    "character_independence": "runtime",
-    "appraisal_use_llm": "runtime",
     "autobiographical_learning": "runtime",
-    "coherence_min_score": "runtime",
-    "coherence_max_regenerations": "runtime",
     "pending_intake_ttl_turns": "runtime",
-    "learning_budget_kind": "learning",
-    "learning_max_questions_per_day": "learning",
-    "learning_max_seconds_per_day": "learning",
     "metabolism_min_elapsed_days": "learning",
     "owner_chat_id": "channels",
 }
@@ -406,11 +398,7 @@ _SESSION_RELOAD_FIELDS = {
     "life_wake_interval_seconds",
     "life_calls_per_hour",
     "life_actions_per_wake",
-    "character_independence",
-    "appraisal_use_llm",
     "autobiographical_learning",
-    "coherence_min_score",
-    "coherence_max_regenerations",
     "pending_intake_ttl_turns",
     "tools_enabled",
     "autonomy_level",
@@ -418,10 +406,6 @@ _SESSION_RELOAD_FIELDS = {
     "shell_tool_enabled",
     "shell_command_allowlist",
     "mcp_tool_categories",
-    "mcp_strict_categories",
-    "learning_budget_kind",
-    "learning_max_questions_per_day",
-    "learning_max_seconds_per_day",
     "metabolism_min_elapsed_days",
 }
 _LIVE_RELOAD_FIELDS = {"api_key", "owner_token", "telegram_token", "telegram_allowlist", "telegram_poll_timeout", "dedupe_ttl"}
@@ -533,8 +517,6 @@ def _allowed_values_for_field(field_name: str) -> list[str] | None:
         return ["auto", "provider", "openai_compatible", "codex"]
     if field_name == "autonomy_level":
         return ["off", "assisted", "autonomous", "high_risk"]
-    if field_name == "learning_budget_kind":
-        return ["local"]  # cloud is a placeholder; not yet implemented
     return None
 
 

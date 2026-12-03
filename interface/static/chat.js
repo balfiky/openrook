@@ -192,7 +192,7 @@ function handleModuleAction(event) {
   const actions = {
     'open-settings': () => { window.location.href = '/settings'; },
     'close-settings': closeSettings,
-    'open-wizard': openWizard,
+    'open-wizard': openWizardFromDrawer,
     'wizard-dismiss': wizardDismiss,
     'wizard-goto': () => wizardGoto(step),
     'wizard-test-llm': wizardTestLLM,
@@ -832,11 +832,37 @@ function openWizard() {
   if (lifeTitle) lifeTitle.value = 'Initial formative context';
   if (wizardSoulPresets.length) wizardApplyArchetype('steady'); else wizardLoadPresets();
   ['wiz-llm-result','wiz-runtime-result','wiz-soul-result','wiz-life-result'].forEach(id => { const e = document.getElementById(id); if (e) { e.hidden = true; e.textContent = ''; } });
+  const warnBox = document.getElementById('wizNewCharacterWarning');
+  if (warnBox) warnBox.hidden = !wizardReplacing;
   wizardGoto(1);
   setWizardOpen(true);
 }
 
+async function openWizardFromDrawer() {
+  try {
+    const res = await authedFetch('/admin/character');
+    const data = await readJsonResponse(res);
+    if (!res.ok) {
+      setStatus('Could not open setup wizard: ' + ((data && data.detail) || ('HTTP ' + res.status)), true);
+      return;
+    }
+    if (data && data.lived) {
+      const warning = data.warning || newCharacterWarning();
+      if (!window.confirm(warning + '\n\nContinue to setup?')) return;
+      await startNewCharacter();
+      return;
+    }
+    wizardReplacing = false;
+    openWizard();
+  } catch (err) {
+    setStatus('Could not open setup wizard: ' + err.message, true);
+  }
+}
+
 function wizardDismiss() {
+  wizardReplacing = false;
+  const warnBox = document.getElementById('wizNewCharacterWarning');
+  if (warnBox) warnBox.hidden = true;
   sessionStorage.setItem('openrook_wizard_dismissed', '1');
   setWizardOpen(false);
 }

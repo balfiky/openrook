@@ -6,6 +6,8 @@ be chosen explicitly by the caller.
 
 from __future__ import annotations
 
+from typing import Any
+
 from core.inference import (
     call_with_deadline, output_token_limit, request_timeout, requested_output_tokens, reviewing_expression,
     sampling_parameters,
@@ -61,8 +63,17 @@ class ChatCompletionsClient:
         })
         return session
 
-    def generate(self, system_prompt: str, user_message: str) -> str:
+    def generate(
+        self,
+        system_prompt: str,
+        user_message: str,
+        *,
+        response_schema: dict[str, Any] | None = None,
+    ) -> str:
         """Send a chat completion request and return the response text."""
+        # Hosted gateways on this client vary widely in json_schema support;
+        # ignore response_schema here and let the caller's ordinary parser run.
+        del response_schema
         self.last_response_metadata = {}
         url = f"{self._base_url}/chat/completions"
         payload = {

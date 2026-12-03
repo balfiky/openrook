@@ -21,53 +21,32 @@ from openrook_tools.executor import ToolExecutor
 
 
 # ---------------------------------------------------------------------------
-# Category assignment — explicit and deterministic
+# Category assignment — explicit only, no wording-based guessing
 # ---------------------------------------------------------------------------
-
-# Known patterns for category inference from tool name/description.
-# MCP servers don't declare categories, so we infer from naming conventions.
-_CATEGORY_KEYWORDS: dict[ToolCategory, list[str]] = {
-    ToolCategory.READ_ONLY: [
-        "get", "list", "read", "search", "fetch", "query", "find",
-        "show", "describe", "info", "status", "view",
-    ],
-    ToolCategory.WRITE: [
-        "create", "write", "update", "set", "add", "put", "edit",
-        "modify", "patch", "insert", "upload",
-    ],
-    ToolCategory.DESTRUCTIVE: [
-        "delete", "remove", "drop", "destroy", "purge", "clear",
-        "revoke", "uninstall", "terminate", "kill",
-    ],
-    ToolCategory.EXTERNAL_ACTION: [
-        "send", "post", "publish", "notify", "email", "message",
-        "invoke", "trigger", "execute", "run", "call",
-    ],
-}
-
-# Categories checked in order of decreasing risk so that a risky keyword
-# anywhere in a name wins over a read keyword (e.g. "getOrDeleteRecords"
-# must be DESTRUCTIVE, never READ_ONLY — otherwise a mixed-verb tool name
-# would bypass the WRITE/DESTRUCTIVE confirmation gate).
-_CATEGORY_RISK_ORDER: list[ToolCategory] = [
-    ToolCategory.DESTRUCTIVE,
-    ToolCategory.WRITE,
-    ToolCategory.EXTERNAL_ACTION,
-    ToolCategory.READ_ONLY,
-]
 
 # Explicit overrides for well-known MCP tool patterns
 _CATEGORY_OVERRIDES: dict[str, ToolCategory] = {}
 
-# Operator-facing category strings (RuntimeConfig.mcp_tool_categories values)
-# → ToolCategory. "cognitive" is intentionally absent: it is reserved for
-# OpenRook-internal tools and must not be assignable to MCP tools.
+# Valid MCP category strings (operator pins in RuntimeConfig.mcp_tool_categories
+# or server-stated MCPToolInfo.category) → ToolCategory. "cognitive" is
+# intentionally absent: it is reserved for OpenRook-internal tools and must not
+# be assignable to MCP tools.
 _OVERRIDE_CATEGORY_VALUES: dict[str, ToolCategory] = {
     "read_only": ToolCategory.READ_ONLY,
     "write": ToolCategory.WRITE,
     "destructive": ToolCategory.DESTRUCTIVE,
     "external_action": ToolCategory.EXTERNAL_ACTION,
 }
+
+
+def _coerce_stated_category(category: str | ToolCategory | None) -> ToolCategory | None:
+    """Parse an explicitly stated category, or return None when unstated/invalid."""
+    if category is None:
+        return None
+    if isinstance(category, ToolCategory):
+        return None if category == ToolCategory.COGNITIVE else category
+    key = str(category).strip().lower()
+    return _OVERRIDE_CATEGORY_VALUES.get(key)
 
 
 def _coerce_override_map(
@@ -116,61 +95,33 @@ def infer_category(
     description: str = "",
     *,
     overrides: Mapping[str, str | ToolCategory] | None = None,
-    strict: bool = False,
+    stated_category: str | ToolCategory | None = None,
 ) -> ToolCategory:
-    """Infer a ToolCategory from an MCP tool's name and description.
+    """Resolve the ToolCategory for an MCP tool without guessing from wording.
 
     Strategy:
-      1. Check operator overrides (exact name first, then fnmatch patterns)
-      2. Strict mode: no override → EXTERNAL_ACTION, inference disabled
-      3. Match keywords against tool name (strongest signal)
-      4. Match keywords against description (weaker signal)
-      5. Default to EXTERNAL_ACTION (safest for unknown MCP tools)
+      1. Operator overrides (exact name first, then fnmatch patterns)
+      2. Built-in explicit overrides (``_CATEGORY_OVERRIDES``)
+      3. Category explicitly stated by the MCP server (``stated_category``)
+      4. Default to ``EXTERNAL_ACTION`` (confirmation-gated under assisted)
 
-    Keyword matching walks categories from most to least risky
-    (DESTRUCTIVE → WRITE → EXTERNAL_ACTION → READ_ONLY), so any risky
-    keyword in the name beats a co-occurring read keyword.
-
-    Name- and description-based inference is a trust decision on
-    server-supplied strings: a misleadingly named tool can land in
-    READ_ONLY and bypass the confirmation gate. Operators counter this
-    with ``overrides`` (per-tool pinning, applied before inference) and
-    ``strict=True`` (inference off; everything unpinned is
-    EXTERNAL_ACTION and therefore confirmation-gated under assisted
-    autonomy).
+    Tool names and descriptions are server-supplied text and are never parsed
+    for English verbs: an external tool whose kind is not stated always needs
+    confirmation, whatever its name.
     """
-    # Operator override (exact name, then fnmatch pattern)
+    del description  # server-supplied wording never decides trust level
     if overrides:
         matched = resolve_category_override(tool_name, _coerce_override_map(overrides))
         if matched is not None:
             return matched
 
-    # Built-in well-known overrides
     if tool_name in _CATEGORY_OVERRIDES:
         return _CATEGORY_OVERRIDES[tool_name]
 
-    # Strict mode: server-supplied names/descriptions are not trusted for
-    # categorization. Anything without an explicit override is treated as
-    # EXTERNAL_ACTION so the confirmation gate applies.
-    if strict:
-        return ToolCategory.EXTERNAL_ACTION
+    stated = _coerce_stated_category(stated_category)
+    if stated is not None:
+        return stated
 
-    name_lower = tool_name.lower().replace("-", "_").replace(".", "_")
-    desc_lower = description.lower()
-
-    # Check name first (strongest signal), riskiest categories first
-    for category in _CATEGORY_RISK_ORDER:
-        for kw in _CATEGORY_KEYWORDS[category]:
-            if kw in name_lower:
-                return category
-
-    # Fall back to description, riskiest categories first
-    for category in _CATEGORY_RISK_ORDER:
-        for kw in _CATEGORY_KEYWORDS[category]:
-            if kw in desc_lower:
-                return category
-
-    # Unknown MCP tool — default to EXTERNAL_ACTION (treated cautiously by arbiter)
     return ToolCategory.EXTERNAL_ACTION
 
 
@@ -195,7 +146,6 @@ class MCPAdapter:
         namespace: str | None = None,
         *,
         tool_categories: Mapping[str, str | ToolCategory] | None = None,
-        strict_categories: bool = False,
     ) -> None:
         """Create an adapter.
 
@@ -207,18 +157,15 @@ class MCPAdapter:
                 ``mcp_tool_categories``). Keys are exact tool names or
                 fnmatch patterns, matched against both the namespaced name
                 ("mcp.calendar.delete_event") and the bare MCP name
-                ("delete_event"). Applied before keyword inference.
-                Invalid category values raise ValueError here, at
-                construction time.
-            strict_categories: RuntimeConfig ``mcp_strict_categories``.
-                When True, keyword inference is disabled and any tool
-                without an override is EXTERNAL_ACTION.
+                ("delete_event"). Invalid category values raise ValueError
+                here, at construction time. Any tool without an operator
+                override or a server-stated category defaults to
+                ``EXTERNAL_ACTION`` (confirmation-gated under assisted).
         """
         self._client = client
         self._server_name = server_name
         self._namespace = namespace or f"mcp.{server_name}"
         self._tool_categories = _coerce_override_map(tool_categories)
-        self._strict_categories = strict_categories
 
     def discover_and_adapt(self) -> tuple[list[ToolCapability], dict[str, Any]]:
         """Discover MCP tools and convert to OpenRook capabilities + handlers.
@@ -248,7 +195,7 @@ class MCPAdapter:
             category = resolve_category_override(info.name, self._tool_categories)
         if category is None:
             category = infer_category(
-                info.name, info.description, strict=self._strict_categories,
+                info.name, info.description, stated_category=info.category,
             )
         return ToolCapability(
             name=nür_name,
@@ -309,14 +256,13 @@ def register_mcp_tools(
     namespace: str | None = None,
     *,
     tool_categories: Mapping[str, str | ToolCategory] | None = None,
-    strict_categories: bool = False,
 ) -> list[str]:
     """Discover and register MCP tools into the shared registry + executor.
 
     This is the primary entry point for MCP integration. Call it once
-    per MCP server at startup, passing the operator trust controls from
-    RuntimeConfig: ``tool_categories=config.mcp_tool_categories`` and
-    ``strict_categories=config.mcp_strict_categories``.
+    per MCP server at startup, passing ``tool_categories=config.mcp_tool_categories``.
+    Tools whose kind is not pinned by the operator or explicitly stated by the
+    server default to ``EXTERNAL_ACTION`` (confirmation-gated under assisted).
 
     Args:
         client: MCP client implementation.
@@ -326,9 +272,7 @@ def register_mcp_tools(
         namespace: Optional override for tool name prefix.
         tool_categories: Per-tool category overrides (exact name or
             fnmatch pattern → "read_only"|"write"|"destructive"|
-            "external_action"), applied before keyword inference.
-        strict_categories: Disable keyword inference; unmatched tools
-            become EXTERNAL_ACTION.
+            "external_action").
 
     Returns:
         List of registered tool names (namespaced).
@@ -338,7 +282,6 @@ def register_mcp_tools(
         server_name=server_name,
         namespace=namespace,
         tool_categories=tool_categories,
-        strict_categories=strict_categories,
     )
     capabilities, handlers = adapter.discover_and_adapt()
 

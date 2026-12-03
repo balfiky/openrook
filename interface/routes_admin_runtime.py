@@ -12,11 +12,11 @@ from __future__ import annotations
 
 import os
 import platform
-import shutil
 import sys
 import time
 
 from fastapi import APIRouter, Depends, HTTPException
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 
 from interface import api as api_mod
@@ -26,7 +26,7 @@ from interface.routes_admin_config import (
     _llm_configured,
     _warning,
 )
-from interface.v1 import _count_user_rows, _validate_path_token
+from interface.v1 import delete_user_data
 from runtime.config import RuntimeConfig
 from runtime.debug.persona_view import build_persona_view
 from runtime.sessions.manager import SessionManager
@@ -109,6 +109,8 @@ async def admin_restart_runtime(req: api_mod.AdminRuntimeRestartRequest) -> dict
 @router.post("/admin/sessions/reset")
 async def admin_reset_session(req: AdminSessionResetRequest) -> dict:
     """Evict one active session after explicit typed confirmation."""
+    from interface.routes_study import record_testing_action
+
     expected = f"RESET {req.session_key}"
     if req.confirmation != expected:
         raise HTTPException(
@@ -119,16 +121,22 @@ async def admin_reset_session(req: AdminSessionResetRequest) -> dict:
     if req.session_key not in manager.active_sessions:
         raise HTTPException(status_code=404, detail="Session not found")
     await manager.evict_session(req.session_key)
+    entry_id = record_testing_action(
+        api_mod._load_runtime_config(),
+        "session_reset",
+        {"session_key": req.session_key},
+    )
     return {
         "ok": True,
         "action": "session_reset",
         "session_key": req.session_key,
         "status": "evicted",
+        "recorded_entry_id": entry_id,
     }
 
 
 @router.post("/admin/users/delete")
-async def admin_delete_user(req: AdminUserDeleteRequest) -> dict:
+async def admin_delete_user(req: AdminUserDeleteRequest):
     """Delete one user's persisted data after explicit typed confirmation."""
     rel_key = f"{req.platform}:{req.user_id}"
     expected = f"DELETE {rel_key}"
@@ -137,14 +145,95 @@ async def admin_delete_user(req: AdminUserDeleteRequest) -> dict:
             status_code=400,
             detail=f"Confirmation must exactly match: {expected}",
         )
-    _validate_path_token("platform", req.platform)
-    _validate_path_token("user_id", req.user_id)
     return await _admin_delete_user_data(
         api_mod._load_runtime_config(),
         api_mod.get_session_manager(),
         req.platform,
         req.user_id,
     )
+
+
+def _raise_testing_life_error(exc: Exception) -> None:
+    detail = str(exc)
+    code = 404 if "not found" in detail.lower() else 400
+    raise HTTPException(status_code=code, detail=detail)
+
+
+@router.post("/admin/testing/open-questions/{question_id}/abandon")
+async def admin_testing_abandon_open_question(question_id: int) -> dict:
+    """Testing control: mark one open question abandoned and record the action."""
+    from interface.routes_study import record_testing_action
+    from runtime.life_history import LifeHistoryError, LifeHistoryStore
+
+    config = api_mod._load_runtime_config()
+    try:
+        with LifeHistoryStore(config) as store:
+            updated = store.abandon_open_question(question_id)
+    except LifeHistoryError as exc:
+        _raise_testing_life_error(exc)
+    if not updated:
+        raise HTTPException(
+            status_code=404,
+            detail=f"Open question {question_id} not found or already closed.",
+        )
+    entry_id = record_testing_action(
+        config,
+        "open_question_abandon",
+        {"question_id": question_id, "status": "abandoned"},
+    )
+    return {"ok": True, "id": question_id, "status": "abandoned", "recorded_entry_id": entry_id}
+
+
+@router.post("/admin/testing/open-questions/{question_id}/resolve")
+async def admin_testing_resolve_open_question(question_id: int) -> dict:
+    """Testing control: mark one open question resolved and record the action."""
+    from interface.routes_study import record_testing_action
+    from runtime.life_history import LifeHistoryError, LifeHistoryStore
+
+    config = api_mod._load_runtime_config()
+    try:
+        with LifeHistoryStore(config) as store:
+            updated = store.resolve_open_question(question_id)
+    except LifeHistoryError as exc:
+        _raise_testing_life_error(exc)
+    if not updated:
+        raise HTTPException(
+            status_code=404,
+            detail=f"Open question {question_id} not found or already closed.",
+        )
+    entry_id = record_testing_action(
+        config,
+        "open_question_resolve",
+        {"question_id": question_id, "status": "resolved"},
+    )
+    return {"ok": True, "id": question_id, "status": "resolved", "recorded_entry_id": entry_id}
+
+
+@router.post("/admin/testing/metabolism/tick")
+async def admin_testing_metabolism_tick() -> dict:
+    """Testing control: manually trigger the wall-clock metabolism tick and record the action."""
+    from interface.routes_study import record_testing_action
+    from runtime.life_history import LifeHistoryError, LifeHistoryStore
+
+    config = api_mod._load_runtime_config()
+    try:
+        with LifeHistoryStore(config) as store:
+            result = store.wall_clock_decay(
+                min_elapsed_days=float(config.metabolism_min_elapsed_days),
+            )
+    except LifeHistoryError as exc:
+        _raise_testing_life_error(exc)
+    entry_id = record_testing_action(
+        config,
+        "metabolism_tick",
+        {
+            "decayed": bool(result.get("decayed")),
+            "elapsed_days": result.get("elapsed_days"),
+            "result": result.get("result"),
+            "consolidation": result.get("consolidation"),
+        },
+    )
+    return {"ok": True, **result, "recorded_entry_id": entry_id}
 
 
 # ---------------------------------------------------------------------------
@@ -268,56 +357,13 @@ async def _admin_delete_user_data(
     manager: SessionManager,
     platform_name: str,
     user_id: str,
-) -> dict:
-    rel_key = f"{platform_name}:{user_id}"
-    user_dir = config.user_data_dir(rel_key)
-    data_root = os.path.realpath(config.data_dir)
-    resolved = os.path.realpath(user_dir)
-    if not (resolved == data_root or resolved.startswith(data_root + os.sep)):
-        raise HTTPException(
-            status_code=400,
-            detail="Resolved user path is not inside data_dir",
-        )
-
-    from runtime.storage import existing_user_db_path
-
-    rows_deleted = _count_user_rows(existing_user_db_path(user_dir), user_id)
-    prefix = f"{rel_key}:"
-    evict_keys = [
-        key for key in list(manager.active_sessions.keys())
-        if key.startswith(prefix)
-    ]
-    for key in evict_keys:
-        await manager.evict_session(key)
-
-    session_files_removed = 0
-    sessions_dir = os.path.join(user_dir, "sessions")
-    if os.path.isdir(sessions_dir):
-        session_files_removed = sum(
-            1 for name in os.listdir(sessions_dir)
-            if name.endswith(".json")
-        )
-
-    existed = os.path.isdir(user_dir)
-    had_rows = any(isinstance(value, int) and value > 0 for value in rows_deleted.values())
-    if not existed and not had_rows and not evict_keys:
-        raise HTTPException(
-            status_code=404,
-            detail=f"No data found for {rel_key}",
-        )
-    if existed:
-        shutil.rmtree(user_dir, ignore_errors=False)
-
-    return {
-        "ok": True,
+):
+    result = await delete_user_data(config, manager, platform_name, user_id)
+    payload = {
+        "ok": bool(result.get("complete", True)),
         "action": "user_delete",
-        "deleted": True,
-        "rel_key": rel_key,
-        "platform": platform_name,
-        "user_id": user_id,
-        "rows_deleted": rows_deleted,
-        "session_files_removed": session_files_removed,
-        "sessions_evicted": evict_keys,
-        "path_removed": user_dir if existed else None,
-        "shared_self_model_db_preserved": True,
+        **result,
     }
+    if not result.get("complete", True):
+        return JSONResponse(status_code=500, content=payload)
+    return payload

@@ -63,9 +63,8 @@ class TestConfigFromYaml:
             assert config.llm_api_key == "local-key"
             assert config.llm_backend == "minimax"
             assert config.autonomy_level == "high_risk"
-            assert config.character_independence is True
-            assert config.coherence_min_score == 0.5
-            assert config.coherence_max_regenerations == 1
+            # Legacy unread keys in old YAML files are ignored on load and omitted from public API.
+            assert not hasattr(config, "character_independence")
             assert config.pending_intake_ttl_turns == 4
             assert config.debug_host == "0.0.0.0"
             assert config.debug_port == 9999
@@ -169,7 +168,7 @@ class TestConfigFromYaml:
     def test_mcp_trust_controls_default(self):
         cfg = RuntimeConfig()
         assert cfg.mcp_tool_categories == {}
-        assert cfg.mcp_strict_categories is False
+        assert not hasattr(cfg, "mcp_strict_categories")
 
     def test_mcp_tool_categories_loads_and_normalizes(self):
         with tempfile.TemporaryDirectory() as tmpdir:
@@ -182,12 +181,12 @@ class TestConfigFromYaml:
                     "mcp_strict_categories: true\n"
                 )
             config = RuntimeConfig.from_yaml(path)
-            # Category values are normalized to lowercase
+            # Category values are normalized to lowercase; legacy mcp_strict_categories is ignored.
             assert config.mcp_tool_categories == {
                 "mcp.github.get_dispatch": "external_action",
                 "mcp.jira.*": "write",
             }
-            assert config.mcp_strict_categories is True
+            assert not hasattr(config, "mcp_strict_categories")
 
     def test_mcp_tool_categories_invalid_value_fails_at_load(self):
         with tempfile.TemporaryDirectory() as tmpdir:
@@ -219,12 +218,10 @@ class TestConfigFromYaml:
             path = os.path.join(tmpdir, "rc.yaml")
             cfg = RuntimeConfig(
                 mcp_tool_categories={"mcp.cal.*": "destructive"},
-                mcp_strict_categories=True,
             )
             cfg.write_yaml(path)
             loaded = RuntimeConfig.from_yaml(path)
             assert loaded.mcp_tool_categories == {"mcp.cal.*": "destructive"}
-            assert loaded.mcp_strict_categories is True
 
 
 # =========================================================================
@@ -234,46 +231,33 @@ class TestConfigFromYaml:
 class TestLearningSchedule:
     def test_default_learning_fields(self):
         cfg = RuntimeConfig()
-        assert cfg.learning_budget_kind == "local"
-        assert cfg.learning_max_questions_per_day == 3
-        assert cfg.learning_max_seconds_per_day == 1800.0
         assert cfg.metabolism_min_elapsed_days == 1.0
+        for removed in ("learning_budget_kind", "learning_max_questions_per_day", "learning_max_seconds_per_day"):
+            assert not hasattr(cfg, removed)
 
     def test_learning_fields_round_trip_through_yaml(self):
         with tempfile.TemporaryDirectory() as tmpdir:
             path = os.path.join(tmpdir, "rc.yaml")
-            cfg = RuntimeConfig(
-                learning_budget_kind="local",
-                learning_max_questions_per_day=10,
-                learning_max_seconds_per_day=600.0,
-                metabolism_min_elapsed_days=0.25,
-            )
+            cfg = RuntimeConfig(metabolism_min_elapsed_days=0.25)
             cfg.write_yaml(path)
             loaded = RuntimeConfig.from_yaml(path)
-            assert loaded.learning_max_questions_per_day == 10
-            assert loaded.learning_max_seconds_per_day == 600.0
             assert loaded.metabolism_min_elapsed_days == 0.25
 
-    def test_learning_budget_builder_returns_local_budget_with_caps(self):
-        from runtime.learning_budget import LocalBudget
-        cfg = RuntimeConfig(
-            learning_max_questions_per_day=7,
-            learning_max_seconds_per_day=900.0,
-        )
-        budget = cfg.learning_budget()
-        assert isinstance(budget, LocalBudget)
-        assert budget.max_questions_per_day == 7
-        assert budget.max_seconds_per_day == 900.0
-
-    def test_learning_budget_caps_pursuit_after_limit(self):
-        cfg = RuntimeConfig(learning_max_questions_per_day=2)
-        budget = cfg.learning_budget()
-        assert budget.can_pursue() is True
-        budget.consume(questions=1)
-        assert budget.can_pursue() is True
-        budget.consume(questions=1)
-        # 2 consumed; 2/day cap reached.
-        assert budget.can_pursue() is False
+    def test_legacy_learning_budget_keys_load_without_error(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            path = os.path.join(tmpdir, "rc.yaml")
+            with open(path, "w", encoding="utf-8") as f:
+                f.write(
+                    "learning_budget_kind: local\n"
+                    "learning_max_questions_per_day: 7\n"
+                    "learning_max_seconds_per_day: 900.0\n"
+                    "metabolism_min_elapsed_days: 0.5\n"
+                )
+            loaded = RuntimeConfig.from_yaml(path)
+            assert loaded.metabolism_min_elapsed_days == 0.5
+            public = loaded.to_public_dict()
+            for removed in ("learning_budget_kind", "learning_max_questions_per_day", "learning_max_seconds_per_day"):
+                assert removed not in public
 
 
 # =========================================================================

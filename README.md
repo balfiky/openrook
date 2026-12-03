@@ -590,7 +590,7 @@ OpenAPI docs at http://127.0.0.1:8000/docs when the server is running.
 Before exposing OpenRook beyond localhost:
 
 - Keep your generated `owner_token` private (it protects Settings, Study, debug, and session-management endpoints), and set `api_key` if chat endpoints should also require bearer auth
-- Keep `tools_enabled: false` and `shell_tool_enabled: false` unless explicitly needed
+- External tools are on by default (`tools_enabled: true`) at the `assisted` permission level while shell stays off (`shell_tool_enabled: false`); set `tools_enabled: false` explicitly if you want chat without external tools, and keep `shell_tool_enabled: false` unless explicitly needed
 - Use first-class read-only tools for routine host facts; shell is a separate local-command surface
 - Set Telegram allowlists before enabling a bot
 - Treat `data/`, `runtime_config.yaml`, and backups as sensitive

@@ -101,14 +101,16 @@ if (scenario === 'tool_inventory_error') {
 } else if (scenario === 'advanced_payload') {
   const {admin, elements} = setupAdmin();
   const values = {
-    learning_budget_kind: 'local', learning_max_questions_per_day: 8,
-    learning_max_seconds_per_day: 30, metabolism_min_elapsed_days: 0.75,
+    metabolism_min_elapsed_days: 0.75,
   };
   for (const [name, value] of Object.entries(values)) {
     elements.set(name, {value: String(value), type: typeof value === 'number' ? 'number' : 'select'});
   }
   const payload = admin.collectConfigPayload();
   for (const [name, value] of Object.entries(values)) assert.equal(payload[name], value);
+  for (const removed of ['learning_budget_kind', 'learning_max_questions_per_day', 'learning_max_seconds_per_day']) {
+    assert.equal(Object.prototype.hasOwnProperty.call(payload, removed), false);
+  }
 } else if (scenario === 'llm_timeout') {
   const {admin, elements} = setupAdmin();
   assert.equal(vm.runInContext('fieldSections.models.some(([name]) => name === "llm_request_timeout_seconds")', admin), true);

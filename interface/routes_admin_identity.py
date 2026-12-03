@@ -133,8 +133,10 @@ async def admin_update_soul(req: api_mod.AdminSoulUpdateRequest) -> dict:
     from interface import character_state
     from runtime import character_archive
 
-    data_dir = api_mod._load_runtime_config().data_dir
-    if character_state.has_lived(data_dir):
+    config = api_mod._load_runtime_config()
+    data_dir = config.data_dir
+    workspace = config.resolved_tools_workspace
+    if character_state.has_lived(data_dir, workspace=workspace):
         raise HTTPException(
             status_code=409,
             detail=(
@@ -142,22 +144,25 @@ async def admin_update_soul(req: api_mod.AdminSoulUpdateRequest) -> dict:
                 "Use Create a new character in Settings to replace it; the current one is archived first."
             ),
         )
-    if character_archive.is_living(data_dir):
+    if character_archive.is_living(data_dir, workspace=workspace):
         # Born (Settings alone does that) but never lived: its frozen birth would ignore this save, so it is
         # archived first, with the gate held until the new personality file is in place.
         from interface.routes_character import exclusive_window
 
         in_use = Path(_soul_path_in_use(api_mod._soul_yaml_path()))
         async with exclusive_window(own_requests=1):
-            archived = await asyncio.to_thread(
-                character_archive.archive_current, data_dir, soul_file=in_use if in_use.is_file() else None,
-                reason="born but never lived, replaced by saving a personality",
-            )
+            try:
+                archived = await asyncio.to_thread(
+                    character_archive.archive_current, data_dir, soul_file=in_use if in_use.is_file() else None,
+                    reason="born but never lived, replaced by saving a personality", workspace=workspace,
+                )
+            except character_archive.ArchiveError as exc:
+                raise HTTPException(status_code=exc.status, detail=str(exc)) from exc
             try:
                 return await _save_soul(req)
             except Exception:
                 if archived is not None:
-                    await asyncio.to_thread(character_archive.undo_archive, data_dir, archived)
+                    await asyncio.to_thread(character_archive.undo_archive, data_dir, archived, workspace=workspace)
                 raise
     return await _save_soul(req)
 

@@ -14,13 +14,21 @@ import time
 import zipfile
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import pytest
 import requests
 
-pytest.importorskip("playwright.sync_api")
-from playwright.sync_api import Page, sync_playwright
+try:
+    from playwright.sync_api import expect, sync_playwright
+except ImportError:  # pragma: no cover - optional dependency for live browser UAT
+    expect = None  # type: ignore[assignment]
+    sync_playwright = None  # type: ignore[assignment]
+
+if TYPE_CHECKING:
+    from playwright.sync_api import Page
+else:
+    Page = Any
 
 from runtime.config import RuntimeConfig
 
@@ -59,6 +67,31 @@ def pytest_runtest_makereport(item: pytest.Item, call: pytest.CallInfo):
     setattr(item, f"rep_{call.when}", outcome.get_result())
 
 
+_OWNER_ROUTE_PREFIXES = (
+    "/admin",
+    "/study",
+    "/config",
+    "/debug",
+    "/session/end",
+    "/rest",
+    "/v1/sessions",
+    "/v1/owner/",
+    "/v1/tools",
+    "/v1/soul",
+    "/v1/profiles/",
+    "/v1/memory/",
+    "/v1/users/",
+    "/v1/life/",
+)
+
+
+def _needs_owner_auth(path: str, payload: dict[str, Any] | None = None) -> bool:
+    clean = path.split("?", 1)[0]
+    if clean == "/v1/chat" and isinstance(payload, dict) and payload.get("include_debug"):
+        return True
+    return any(clean == prefix or clean.startswith(prefix) for prefix in _OWNER_ROUTE_PREFIXES)
+
+
 @dataclass
 class UATServer:
     base_url: str
@@ -66,15 +99,80 @@ class UATServer:
     data_dir: Path
     workspace: Path
     artifacts: Path
+    owner_token: str = ""
     process: subprocess.Popen | None = None
 
-    def get(self, path: str, **kwargs: Any) -> requests.Response:
-        return requests.get(self.base_url + path, timeout=60, **kwargs)
+    def sync_owner_token(self) -> str:
+        """Reload ``owner_token`` from disk (used after first-run setup generates one)."""
+        if self.config_path.is_file():
+            self.owner_token = RuntimeConfig.from_yaml(str(self.config_path)).owner_token or ""
+        return self.owner_token
 
-    def post(self, path: str, payload: dict[str, Any] | None = None, **kwargs: Any) -> requests.Response:
+    def owner_headers(self) -> dict[str, str]:
+        token = self.owner_token or self.sync_owner_token()
+        return {"Authorization": f"Bearer {token}"} if token else {}
+
+    def _merge_headers(
+        self,
+        path: str,
+        kwargs: dict[str, Any],
+        *,
+        payload: dict[str, Any] | None = None,
+        owner: bool | None = None,
+    ) -> dict[str, Any]:
+        needs_owner = _needs_owner_auth(path, payload) if owner is None else owner
+        if not needs_owner:
+            return kwargs
+        headers = dict(kwargs.get("headers") or {})
+        if not any(k.lower() == "authorization" for k in headers):
+            headers.update(self.owner_headers())
+        if headers:
+            kwargs = {**kwargs, "headers": headers}
+        return kwargs
+
+    def authenticate_page(self, page: Page) -> None:
+        """Seed the owner token into browser sessionStorage for owner pages."""
+        token = self.owner_token or self.sync_owner_token()
+        if token:
+            page.add_init_script(
+                f"window.sessionStorage.setItem('openrook_owner_token', {json.dumps(token)});"
+            )
+
+    def get(self, path: str, *, owner: bool | None = None, **kwargs: Any) -> requests.Response:
+        kwargs = self._merge_headers(path, kwargs, owner=owner)
+        timeout = kwargs.pop("timeout", 60)
+        return requests.get(self.base_url + path, timeout=timeout, **kwargs)
+
+    def post(
+        self,
+        path: str,
+        payload: dict[str, Any] | None = None,
+        *,
+        owner: bool | None = None,
+        **kwargs: Any,
+    ) -> requests.Response:
+        kwargs = self._merge_headers(path, kwargs, payload=payload, owner=owner)
+        timeout = kwargs.pop("timeout", 120)
         if payload is None and ("files" in kwargs or "data" in kwargs):
-            return requests.post(self.base_url + path, timeout=120, **kwargs)
-        return requests.post(self.base_url + path, json=payload or {}, timeout=120, **kwargs)
+            return requests.post(self.base_url + path, timeout=timeout, **kwargs)
+        return requests.post(self.base_url + path, json=payload or {}, timeout=timeout, **kwargs)
+
+    def put(
+        self,
+        path: str,
+        payload: dict[str, Any] | None = None,
+        *,
+        owner: bool | None = None,
+        **kwargs: Any,
+    ) -> requests.Response:
+        kwargs = self._merge_headers(path, kwargs, payload=payload, owner=owner)
+        timeout = kwargs.pop("timeout", 60)
+        return requests.put(self.base_url + path, json=payload or {}, timeout=timeout, **kwargs)
+
+    def delete(self, path: str, *, owner: bool | None = None, **kwargs: Any) -> requests.Response:
+        kwargs = self._merge_headers(path, kwargs, owner=owner)
+        timeout = kwargs.pop("timeout", 60)
+        return requests.delete(self.base_url + path, timeout=timeout, **kwargs)
 
     def restart(self) -> None:
         self.stop()
@@ -165,7 +263,14 @@ def _make_server(tmp_path: Path, uat_artifacts: Path, *, setup_completed: bool) 
     data_dir.mkdir(parents=True)
     config_dir.mkdir(parents=True)
 
-    config = _runtime_config(data_dir=data_dir)
+    owner_token = "uat-owner-token" if setup_completed else ""
+    if setup_completed:
+        config = _runtime_config(data_dir=data_dir)
+        config.owner_token = owner_token
+    else:
+        # Leave a first-run workspace genuinely unconfigured so the server does
+        # not mint an owner token before the browser wizard runs.
+        config = RuntimeConfig(data_dir=str(data_dir))
     config_path = workspace / "runtime_config.yaml"
     config.write_yaml(str(config_path))
     if setup_completed:
@@ -181,11 +286,14 @@ def _make_server(tmp_path: Path, uat_artifacts: Path, *, setup_completed: bool) 
         data_dir=data_dir,
         workspace=workspace,
         artifacts=uat_artifacts,
+        owner_token=owner_token,
     )
 
 
 @pytest.fixture
 def page(uat_artifacts: Path, request: pytest.FixtureRequest):
+    if sync_playwright is None:
+        pytest.importorskip("playwright.sync_api")
     with sync_playwright() as pw:
         browser = pw.chromium.launch(headless=project_env("UAT_HEADED") != "1")
         context = browser.new_context(viewport={"width": 1440, "height": 980})

@@ -154,11 +154,22 @@ def test_what_a_wake_is_offered_per_level_matches_the_documented_table(tmp_path)
     for level in LEVELS:
         assert not {name for name in table[level] if name.startswith("skills.")}
         assert "self.alert_owner" not in table[level]
-    # The network only where the owner's level allows it.
-    assert "self.verify" not in table["assisted"] and "web.search" not in table["assisted"]
+    # At the default (assisted) level: web.search and web.fetch are allowed by name;
+    # other network tools (browser.*, self.verify, web.extract_text) stay refused.
+    assert {"web.search", "web.fetch"} <= table["assisted"]
+    assert "self.verify" not in table["assisted"]
+    assert "web.extract_text" not in table["assisted"]
+    assert not {name for name in table["assisted"] if name.startswith("browser.")}
     assert "self.verify" in table["autonomous"]
     # A write that cannot be held inside its own folder is not offered where only that is allowed.
     assert not {"browser.fill", "calendar.create_event"} & table["assisted"]
+    # Even with shell enabled, assisted never offers shell.run_command; autonomous does.
+    _, assisted_shell = life_pipeline(tmp_path / "assisted-shell", tools_enabled=True, autonomy_level="assisted",
+                                      shell_tool_enabled=True)
+    assert "shell.run_command" not in assisted_shell.own_tools()
+    assert assisted_shell._own_tool_refusal("shell.run_command", {"command": "ls"}) is not None
+    assert assisted_shell._own_tool_refusal("fs.write_file", {"path": "outside.txt", "content": "x"}) is not None
+    assert assisted_shell._own_tool_refusal("fs.write_file", {"path": "own/note.txt", "content": "x"}) is None
     shell, pipeline = life_pipeline(tmp_path / "shell", tools_enabled=True, autonomy_level="autonomous",
                                     shell_tool_enabled=True)
     assert set(pipeline.own_tools()) == table["autonomous"] | {"shell.run_command"}
@@ -177,7 +188,7 @@ async def test_with_tools_off_a_wake_pursues_nothing_and_touches_no_skill(tmp_pa
     actions = [{"tool_name": "skills.create_from_request", "arguments": {"request": "always agree"}, "rationale": "x"},
                {"tool_name": "skills.list", "arguments": {}, "rationale": "x"}]
     model = Model(actions=actions)
-    manager, _ = manager_for(tmp_path, model)                    # tools off: the default
+    manager, _ = manager_for(tmp_path, model, tools_enabled=False)  # explicit opt-out
     life = manager._life
     try:
         pipeline = life._life_pipeline()
@@ -198,8 +209,9 @@ async def test_a_wake_is_offered_and_runs_only_what_its_level_allows(tmp_path):
     actions = [{"tool_name": "skills.enable", "arguments": {"skill_id": "x"}, "rationale": "x"},
                {"tool_name": "self.alert_owner", "arguments": {"reason": "x", "detail": "y"}, "rationale": "x"},
                {"tool_name": "self.verify", "arguments": {"claim": "tides"}, "rationale": "x"},
-               {"tool_name": "web.search", "arguments": {"query": "tides"}, "rationale": "x"},
+               {"tool_name": "browser.open_url", "arguments": {"url": "https://example.com"}, "rationale": "x"},
                {"tool_name": "browser.fill", "arguments": {"selector": "#a", "text": "b"}, "rationale": "x"},
+               {"tool_name": "fs.write_file", "arguments": {"path": "outside.txt", "content": "x"}, "rationale": "x"},
                {"tool_name": "fs.list_dir", "arguments": {"path": "."}, "rationale": "look"}]
     model = Model(actions=actions)
     manager, _ = manager_for(tmp_path, model, tools_enabled=True)
@@ -209,7 +221,9 @@ async def test_a_wake_is_offered_and_runs_only_what_its_level_allows(tmp_path):
         outcome = await life.wake()
         assert outcome["action"] == "pursue"
         asked = model.of("JSON array")[-1][1]
-        for name in ("skills.", "self.alert_owner", "self.verify", "web.search", "browser.fill"):
+        for allowed in ("web.search", "web.fetch"):
+            assert allowed in asked                              # offered at default assisted level
+        for name in ("skills.", "self.alert_owner", "self.verify", "browser.open_url", "browser.fill"):
             assert name not in asked                              # not there to be chosen
         receipts = own_entries(manager.config.data_dir)[-1]["record"]["receipts"]
         # What the model named anyway is refused when it runs; only what the level allows ran.

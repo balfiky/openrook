@@ -27,6 +27,30 @@ from runtime.security import generate_owner_token
 InputFn = Callable[[str], str]
 OutputFn = Callable[[str], None]
 
+REPLACE_CONFIRMATION = "REPLACE"
+
+
+class SetupRefusedError(RuntimeError):
+    """Setup refused to replace or overwrite a lived character without confirmation."""
+
+
+def _same_path(first: str | Path | None, second: str | Path | None) -> bool:
+    if not first or not second:
+        return False
+    return os.path.realpath(os.path.expanduser(str(first))) == os.path.realpath(
+        os.path.expanduser(str(second))
+    )
+
+
+def _non_interactive_refusal_message(lived_dirs: list[str]) -> str:
+    locations = ", ".join(str(Path(path).expanduser().resolve()) for path in lived_dirs)
+    return (
+        f"A character has already lived in {locations}. "
+        "Cannot overwrite the configuration non-interactively. "
+        "Use Create a new character in Settings > Character, `openrook-genesis-reset`, "
+        "or run `openrook-setup` interactively in a terminal so the current character is archived first."
+    )
+
 
 def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
@@ -86,12 +110,68 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     return parser.parse_args(argv)
 
 
-def _initialize_workspace(config_path: Path, data_dir: str, *, force: bool) -> bool:
+def _initialize_workspace(
+    config_path: Path,
+    data_dir: str,
+    *,
+    force: bool,
+    environ: dict[str, str] | None = None,
+) -> bool:
     config_path = config_path.expanduser().resolve()
     config_path.parent.mkdir(parents=True, exist_ok=True)
-    created = force or not config_path.exists()
-    if created:
-        RuntimeConfig(data_dir=str(_resolve_data_dir(config_path, data_dir))).write_yaml(str(config_path))
+    existing_config = RuntimeConfig.from_yaml(str(config_path)) if config_path.exists() else None
+    target_data_dir = str(_resolve_data_dir(config_path, data_dir))
+    created = force or existing_config is None
+    if force:
+        lived_dirs: list[str] = []
+        if existing_config is not None and character_state.has_lived(
+            existing_config.data_dir, workspace=existing_config.resolved_tools_workspace,
+        ):
+            lived_dirs.append(existing_config.data_dir)
+        target_is_different = existing_config is None or not _same_path(
+            target_data_dir, existing_config.data_dir,
+        )
+        if target_is_different and character_state.has_lived(target_data_dir):
+            lived_dirs.append(target_data_dir)
+        if lived_dirs:
+            raise SetupRefusedError(_non_interactive_refusal_message(lived_dirs))
+
+        env = environ if environ is not None else os.environ
+        archived_list: list[tuple[str, str | None, dict]] = []
+        try:
+            if existing_config is not None and character_archive.is_living(
+                existing_config.data_dir, workspace=existing_config.resolved_tools_workspace,
+            ):
+                existing_soul = config_loader.resolve_soul_path(config_path, environ=env)
+                manifest = character_archive.archive_current(
+                    existing_config.data_dir,
+                    soul_file=existing_soul if existing_soul.is_file() else None,
+                    reason="born but never lived, replaced by setup --force",
+                    workspace=existing_config.resolved_tools_workspace,
+                )
+                if manifest is not None:
+                    archived_list.append(
+                        (existing_config.data_dir, existing_config.resolved_tools_workspace, manifest)
+                    )
+            if target_is_different and character_archive.is_living(target_data_dir):
+                manifest = character_archive.archive_current(
+                    target_data_dir,
+                    soul_file=None,
+                    reason="born but never lived, replaced by setup --force",
+                )
+                if manifest is not None:
+                    archived_list.append((target_data_dir, None, manifest))
+
+            new_config = RuntimeConfig(data_dir=target_data_dir)
+            if existing_config is not None and (existing_config.owner_token or "").strip():
+                new_config.owner_token = existing_config.owner_token
+            new_config.write_yaml(str(config_path))
+        except Exception:
+            for arch_dir, arch_ws, arch_manifest in reversed(archived_list):
+                character_archive.undo_archive(arch_dir, arch_manifest, workspace=arch_ws)
+            raise
+    elif created:
+        RuntimeConfig(data_dir=target_data_dir).write_yaml(str(config_path))
     config = RuntimeConfig.from_yaml(str(config_path))
     _create_runtime_dirs(config)
     return created
@@ -109,10 +189,20 @@ def _run_terminal_setup(
 ) -> RuntimeConfig:
     env = environ if environ is not None else os.environ
     config_path = config_path.expanduser().resolve()
-    if config_path.exists() and not force:
-        config = RuntimeConfig.from_yaml(str(config_path))
+    existing_config = RuntimeConfig.from_yaml(str(config_path)) if config_path.exists() else None
+    existing_data_dir = existing_config.data_dir if existing_config is not None else ""
+    existing_workspace = existing_config.resolved_tools_workspace if existing_config is not None else None
+    existing_soul_path = (
+        config_loader.resolve_soul_path(config_path, environ=env)
+        if existing_config is not None
+        else None
+    )
+    if existing_config is not None and not force:
+        config = RuntimeConfig(**existing_config.to_yaml_dict())
     else:
         config = RuntimeConfig(data_dir=str(_resolve_data_dir(config_path, data_dir)))
+        if existing_config is not None and (existing_config.owner_token or "").strip():
+            config.owner_token = existing_config.owner_token
 
     output_fn("")
     output_fn("OpenRook terminal setup")
@@ -120,46 +210,102 @@ def _run_terminal_setup(
     output_fn("Press Enter to accept the shown choice or skip an optional step. No browser is launched.")
     output_fn("")
 
-    config.data_dir = _prompt_path(
+    chosen_data_dir = _prompt_path(
         "Data directory",
         default=config.data_dir or str(_resolve_data_dir(config_path, data_dir)),
         input_fn=input_fn,
     )
-    replacing = character_archive.is_living(config.data_dir)
-    if character_state.has_lived(config.data_dir):
+    config.data_dir = chosen_data_dir
+    chosen_is_different = not existing_data_dir or not _same_path(chosen_data_dir, existing_data_dir)
+    existing_living = bool(
+        existing_data_dir and character_archive.is_living(existing_data_dir, workspace=existing_workspace)
+    )
+    existing_lived = bool(
+        existing_data_dir and character_state.has_lived(existing_data_dir, workspace=existing_workspace)
+    )
+    chosen_living = bool(chosen_is_different and character_archive.is_living(chosen_data_dir))
+    chosen_lived = bool(chosen_is_different and character_state.has_lived(chosen_data_dir))
+    if existing_lived or chosen_lived:
         # The personality is authored once. Setting up again makes a new character.
         output_fn("")
-        output_fn("A character already lives in this data directory.")
+        if existing_lived and chosen_lived:
+            output_fn(
+                f"A character already lives in {Path(existing_data_dir).expanduser().resolve()} "
+                f"and in {Path(chosen_data_dir).expanduser().resolve()}."
+            )
+        elif existing_lived and chosen_is_different:
+            output_fn(f"A character already lives in {Path(existing_data_dir).expanduser().resolve()}.")
+        else:
+            output_fn("A character already lives in this data directory.")
         output_fn(character_archive.NEW_CHARACTER_WARNING)
-        if not _prompt_yes_no(
-            "Create a new character and archive the current one?", default=False, input_fn=input_fn,
-        ):
+        try:
+            typed = _read(
+                f"Type '{REPLACE_CONFIRMATION}' to archive the current character and create a new one: ",
+                input_fn,
+            ).strip()
+        except EOFError:
+            lived_dirs = [
+                path
+                for path, flag in ((existing_data_dir, existing_lived), (chosen_data_dir, chosen_lived))
+                if flag
+            ]
+            raise SetupRefusedError(_non_interactive_refusal_message(lived_dirs)) from None
+        if typed != REPLACE_CONFIRMATION:
             output_fn("Nothing was changed. The current character stays as it is.")
-            return RuntimeConfig.from_yaml(str(config_path)) if config_path.exists() else config
+            return existing_config if existing_config is not None else config
     _configure_llm(config, input_fn=input_fn, output_fn=output_fn)
     _check_llm(config, input_fn=input_fn, output_fn=output_fn)
     _configure_telegram(config, input_fn=input_fn)
     _configure_tools(config, input_fn=input_fn, output_fn=output_fn)
     soul = _configure_identity(input_fn=input_fn, output_fn=output_fn, show_identity=show_identity)
 
-    soul_path = _soul_yaml_path(env, runtime_config_path=config_path)
-    archived = None
-    if replacing:
-        # Only now, with every answer given: archive moves the old character aside whole.
-        archived = character_archive.archive_current(
-            config.data_dir,
-            soul_file=soul_path if soul_path.is_file() else None,
-            reason="replaced by a new character (terminal setup)"
-            if character_state.has_lived(config.data_dir) else "born but never lived, replaced by terminal setup",
-        )
-    generated_owner_token = ""
-    if not (config.owner_token or "").strip():
-        generated_owner_token = generate_owner_token()
-        config.owner_token = generated_owner_token
-    config.write_yaml(str(config_path))
-    _create_runtime_dirs(config)
-    _write_soul_yaml(soul, soul_path)
-    _mark_setup_complete(config)
+    previous_config_bytes = config_path.read_bytes() if config_path.exists() else None
+    archived_list: list[tuple[str, str | None, dict]] = []
+    try:
+        if existing_living:
+            # Only now, with every answer given: archive moves the old character aside whole.
+            manifest = character_archive.archive_current(
+                existing_data_dir,
+                soul_file=existing_soul_path if existing_soul_path and existing_soul_path.is_file() else None,
+                reason="replaced by a new character (terminal setup)"
+                if existing_lived
+                else "born but never lived, replaced by terminal setup",
+                workspace=existing_workspace,
+            )
+            if manifest is not None:
+                archived_list.append((existing_data_dir, existing_workspace, manifest))
+        if chosen_living:
+            chosen_soul = _soul_yaml_path(env, runtime_config_path=config_path)
+            manifest = character_archive.archive_current(
+                chosen_data_dir,
+                soul_file=chosen_soul if chosen_soul.is_file() else None,
+                reason="replaced by a new character (terminal setup)"
+                if chosen_lived
+                else "born but never lived, replaced by terminal setup",
+            )
+            if manifest is not None:
+                archived_list.append((chosen_data_dir, None, manifest))
+
+        if existing_config is not None and (existing_config.owner_token or "").strip() and not (config.owner_token or "").strip():
+            config.owner_token = existing_config.owner_token
+        generated_owner_token = ""
+        if not (config.owner_token or "").strip():
+            generated_owner_token = generate_owner_token()
+            config.owner_token = generated_owner_token
+        config.write_yaml(str(config_path))
+        _create_runtime_dirs(config)
+        soul_path = _soul_yaml_path(env, runtime_config_path=config_path)
+        _write_soul_yaml(soul, soul_path)
+        _mark_setup_complete(config)
+    except Exception:
+        if previous_config_bytes is not None:
+            try:
+                config_path.write_bytes(previous_config_bytes)
+            except OSError:
+                pass
+        for arch_dir, arch_ws, arch_manifest in reversed(archived_list):
+            character_archive.undo_archive(arch_dir, arch_manifest, workspace=arch_ws)
+        raise
 
     output_fn("")
     output_fn(f"Saved config: {config_path}")
@@ -170,8 +316,11 @@ def _run_terminal_setup(
         output_fn("Owner token (shown once; also saved under owner_token in the config file above):")
         output_fn(f"  {generated_owner_token}")
         output_fn("Use this token for Settings, Study, the debug port, and other owner routes.")
-    if archived:
-        output_fn(f"The previous character is archived as {archived['id']} under {character_archive.archive_root(config.data_dir)}")
+    for arch_dir, _arch_ws, arch_manifest in archived_list:
+        output_fn(
+            f"The previous character is archived as {arch_manifest['id']} "
+            f"under {character_archive.archive_root(arch_dir)}"
+        )
     output_fn("")
     output_fn("Start the terminal chat:")
     output_fn(f"  openrook --config {config_path}")
@@ -641,35 +790,39 @@ def main(argv: list[str] | None = None) -> None:
     args = _parse_args(argv)
     config_path = Path(args.config).expanduser().resolve()
 
-    if args.init_only:
-        created = _initialize_workspace(config_path, args.data_dir, force=args.force)
-        print(("Created" if created else "Using") + f" {config_path}")
-        print(f"Data directory is {RuntimeConfig.from_yaml(str(config_path)).data_dir}")
-        return
+    try:
+        if args.init_only:
+            created = _initialize_workspace(config_path, args.data_dir, force=args.force)
+            print(("Created" if created else "Using") + f" {config_path}")
+            print(f"Data directory is {RuntimeConfig.from_yaml(str(config_path)).data_dir}")
+            return
 
-    if args.web:
-        created = _initialize_workspace(config_path, args.data_dir, force=args.force)
-        print(("Created" if created else "Using") + f" {config_path}")
-        _launch_web_setup(
-            config_path,
-            host=args.host,
-            port=args.port,
-            open_browser=args.open_browser,
+        if args.web:
+            created = _initialize_workspace(config_path, args.data_dir, force=args.force)
+            print(("Created" if created else "Using") + f" {config_path}")
+            _launch_web_setup(
+                config_path,
+                host=args.host,
+                port=args.port,
+                open_browser=args.open_browser,
+            )
+            return
+
+        if not sys.stdin.isatty():
+            created = _initialize_workspace(config_path, args.data_dir, force=args.force)
+            print(("Created" if created else "Using") + f" {config_path}")
+            print("Non-interactive shell detected. Run `openrook-setup` in a terminal for prompts, or `openrook-setup --web` for the browser wizard.")
+            return
+
+        _run_terminal_setup(
+            config_path=config_path,
+            data_dir=args.data_dir,
+            force=args.force,
+            show_identity=args.show_identity,
         )
-        return
-
-    if not sys.stdin.isatty():
-        created = _initialize_workspace(config_path, args.data_dir, force=args.force)
-        print(("Created" if created else "Using") + f" {config_path}")
-        print("Non-interactive shell detected. Run `openrook-setup` in a terminal for prompts, or `openrook-setup --web` for the browser wizard.")
-        return
-
-    _run_terminal_setup(
-        config_path=config_path,
-        data_dir=args.data_dir,
-        force=args.force,
-        show_identity=args.show_identity,
-    )
+    except SetupRefusedError as exc:
+        print(str(exc), file=sys.stderr)
+        raise SystemExit(1) from None
 
 
 if __name__ == "__main__":

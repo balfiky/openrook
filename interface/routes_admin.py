@@ -98,6 +98,9 @@ from interface.routes_admin_runtime import (  # noqa: F401
     admin_reload_runtime,
     admin_reset_session,
     admin_restart_runtime,
+    admin_testing_abandon_open_question,
+    admin_testing_metabolism_tick,
+    admin_testing_resolve_open_question,
 )
 
 router = APIRouter()

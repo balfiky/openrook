@@ -197,12 +197,22 @@ def test_admin_resolve_endpoint(monkeypatch, tmp_path):
             store._conn.commit()
             qid = store.list_open_questions()[0]["id"]
 
-        resp = client.post(f"/admin/life/open-questions/{qid}/resolve")
+        # Old Life History mutation routes no longer answer.
+        assert client.post(f"/admin/life/open-questions/{qid}/resolve").status_code == 404
+        assert client.post(f"/admin/life/open-questions/{qid}/abandon").status_code == 404
+
+        resp = client.post(f"/admin/testing/open-questions/{qid}/resolve")
         assert resp.status_code == 200
-        assert resp.json() == {"ok": True, "id": qid, "status": "resolved"}
+        body = resp.json()
+        assert body["ok"] is True and body["id"] == qid and body["status"] == "resolved"
+        assert body["recorded_entry_id"]
+
+        # Recorded in the owner's Study log under kind="testing".
+        entries = client.get("/study/entries", params={"kind": "testing"}).json()["entries"]
+        assert any(e["entry_id"] == body["recorded_entry_id"] for e in entries)
 
         # Idempotent — second call 404s because no longer open/pursuing.
-        resp2 = client.post(f"/admin/life/open-questions/{qid}/resolve")
+        resp2 = client.post(f"/admin/testing/open-questions/{qid}/resolve")
         assert resp2.status_code == 404
     set_pipeline(None)
     set_session_manager(None)
@@ -211,12 +221,16 @@ def test_admin_resolve_endpoint(monkeypatch, tmp_path):
 def test_admin_metabolism_tick_endpoint(monkeypatch, tmp_path):
     client, _data = _http_client(monkeypatch, tmp_path)
     with client:
+        # Old Life History route no longer answers.
+        assert client.post("/admin/life/metabolism/tick").status_code == 404
+
         # First call: just initialized, elapsed < 1 day, no-op.
-        resp = client.post("/admin/life/metabolism/tick")
+        resp = client.post("/admin/testing/metabolism/tick")
         assert resp.status_code == 200
         payload = resp.json()
         assert payload["ok"] is True
         assert payload["decayed"] is False
+        assert payload["recorded_entry_id"]
 
         # Backdate, then call again — should fire.
         with LifeHistoryStore(_load_api_config()) as store:
@@ -226,9 +240,15 @@ def test_admin_metabolism_tick_endpoint(monkeypatch, tmp_path):
             )
             store._conn.commit()
 
-        resp2 = client.post("/admin/life/metabolism/tick")
+        resp2 = client.post("/admin/testing/metabolism/tick")
         assert resp2.status_code == 200
-        assert resp2.json()["decayed"] is True
+        payload2 = resp2.json()
+        assert payload2["decayed"] is True
+        assert payload2["recorded_entry_id"]
+
+        entries = client.get("/study/entries", params={"kind": "testing"}).json()["entries"]
+        ids = {e["entry_id"] for e in entries}
+        assert {payload["recorded_entry_id"], payload2["recorded_entry_id"]} <= ids
     set_pipeline(None)
     set_session_manager(None)
 

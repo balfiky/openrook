@@ -1,9 +1,8 @@
 from __future__ import annotations
 
 import pytest
-from playwright.sync_api import expect
 
-from tests.uat.conftest import assert_no_browser_errors, expect_json
+from tests.uat.conftest import assert_no_browser_errors, expect, expect_json
 
 pytestmark = pytest.mark.uat
 
@@ -18,6 +17,7 @@ def test_persona_dashboard_reads_runtime_sessions_across_channels(uat_server, pa
         },
     ))
 
+    uat_server.authenticate_page(page)
     page.goto(uat_server.base_url + "/settings#observability")
 
     expect(page.locator("#page-observability")).to_be_visible(timeout=15_000)

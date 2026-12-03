@@ -252,7 +252,16 @@ class CodexCLIBackend:
         if self._workdir and not os.path.isdir(self._workdir):
             raise ValueError(f"OPENROOK_CODEX_WORKDIR does not exist: {self._workdir}")
 
-    def generate(self, system_prompt: str, user_message: str) -> str:
+    def generate(
+        self,
+        system_prompt: str,
+        user_message: str,
+        *,
+        response_schema: dict[str, Any] | None = None,
+    ) -> str:
+        # Codex CLI does not take an inline JSON schema here; ignore it and let
+        # the caller's ordinary response parser handle the output.
+        del response_schema
         with tempfile.TemporaryDirectory(prefix="openrook-codex-") as tmpdir:
             workdir = self._workdir or tmpdir
             output_path = os.path.join(tmpdir, "last_message.txt")

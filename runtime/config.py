@@ -13,6 +13,14 @@ _SECRET_FIELDS = {
     "api_key",
     "owner_token",
 }
+# Legacy unread fields kept only as internal compatibility attributes on
+# RuntimeConfig (excluded from the configuration API, Settings, and newly
+# written YAML; old YAML files containing them still load cleanly).
+_DEPRECATED_COMPAT_FIELDS = frozenset({
+    "appraisal_use_llm",
+    "coherence_min_score",
+    "coherence_max_regenerations",
+})
 # Valid values for mcp_tool_categories entries. "cognitive" is reserved for
 # OpenRook-internal tools and may not be assigned to MCP tools by operators.
 VALID_MCP_TOOL_CATEGORIES = ("read_only", "write", "destructive", "external_action")
@@ -107,8 +115,7 @@ class RuntimeConfig:
     life_calls_per_hour: int = 30               # hard cap on the model calls its own life may make
     life_actions_per_wake: int = 3              # the most tool actions one wake may take (a permission)
 
-    # Character independence runtime
-    character_independence: bool = False
+    # Research runtime
     research_mode: bool = False
     # Where a research run's character starts. "configured" (the default) is the personality
     # from setup; "uncommitted" is a blank start, chosen on purpose. A run keeps the start it
@@ -130,16 +137,15 @@ class RuntimeConfig:
     research_episode_idle_seconds: float = 300.0
     research_episode_max_turns: int = 50
     research_reflection_interval: float = 3600.0
-    # Deprecated and without effect. The model reads every user message; the
-    # reading is required work of a turn and has no local substitute. The field
-    # stays so existing configuration files keep loading.
-    appraisal_use_llm: bool = True
+    # Deprecated compatibility attributes without runtime effect; omitted from
+    # the configuration API and serialized YAML.
+    appraisal_use_llm: bool = field(default=True, repr=False)
     # Ordinary conversations can develop the self at consolidation. Grounded
     # evidence accumulation and bounded rates protect continuity. Explicit False
     # is the no-learning control; research episode policy is unchanged.
     autobiographical_learning: bool = True
-    coherence_min_score: float = 0.6
-    coherence_max_regenerations: int = 2
+    coherence_min_score: float = field(default=0.6, repr=False)
+    coherence_max_regenerations: int = field(default=2, repr=False)
     pending_intake_ttl_turns: int = 3
 
     # Public integration API (standalone web server)
@@ -151,10 +157,10 @@ class RuntimeConfig:
     cors_origins: list[str] = field(default_factory=list)  # CORS allowlist; empty = same-origin only
 
     # Agentic tool runtime
-    # Tools are off by default: user-text heuristics can invoke destructive
-    # operations (fs.delete_path, shell.run_command, etc.), and the default
-    # HTTP surface does not authenticate every request. Opt in explicitly.
-    tools_enabled: bool = False
+    # Tools are on by default so the character can act in its workspace and
+    # read the web for its own interests within the permission level. A config
+    # file that explicitly sets `tools_enabled: false` keeps tools off.
+    tools_enabled: bool = True
     # How independently the assistant may act once tools are enabled:
     # off | assisted | autonomous | high_risk
     autonomy_level: str = "assisted"
@@ -171,25 +177,16 @@ class RuntimeConfig:
     # metacharacters (;, |, &, backticks, $(, <, >, newline) are rejected so
     # a second command cannot be smuggled past the executable check.
     shell_command_allowlist: list[str] = field(default_factory=list)
-    # Operator trust controls for MCP tool categorization. MCP servers supply
-    # their own tool names/descriptions, and OpenRook's keyword inference trusts
-    # those strings — a misleadingly named tool can land in READ_ONLY and skip
-    # the confirmation gate. ``mcp_tool_categories`` maps a tool name (exact
-    # match, or fnmatch glob pattern like "mcp.github.*") to a category
-    # ("read_only" | "write" | "destructive" | "external_action") and is
-    # applied BEFORE keyword inference. ``mcp_strict_categories: true``
-    # disables keyword inference entirely: any MCP tool without an explicit
-    # override is categorized external_action (confirmation-gated under
-    # assisted autonomy).
+    # Operator trust controls for MCP tool categorization. Tools whose kind an
+    # MCP server does not state are always treated as external_action
+    # (confirmation-gated under assisted autonomy). ``mcp_tool_categories``
+    # maps a tool name (exact match, or fnmatch glob pattern like
+    # "mcp.github.*") to a category ("read_only" | "write" | "destructive" |
+    # "external_action").
     mcp_tool_categories: dict[str, str] = field(default_factory=dict)
-    mcp_strict_categories: bool = False
 
-    # Learning schedule (Sprint 5). The LearningBudget caps how often OpenRook can
-    # surface an open question to the user inside chat. Metabolism min elapsed
-    # days is the rate limit on the wall-clock reflection tick.
-    learning_budget_kind: str = "local"        # "local" | "cloud" (cloud not yet implemented)
-    learning_max_questions_per_day: int = 3
-    learning_max_seconds_per_day: float = 1800.0
+    # Metabolism reflection cadence: minimum elapsed days between wall-clock
+    # decay and consolidation ticks.
     metabolism_min_elapsed_days: float = 1.0
 
     # Self-action layer (v0.30). The pipeline runs a self-intent proposer
@@ -259,7 +256,6 @@ class RuntimeConfig:
         if self.research_execution_mode == "closed_loop" and self.research_action_feedback != "receipts":
             raise ValueError("Closed-loop research execution requires receipt feedback")
         if self.research_mode:
-            self.character_independence = True
             self.proactive_enabled = True
             if self.autonomy_level == "assisted":
                 self.autonomy_level = "autonomous"
@@ -277,17 +273,6 @@ class RuntimeConfig:
         if (isinstance(self.life_actions_per_wake, bool) or not isinstance(self.life_actions_per_wake, int)
                 or self.life_actions_per_wake < 0):
             raise ValueError("The most tool actions per wake is a whole number, zero or more")
-
-    def learning_budget(self):
-        """Build a LearningBudget instance from the configured settings."""
-        from runtime.learning_budget import from_config as _budget_from_config
-        return _budget_from_config({
-            "budget": self.learning_budget_kind,
-            "local": {
-                "max_questions_per_day": self.learning_max_questions_per_day,
-                "max_seconds_per_day": self.learning_max_seconds_per_day,
-            },
-        })
 
     @classmethod
     def from_yaml(cls, path: str) -> RuntimeConfig:
@@ -323,6 +308,8 @@ class RuntimeConfig:
         """Serialize to a YAML-friendly dict in dataclass field order."""
         data: dict[str, object] = {}
         for field_def in dc_fields(self):
+            if field_def.name in _DEPRECATED_COMPAT_FIELDS:
+                continue
             value = getattr(self, field_def.name)
             if isinstance(value, set):
                 value = sorted(value)

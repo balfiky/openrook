@@ -230,7 +230,7 @@ async def admin_life_drives() -> dict:
 async def admin_life_rollback(req: AdminLifeRollbackRequest) -> dict:
     raise HTTPException(
         status_code=410,
-        detail="Life History rollback was removed; use an explicit genesis reset for a full reset.",
+        detail="Life History rollback was removed; use Create a new character in Settings to archive and start fresh.",
     )
 
 
@@ -289,63 +289,6 @@ async def admin_life_open_questions(
                     status=normalized_status, limit=bounded_limit,
                 ),
                 "counts": store.count_open_questions(),
-            }
-    except LifeHistoryError as exc:
-        _raise_life_http_error(exc)
-
-
-@router.post("/admin/life/open-questions/{question_id}/abandon")
-async def admin_life_abandon_open_question(question_id: int) -> dict:
-    from runtime.life_history import LifeHistoryError, LifeHistoryStore
-
-    try:
-        with LifeHistoryStore(api_mod._load_runtime_config()) as store:
-            updated = store.abandon_open_question(question_id)
-    except LifeHistoryError as exc:
-        _raise_life_http_error(exc)
-    if not updated:
-        raise HTTPException(
-            status_code=404,
-            detail=f"Open question {question_id} not found or already closed.",
-        )
-    return {"ok": True, "id": question_id, "status": "abandoned"}
-
-
-@router.post("/admin/life/open-questions/{question_id}/resolve")
-async def admin_life_resolve_open_question(question_id: int) -> dict:
-    from runtime.life_history import LifeHistoryError, LifeHistoryStore
-
-    try:
-        with LifeHistoryStore(api_mod._load_runtime_config()) as store:
-            updated = store.resolve_open_question(question_id)
-    except LifeHistoryError as exc:
-        _raise_life_http_error(exc)
-    if not updated:
-        raise HTTPException(
-            status_code=404,
-            detail=f"Open question {question_id} not found or already closed.",
-        )
-    return {"ok": True, "id": question_id, "status": "resolved"}
-
-
-@router.post("/admin/life/metabolism/tick")
-async def admin_life_metabolism_tick() -> dict:
-    """Manually trigger the wall-clock metabolism tick.
-
-    Idempotent under the configured rate limit (``metabolism_min_elapsed_days``,
-    default 1 day). Useful for operator-driven reflection and as a stand-in
-    for an external scheduler.
-    """
-    from runtime.life_history import LifeHistoryError, LifeHistoryStore
-
-    config = api_mod._load_runtime_config()
-    try:
-        with LifeHistoryStore(config) as store:
-            return {
-                "ok": True,
-                **store.wall_clock_decay(
-                    min_elapsed_days=float(config.metabolism_min_elapsed_days),
-                ),
             }
     except LifeHistoryError as exc:
         _raise_life_http_error(exc)

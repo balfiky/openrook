@@ -133,11 +133,22 @@ def create_debug_app(
 
     @app.post("/sessions/{session_key}/reset", dependencies=[Depends(require_auth)])
     async def reset_session(session_key: str) -> dict:
+        from interface.routes_study import record_testing_action
+
         sessions = session_manager.active_sessions
         if session_key not in sessions:
             raise HTTPException(status_code=404, detail="Session not found")
         await session_manager.evict_session(session_key)
-        return {"status": "evicted", "session_key": session_key}
+        entry_id = ""
+        cfg = getattr(session_manager, "config", None)
+        if cfg is not None and getattr(cfg, "data_dir", ""):
+            entry_id = record_testing_action(
+                cfg,
+                "session_reset",
+                {"session_key": session_key, "surface": "debug_api"},
+                use_override=False,
+            )
+        return {"status": "evicted", "session_key": session_key, "recorded_entry_id": entry_id}
 
     return app
 

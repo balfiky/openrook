@@ -51,7 +51,7 @@ def test_state_command_without_session_does_not_create_session(tmp_path, monkeyp
             backend_factory=lambda: MockLLMBackend(),
         )
         client = TelegramProbeClient()
-        channel = TelegramChannel(client, manager, TelegramConfig(token="123:abc"))
+        channel = TelegramChannel(client, manager, TelegramConfig(token="123:abc", owner_chat_id="100"))
 
         async def fail_ensure_session(*_args, **_kwargs):
             raise AssertionError("introspection command created a session")
@@ -73,7 +73,7 @@ def test_introspection_commands_use_last_debug_without_processing(tmp_path, monk
             backend_factory=lambda: MockLLMBackend(),
         )
         client = TelegramProbeClient()
-        channel = TelegramChannel(client, manager, TelegramConfig(token="123:abc"))
+        channel = TelegramChannel(client, manager, TelegramConfig(token="123:abc", owner_chat_id="100"))
 
         await manager.handle_message("telegram", "100", "100", "hello, I need help")
         session = manager.active_sessions["telegram:100:100"]

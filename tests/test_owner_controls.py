@@ -327,7 +327,7 @@ def test_terminal_setup_accepting_archives_the_old_character_first(tmp_path):
     (tmp_path / "identity").mkdir()
     (tmp_path / "identity" / "soul.yaml").write_text(yaml.safe_dump({"soul": {"name": "Wren"}}), encoding="utf-8")
     outputs: list[str] = []
-    answers = ["", "y", "2", "", "", "local-test-model", "n", "n", "n", "Moth", "2", ""]
+    answers = ["", "REPLACE", "2", "", "", "local-test-model", "n", "n", "n", "Moth", "2", ""]
     _terminal(tmp_path, answers, outputs)
     listing = archive.list_archives(str(tmp_path / "data"))
     assert len(listing) == 1 and listing[0]["name"] == "Wren" and listing[0]["complete"]

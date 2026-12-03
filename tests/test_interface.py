@@ -538,7 +538,6 @@ class TestConfigEndpoint:
             shell_tool_enabled=True,
             shell_command_allowlist=["git", "ls"],
             mcp_tool_categories={"mcp.github.*": "external_action"},
-            mcp_strict_categories=True,
         ).write_yaml(str(path))
         monkeypatch.setattr(interface_api, "RUNTIME_CONFIG_PATH", str(path))
 
@@ -551,7 +550,6 @@ class TestConfigEndpoint:
         assert saved.shell_tool_enabled is True
         assert saved.shell_command_allowlist == ["git", "ls"]
         assert saved.mcp_tool_categories == {"mcp.github.*": "external_action"}
-        assert saved.mcp_strict_categories is True
 
     async def test_update_config_can_toggle_tool_settings(self, monkeypatch, tmp_path):
         """An explicit value in the request does take effect."""
@@ -561,16 +559,15 @@ class TestConfigEndpoint:
 
         await update_config(ConfigUpdateRequest(
             llm_backend="mock",
-            tools_enabled=True,
+            tools_enabled=False,
             autonomy_level="autonomous",
             tools_workspace="/tmp/openrook_ws2",
             shell_command_allowlist=["git", "  rg  ", ""],
             mcp_tool_categories={"mcp.cal.get_hook": "  EXTERNAL_ACTION  "},
-            mcp_strict_categories=True,
         ))
 
         saved = RuntimeConfig.from_yaml(str(path))
-        assert saved.tools_enabled is True
+        assert saved.tools_enabled is False
         assert saved.autonomy_level == "autonomous"
         assert saved.tools_workspace == "/tmp/openrook_ws2"
         assert saved.shell_command_allowlist == ["git", "rg"]
@@ -578,7 +575,6 @@ class TestConfigEndpoint:
         assert saved.shell_tool_enabled is False
         # mcp category values are normalized to lowercase
         assert saved.mcp_tool_categories == {"mcp.cal.get_hook": "external_action"}
-        assert saved.mcp_strict_categories is True
 
     async def test_update_config_rejects_invalid_mcp_category(self, monkeypatch, tmp_path):
         """An invalid mcp_tool_categories value is a 400, not a silent save."""
@@ -682,24 +678,20 @@ class TestConfigEndpoint:
             # None by default; an integer within core.inference.READING_OUTPUT_TOKENS_RANGE.
             "llm_reading_max_output_tokens": 6000,
             "llm_thought_max_output_tokens": 7000,
-            # runtime.learning_budget.from_config: local|cloud
-            # (default "local").
-            "learning_budget_kind": "cloud",
             # normalize_mcp_tool_categories: values must be in
             # VALID_MCP_TOOL_CATEGORIES (default {}).
             "mcp_tool_categories": {"mcp.x.*": "read_only"},
         }
-        # Fields update_config intentionally clears/transforms on save.
-        # Currently EMPTY on purpose: even the secrets (telegram_token,
-        # llm_api_key, api_key) are preserved on an empty request — their
-        # clear_* flags default to False and blank strings mean "keep
-        # existing" — so they must survive and are asserted like everything
-        # else. Add a field here ONLY if the handler deliberately
-        # drops/rewrites it on an empty update.
-        intentionally_transformed: set[str] = set()
+        # Deprecated internal compat attributes are intentionally excluded from
+        # to_yaml_dict(), to_public_dict(), and ConfigUpdateRequest.
+        from runtime.config import _DEPRECATED_COMPAT_FIELDS
+
+        intentionally_transformed: set[str] = set(_DEPRECATED_COMPAT_FIELDS)
 
         expected: dict[str, object] = {}
         for f in dataclasses.fields(RuntimeConfig):
+            if f.name in _DEPRECATED_COMPAT_FIELDS:
+                continue
             default = (
                 f.default
                 if f.default is not dataclasses.MISSING

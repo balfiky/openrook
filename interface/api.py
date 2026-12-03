@@ -307,9 +307,10 @@ def _character_living_or_lived(config: RuntimeConfig) -> bool:
     from runtime import character_archive
 
     data_dir = config.data_dir
+    workspace = config.resolved_tools_workspace
     return bool(
-        character_archive.is_living(data_dir)
-        or character_state.has_lived(data_dir)
+        character_archive.is_living(data_dir, workspace=workspace)
+        or character_state.has_lived(data_dir, workspace=workspace)
         or character_archive.list_archives(data_dir)
     )
 
@@ -497,7 +498,6 @@ class ConfigUpdateRequest(BaseModel):
     life_wake_interval_seconds: float | None = Field(default=None, ge=10)
     life_calls_per_hour: int | None = Field(default=None, ge=0, le=100000)
     life_actions_per_wake: int | None = Field(default=None, ge=0, le=1000)
-    character_independence: bool | None = None
     research_mode: bool | None = None
     research_birth_policy: str | None = Field(default=None, pattern="^(uncommitted|configured)$")
     research_action_framing: str | None = Field(default=None, pattern="^(agent_owned|conversational)$")
@@ -516,10 +516,7 @@ class ConfigUpdateRequest(BaseModel):
     research_episode_idle_seconds: float | None = Field(default=None, ge=0)
     research_episode_max_turns: int | None = Field(default=None, ge=1)
     research_reflection_interval: float | None = Field(default=None, gt=0)
-    appraisal_use_llm: bool | None = None
     autobiographical_learning: bool | None = None
-    coherence_min_score: float | None = Field(default=None, ge=0, le=1)
-    coherence_max_regenerations: int | None = Field(default=None, ge=0, le=5)
     pending_intake_ttl_turns: int | None = Field(default=None, ge=1, le=20)
     telegram_token: str = ""
     llm_api_key: str = ""
@@ -532,10 +529,6 @@ class ConfigUpdateRequest(BaseModel):
     shell_tool_enabled: bool | None = None
     shell_command_allowlist: list[str] | None = None
     mcp_tool_categories: dict[str, str] | None = None
-    mcp_strict_categories: bool | None = None
-    learning_budget_kind: str | None = None
-    learning_max_questions_per_day: int | None = Field(default=None, ge=0, le=200)
-    learning_max_seconds_per_day: float | None = Field(default=None, ge=0)
     metabolism_min_elapsed_days: float | None = Field(default=None, ge=0, le=30)
     owner_chat_id: str | None = None
     clear_telegram_token: bool = False
@@ -828,6 +821,18 @@ async def get_config() -> dict:
     return _config_payload(config, saved=True)
 
 
+def _effective_soul_path(soul_path_value: str) -> str:
+    """Resolve the soul file that ``soul_path_value`` would point to on disk."""
+    from config import loader as config_loader
+
+    explicit = (soul_path_value or "").strip()
+    operator_path = config_loader.config_override_dir(RUNTIME_CONFIG_PATH) / "soul.yaml"
+    if explicit:
+        return os.path.realpath(str(Path(explicit).expanduser().resolve()))
+    fallback = operator_path if operator_path.exists() else config_loader._DEFAULT_CONFIG_DIR / "soul.yaml"
+    return os.path.realpath(str(fallback))
+
+
 @app.post("/config", dependencies=[Depends(_require_owner)])
 async def update_config(req: ConfigUpdateRequest) -> dict:
     existing = _load_runtime_config()
@@ -845,14 +850,44 @@ async def update_config(req: ConfigUpdateRequest) -> dict:
             return stripped
         return fallback or existing_val
 
+    next_data_dir = _keep_str(req.data_dir, existing.data_dir, fallback="data")
+    next_soul_path = existing.soul_path if req.soul_path is None else req.soul_path.strip()
+    data_dir_changed = (
+        req.data_dir is not None
+        and os.path.realpath(os.path.expanduser(next_data_dir))
+        != os.path.realpath(os.path.expanduser(existing.data_dir))
+    )
+    soul_path_changed = (
+        req.soul_path is not None
+        and next_soul_path != (existing.soul_path or "").strip()
+        and _effective_soul_path(next_soul_path) != _effective_soul_path(existing.soul_path)
+    )
+    changed_identity_paths = " and ".join(
+        name
+        for name, flag in (("data_dir", data_dir_changed), ("soul_path", soul_path_changed))
+        if flag
+    )
+    if changed_identity_paths:
+        from interface import character_state
+
+        if character_state.has_lived(existing.data_dir, workspace=existing.resolved_tools_workspace):
+            raise HTTPException(
+                status_code=409,
+                detail=(
+                    f"Cannot change {changed_identity_paths} while a character has already lived here: "
+                    "pointing the app at another data folder or personality file starts a different character. "
+                    "Use Create a new character in Settings > Character so the current character is archived first."
+                ),
+            )
+
     execution_mode = _keep(req.research_execution_mode, existing.research_execution_mode)
     feedback_mode = _keep(req.research_action_feedback, existing.research_action_feedback)
     if execution_mode == "closed_loop" and feedback_mode != "receipts":
         raise HTTPException(status_code=422, detail="Closed-loop execution requires receipt feedback")
 
     config = RuntimeConfig(
-        data_dir=_keep_str(req.data_dir, existing.data_dir, fallback="data"),
-        soul_path=existing.soul_path if req.soul_path is None else req.soul_path.strip(),
+        data_dir=next_data_dir,
+        soul_path=next_soul_path,
         max_queue_per_user=_keep(req.max_queue_per_user, existing.max_queue_per_user),
         max_active_sessions=_keep(req.max_active_sessions, existing.max_active_sessions),
         session_timeout_seconds=_keep(req.session_timeout_seconds, existing.session_timeout_seconds),
@@ -891,7 +926,6 @@ async def update_config(req: ConfigUpdateRequest) -> dict:
         life_wake_interval_seconds=_keep(req.life_wake_interval_seconds, existing.life_wake_interval_seconds),
         life_calls_per_hour=_keep(req.life_calls_per_hour, existing.life_calls_per_hour),
         life_actions_per_wake=_keep(req.life_actions_per_wake, existing.life_actions_per_wake),
-        character_independence=_keep(req.character_independence, existing.character_independence),
         research_mode=_keep(req.research_mode, existing.research_mode),
         research_birth_policy=_keep_str(req.research_birth_policy, existing.research_birth_policy, fallback="configured"),
         research_action_framing=_keep_str(req.research_action_framing, existing.research_action_framing, fallback="agent_owned"),
@@ -910,12 +944,9 @@ async def update_config(req: ConfigUpdateRequest) -> dict:
         research_episode_idle_seconds=_keep(req.research_episode_idle_seconds, existing.research_episode_idle_seconds),
         research_episode_max_turns=_keep(req.research_episode_max_turns, existing.research_episode_max_turns),
         research_reflection_interval=_keep(req.research_reflection_interval, existing.research_reflection_interval),
-        appraisal_use_llm=_keep(req.appraisal_use_llm, existing.appraisal_use_llm),
         autobiographical_learning=_keep(
             req.autobiographical_learning, existing.autobiographical_learning
         ),
-        coherence_min_score=_keep(req.coherence_min_score, existing.coherence_min_score),
-        coherence_max_regenerations=_keep(req.coherence_max_regenerations, existing.coherence_max_regenerations),
         pending_intake_ttl_turns=_keep(req.pending_intake_ttl_turns, existing.pending_intake_ttl_turns),
         api_key=existing.api_key,
         owner_token=existing.owner_token,
@@ -950,14 +981,6 @@ async def update_config(req: ConfigUpdateRequest) -> dict:
             if req.mcp_tool_categories is None
             else _normalize_mcp_tool_categories(req.mcp_tool_categories)
         ),
-        mcp_strict_categories=(
-            existing.mcp_strict_categories
-            if req.mcp_strict_categories is None
-            else bool(req.mcp_strict_categories)
-        ),
-        learning_budget_kind=_keep(req.learning_budget_kind, existing.learning_budget_kind),
-        learning_max_questions_per_day=_keep(req.learning_max_questions_per_day, existing.learning_max_questions_per_day),
-        learning_max_seconds_per_day=_keep(req.learning_max_seconds_per_day, existing.learning_max_seconds_per_day),
         metabolism_min_elapsed_days=_keep(req.metabolism_min_elapsed_days, existing.metabolism_min_elapsed_days),
         owner_chat_id=(
             existing.owner_chat_id if req.owner_chat_id is None
@@ -986,9 +1009,102 @@ async def update_config(req: ConfigUpdateRequest) -> dict:
     restart_required_fields = sorted(
         field for field in changed_fields if field in _RESTART_REQUIRED_FIELDS
     )
-    config.write_yaml(RUNTIME_CONFIG_PATH)
 
-    reload_result = await _reload_runtime_from_config(config)
+    if changed_identity_paths:
+        from interface import character_state
+        from runtime import character_archive
+
+        existing_workspace = existing.resolved_tools_workspace
+        next_workspace = config.resolved_tools_workspace
+        existing_has_birth = character_archive.is_living(existing.data_dir, workspace=existing_workspace)
+        next_has_empty_birth = bool(
+            data_dir_changed
+            and soul_path_changed
+            and character_archive.is_living(config.data_dir, workspace=next_workspace)
+            and not character_state.has_lived(config.data_dir, workspace=next_workspace)
+        )
+        if existing_has_birth or next_has_empty_birth:
+            # Born (opening Settings alone freezes the default birth) but never lived:
+            # archive that empty birth inside the exclusive window before writing the
+            # new config and resetting the loaded configuration, so the newly named
+            # personality becomes the birth.
+            from interface.routes_character import exclusive_window
+
+            global _pipeline_override
+            had_manager = (_session_manager is not None) or (_pipeline_override is not None)
+            active_sessions_evicted = (
+                len(_session_manager.active_sessions) if _session_manager is not None else 0
+            )
+            in_use = Path(_effective_soul_path(existing.soul_path))
+            archived_entries: list[tuple[str, str, dict]] = []
+            async with exclusive_window(own_requests=1):
+                if character_state.has_lived(existing.data_dir, workspace=existing_workspace):
+                    raise HTTPException(
+                        status_code=409,
+                        detail=(
+                            f"Cannot change {changed_identity_paths} while a character has already lived here: "
+                            "pointing the app at another data folder or personality file starts a different character. "
+                            "Use Create a new character in Settings > Character so the current character is archived first."
+                        ),
+                    )
+                if _pipeline_override is not None:
+                    _pipeline_override.close()
+                    _pipeline_override = None
+                try:
+                    if existing_has_birth:
+                        manifest = await asyncio.to_thread(
+                            character_archive.archive_current,
+                            existing.data_dir,
+                            soul_file=in_use if in_use.is_file() else None,
+                            reason=f"born but never lived, replaced by changing {changed_identity_paths}",
+                            workspace=existing_workspace,
+                        )
+                        if manifest is not None:
+                            archived_entries.append((existing.data_dir, existing_workspace, manifest))
+                    if next_has_empty_birth:
+                        manifest = await asyncio.to_thread(
+                            character_archive.archive_current,
+                            config.data_dir,
+                            soul_file=None,
+                            reason=f"born but never lived, replaced by changing {changed_identity_paths}",
+                            workspace=next_workspace,
+                        )
+                        if manifest is not None:
+                            archived_entries.append((config.data_dir, next_workspace, manifest))
+                except character_archive.ArchiveError as exc:
+                    for arch_dir, arch_ws, arch_manifest in reversed(archived_entries):
+                        await asyncio.to_thread(
+                            character_archive.undo_archive, arch_dir, arch_manifest, workspace=arch_ws,
+                        )
+                    raise HTTPException(status_code=exc.status, detail=str(exc)) from exc
+                except Exception:
+                    for arch_dir, arch_ws, arch_manifest in reversed(archived_entries):
+                        await asyncio.to_thread(
+                            character_archive.undo_archive, arch_dir, arch_manifest, workspace=arch_ws,
+                        )
+                    raise
+                try:
+                    config.write_yaml(RUNTIME_CONFIG_PATH)
+                    from config.loader import reset_config
+
+                    reset_config()
+                except Exception:
+                    for arch_dir, arch_ws, arch_manifest in reversed(archived_entries):
+                        await asyncio.to_thread(
+                            character_archive.undo_archive, arch_dir, arch_manifest, workspace=arch_ws,
+                        )
+                    raise
+            reload_result = {
+                "reloaded_web_manager": had_manager,
+                "active_sessions_evicted": active_sessions_evicted,
+                "telegram_restarted": True,
+            }
+        else:
+            config.write_yaml(RUNTIME_CONFIG_PATH)
+            reload_result = await _reload_runtime_from_config(config)
+    else:
+        config.write_yaml(RUNTIME_CONFIG_PATH)
+        reload_result = await _reload_runtime_from_config(config)
 
     return _config_payload(
         config,
@@ -1077,24 +1193,56 @@ async def _rest_result(req: RestRequest) -> dict:
 @app.post("/session/end", dependencies=[Depends(_require_owner)])
 async def end_session(req: EndSessionRequest) -> dict:
     """End the conversation and report its total saved memory records. Owner only."""
-    return _digested_for_chat(await _end_session_result(req))
+    from interface.routes_study import record_testing_action
+
+    result = _digested_for_chat(await _end_session_result(req))
+    record_testing_action(
+        _load_runtime_config(),
+        "session_end",
+        {"session_key": _session_key(req.user_id, req.chat_id), "memories_written": result["memories_written"]},
+    )
+    return result
 
 
 @app.post("/admin/session/end", dependencies=[Depends(_require_owner)])
 async def owner_end_session(req: EndSessionRequest) -> dict:
     """The owner's view of the same operation, with the full digest."""
-    return _digested_to_dict(await _end_session_result(req))
+    from interface.routes_study import record_testing_action
+
+    digested = _digested_to_dict(await _end_session_result(req))
+    record_testing_action(
+        _load_runtime_config(),
+        "session_end",
+        {"session_key": _session_key(req.user_id, req.chat_id), "memories_written": digested["memories_written"]},
+    )
+    return digested
 
 
 @app.post("/rest", dependencies=[Depends(_require_owner)])
 async def rest(req: RestRequest) -> dict:
     """Apply rest. It changes modelled state, so it is the owner's (Settings > Testing), not a chat user's."""
-    return {"hours": (await _rest_result(req))["hours"]}
+    from interface.routes_study import record_testing_action
+
+    result = await _rest_result(req)
+    record_testing_action(
+        _load_runtime_config(),
+        "session_rest",
+        {"session_key": _session_key(req.user_id, req.chat_id), **result},
+    )
+    return {"hours": result["hours"]}
 
 
 @app.post("/admin/rest", dependencies=[Depends(_require_owner)])
 async def owner_rest(req: RestRequest) -> dict:
-    return await _rest_result(req)
+    from interface.routes_study import record_testing_action
+
+    result = await _rest_result(req)
+    record_testing_action(
+        _load_runtime_config(),
+        "session_rest",
+        {"session_key": _session_key(req.user_id, req.chat_id), **result},
+    )
+    return result
 
 
 @app.websocket("/ws")
@@ -1723,7 +1871,7 @@ def main() -> None:
     """Launch the standalone web UI on the configured host/port.
 
     First-run friendly: if ``runtime_config.yaml`` is missing, ``openrook-web``
-    creates one with safe defaults (no LLM configured yet, tools off,
+    creates one with safe defaults (no LLM configured yet, tools on,
     shell off, no Telegram) and binds. The browser setup wizard at ``/``
     walks the operator through model, identity, and tool settings.
 
@@ -1823,6 +1971,9 @@ from interface.routes_admin import (  # noqa: E402,F401
     admin_restart_runtime,
     admin_rotate_owner_token,
     admin_status,
+    admin_testing_abandon_open_question,
+    admin_testing_metabolism_tick,
+    admin_testing_resolve_open_question,
     admin_test_llm,
     admin_test_storage,
     admin_test_telegram,
@@ -1843,7 +1994,6 @@ from interface.routes_life import (  # noqa: E402,F401
     AdminLifeRollbackRequest,
     AdminLifeTextRequest,
     admin_get_constitution,
-    admin_life_abandon_open_question,
     admin_life_beliefs,
     admin_life_drives,
     admin_life_evolution,
@@ -1851,10 +2001,8 @@ from interface.routes_life import (  # noqa: E402,F401
     admin_life_ingest_file,
     admin_life_ingest_text,
     admin_life_ingest_upload,
-    admin_life_metabolism_tick,
     admin_life_open_questions,
     admin_life_overview,
-    admin_life_resolve_open_question,
     admin_life_rollback,
     admin_set_constitution,
 )

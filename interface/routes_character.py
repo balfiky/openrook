@@ -78,8 +78,9 @@ def _character_payload() -> dict[str, Any]:
     from runtime.life_history import LifeHistoryStore, life_history_db_path
 
     config = api_mod._load_runtime_config()
-    living = archive.is_living(config.data_dir)
-    lived = character_state.has_lived(config.data_dir)
+    workspace = config.resolved_tools_workspace
+    living = archive.is_living(config.data_dir, workspace=workspace)
+    lived = character_state.has_lived(config.data_dir, workspace=workspace)
     soul = identity._soul_in_use()
     born_as: dict[str, Any] = identity._admin_soul_payload(soul, saved=False)["soul"]
     born_source, now = "setup_file", None
@@ -115,8 +116,10 @@ async def get_character() -> dict:
 @router.get("/archives")
 async def list_character_archives() -> dict:
     config = api_mod._load_runtime_config()
-    return {"archives": archive.list_archives(config.data_dir), "living": archive.is_living(config.data_dir),
-            "lived": character_state.has_lived(config.data_dir)}
+    workspace = config.resolved_tools_workspace
+    return {"archives": archive.list_archives(config.data_dir),
+            "living": archive.is_living(config.data_dir, workspace=workspace),
+            "lived": character_state.has_lived(config.data_dir, workspace=workspace)}
 
 
 async def _quiesce() -> None:
@@ -176,12 +179,16 @@ async def replace_character(req: CharacterReplaceRequest) -> dict:
     if req.confirmation != REPLACE_CONFIRMATION:
         raise HTTPException(status_code=400, detail=f"Confirmation must exactly match: {REPLACE_CONFIRMATION}")
     config = api_mod._load_runtime_config()
+    workspace = config.resolved_tools_workspace
     soul_file = _soul_in_use_file()
     async with exclusive_window():
         try:
             archived = await asyncio.to_thread(
-                archive.archive_current, config.data_dir, soul_file=soul_file, reason="replaced by a new character",
+                archive.archive_current, config.data_dir, soul_file=soul_file,
+                reason="replaced by a new character", workspace=workspace,
             )
+        except archive.ArchiveError as exc:
+            raise HTTPException(status_code=exc.status, detail=str(exc)) from exc
         except Exception as exc:
             _log.exception("Archiving the character failed")
             raise HTTPException(status_code=500, detail=f"Could not archive the current character; nothing was changed. {exc}") from exc
@@ -202,7 +209,7 @@ async def replace_character(req: CharacterReplaceRequest) -> dict:
         except Exception as exc:
             _log.exception("Writing the new personality failed")
             if archived is not None:
-                await asyncio.to_thread(archive.undo_archive, config.data_dir, archived)
+                await asyncio.to_thread(archive.undo_archive, config.data_dir, archived, workspace=workspace)
             raise HTTPException(status_code=500, detail=f"Could not write the new personality; the current character is exactly as it was. {exc}") from exc
     response = identity._admin_soul_payload(identity._soul_in_use(path), saved=True, path=path)
     response["archived_previous"] = archived
@@ -217,13 +224,14 @@ async def restore_character(archive_id: str, req: CharacterRestoreRequest) -> di
     if req.confirmation != RESTORE_CONFIRMATION:
         raise HTTPException(status_code=400, detail=f"Confirmation must exactly match: {RESTORE_CONFIRMATION}")
     config = api_mod._load_runtime_config()
+    workspace = config.resolved_tools_workspace
     soul_file = _soul_in_use_file()
     write_path = api_mod._soul_yaml_path()
     async with exclusive_window():
         try:
             result = await asyncio.to_thread(
                 archive.restore_archive, config.data_dir, archive_id,
-                soul_file_in_use=soul_file, soul_write_path=write_path,
+                soul_file_in_use=soul_file, soul_write_path=write_path, workspace=workspace,
             )
         except archive.ArchiveError as exc:
             raise HTTPException(status_code=exc.status, detail=str(exc)) from exc

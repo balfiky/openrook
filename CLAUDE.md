@@ -411,6 +411,41 @@ something only makes it worth less, and that fades over real time. Do not retune
   when empty), and clients never send `api_key` to owner routes.
 - When `owner_chat_id` and `telegram_token` are configured, `OwnLife.people()` includes the owner from day
   one without waiting for them to chat first (whether the character ever writes is still decided as before).
+- Tools default to on (`tools_enabled=True`) everywhere a config is created while `shell_tool_enabled` stays
+  off (`False`); explicit `tools_enabled: false` in YAML is preserved, and `looks_unconfigured` recognises a
+  fresh install without relying on `tools_enabled=False`. At `assisted` autonomy, own-life activity may also
+  use `web.search` and `web.fetch` (named explicitly, not by category or pattern); browser tools, shell, and
+  writes outside `<workspace>/own` stay refused there.
+- No archive bypasses: `openrook-genesis-reset` warns, confirms and archives via `runtime/character_archive.py`;
+  terminal setup loads the existing config before prompting or applying `--force`, checks both existing and
+  newly chosen data folders/workspaces, refuses non-interactive `--force` on a lived character, and on
+  interactive replacement requires `REPLACE`, archives first, and keeps `owner_token`; changing `data_dir` or
+  `soul_path` via Settings/API on a lived character is refused with 409 (and on a born-but-not-lived install
+  archives the empty birth inside the exclusive window and resets config so the new personality becomes the
+  birth); reopening the wizard from the chat drawer on a lived character enters `/admin/character/replace`.
+  Archives include `<data_dir>/self/` and `<workspace>/own` (leaving the rest of the workspace in place),
+  preserve internal symlinks without crossing symlinked `self`/`own` boundaries, validate manifest folder names,
+  refuse with 409 before moving when targets are in the way, and restore older archives cleanly.
+- Memory wipe (`POST /admin/users/delete` and `DELETE /v1/users/{platform}/{user_id}`, one shared helper in
+  `interface/v1.py` with `_WIPE_STORES`) holds the per-user lock (and wake lock) for the whole wipe, closes
+  live sessions without digesting or saving hot state, purges persisted hot-session files first, deletes the
+  person's folder, sessions, relationship memory, study-log entries (including wakes targeting them, while
+  redacting them to `[redacted]` in other wakes without changing option counts or numbers), pending episodes,
+  and own-life records (`people`, `inbox`, and literally/key-matched `taken` rows and receipts) without undoing
+  earlier digested development, and reports any partial failure (`complete: false`, `deleted: false`, HTTP 500)
+  so rerunning completes it. Open-question abandon/resolve and manual metabolism decay ticks answer only on
+  `/admin/testing/...`, live in Settings > Testing (read-only on Life History), and are recorded in the Study
+  log (`kind="testing"`), alongside session end/rest/reset routes (`/v1/sessions/{key}/reset`, debug API
+  `/sessions/{key}/reset`, and owner Telegram `/reset` & `/new`).
+- External MCP tools never infer categories from English keywords in names or descriptions; any tool whose kind
+  is not pinned (`mcp_tool_categories`) or explicitly stated by the server defaults to `external_action`
+  (confirmation-gated under `assisted`). `mcp_strict_categories` and unread legacy settings
+  (`character_independence`, `appraisal_use_llm`, `coherence_min_score`, `coherence_max_regenerations`,
+  `learning_budget_kind`, `learning_max_questions_per_day`, `learning_max_seconds_per_day`) are removed from
+  the config API and Settings while old YAML files keep loading.
+- All LLM backends (`OpenAICompatibleLLMBackend`, `CodexCLIBackend`, `ChatCompletionsClient` /
+  `FastChatCompletionsClient`) accept `response_schema=...` on `generate`; backends that cannot enforce an
+  inline schema ignore it so ordinary parsing applies.
 - The constitution is a letter. A changed letter is an offer; the character decides in its own scope
   (`pipeline/offers.py`, one request component priced by `decide`) whether to read it, forms its own view and
   may disagree. Only a letter it has read reaches the prompt, with that view; it is private like the controls.

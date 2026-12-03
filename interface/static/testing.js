@@ -3,7 +3,7 @@
 // do it, or rest the character, on purpose.
 import { $, el, notice, ownerRequest, guarded } from "/admin/assets/owner-tools.js";
 
-const state = { sessions: [], selected: "" };
+const state = { sessions: [], selected: "", questions: [], questionCounts: {} };
 
 function parts(key) {
   const [platform = "web", userId = "default", ...rest] = String(key || "").split(":");
@@ -42,9 +42,64 @@ function renderSessions() {
   $("testingSessionCount").textContent = state.sessions.length + " active";
 }
 
+function renderQuestions() {
+  const countsEl = $("testingOpenQuestionsCounts");
+  if (countsEl) {
+    const c = state.questionCounts || {};
+    countsEl.textContent = `open ${Number(c.open || 0)} · pursuing ${Number(c.pursuing || 0)} · resolved ${Number(c.resolved || 0)} · abandoned ${Number(c.abandoned || 0)}`;
+  }
+  const list = $("testingOpenQuestions");
+  if (!list) return;
+  list.replaceChildren();
+  if (!state.questions.length) {
+    list.append(el("p", "empty-copy", "No open questions waiting right now."));
+    return;
+  }
+  for (const q of state.questions) {
+    const id = Number(q.id || 0);
+    const row = el("article", "life-row compact");
+    const head = el("div", "life-row-head");
+    const sourceLabel = String(q.source_kind || "open_question").replaceAll("_", " ");
+    const meta = `priority ${Number(q.priority || 0).toFixed(2)}`
+      + (q.target_drive ? ` · drive=${q.target_drive}` : "")
+      + (q.status ? ` · ${q.status}` : "");
+    head.append(el("strong", "", sourceLabel), el("span", "", meta));
+    const text = el("div", "life-change", String(q.prompt_text || ""));
+    const actions = el("div", "button-row end");
+    const resolveBtn = el("button", "secondary", "Resolve");
+    resolveBtn.type = "button";
+    resolveBtn.dataset.resolveOq = String(id);
+    resolveBtn.addEventListener("click", guarded(() => resolveQuestion(id)));
+    const abandonBtn = el("button", "secondary", "Abandon");
+    abandonBtn.type = "button";
+    abandonBtn.dataset.abandonOq = String(id);
+    abandonBtn.addEventListener("click", guarded(() => abandonQuestion(id)));
+    actions.append(resolveBtn, abandonBtn);
+    row.append(head, text, actions);
+    list.append(row);
+  }
+}
+
+async function refreshQuestions() {
+  const [openData, pursuingData] = await Promise.all([
+    ownerRequest("/admin/life/open-questions?status=open"),
+    ownerRequest("/admin/life/open-questions?status=pursuing"),
+  ]);
+  state.questions = [...(openData.questions || []), ...(pursuingData.questions || [])];
+  state.questionCounts = openData.counts || {};
+  renderQuestions();
+}
+
 async function refresh() {
-  const data = await ownerRequest("/v1/sessions");
-  state.sessions = data.sessions || [];
+  const [sessionsData] = await Promise.all([
+    ownerRequest("/v1/sessions"),
+    refreshQuestions().catch(() => {
+      state.questions = [];
+      state.questionCounts = {};
+      renderQuestions();
+    }),
+  ]);
+  state.sessions = sessionsData.sessions || [];
   renderSessions();
 }
 
@@ -77,7 +132,12 @@ async function wipe() {
   const userId = $("testingWipeUser").value.trim();
   if (!platform || !userId) throw new Error("Enter the platform and the user id whose memory to wipe.");
   const expected = "DELETE " + platform + ":" + userId;
-  const typed = window.prompt("This permanently deletes that person's memory and sessions. The character's own life is kept. Type exactly: " + expected);
+  const typed = window.prompt(
+    "This permanently removes that person's folder, sessions, relationship memory, study-log entries, "
+    + "waiting episodes and own-life records without digesting their open conversation. "
+    + "What the character already became from earlier digested conversations is not undone. "
+    + "Type exactly: " + expected
+  );
   if (typed === null) return;
   if (typed !== expected) throw new Error("The confirmation did not match.");
   show("Memory wipe", await ownerRequest("/admin/users/delete", {
@@ -87,11 +147,27 @@ async function wipe() {
   notice("That person's data was deleted.");
 }
 
+async function abandonQuestion(id) {
+  show("Abandon open question #" + id, await ownerRequest(`/admin/testing/open-questions/${id}/abandon`, { method: "POST" }));
+  await refreshQuestions();
+}
+
+async function resolveQuestion(id) {
+  show("Resolve open question #" + id, await ownerRequest(`/admin/testing/open-questions/${id}/resolve`, { method: "POST" }));
+  await refreshQuestions();
+}
+
+async function runMetabolismTick() {
+  show("Metabolism decay tick", await ownerRequest("/admin/testing/metabolism/tick", { method: "POST" }));
+  await refreshQuestions();
+}
+
 $("testingRefreshBtn").addEventListener("click", guarded(refresh));
 $("testingRestBtn").addEventListener("click", guarded(rest));
 $("testingEndBtn").addEventListener("click", guarded(endSession));
 $("testingResetBtn").addEventListener("click", guarded(resetSession));
 $("testingWipeBtn").addEventListener("click", guarded(wipe));
+$("testingMetabolismTickBtn")?.addEventListener("click", guarded(runMetabolismTick));
 const ensure = () => guarded(refresh)();
 for (const trigger of document.querySelectorAll("[data-page='testing']")) trigger.addEventListener("click", ensure);
 window.addEventListener("hashchange", () => { if (location.hash === "#testing") ensure(); });
