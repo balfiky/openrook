@@ -119,6 +119,10 @@ class TestAdminConsoleStatic:
         assert b"/admin/skills" in js.body
         assert b"/admin/skills/import/upload" in js.body
         assert b"data-skill-action=\"delete\"" in js.body
+        assert b"data-skill-action=\"offer\"" in js.body
+        assert b"skillOfferLabel" in js.body
+        assert b"skillOfferSummary" in js.body
+        assert b"force" not in js.body.split(b"function renderSkillRow")[1].split(b"function renderAuditBox")[0].lower()
         assert b"/admin/backups" in js.body
         assert b"/admin/life" in js.body
         assert b"/admin/life/experiences/upload" in js.body

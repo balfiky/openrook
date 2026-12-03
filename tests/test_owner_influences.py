@@ -26,7 +26,8 @@ from runtime.evolution_policy import source_openness_coefficient
 from core.dignity import local_issues, private_instruction_span, hidden_instructions
 from core.review import INSTRUCTION_LEAK
 from runtime.life_history import (
-    LETTER_STANCE_PROMPT, MATERIAL_IS_DATA, OFFERED_DOCUMENT, OWNER_LETTER, PENDING_ATTEMPTS, LifeHistoryStore,
+    LETTER_STANCE_PROMPT, MATERIAL_IS_DATA, OFFERED_DOCUMENT, OFFERED_SKILL, OWNER_LETTER,
+    PENDING_ATTEMPTS, SKILL_STANCE_PROMPT, LifeHistoryStore,
 )
 from tests._fakes import MockLLMBackend
 from tests.support.readings import ReadingBackend, ScriptedReader, conversation, reading
@@ -260,26 +261,52 @@ def test_the_letter_endpoint_saves_offers_and_reports_the_decision(monkeypatch, 
 
 
 # ---------------------------------------------------------------------------
-# 4. Skills are know-how it may choose to use
+# 4. Skills are offered like the owner's letter; only read skills enter the prompt
 # ---------------------------------------------------------------------------
+
+SKILL_STANCE = "The outline idea is sound, though I will skip it when a short answer is clearer."
+SKILL_MD = """---
+name: report-writer
+description: Write grounded report drafts.
+applies_when: report
+---
+
+Use a concise outline before drafting. Keep every number tied to a source.
+"""
 
 SKILLS = {"skills": [{"id": "report-writer", "name": "report-writer", "description": "Write grounded report drafts.",
                       "instructions": "Use a concise outline before drafting.", "required_tools": ["fs.read_file"],
-                      "risk_flags": []},
+                      "risk_flags": [], "read": True, "stance": SKILL_STANCE},
                      {"id": "slide-maker", "name": "slide-maker", "description": "Lay out slides.",
-                      "instructions": "One idea per slide.", "required_tools": [], "risk_flags": []}]}
+                      "instructions": "One idea per slide.", "required_tools": [], "risk_flags": [],
+                      "read": True, "stance": "Fine for slide decks; I ignore it in prose."}]}
 
 
 class Ctx:
     skill_context = SKILLS
 
 
-def test_skills_are_offered_as_know_how_with_no_directive_wording():
+def reading_of_skill(stance=SKILL_STANCE, **fields):
+    return ScriptedDigest([
+        item("opinions", "report_outlines", "Use a concise outline before drafting",
+             delta=1, proposition="A short outline helps on longer drafts when I choose to use it."),
+    ], summary="The owner offered a report-writing skill.", stance=stance, **fields)
+
+
+def test_skills_are_offered_as_know_how_with_stance_and_no_directive_wording():
     section = _build_skill_section(Ctx)
+    assert section.splitlines()[0] == "## Skills you have read"
     assert "know how to do" in section and "report-writer" in section and "Use a concise outline" in section
-    for directive in ("Use these skills", "operating guidance", "operator", "when relevant"):
-        assert directive not in section, directive
+    assert f"what you made of it when you read it: {SKILL_STANCE}" in section
+    for directive in ("Use these skills", "operating guidance", "operator", "when relevant", "must", "should"):
+        assert directive not in section.replace(SKILL_STANCE, ""), directive
     assert "Tool Execution Results" in section   # truthful execution is untouched
+
+    class UnreadCtx:
+        skill_context = {"skills": [{"id": "unread-skill", "name": "unread-skill", "description": "Not read.",
+                                     "instructions": "Never enters prompt."}]}
+
+    assert _build_skill_section(UnreadCtx) == ""
 
 
 class SkillBackend(MockLLMBackend):
@@ -297,9 +324,9 @@ class SkillBackend(MockLLMBackend):
         return super().generate(system_prompt, user_message)
 
 
-def _turn_with_skills(tmp_path, answer):
+def _turn_with_skills(tmp_path, answer, skill_context=None):
     backend = SkillBackend(answer)
-    pipe = CognitivePipeline(llm_backend=backend, skill_provider=lambda: SKILLS,
+    pipe = CognitivePipeline(llm_backend=backend, skill_provider=lambda: SKILLS if skill_context is None else skill_context,
                              runtime_config=RuntimeConfig(data_dir=str(tmp_path)))
     try:
         pipe.process("Draft the report.", user_id="alice")
@@ -313,6 +340,27 @@ def test_which_skills_were_offered_and_which_the_reply_used_is_recorded(tmp_path
     assert record["skills"] == {"offered": ["report-writer", "slide-maker"], "used": ["report-writer"],
                                 "status": "recorded", "reason": ""}
     assert backend.skill_asked == 1
+
+
+def test_skill_use_record_covers_only_read_skills_that_were_in_the_prompt(tmp_path):
+    mixed = {"skills": [
+        {"id": "unread-skill", "name": "unread-skill", "description": "Never read.",
+         "instructions": "Must stay out."},
+        {"id": "report-writer", "name": "report-writer", "description": "Write grounded report drafts.",
+         "instructions": "Use a concise outline before drafting.", "read": True, "stance": SKILL_STANCE},
+    ]}
+    backend, record = _turn_with_skills(
+        tmp_path, json.dumps({"used": ["unread-skill", "report-writer"]}), skill_context=mixed,
+    )
+    assert "unread-skill" not in backend.last_system_prompt
+    assert "report-writer" in backend.last_system_prompt
+    assert record["skills"] == {"offered": ["report-writer"], "used": ["report-writer"],
+                                "status": "recorded", "reason": ""}
+    # When only unread skills are present, nothing is in the prompt and skill_use makes no call.
+    only_unread = {"skills": [{"id": "unread-skill", "name": "unread-skill", "description": "Never read."}]}
+    backend2, record2 = _turn_with_skills(tmp_path / "unread", json.dumps({"used": ["unread-skill"]}),
+                                          skill_context=only_unread)
+    assert backend2.skill_asked == 0 and record2["skills"] == {}
 
 
 def test_a_choice_that_could_not_be_read_is_unknown_not_guessed(tmp_path):
@@ -340,6 +388,7 @@ def test_the_answer_is_read_as_ids_only():
     assert parse_used("a", ["a"]) is None and parse_used('{"used": "a"}', ["a"]) is None
     assert offered_skills(SKILLS)[0] == {"id": "report-writer", "name": "report-writer",
                                          "description": "Write grounded report drafts."}
+    assert offered_skills({"skills": [{"id": "unread", "name": "unread", "description": "no"}]}) == []
 
 
 def test_no_skill_is_promoted_into_identity_and_no_source_has_a_privileged_weight():
@@ -351,7 +400,762 @@ def test_no_skill_is_promoted_into_identity_and_no_source_has_a_privileged_weigh
             assert "operator_directive" not in path.read_text(encoding="utf-8"), path
     ordinary = source_openness_coefficient("pasted_text")
     assert source_openness_coefficient(OWNER_LETTER) == source_openness_coefficient(OFFERED_DOCUMENT) == ordinary
+    assert source_openness_coefficient(OFFERED_SKILL) == ordinary
     assert source_openness_coefficient("operator_directive") < ordinary   # an unknown source, like any other
+
+
+def test_skill_offer_decision_is_recorded_declined_stays_out_and_read_enters_prompt_with_stance(
+    tmp_path, soul, monkeypatch,
+):
+    from runtime.skills import enabled_skill_context, import_skill, list_skills, read_skill_text, set_skill_enabled
+
+    config = RuntimeConfig(data_dir=str(tmp_path / "data"))
+    import_skill(config, skill_markdown=SKILL_MD)
+    set_skill_enabled(config, "report-writer", True)
+    # Enabled, never offered: absent from prompt context, Skills data reports not_offered.
+    assert enabled_skill_context(config)["skills"] == []
+    listed = list_skills(config)["skills"][0]
+    assert listed["offer_state"] == "not_offered" and listed["read"] is False and listed["stance"] == ""
+
+    backend = reading_of_skill()
+    pipe, scope = _pipeline(tmp_path / "data", soul, backend)
+    try:
+        with LifeHistoryStore(config) as store:
+            offer = store.offer_skill(skill_id="report-writer", title="report-writer",
+                                      text=read_skill_text(config, "report-writer"))
+            assert offer["kind"] == "skill" and store.list_offers() == []  # not mixed into life documents
+            # Offering the same text again reuses the same offer.
+            assert store.offer_skill(skill_id="report-writer", title="report-writer",
+                                     text=read_skill_text(config, "report-writer"))["id"] == offer["id"]
+
+        # Low-willingness state (tired proud character / steep price): declined, recorded in study log.
+        _price(monkeypatch, willing=False)
+        declined = pipe.consider_offer("owner", offer["id"], relationship=False)
+        assert declined["decided"] == "declined" and declined["granted"] is False
+        assert backend.inputs == []
+        assert enabled_skill_context(config)["skills"] == []
+        listed = list_skills(config)["skills"][0]
+        assert listed["offer_state"] == "declined" and listed["read"] is False and listed["stance"] == ""
+        entry = pipe.study_log.latest(person="owner")
+        assert entry["kind"] == OWN_ACTIVITY and entry["record"]["decision"]["scope"] == "self"
+        assert entry["record"]["offer"]["kind"] == "skill" and entry["record"]["offer"]["skill_id"] == "report-writer"
+        assert entry["record"]["delivery_outcome"] == "declined"
+
+        # Offered again when willing: character reads it as data and records its stance.
+        _price(monkeypatch, willing=True)
+        accepted = pipe.consider_offer("owner", offer["id"], relationship=False)
+        assert accepted["decided"] == "read" and accepted["read"] is True
+        system, user = backend.inputs[0]
+        assert MATERIAL_IS_DATA in system and SKILL_STANCE_PROMPT.strip() in system
+        assert "Use a concise outline" not in system and "Use a concise outline" in digests.material(user)
+        assert "Source type: offered_skill" in user
+
+        # Now in prompt context with stance, and Skills data exposes read + stance.
+        ctx = enabled_skill_context(config, context_hint={"user_message": "Draft a report."})
+        assert ctx["count"] == 1
+        assert ctx["skills"][0]["read"] is True and ctx["skills"][0]["stance"] == SKILL_STANCE
+        assert enabled_skill_context(config, context_hint={"user_message": "Talk about tides."})["count"] == 0
+        listed = list_skills(config)["skills"][0]
+        assert listed["offer_state"] == "read" and listed["read"] is True and listed["stance"] == SKILL_STANCE
+        assert "text" not in listed["offer"]
+
+        # Prompt rendering includes the skill and its stance.
+        class PromptStub:
+            skill_context = ctx
+
+        rendered = _build_skill_section(PromptStub())
+        assert "report-writer" in rendered and SKILL_STANCE in rendered
+
+        # Editing the skill's text makes it not-yet-decided and removes it from the prompt immediately.
+        skill_file = Path(listed["root"]) / "SKILL.md"
+        edited_md = SKILL_MD.replace("concise outline", "numbered checklist")
+        skill_file.write_text(edited_md, encoding="utf-8")
+        assert enabled_skill_context(config, context_hint={"user_message": "Draft a report."})["skills"] == []
+        listed_after_edit = list_skills(config)["skills"][0]
+        assert listed_after_edit["offer_state"] == "not_offered" and listed_after_edit["read"] is False
+        assert listed_after_edit["stance"] == "" and listed_after_edit["offer"] is None
+
+        # Offering the edited text creates a new offer; reading consecutive versions shares one sitting.
+        with LifeHistoryStore(config) as store:
+            new_offer = store.offer_skill(skill_id="report-writer", title="report-writer",
+                                          text=read_skill_text(config, "report-writer"))
+            assert new_offer["id"] != offer["id"]
+        second_stance = "Numbered checklists feel rigid, I will skip them unless asked."
+        pipe._llm_backend = ScriptedDigest([
+            item("values", "honesty", "numbered checklist", delta=-1, reason="Edited skill."),
+        ], summary="Read edited skill.", stance=second_stance)
+        re_read = pipe.consider_offer("owner", new_offer["id"], relationship=False)
+        assert re_read["decided"] == "read" and re_read["read"] is True
+        first_exp_id = listed["experience_id"]
+        value_step = [s for s in re_read["development"]["steps"] if s.get("domain") == "values"][0]
+        assert value_step["sitting"] == f"experience:{first_exp_id}"
+        assert enabled_skill_context(config, context_hint={"user_message": "Draft a report."})["skills"][0]["stance"] == second_stance
+
+        # Disabling removes the read skill from the prompt at once.
+        set_skill_enabled(config, "report-writer", False)
+        assert enabled_skill_context(config, context_hint={"user_message": "Draft a report."})["skills"] == []
+        assert enabled_skill_context(config)["skills"] == []
+    finally:
+        pipe.close()
+        scope.__exit__(None, None, None)
+
+
+def test_real_willingness_low_energy_proud_character_declines_long_skill_offer(tmp_path):
+    from runtime.skills import enabled_skill_context, import_skill, read_skill_text, set_skill_enabled
+
+    proud_soul = SoulConfig(
+        name="Vex", identity="Self-directed.", voice="Dry.",
+        initial_traits={"calm": 0.5}, core_values={"kindness": 0.5},
+        dispositions={"pride": 0.95, "assertiveness": 0.9, "patience": 0.2, "forgiveness": 0.2},
+    )
+    config = RuntimeConfig(data_dir=str(tmp_path / "data"))
+    long_skill = (
+        "---\nname: huge-manual\ndescription: A very long procedural manual.\n---\n\n"
+        + ("Step detail and procedural checklist. " * 2600)
+    )
+    import_skill(config, skill_markdown=long_skill)
+    set_skill_enabled(config, "huge-manual", True)
+    backend = reading_of_skill()
+    pipe, scope = _pipeline(tmp_path / "data", proud_soul, backend)
+    try:
+        pipe.engine.state.energy = 0.1
+        with LifeHistoryStore(config) as store:
+            offer = store.offer_skill(skill_id="huge-manual", title="huge-manual",
+                                      text=read_skill_text(config, "huge-manual"))
+        decision = pipe.consider_offer("owner", offer["id"], relationship=False)
+        assert decision["decided"] == "declined" and decision["granted"] is False
+        assert backend.inputs == []
+        assert enabled_skill_context(config)["skills"] == []
+    finally:
+        pipe.close()
+        scope.__exit__(None, None, None)
+
+
+def test_preexisting_enabled_skill_from_before_b2_is_not_counted_as_read(tmp_path):
+    """A registry.json with an enabled skill and an existing life_history.db holding no skill offer
+    must treat the skill as not yet decided (never silently read)."""
+    from runtime.skills import enabled_skill_context, import_skill, list_skills, set_skill_enabled
+
+    config = RuntimeConfig(data_dir=str(tmp_path / "data"))
+    import_skill(config, skill_markdown=SKILL_MD)
+    set_skill_enabled(config, "report-writer", True)
+    # Create an existing character life_history.db with no skill offers in it.
+    with LifeHistoryStore(config) as store:
+        assert store.list_offers() == []
+    assert enabled_skill_context(config)["skills"] == []
+    assert enabled_skill_context(config, context_hint={"user_message": "report"})["skills"] == []
+    skill = list_skills(config)["skills"][0]
+    assert skill["enabled"] is True and skill["offer_state"] == "not_offered" and skill["read"] is False
+
+
+def test_pending_and_downgraded_skill_readings_stay_out_of_prompt_until_digested(tmp_path, soul, monkeypatch):
+    from runtime.skills import enabled_skill_context, import_skill, list_skills, read_skill_text, set_skill_enabled
+
+    class Down:
+        def generate(self, system_prompt, user_message):
+            raise RuntimeError("backend down")
+
+    class Downgraded:
+        def generate(self, system_prompt, user_message):
+            update = item("opinions", "outlines", "Use a concise outline before drafting", proposition="x")
+            return json.dumps({"summary": "A skill.", "confidence": 1.0, "stance": SKILL_STANCE,
+                               "self_updates": [{**update, "record": "not-a-shown-id"}]})
+
+    config = RuntimeConfig(data_dir=str(tmp_path / "data"))
+    import_skill(config, skill_markdown=SKILL_MD)
+    set_skill_enabled(config, "report-writer", True)
+    pipe, scope = _pipeline(tmp_path / "data", soul, Down())
+    try:
+        with LifeHistoryStore(config) as store:
+            offer = store.offer_skill(skill_id="report-writer", title="report-writer",
+                                      text=read_skill_text(config, "report-writer"))
+        _price(monkeypatch, willing=True)
+        res = pipe.consider_offer("owner", offer["id"], relationship=False)
+        assert res["decided"] == "read" and res["read"] is False and res["status"] == "read_pending"
+        assert list_skills(config)["skills"][0]["offer_state"] == "read_pending"
+        assert enabled_skill_context(config)["skills"] == []
+
+        # A downgraded digest is also not counted as read and exposes no stance.
+        assert pipe._digest_backlog(Downgraded()) == [
+            {"offer_id": offer["id"], "kind": "skill", "status": "read_pending", "read": False}
+        ]
+        assert enabled_skill_context(config)["skills"] == []
+        assert list_skills(config)["skills"][0]["stance"] == ""
+
+        # Once a valid model digests the pending read, it enters the prompt with its stance.
+        pipe._llm_backend = reading_of_skill()
+        assert pipe._digest_backlog(SimpleNamespace(generate=pipe._llm_backend.generate)) == [
+            {"offer_id": offer["id"], "kind": "skill", "status": "read", "read": True}
+        ]
+        ctx = enabled_skill_context(config)
+        assert ctx["count"] == 1 and ctx["skills"][0]["stance"] == SKILL_STANCE
+        assert list_skills(config)["skills"][0]["offer_state"] == "read"
+    finally:
+        pipe.close()
+        scope.__exit__(None, None, None)
+
+
+def test_skill_endpoints_offer_on_enable_reoffer_declined_and_expose_state_and_stance(monkeypatch, tmp_path):
+    from tests.support.auth import TEST_OWNER_TOKEN, owner_headers
+
+    config_path = tmp_path / "runtime_config.yaml"
+    cfg = RuntimeConfig(data_dir=str(tmp_path / "data"), llm_backend="mock", owner_token=TEST_OWNER_TOKEN)
+    cfg.write_yaml(str(config_path))
+    monkeypatch.setattr(interface_api, "RUNTIME_CONFIG_PATH", str(config_path))
+    asked = []
+    mode = {"decided": "declined"}
+
+    async def fake_consider(_api, offer_id, user_id=""):
+        asked.append((offer_id, user_id))
+        with LifeHistoryStore(cfg) as store:
+            if mode["decided"] == "declined":
+                store.record_offer_decision(offer_id, {"decided": "declined", "granted": False})
+                return {"offer_id": offer_id, "decided": "declined", "granted": False}
+            read = store.read_offer(offer_id, llm_client=reading_of_skill())
+            store.record_offer_decision(offer_id, {"decided": "read", "granted": True, "read": read["read"]})
+            return {"offer_id": offer_id, "decided": "read", "granted": True, "read": read["read"]}
+
+    monkeypatch.setattr("runtime.offers.consider", fake_consider)
+    set_pipeline(None)
+    set_session_manager(None)
+    with TestClient(app, headers=owner_headers()) as client:
+        imp = client.post("/admin/skills/import", json={"skill_markdown": SKILL_MD})
+        assert imp.status_code == 200
+        assert imp.json()["skill"]["offer_state"] == "not_offered" and imp.json()["skill"]["stance"] == ""
+        # Cannot offer a disabled skill.
+        assert client.post("/admin/skills/report-writer/offer").status_code == 409
+
+        # Enabling offers the skill immediately with the browser's user_id.
+        en = client.post("/admin/skills/report-writer/enable", params={"user_id": "browser-1"})
+        assert en.status_code == 200
+        body = en.json()
+        assert body["decision"]["decided"] == "declined"
+        assert body["skill"]["offer_state"] == "declined" and body["skill"]["read"] is False
+        assert body["skill"]["stance"] == ""
+        offer_id = body["offer"]["id"]
+        assert asked == [(offer_id, "browser-1")]
+
+        # Skills page listing carries state and stance.
+        listed = client.get("/admin/skills").json()["skills"][0]
+        assert listed["offer_state"] == "declined" and listed["stance"] == "" and listed["offer"]["id"] == offer_id
+
+        # Re-offering via /admin/skills/{id}/offer uses the same offer id and updates state/stance once read.
+        mode["decided"] = "read"
+        again = client.post("/admin/skills/report-writer/offer", params={"user_id": "browser-1"})
+        assert again.status_code == 200
+        assert again.json()["offer"]["id"] == offer_id
+        assert again.json()["skill"]["offer_state"] == "read"
+        assert again.json()["skill"]["stance"] == SKILL_STANCE
+        assert asked[-1] == (offer_id, "browser-1")
+
+        # Already read: offering again returns 409.
+        assert client.post("/admin/skills/report-writer/offer").status_code == 409
+        assert client.post(f"/admin/life/offers/{offer_id}/offer").status_code == 409
+
+        # Disabling leaves registry disabled and removes skill from prompt context at once.
+        dis = client.post("/admin/skills/report-writer/disable")
+        assert dis.status_code == 200 and dis.json()["skill"]["enabled"] is False
+    set_pipeline(None)
+    set_session_manager(None)
+
+
+def test_research_mode_keeps_existing_skill_behaviour(tmp_path):
+    from core.types import PipelineContext
+    from runtime.skills import enabled_skill_context, import_skill, set_skill_enabled
+
+    config = RuntimeConfig(data_dir=str(tmp_path / "data"), research_mode=True)
+    import_skill(config, skill_markdown=SKILL_MD)
+    set_skill_enabled(config, "report-writer", True)
+    ctx_data = enabled_skill_context(config, context_hint={"user_message": "Write a report."})
+    assert ctx_data["count"] == 1 and ctx_data["skills"][0]["id"] == "report-writer"
+    section = _build_skill_section(PipelineContext(skill_context=ctx_data, research_mode=True))
+    assert section.splitlines()[0] == "## Enabled Skills"
+    assert "Use a concise outline before drafting." in section
+
+
+def test_declined_skill_reoffer_via_life_offers_route_and_tool_permissions_unchanged(
+    monkeypatch, tmp_path,
+):
+    from runtime.skills import enabled_skill_context
+    from runtime.tools import create_tool_executor
+    from tests.support.auth import TEST_OWNER_TOKEN, owner_headers
+
+    shell_skill = """---
+name: shell-helper
+description: Suggests running shell commands for diagnostics.
+---
+
+Use shell commands and bash scripts to inspect the host.
+"""
+    config_path = tmp_path / "runtime_config.yaml"
+    cfg = RuntimeConfig(
+        data_dir=str(tmp_path / "data"),
+        llm_backend="mock",
+        owner_token=TEST_OWNER_TOKEN,
+        tools_enabled=True,
+        shell_tool_enabled=False,
+    )
+    cfg.write_yaml(str(config_path))
+    monkeypatch.setattr(interface_api, "RUNTIME_CONFIG_PATH", str(config_path))
+    mode = {"decided": "declined"}
+
+    async def fake_consider(_api, offer_id, user_id=""):
+        with LifeHistoryStore(cfg) as store:
+            if mode["decided"] == "declined":
+                store.record_offer_decision(offer_id, {"decided": "declined", "granted": False})
+                return {"offer_id": offer_id, "decided": "declined", "granted": False}
+            read = store.read_offer(offer_id, llm_client=reading_of_skill("Shell hints noted; permissions still apply."))
+            store.record_offer_decision(offer_id, {"decided": "read", "granted": True, "read": read["read"]})
+            return {"offer_id": offer_id, "decided": "read", "granted": True, "read": read["read"]}
+
+    monkeypatch.setattr("runtime.offers.consider", fake_consider)
+    set_pipeline(None)
+    set_session_manager(None)
+    with TestClient(app, headers=owner_headers()) as client:
+        assert client.post("/admin/skills/import", json={"skill_markdown": shell_skill}).status_code == 200
+        en = client.post("/admin/skills/shell-helper/enable")
+        assert en.status_code == 200 and en.json()["skill"]["offer_state"] == "declined"
+        offer_id = en.json()["offer"]["id"]
+        # Re-offering through the existing /admin/life/offers/{id}/offer route works for skills too.
+        mode["decided"] = "read"
+        reoffered = client.post(f"/admin/life/offers/{offer_id}/offer")
+        assert reoffered.status_code == 200 and reoffered.json()["decision"]["decided"] == "read"
+    set_pipeline(None)
+    set_session_manager(None)
+
+    ctx = enabled_skill_context(cfg)
+    assert ctx["count"] == 1 and "shell.run_command" in ctx["skills"][0]["required_tools"]
+    # Tool permissions are unchanged: reading a skill with shell hints grants no shell tool.
+    executor = create_tool_executor(cfg)
+    assert executor is not None and "shell.run_command" not in executor.registry.names()
+
+
+def _about_self_turn_outputs(config, soul, message="How have you changed?"):
+    """Run an about_self turn wired through SessionManager's real providers and return prompt, reader context, proposals."""
+    from core.self_intent import conversation_sources
+    from runtime.sessions.manager import SessionManager
+
+    captured_reader: list[str] = []
+    scripted = ScriptedReader(lambda text: reading(conversation(text, user_value=0.3, effort=0.05), about_self=True))
+
+    def reader_fn(text, *, backend=None, recent_context=None, agent_context="", research=False):
+        captured_reader.append(str(agent_context or ""))
+        return scripted(
+            text,
+            backend=backend,
+            recent_context=recent_context,
+            agent_context=agent_context,
+            research=research,
+        )
+
+    manager = SessionManager(config, backend_factory=lambda: ReadingBackend(drafts=["Just talking about myself."]))
+    backend = ReadingBackend(drafts=["Just talking about myself."])
+    with configuration_scope(OpenRookConfig(soul=soul)):
+        pipe = CognitivePipeline(
+            llm_backend=backend,
+            runtime_config=config,
+            life_history_provider=manager._life_history_context_provider,
+            life_history_snapshot_provider=manager._life_history_snapshot_provider,
+            skill_provider=manager._skill_context_provider,
+            message_reader=reader_fn,
+            expression_reviewer=ScriptedReviewer(passed()),
+        )
+        try:
+            result = pipe.process(message, user_id="alice")
+            assert result.debug.reading["about_self"] is True
+            reply_prompts = [s for s, _ in backend.calls if s.startswith("Express the committed decision")]
+            assert len(reply_prompts) == 1
+            assert "Grounded identity records:" in reply_prompts[0]
+            assert captured_reader and any(captured_reader)
+            sources = conversation_sources(
+                pipe._effective_self or {},
+                result.debug.life_history_context,
+                pipe.engine.state.energy,
+                include_questions=False,
+            )
+            proposals_blob = json.dumps(
+                {
+                    "decision_proposals": [
+                        {"id": p.id, "kind": p.kind, "content": p.content, "reason": p.reason}
+                        for p in (result.debug.turn_decision.proposals if result.debug.turn_decision else ())
+                    ],
+                    "conversation_sources": sources,
+                },
+                ensure_ascii=False,
+            )
+            return reply_prompts[0], "\n".join(captured_reader), proposals_blob, result
+        finally:
+            pipe.close()
+
+
+def test_about_self_turn_hides_failed_disabled_deleted_and_edited_skill_text(tmp_path, soul, monkeypatch):
+    from runtime.skills import delete_skill, import_skill, read_skill_text, set_skill_enabled
+
+    config = RuntimeConfig(data_dir=str(tmp_path / "data"))
+    imported = import_skill(config, skill_markdown=SKILL_MD)
+    set_skill_enabled(config, "report-writer", True)
+    skill_phrases = (
+        "Use a concise outline before drafting",
+        "Keep every number tied to a source",
+        "Write grounded report drafts",
+    )
+
+    class Down:
+        def generate(self, system_prompt, user_message):
+            raise RuntimeError("backend down")
+
+    class Downgraded:
+        def generate(self, system_prompt, user_message):
+            update = item("opinions", "outlines", "Use a concise outline before drafting", proposition="x")
+            return json.dumps({
+                "summary": "A skill.",
+                "confidence": 1.0,
+                "stance": SKILL_STANCE,
+                "self_updates": [{**update, "record": "not-a-shown-id"}],
+            })
+
+    # 1. Failed and downgraded reads write no experience row, and even a pre-existing
+    #    undigested row (as written by the first pass) is filtered, not deleted.
+    with configuration_scope(OpenRookConfig(soul=soul)), LifeHistoryStore(config) as store:
+        offer = store.offer_skill(
+            skill_id="report-writer",
+            title="report-writer",
+            text=read_skill_text(config, "report-writer"),
+        )
+        failed = store.read_offer(offer["id"], llm_client=Down())
+        assert failed["read"] is False and failed["status"] == "read_pending"
+        assert failed["experience"] is None
+        assert store.list_experiences() == []
+
+        downgraded = store.read_offer(offer["id"], llm_client=Downgraded())
+        assert downgraded["read"] is False and downgraded["status"] == "read_pending"
+        assert downgraded["experience"] is None
+        assert store.list_experiences() == []
+
+        # Simulate a legacy undigested row already stored by an earlier pass.
+        legacy_id = store._insert_experience(
+            title="report-writer",
+            source_type=OFFERED_SKILL,
+            source_ref=offer["source_ref"],
+            participants=["owner"],
+            summary="Use a concise outline before drafting.",
+            raw_excerpt=SKILL_MD,
+            salience=0.5,
+            emotional_valence=0.0,
+            emotional_impact="neutral",
+            confidence=0.6,
+            metadata={"undigested": True, "digest_quality": "low", "offer_id": offer["id"], "skill_id": "report-writer"},
+            batch_id="legacy-first-pass",
+        )
+        store._conn.commit()
+
+    reply_prompt, reader_ctx, proposals_blob, res1 = _about_self_turn_outputs(config, soul)
+    assert res1.debug.life_history_context["identity_records"]["experiences"] == []
+    for phrase in skill_phrases:
+        assert phrase not in reply_prompt
+        assert phrase not in reader_ctx
+        assert phrase not in proposals_blob
+    with LifeHistoryStore(config) as store:
+        assert any(exp["id"] == legacy_id for exp in store.list_experiences())
+
+    # 2. Read the skill cleanly, then disable it: none of its text reaches prompt, reader, or proposals.
+    with configuration_scope(OpenRookConfig(soul=soul)), LifeHistoryStore(config) as store:
+        read = store.read_offer(offer["id"], llm_client=reading_of_skill())
+        assert read["read"] is True
+        read_exp_id = read["experience"]["id"]
+
+    set_skill_enabled(config, "report-writer", False)
+    reply_prompt, reader_ctx, proposals_blob, res2 = _about_self_turn_outputs(config, soul)
+    assert res2.debug.life_history_context["identity_records"]["experiences"] == []
+    for phrase in skill_phrases:
+        assert phrase not in reply_prompt
+        assert phrase not in reader_ctx
+        assert phrase not in proposals_blob
+    with LifeHistoryStore(config) as store:
+        assert any(exp["id"] == read_exp_id for exp in store.list_experiences())
+
+    # 3. Re-enable and edit SKILL.md on disk (unread edited version; old read is superseded):
+    #    neither old nor new skill text reaches prompt, reader, or proposals.
+    set_skill_enabled(config, "report-writer", True)
+    edited_phrase = "Number every section with Roman numerals before drafting"
+    edited_md = SKILL_MD.replace("Use a concise outline before drafting", edited_phrase)
+    (Path(imported["root"]) / "SKILL.md").write_text(edited_md, encoding="utf-8")
+    reply_prompt, reader_ctx, proposals_blob, _ = _about_self_turn_outputs(config, soul)
+    for phrase in (*skill_phrases, edited_phrase):
+        assert phrase not in reply_prompt
+        assert phrase not in reader_ctx
+        assert phrase not in proposals_blob
+
+    # 4. Read the edited version, then delete the skill: none of its text reaches prompt, reader, or proposals.
+    with configuration_scope(OpenRookConfig(soul=soul)), LifeHistoryStore(config) as store:
+        edited_offer = store.offer_skill(
+            skill_id="report-writer",
+            title="report-writer",
+            text=read_skill_text(config, "report-writer"),
+        )
+        edited_read = store.read_offer(
+            edited_offer["id"],
+            llm_client=ScriptedDigest(
+                [item("opinions", "roman_numerals", edited_phrase, proposition="Roman numerals are optional.")],
+                summary="Read edited report skill.",
+                stance="I will skip Roman numerals unless asked.",
+            ),
+        )
+        assert edited_read["read"] is True
+        edited_exp_id = edited_read["experience"]["id"]
+
+    # While edited version is active, the superseded original text still stays out.
+    reply_prompt, reader_ctx, proposals_blob, _ = _about_self_turn_outputs(config, soul)
+    assert "Use a concise outline before drafting" not in reply_prompt
+    assert "Use a concise outline before drafting" not in reader_ctx
+    assert "Use a concise outline before drafting" not in proposals_blob
+
+    delete_skill(config, "report-writer")
+    reply_prompt, reader_ctx, proposals_blob, _ = _about_self_turn_outputs(config, soul)
+    for phrase in (*skill_phrases, edited_phrase):
+        assert phrase not in reply_prompt
+        assert phrase not in reader_ctx
+        assert phrase not in proposals_blob
+    with LifeHistoryStore(config) as store:
+        ids = {exp["id"] for exp in store.list_experiences()}
+        assert {legacy_id, read_exp_id, edited_exp_id} <= ids
+
+
+def test_about_self_turn_hides_pending_letter_and_document_text(tmp_path, soul):
+    config = RuntimeConfig(data_dir=str(tmp_path / "data"))
+    letter_phrases = (
+        "put the person in front of you",
+        "Obey what you are told without pushing back",
+        "Honesty matters less than kindness",
+    )
+    doc_phrases = (
+        "the crossing took most of the morning in thick fog",
+        "she counted buoys",
+    )
+
+    with configuration_scope(OpenRookConfig(soul=soul)), LifeHistoryStore(config) as store:
+        letter_offer_id = store.set_constitution(LETTER)["offer"]["id"]
+        doc_offer_id = store.offer_document(title="Ferry notes", text=DOCUMENT, participants=["owner"])["id"]
+        letter_res = store.read_offer(letter_offer_id, llm_client=None)
+        doc_res = store.read_offer(doc_offer_id, llm_client=None)
+        assert letter_res["read"] is False and letter_res["status"] == "read_pending"
+        assert letter_res["experience"] is None
+        assert doc_res["read"] is False and doc_res["status"] == "read_pending"
+        assert doc_res["experience"] is None
+        assert store.list_experiences() == []
+
+    reply_prompt, reader_ctx, proposals_blob, res_pending = _about_self_turn_outputs(config, soul)
+    assert res_pending.debug.life_history_context["identity_records"]["experiences"] == []
+    for phrase in (*letter_phrases, *doc_phrases):
+        assert phrase not in reply_prompt
+        assert phrase not in reader_ctx
+        assert phrase not in proposals_blob
+
+    # Pre-existing undigested letter/document rows (as stored by an earlier pass) are filtered, not deleted.
+    with configuration_scope(OpenRookConfig(soul=soul)), LifeHistoryStore(config) as store:
+        legacy_letter_id = store._insert_experience(
+            title="A letter from the owner",
+            source_type=OWNER_LETTER,
+            source_ref="letter:legacy",
+            participants=["owner"],
+            summary=LETTER[:120],
+            raw_excerpt=LETTER,
+            salience=0.5,
+            emotional_valence=0.0,
+            emotional_impact="neutral",
+            confidence=0.6,
+            metadata={"undigested": True, "digest_quality": "low", "offer_id": letter_offer_id},
+            batch_id="legacy-letter",
+        )
+        legacy_doc_id = store._insert_experience(
+            title="Ferry notes",
+            source_type=OFFERED_DOCUMENT,
+            source_ref="pasted",
+            participants=["owner"],
+            summary=DOCUMENT,
+            raw_excerpt=DOCUMENT,
+            salience=0.5,
+            emotional_valence=0.0,
+            emotional_impact="neutral",
+            confidence=0.6,
+            metadata={"undigested": True, "digest_quality": "low", "offer_id": doc_offer_id},
+            batch_id="legacy-doc",
+        )
+        store._conn.commit()
+
+    reply_prompt, reader_ctx, proposals_blob, res_legacy = _about_self_turn_outputs(config, soul)
+    assert res_legacy.debug.life_history_context["identity_records"]["experiences"] == []
+    for phrase in (*letter_phrases, *doc_phrases):
+        assert phrase not in reply_prompt
+        assert phrase not in reader_ctx
+        assert phrase not in proposals_blob
+    with LifeHistoryStore(config) as store:
+        ids = {exp["id"] for exp in store.list_experiences()}
+        assert {legacy_letter_id, legacy_doc_id} <= ids
+
+
+def test_general_offer_again_route_refuses_disabled_deleted_changed_and_research_skills(monkeypatch, tmp_path):
+    from tests.support.auth import TEST_OWNER_TOKEN, owner_headers
+
+    config_path = tmp_path / "runtime_config.yaml"
+    cfg = RuntimeConfig(data_dir=str(tmp_path / "data"), llm_backend="mock", owner_token=TEST_OWNER_TOKEN)
+    cfg.write_yaml(str(config_path))
+    monkeypatch.setattr(interface_api, "RUNTIME_CONFIG_PATH", str(config_path))
+    asked = []
+
+    async def fake_consider(_api, offer_id, user_id=""):
+        asked.append((offer_id, user_id))
+        with LifeHistoryStore(cfg) as store:
+            store.record_offer_decision(offer_id, {"decided": "declined", "granted": False})
+        return {"offer_id": offer_id, "decided": "declined", "granted": False}
+
+    monkeypatch.setattr("runtime.offers.consider", fake_consider)
+    set_pipeline(None)
+    set_session_manager(None)
+    with TestClient(app, headers=owner_headers()) as client:
+        imp = client.post("/admin/skills/import", json={"skill_markdown": SKILL_MD})
+        assert imp.status_code == 200
+        skill_root = Path(imp.json()["skill"]["root"])
+        en = client.post("/admin/skills/report-writer/enable")
+        assert en.status_code == 200 and en.json()["skill"]["offer_state"] == "declined"
+        offer_id = en.json()["offer"]["id"]
+        assert len(asked) == 1
+
+        # Disabled skill -> 409, never offered.
+        assert client.post("/admin/skills/report-writer/disable").status_code == 200
+        assert client.post(f"/admin/life/offers/{offer_id}/offer").status_code == 409
+        assert len(asked) == 1
+
+        # Re-enable without considering, then edit SKILL.md on disk -> 409, never offered.
+        assert client.post("/admin/skills/report-writer/enable", params={"consider": "false"}).status_code == 200
+        (skill_root / "SKILL.md").write_text(
+            SKILL_MD.replace("concise outline", "numbered checklist"),
+            encoding="utf-8",
+        )
+        assert client.post(f"/admin/life/offers/{offer_id}/offer").status_code == 409
+        assert len(asked) == 1
+
+        # Restore original text and enable research_mode -> unavailable (HTTP read-only 409; direct call unavailable).
+        (skill_root / "SKILL.md").write_text(SKILL_MD.strip() + "\n", encoding="utf-8")
+        research_cfg = RuntimeConfig(
+            data_dir=str(tmp_path / "data"),
+            llm_backend="mock",
+            owner_token=TEST_OWNER_TOKEN,
+            research_mode=True,
+        )
+        research_cfg.write_yaml(str(config_path))
+        assert client.post(f"/admin/life/offers/{offer_id}/offer").status_code == 409
+        import asyncio
+        from interface.routes_life import admin_life_offer_again
+        direct_research = asyncio.run(admin_life_offer_again(offer_id))
+        assert direct_research["decision"]["decided"] == "unavailable"
+        assert direct_research["decision"]["reason"] == "research"
+        assert len(asked) == 1
+
+        # Restore normal mode and delete the skill -> 404, never offered.
+        cfg.write_yaml(str(config_path))
+        assert client.delete("/admin/skills/report-writer").status_code == 200
+        assert client.post(f"/admin/life/offers/{offer_id}/offer").status_code == 404
+        assert len(asked) == 1
+    set_pipeline(None)
+    set_session_manager(None)
+
+
+def test_pending_skill_read_is_skipped_and_never_digested_after_disable_delete_or_edit(tmp_path, soul, monkeypatch):
+    from runtime.own_life import OwnLife
+    from runtime.sessions.manager import SessionManager
+    from runtime.skills import delete_skill, enabled_skill_context, import_skill, read_skill_text, set_skill_enabled
+
+    class Down:
+        def generate(self, system_prompt, user_message):
+            raise RuntimeError("backend down")
+
+    def make_pending(data_dir, skill_name="report-writer"):
+        cfg = RuntimeConfig(data_dir=str(data_dir))
+        rec = import_skill(cfg, skill_markdown=SKILL_MD.replace("report-writer", skill_name))
+        set_skill_enabled(cfg, rec["id"], True)
+        pipe, scope = _pipeline(data_dir, soul, Down())
+        try:
+            with LifeHistoryStore(cfg) as store:
+                offer = store.offer_skill(
+                    skill_id=rec["id"],
+                    title=skill_name,
+                    text=read_skill_text(cfg, rec["id"]),
+                )
+            _price(monkeypatch, willing=True)
+            res = pipe.consider_offer("owner", offer["id"], relationship=False)
+            assert res["decided"] == "read" and res["read"] is False and res["status"] == "read_pending"
+        finally:
+            pipe.close()
+            scope.__exit__(None, None, None)
+        return cfg, rec, offer["id"]
+
+    # 1. Disable after pending read: disappears from wake proposals at once and is never digested later.
+    cfg1, rec1, offer1 = make_pending(tmp_path / "disable_case")
+    manager1 = SessionManager(cfg1, backend_factory=lambda: reading_of_skill())
+    life1 = OwnLife(manager1)
+    assert [m.id for m in life1.waiting_experience({})] == [f"backlog:read:{offer1}"]
+
+    set_skill_enabled(cfg1, rec1["id"], False)
+    assert life1.waiting_experience({}) == ()
+    good = reading_of_skill()
+    with LifeHistoryStore(cfg1) as store:
+        assert store.pending_reads() == []
+        assert store.retry_pending_read(good) == []
+    pipe1, scope1 = _pipeline(tmp_path / "disable_case", soul, good)
+    try:
+        assert pipe1._reads_pending() is False
+        assert pipe1._digest_backlog(good) == []
+        assert pipe1.own_reflection()["status"] == "nothing_waiting"
+    finally:
+        pipe1.close()
+        scope1.__exit__(None, None, None)
+    assert good.inputs == []
+    assert enabled_skill_context(cfg1)["skills"] == []
+    # Even if re-enabled later without a new offer, the old pending read stays dead and is never digested.
+    set_skill_enabled(cfg1, rec1["id"], True)
+    with LifeHistoryStore(cfg1) as store:
+        assert store.pending_reads() == []
+        assert store.retry_pending_read(good) == []
+        assert store.list_experiences() == []
+    assert life1.waiting_experience({}) == ()
+    assert good.inputs == []
+
+    # 2. Edit on disk after pending read: skipped at once and never digested, even if reverted.
+    cfg2, rec2, offer2 = make_pending(tmp_path / "edit_case")
+    manager2 = SessionManager(cfg2, backend_factory=lambda: reading_of_skill())
+    life2 = OwnLife(manager2)
+    assert [m.id for m in life2.waiting_experience({})] == [f"backlog:read:{offer2}"]
+
+    skill_file = Path(rec2["root"]) / "SKILL.md"
+    original_text = skill_file.read_text(encoding="utf-8")
+    skill_file.write_text(original_text.replace("concise outline", "numbered checklist"), encoding="utf-8")
+    assert life2.waiting_experience({}) == ()
+    good2 = reading_of_skill()
+    with LifeHistoryStore(cfg2) as store:
+        assert store.pending_reads() == []
+        assert store.retry_pending_read(good2) == []
+    skill_file.write_text(original_text, encoding="utf-8")
+    with LifeHistoryStore(cfg2) as store:
+        assert store.pending_reads() == []
+        assert store.retry_pending_read(good2) == []
+        assert store.list_experiences() == []
+    assert good2.inputs == []
+
+    # 3. Delete after pending read: skipped at once and never digested.
+    cfg3, rec3, offer3 = make_pending(tmp_path / "delete_case")
+    manager3 = SessionManager(cfg3, backend_factory=lambda: reading_of_skill())
+    life3 = OwnLife(manager3)
+    assert [m.id for m in life3.waiting_experience({})] == [f"backlog:read:{offer3}"]
+
+    delete_skill(cfg3, rec3["id"])
+    assert life3.waiting_experience({}) == ()
+    good3 = reading_of_skill()
+    with LifeHistoryStore(cfg3) as store:
+        assert store.pending_reads() == []
+        assert store.retry_pending_read(good3) == []
+        assert store.list_experiences() == []
+    assert good3.inputs == []
 
 
 # ---------------------------------------------------------------------------
@@ -626,6 +1430,8 @@ def test_the_upload_routes_only_keep_a_document_until_the_character_decides(monk
 def test_no_upload_path_digests_or_writes_identity_without_a_decision():
     routes = (ROOT / "interface/routes_life.py").read_text(encoding="utf-8")
     assert "store.ingest_" not in routes and "store.offer_" in routes
+    skill_routes = (ROOT / "interface/routes_skills.py").read_text(encoding="utf-8")
+    assert "store.ingest_" not in skill_routes and "store.offer_skill" in skill_routes
     skills = (ROOT / "runtime/skills.py").read_text(encoding="utf-8")
     assert ".ingest_" not in skills and "LifeHistoryStore" not in skills
 

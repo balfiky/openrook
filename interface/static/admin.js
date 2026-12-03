@@ -906,6 +906,37 @@ const state = createSurfaceState({
     list.innerHTML = state.skills.map(renderSkillRow).join("");
   }
 
+  function skillOfferLabel(offerState) {
+    if (offerState === "read") return "Read";
+    if (offerState === "declined") return "Declined";
+    if (offerState === "read_pending") return "Read pending";
+    if (offerState === "read_failed") return "Read failed";
+    return "Not yet offered";
+  }
+
+  function skillOfferSummary(skill) {
+    const offerState = skill.offer_state || (skill.read ? "read" : "not_offered");
+    const times = (skill.offer && Number(skill.offer.times_offered)) || 0;
+    if (offerState === "read") {
+      return skill.stance
+        ? `What the character made of it: ${skill.stance}`
+        : "The character read this skill and recorded no view.";
+    }
+    if (offerState === "declined") {
+      const count = times ? ` (offered ${times} time${times === 1 ? "" : "s"})` : "";
+      return `The character declined to read this skill${count}. It is not in its prompt.`;
+    }
+    if (offerState === "read_pending") {
+      return "The character chose to read this skill; waiting for a model to digest it. Not yet in its prompt.";
+    }
+    if (offerState === "read_failed") {
+      return "The character chose to read this skill, but reading could not be completed. Not in its prompt.";
+    }
+    return skill.enabled
+      ? "Not yet offered to the character, so it is not in its prompt. The character decides whether to read it."
+      : "Not yet offered. Enable the skill to offer it to the character.";
+  }
+
   function renderSkillRow(skill) {
     const audit = skill.compatibility || {};
     const errors = audit.errors || [];
@@ -915,6 +946,10 @@ const state = createSurfaceState({
     const unsupported = audit.unsupported_features || [];
     const enabled = !!skill.enabled;
     const canEnable = !enabled && !errors.length;
+    const offerState = skill.offer_state || (skill.read ? "read" : "not_offered");
+    const offerBtn = enabled && offerState !== "read"
+      ? `<button class="secondary" data-skill-action="offer" data-skill-id="${escapeAttr(skill.id)}">${offerState === "not_offered" ? "Offer" : "Offer again"}</button>`
+      : "";
     return `
       <article class="skill-row">
         <div class="skill-row-header">
@@ -924,13 +959,16 @@ const state = createSurfaceState({
           </div>
           <div class="skill-actions">
             <span class="status-chip ${escapeAttr(skill.status || "disabled")}">${escapeHtml(labelize(skill.status || "disabled"))}</span>
+            <span class="status-chip skill-offer-${escapeAttr(offerState)}">${escapeHtml(skillOfferLabel(offerState))}</span>
             <button class="secondary" data-skill-action="audit" data-skill-id="${escapeAttr(skill.id)}">Audit</button>
+            ${offerBtn}
             ${enabled
               ? `<button class="secondary" data-skill-action="disable" data-skill-id="${escapeAttr(skill.id)}">Disable</button>`
               : `<button class="primary" data-skill-action="enable" data-skill-id="${escapeAttr(skill.id)}" ${canEnable ? "" : "disabled"}>Enable</button>`}
             <button class="danger" data-skill-action="delete" data-skill-id="${escapeAttr(skill.id)}">Delete</button>
           </div>
         </div>
+        <p class="skill-stance muted">${escapeHtml(skillOfferSummary(skill))}</p>
         <div class="skill-meta">${escapeHtml(skill.root || "")}</div>
         <div class="audit-grid">
           ${renderAuditBox("Required Tools", requiredTools)}
@@ -964,7 +1002,9 @@ const state = createSurfaceState({
   async function mutateSkill(skillId, action) {
     let url = `/admin/skills/${encodeURIComponent(skillId)}/${action}`;
     let method = "POST";
-    if (action === "delete") {
+    if (action === "enable" || action === "offer") {
+      url = withChatId(url);
+    } else if (action === "delete") {
       if (!window.confirm(`Delete skill ${skillId}? This removes it from the registry and disk.`)) return;
       url = `/admin/skills/${encodeURIComponent(skillId)}`;
       method = "DELETE";
@@ -972,7 +1012,15 @@ const state = createSurfaceState({
     const res = await authedFetch(url, { method });
     const data = await readJsonResponse(res);
     if (!res.ok) throw new Error(responseErrorMessage(data, `${action} failed`));
-    showToast(`Skill ${labelize(action)} complete.`);
+    if (action === "enable" || action === "offer") {
+      const decided = (data.decision && data.decision.decided) || "";
+      const prefix = action === "enable" ? "Skill enabled." : "Offered.";
+      if (decided === "read") showToast(`${prefix} The character read it.`);
+      else if (decided === "declined") showToast(`${prefix} The character declined to read it for now.`);
+      else showToast(action === "enable" ? prefix : `${prefix} The character has not decided yet.`);
+    } else {
+      showToast(`Skill ${labelize(action)} complete.`);
+    }
     await loadSkills();
   }
 

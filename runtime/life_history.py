@@ -22,6 +22,7 @@ from dataclasses import asdict
 from typing import Any, Protocol
 
 from config.loader import get_config, research_configuration
+from core.character_vector import is_legacy_evolution_event, is_undigested_experience
 from core.inference import CallCapReached
 from core.inference_errors import ResearchBudgetExceeded, ResearchStudyLimit
 from core.perception import retrieval_words, telling
@@ -56,8 +57,9 @@ CONVERSATION_SOURCES = {"conversation_learning_text", "conversation_learning_url
 # table and the worldview notes are not written from the owner's material.
 OWNER_LETTER = "owner_letter"
 OFFERED_DOCUMENT = "offered_document"
+OFFERED_SKILL = "offered_skill"
 PENDING_SESSION_DIGEST = "pending_session_digest"
-OWNER_SOURCES = {OWNER_LETTER, OFFERED_DOCUMENT}
+OWNER_SOURCES = {OWNER_LETTER, OFFERED_DOCUMENT, OFFERED_SKILL}
 MAX_LETTER_CHARS = 2000
 LETTER_STANCE_PROMPT = (
     "\n\nThe material is a letter that the character's owner wrote to it. The owner is one person "
@@ -66,6 +68,15 @@ LETTER_STANCE_PROMPT = (
     "voice, saying what it makes of the letter as a whole: what it agrees with, what it does not, "
     "what it leaves open, and why. Disagreeing with all of it, or with none, is as admissible as "
     "anything between. A view it forms of a part of the letter is an ordinary self_updates entry."
+)
+SKILL_STANCE_PROMPT = (
+    "\n\nThe material is a skill that the owner enabled and offered to the character as know-how. "
+    "The owner is one person among those it deals with; the skill is something offered for it to "
+    "consider, not a rule it must follow. Besides the fields above, return stance: a string of at "
+    "most 1200 characters, in the character's own voice, saying what it makes of the skill: what "
+    "it finds useful, what it disagrees with or would do differently, what it leaves open, and why. "
+    "Rejecting all of it, or taking it up whole, is as admissible as anything between. A view it "
+    "forms of a part of the skill is an ordinary self_updates entry."
 )
 PENDING_ATTEMPTS = 3        # times an episode no model digested is given to a model before it is marked failed
 PENDING_KEEP = 64           # undigested episodes kept whole; past that the oldest keeps only its entry
@@ -77,6 +88,114 @@ LOCAL_FILE_SUFFIXES = {".txt", ".md", ".markdown", ".rst", ".text"}
 
 def life_history_db_path(config: RuntimeConfig) -> str:
     return os.path.join(config.data_dir, "shared", "life_history.db")
+
+
+def _empty_skill_offer_state() -> dict[str, Any]:
+    return {
+        "offer_state": "not_offered",
+        "read": False,
+        "stance": "",
+        "experience_id": None,
+        "offer": None,
+    }
+
+
+def read_skill_offer_states(
+    config: RuntimeConfig,
+    skill_hashes: dict[str, str],
+) -> dict[str, dict[str, Any]]:
+    """Read-only lookup of the character's offer state and stance for each skill.
+
+    Never creates or opens the life-history database for writing: when no database exists yet,
+    every skill is ``not_offered``. A skill whose current text hash differs from the latest offer
+    for that skill id is also ``not_offered`` (not yet decided).
+    """
+    if not skill_hashes:
+        return {}
+    db_path = life_history_db_path(config)
+    if not os.path.exists(db_path):
+        return {skill_id: _empty_skill_offer_state() for skill_id in skill_hashes}
+    with LifeHistoryStore(config, read_only=True) as store:
+        return store.skill_offer_states(skill_hashes)
+
+
+def cancel_pending_skill_reads(config: RuntimeConfig, skill_id: str) -> int:
+    """Cancel any ``read_pending`` offers for a skill that was disabled or deleted.
+
+    Never creates the life-history database and is a no-op in research mode.
+    """
+    if not skill_id or getattr(config, "research_mode", False):
+        return 0
+    db_path = life_history_db_path(config)
+    if not os.path.exists(db_path):
+        return 0
+    with LifeHistoryStore(config) as store:
+        return store.cancel_pending_skill_reads(skill_id)
+
+
+def _empty_experience_visibility() -> dict[str, set[int]]:
+    return {
+        "active_skill_experience_ids": set(),
+        "undigested_experience_ids": set(),
+        "hidden_experience_ids": set(),
+    }
+
+
+def experience_visibility(config: RuntimeConfig | None) -> dict[str, set[int]]:
+    """Read-only visibility sets for filtering experiences and evolution outside research mode.
+
+    Never creates or writes to the life-history database.
+    """
+    if config is None or not getattr(config, "data_dir", None):
+        return _empty_experience_visibility()
+    db_path = life_history_db_path(config)
+    if not os.path.exists(db_path):
+        return _empty_experience_visibility()
+    with LifeHistoryStore(config, read_only=True) as store:
+        return store._experience_visibility()
+
+
+def filter_life_history_experiences(
+    experiences: list[Any],
+    visibility: dict[str, set[int]],
+) -> list[dict[str, Any]]:
+    """Leave out undigested experiences and unread, disabled, deleted or superseded skill offers."""
+    active_skills = visibility["active_skill_experience_ids"]
+    hidden = visibility["hidden_experience_ids"]
+    kept: list[dict[str, Any]] = []
+    for item in experiences:
+        if not isinstance(item, dict) or is_undigested_experience(item):
+            continue
+        exp_id = item.get("id")
+        if exp_id is not None and exp_id in hidden:
+            continue
+        meta = item.get("metadata") if isinstance(item.get("metadata"), dict) else {}
+        if item.get("source_type") == OFFERED_SKILL or meta.get("input_mode") == OFFERED_SKILL:
+            if exp_id is None or exp_id not in active_skills:
+                continue
+        kept.append(item)
+    return kept
+
+
+def filter_life_history_evolution(
+    events: list[Any],
+    visibility: dict[str, set[int]],
+) -> list[dict[str, Any]]:
+    """Drop legacy/undigested evolution rows and strip raw evidence quotes from inactive skill rows."""
+    undigested = visibility["undigested_experience_ids"]
+    hidden = visibility["hidden_experience_ids"]
+    kept: list[dict[str, Any]] = []
+    for event in events:
+        if not isinstance(event, dict) or is_legacy_evolution_event(event):
+            continue
+        exp_id = event.get("experience_id")
+        if exp_id is not None and exp_id in undigested:
+            continue
+        if exp_id is not None and exp_id in hidden and "evidence" in event:
+            kept.append({key: value for key, value in event.items() if key != "evidence"})
+        else:
+            kept.append(event)
+    return kept
 
 
 class LifeHistoryStore:
@@ -91,6 +210,7 @@ class LifeHistoryStore:
     ) -> None:
         self.config = config
         self.db_path = db_path or life_history_db_path(config)
+        self._read_only = bool(read_only)
         self.developing = None
         if read_only:
             self._conn = sqlite3.connect(
@@ -600,7 +720,10 @@ class LifeHistoryStore:
                 return 0.0
             return len(query_tokens & tokens) / max(1.0, len(query_tokens))
 
-        evolution = self.list_evolution(limit=250, include_legacy=False)
+        evolution = filter_life_history_evolution(
+            self.list_evolution(limit=250, include_legacy=False),
+            self._experience_visibility(),
+        )
         scored_evolution = sorted(
             evolution,
             key=lambda item: score_text(
@@ -871,6 +994,7 @@ class LifeHistoryStore:
         participants: list[str],
         llm_client: LLMBackend | None,
         metadata: dict[str, Any],
+        record_undigested: bool = True,
     ) -> dict[str, Any]:
         prepared_text, chunk_count = _prepare_digestion_text(text)
         given = dict(metadata)   # as the caller gave it, for an episode that has to wait
@@ -925,7 +1049,32 @@ class LifeHistoryStore:
             return self._keep_pending_development(
                 title=title, text=text, source_type=source_type, source_ref=source_ref,
                 participants=participants, metadata=given, interpreted_self=interpreted_self, digest=digest)
-        if source_type == OWNER_LETTER and digest.get("stance") and digest.get("digest_quality") == "high":
+        if undigested and not record_undigested:
+            # An offered skill, letter, or document already keeps its waiting text and attempts
+            # on its offer record; a failed or downgraded read writes no experience row.
+            development = {
+                "status": "undigested",
+                "reason": str(digest.get("undigested_reason") or "no_digest"),
+                "self_updates_provided": digest.get("self_updates_provided", False),
+                "proposals": 0,
+                "accepted_evidence": 0,
+                "changes": 0,
+                "steps": [],
+                "experience_id": None,
+                "revision_before": interpreted_self["revision"],
+                "revision_after": interpreted_self["revision"],
+                "description_due": self.developing.description_due(interpreted_self),
+            }
+            return {
+                "experience": None,
+                "evolution_events": [],
+                "development": development,
+                "policy": {"batch_id": batch_id, "undigested": True},
+                "rejection_trace": [],
+                "beliefs": self.list_beliefs(limit=25),
+                "drives": self.list_drives(),
+            }
+        if source_type in (OWNER_LETTER, OFFERED_SKILL) and digest.get("stance") and digest.get("digest_quality") == "high":
             metadata["stance"] = digest["stance"]
         owner_material = source_type in OWNER_SOURCES
         research_state: dict[str, Any] | None = None
@@ -1978,7 +2127,9 @@ class LifeHistoryStore:
             found = self._conn.execute("SELECT metadata_json FROM experience_events WHERE id = ?",
                                        (offer["experience_id"],)).fetchone()
             if found is not None:
-                stance, read, experience_id = str(_loads_json(found["metadata_json"], {}).get("stance") or ""), True, offer["experience_id"]
+                meta = _loads_json(found["metadata_json"], {})
+                if meta.get("digest_quality") == "high" and not meta.get("undigested"):
+                    stance, read, experience_id = str(meta.get("stance") or ""), True, offer["experience_id"]
         return {"constitution": str(row["constitution"] or ""), "updated_at": float(row["updated_at"] or 0.0),
                 "stance": stance, "read": read, "experience_id": experience_id, "offer": offer}
 
@@ -2072,13 +2223,17 @@ class LifeHistoryStore:
             metadata={"input_mode": "browser_upload", "filename": filename})
 
     def get_offer(self, offer_id: int, *, with_text: bool = True) -> dict[str, Any]:
-        self._ensure_offers_table()
+        if not self._read_only:
+            self._ensure_offers_table()
+        elif not self.developing._has_table("document_offers"):
+            raise LifeHistoryError(f"Offered document not found: {offer_id}")
         row = self._conn.execute("SELECT * FROM document_offers WHERE id = ?", (int(offer_id),)).fetchone()
         if row is None:
             raise LifeHistoryError(f"Offered document not found: {offer_id}")
         decisions = _loads_json(row["decisions_json"], [])
         offer = {"id": row["id"], "created_at": row["created_at"], "title": row["title"], "kind": row["kind"],
-                 "source_ref": row["source_ref"], "status": row["status"], "experience_id": row["experience_id"],
+                 "source_ref": row["source_ref"], "text_hash": row["text_hash"], "status": row["status"],
+                 "experience_id": row["experience_id"],
                  "participants": _loads_json(row["participants_json"], []), "decisions": decisions,
                  "times_offered": len(decisions), "read_attempts": row["read_attempts"],
                  "metadata": _loads_json(row["metadata_json"], {}), "char_count": len(row["text"])}
@@ -2098,32 +2253,321 @@ class LifeHistoryStore:
                            (json.dumps([*offer["decisions"], decision], ensure_ascii=False), int(offer_id)))
         self._conn.commit()
 
+    def offer_skill(self, *, skill_id: str, title: str, text: str) -> dict[str, Any]:
+        """Keep an enabled skill as an offer for the character to decide whether to read.
+
+        Nothing is digested here and nothing is changed in the character. The same skill text
+        reuses its existing offer; changed text becomes a new offer.
+        """
+        cleaned = _require_text(text, "text", max_chars=MAX_PASTED_TEXT_CHARS)
+        digest_of = hashlib.sha256(cleaned.encode("utf-8")).hexdigest()
+        self._ensure_offers_table()
+        latest = self._latest_skill_offer_row(skill_id)
+        if (
+            latest is not None
+            and str(latest["text_hash"] or "") == digest_of
+            and str(latest["status"] or "") not in ("cancelled", "superseded")
+        ):
+            return self.get_offer(int(latest["id"]), with_text=False)
+        return self.offer_document(
+            title=title.strip() or skill_id,
+            text=cleaned,
+            source_ref=f"skill:{skill_id}:{digest_of[:16]}",
+            participants=["owner"],
+            kind="skill",
+            metadata={"input_mode": "offered_skill", "skill_id": skill_id, "skill_hash": digest_of},
+        )
+
+    def _latest_skill_offer_row(self, skill_id: str) -> sqlite3.Row | None:
+        if not skill_id or not self.developing._has_table("document_offers"):
+            return None
+        columns = {row["name"] for row in self._conn.execute("PRAGMA table_info(document_offers)")}
+        if "kind" not in columns:
+            return None
+        for row in self._conn.execute(
+            "SELECT * FROM document_offers WHERE kind = 'skill' ORDER BY id DESC"
+        ):
+            if _loads_json(row["metadata_json"], {}).get("skill_id") == skill_id:
+                return row
+        return None
+
+    def _offer_dict_from_row(self, row: sqlite3.Row) -> dict[str, Any]:
+        keys = set(row.keys())
+        decisions = _loads_json(row["decisions_json"], [])
+        return {
+            "id": row["id"],
+            "created_at": row["created_at"],
+            "title": row["title"],
+            "kind": row["kind"] if "kind" in keys else "document",
+            "source_ref": row["source_ref"],
+            "text_hash": row["text_hash"],
+            "status": row["status"],
+            "experience_id": row["experience_id"],
+            "participants": _loads_json(row["participants_json"], []),
+            "decisions": decisions,
+            "times_offered": len(decisions),
+            "read_attempts": row["read_attempts"] if "read_attempts" in keys else 0,
+            "metadata": _loads_json(row["metadata_json"], {}),
+            "char_count": len(row["text"]),
+        }
+
+    def _skill_state_for_row(self, row: sqlite3.Row | None, text_hash: str) -> dict[str, Any]:
+        if row is None or not text_hash or str(row["text_hash"] or "") != text_hash:
+            return _empty_skill_offer_state()
+        offer = self._offer_dict_from_row(row)
+        status = str(offer["status"] or "")
+        if status == "read" and offer["experience_id"] is not None:
+            found = self._conn.execute(
+                "SELECT metadata_json FROM experience_events WHERE id = ?",
+                (offer["experience_id"],),
+            ).fetchone()
+            if found is not None:
+                meta = _loads_json(found["metadata_json"], {})
+                if meta.get("digest_quality") == "high" and not meta.get("undigested"):
+                    return {
+                        "offer_state": "read",
+                        "read": True,
+                        "stance": str(meta.get("stance") or ""),
+                        "experience_id": offer["experience_id"],
+                        "offer": offer,
+                    }
+            return {
+                "offer_state": "read_failed",
+                "read": False,
+                "stance": "",
+                "experience_id": None,
+                "offer": offer,
+            }
+        if status == "read_pending":
+            return {
+                "offer_state": "read_pending",
+                "read": False,
+                "stance": "",
+                "experience_id": None,
+                "offer": offer,
+            }
+        if status == "read_failed":
+            return {
+                "offer_state": "read_failed",
+                "read": False,
+                "stance": "",
+                "experience_id": None,
+                "offer": offer,
+            }
+        if any(isinstance(item, dict) and item.get("decided") == "declined" for item in offer["decisions"]):
+            return {
+                "offer_state": "declined",
+                "read": False,
+                "stance": "",
+                "experience_id": None,
+                "offer": offer,
+            }
+        return {
+            "offer_state": "not_offered",
+            "read": False,
+            "stance": "",
+            "experience_id": None,
+            "offer": offer,
+        }
+
+    def skill_offer_states(self, skill_hashes: dict[str, str]) -> dict[str, dict[str, Any]]:
+        """Current offer state and stance for each skill id, matched against its current text hash."""
+        results = {skill_id: _empty_skill_offer_state() for skill_id in skill_hashes}
+        if not skill_hashes or not self.developing._has_table("document_offers"):
+            return results
+        columns = {row["name"] for row in self._conn.execute("PRAGMA table_info(document_offers)")}
+        if "kind" not in columns:
+            return results
+        latest_by_skill: dict[str, sqlite3.Row] = {}
+        for row in self._conn.execute(
+            "SELECT * FROM document_offers WHERE kind = 'skill' ORDER BY id DESC"
+        ):
+            sid = str(_loads_json(row["metadata_json"], {}).get("skill_id") or "")
+            if sid and sid in skill_hashes and sid not in latest_by_skill:
+                latest_by_skill[sid] = row
+                if len(latest_by_skill) == len(skill_hashes):
+                    break
+        for skill_id, expected_hash in skill_hashes.items():
+            results[skill_id] = self._skill_state_for_row(latest_by_skill.get(skill_id), expected_hash)
+        return results
+
+    def skill_offer_state(self, skill_id: str, *, text: str) -> dict[str, Any]:
+        """Current offer state and stance for one skill against its current text."""
+        cleaned = str(text or "").strip()
+        text_hash = hashlib.sha256(cleaned.encode("utf-8")).hexdigest() if cleaned else ""
+        return self.skill_offer_states({skill_id: text_hash})[skill_id]
+
+    def _experience_visibility(self) -> dict[str, set[int]]:
+        """Compute active read-skill ids, undigested ids, and hidden experience ids (read-only)."""
+        from runtime.skills import active_skill_hashes
+
+        active_hashes = active_skill_hashes(self.config)
+        active_skill_exp_ids: set[int] = set()
+        if active_hashes:
+            for state in self.skill_offer_states(active_hashes).values():
+                if state.get("read") and state.get("experience_id") is not None:
+                    active_skill_exp_ids.add(int(state["experience_id"]))
+
+        offer_rows: dict[int, tuple[str, str, int | None]] = {}
+        if self.developing._has_table("document_offers"):
+            columns = {row["name"] for row in self._conn.execute("PRAGMA table_info(document_offers)")}
+            kind_expr = "kind" if "kind" in columns else "'document' AS kind"
+            for row in self._conn.execute(f"SELECT id, {kind_expr}, status, experience_id FROM document_offers"):
+                offer_rows[int(row["id"])] = (
+                    str(row["kind"] or "document"),
+                    str(row["status"] or ""),
+                    int(row["experience_id"]) if row["experience_id"] is not None else None,
+                )
+
+        undigested_ids: set[int] = set()
+        hidden_ids: set[int] = set()
+        if self.developing._has_table("experience_events"):
+            for row in self._conn.execute("SELECT id, source_type, metadata_json FROM experience_events"):
+                exp_id = int(row["id"])
+                source_type = str(row["source_type"] or "")
+                meta = _loads_json(row["metadata_json"], {})
+                if is_undigested_experience({"metadata": meta}):
+                    undigested_ids.add(exp_id)
+                    hidden_ids.add(exp_id)
+                    continue
+                if source_type == OFFERED_SKILL or meta.get("input_mode") == OFFERED_SKILL:
+                    if exp_id not in active_skill_exp_ids:
+                        hidden_ids.add(exp_id)
+                    continue
+                if source_type in (OWNER_LETTER, OFFERED_DOCUMENT):
+                    raw_oid = meta.get("offer_id")
+                    if raw_oid is not None:
+                        try:
+                            oid = int(raw_oid)
+                        except (TypeError, ValueError):
+                            oid = None
+                        if oid is not None and oid in offer_rows:
+                            _kind, ostatus, oexp_id = offer_rows[oid]
+                            if ostatus != "read" or oexp_id != exp_id:
+                                undigested_ids.add(exp_id)
+                                hidden_ids.add(exp_id)
+        return {
+            "active_skill_experience_ids": active_skill_exp_ids,
+            "undigested_experience_ids": undigested_ids,
+            "hidden_experience_ids": hidden_ids,
+        }
+
+    def _skill_offer_is_active(self, offer: dict[str, Any], active_hashes: dict[str, str]) -> bool:
+        """Whether a stored skill offer still matches an enabled, unchanged skill on disk."""
+        meta = offer.get("metadata") or {}
+        skill_id = str(meta.get("skill_id") or "")
+        if not skill_id:
+            return False
+        current_hash = active_hashes.get(skill_id)
+        if not current_hash:
+            return False
+        offer_hash = str(offer.get("text_hash") or meta.get("skill_hash") or "")
+        if not offer_hash or offer_hash != current_hash:
+            return False
+        latest = self._latest_skill_offer_row(skill_id)
+        return latest is not None and int(latest["id"]) == int(offer["id"])
+
+    def cancel_pending_skill_reads(self, skill_id: str) -> int:
+        """Mark ``read_pending`` offers for ``skill_id`` cancelled so they are never digested later."""
+        if not skill_id or self._read_only or not self.developing._has_table("document_offers"):
+            return 0
+        columns = {row["name"] for row in self._conn.execute("PRAGMA table_info(document_offers)")}
+        if "kind" not in columns:
+            return 0
+        stale_ids = [
+            int(row["id"])
+            for row in self._conn.execute(
+                "SELECT id, metadata_json FROM document_offers WHERE kind = 'skill' AND status = 'read_pending'"
+            )
+            if _loads_json(row["metadata_json"], {}).get("skill_id") == skill_id
+        ]
+        if not stale_ids:
+            return 0
+        self._conn.executemany(
+            "UPDATE document_offers SET status = 'cancelled' WHERE id = ?",
+            [(oid,) for oid in stale_ids],
+        )
+        self._conn.commit()
+        return len(stale_ids)
+
     def _letter_sitting(self) -> str | None:
         """The sitting a letter belongs to. Versions of the letter read one after another, with no
         other experience in between, are one sitting; any other experience (a conversation, another
         reading) ends it. It follows the order of experiences, not time."""
         run = []
-        for row in self._conn.execute("SELECT id, source_type FROM experience_events ORDER BY id DESC"):
+        for row in self._conn.execute(
+            "SELECT id, source_type, metadata_json FROM experience_events ORDER BY id DESC"
+        ):
+            if is_undigested_experience({"metadata": _loads_json(row["metadata_json"], {})}):
+                continue
             if row["source_type"] != OWNER_LETTER:
                 break
             run.append(row["id"])
         return f"experience:{run[-1]}" if run else None
 
-    def read_offer(self, offer_id: int, *, llm_client: LLMBackend | None) -> dict[str, Any]:
-        """The character reads an offered document or letter: the same digestion as any document.
+    def _skill_sitting(self, skill_id: str) -> str | None:
+        """Versions of the same skill read one after another, with no other experience in between,
+        are one sitting, so rewording a skill cannot farm slow-lane sittings."""
+        if not skill_id:
+            return None
+        run = []
+        for row in self._conn.execute(
+            "SELECT id, source_type, metadata_json FROM experience_events ORDER BY id DESC"
+        ):
+            meta = _loads_json(row["metadata_json"], {})
+            if is_undigested_experience({"metadata": meta}):
+                continue
+            if row["source_type"] != OFFERED_SKILL:
+                break
+            if meta.get("skill_id") != skill_id:
+                break
+            run.append(row["id"])
+        return f"experience:{run[-1]}" if run else None
 
-        A reading no model could do leaves the offer ``read_pending`` and is tried again
-        (``retry_pending_read``) up to ``PENDING_ATTEMPTS`` times, then ``read_failed``; the document
-        is kept and can be offered again.
+    def read_offer(self, offer_id: int, *, llm_client: LLMBackend | None) -> dict[str, Any]:
+        """The character reads an offered document, letter, or skill: the same digestion as any document.
+
+        A reading no model could do (or whose digest was downgraded) writes no experience row and
+        leaves the offer ``read_pending``, tried again (``retry_pending_read``) up to
+        ``PENDING_ATTEMPTS`` times, then ``read_failed``; the offer is kept and can be offered
+        again. A skill offer whose skill was disabled, deleted or changed on disk is skipped and
+        never digested.
         """
         offer = self.get_offer(offer_id)
         letter = offer["kind"] == "letter"
-        sitting = self._letter_sitting() if letter else None
+        skill = offer["kind"] == "skill"
+        if skill:
+            from runtime.skills import active_skill_hashes
+            if self.config.research_mode or not self._skill_offer_is_active(offer, active_skill_hashes(self.config)):
+                if offer["status"] == "read_pending" and not self._read_only:
+                    self._conn.execute(
+                        "UPDATE document_offers SET status = 'cancelled' WHERE id = ?",
+                        (int(offer_id),),
+                    )
+                    self._conn.commit()
+                return {
+                    "experience": None,
+                    "evolution_events": [],
+                    "development": {"status": "skipped", "reason": "skill_inactive"},
+                    "read": False,
+                    "status": "cancelled",
+                }
+        if letter:
+            source_type = OWNER_LETTER
+            sitting = self._letter_sitting()
+        elif skill:
+            source_type = OFFERED_SKILL
+            sitting = self._skill_sitting(str((offer.get("metadata") or {}).get("skill_id") or ""))
+        else:
+            source_type = OFFERED_DOCUMENT
+            sitting = None
         result = self._ingest_text(
-            title=offer["title"], text=offer["text"], source_type=OWNER_LETTER if letter else OFFERED_DOCUMENT,
+            title=offer["title"], text=offer["text"], source_type=source_type,
             source_ref=offer["source_ref"] or f"offer:{offer['id']}", participants=offer["participants"],
             llm_client=llm_client,
-            metadata={**offer["metadata"], "offer_id": offer["id"], **({"sitting": sitting} if sitting else {})})
+            metadata={**offer["metadata"], "offer_id": offer["id"], **({"sitting": sitting} if sitting else {})},
+            record_undigested=False,
+        )
         digested = (result.get("development") or {}).get("status") == "digested"
         experience = result.get("experience") or {}
         attempts = offer["read_attempts"] + 1
@@ -2137,12 +2581,42 @@ class LifeHistoryStore:
         return {**result, "read": digested, "status": status}
 
     def pending_reads(self) -> list[dict[str, Any]]:
-        """Offers the character decided to read that no model has digested yet, oldest first."""
+        """Offers the character decided to read that no model has digested yet, oldest first.
+
+        A skill offer whose skill is disabled, deleted, or changed on disk is skipped at once
+        and marked cancelled so it is never digested later.
+        """
         if not self.developing._has_table("document_offers"):
             return []
-        self._ensure_offers_table()
-        return [self.get_offer(row["id"], with_text=False) for row in
-                self._conn.execute("SELECT id FROM document_offers WHERE status = 'read_pending' ORDER BY id")]
+        if not self._read_only:
+            self._ensure_offers_table()
+        rows = self._conn.execute(
+            "SELECT id FROM document_offers WHERE status = 'read_pending' ORDER BY id"
+        ).fetchall()
+        if not rows:
+            return []
+        active_hashes: dict[str, str] | None = None
+        results: list[dict[str, Any]] = []
+        stale_skill_ids: list[int] = []
+        for row in rows:
+            offer = self.get_offer(row["id"], with_text=False)
+            if offer["kind"] == "skill":
+                if self.config.research_mode:
+                    continue
+                if active_hashes is None:
+                    from runtime.skills import active_skill_hashes
+                    active_hashes = active_skill_hashes(self.config)
+                if not self._skill_offer_is_active(offer, active_hashes):
+                    stale_skill_ids.append(int(offer["id"]))
+                    continue
+            results.append(offer)
+        if stale_skill_ids and not self._read_only:
+            self._conn.executemany(
+                "UPDATE document_offers SET status = 'cancelled' WHERE id = ?",
+                [(oid,) for oid in stale_skill_ids],
+            )
+            self._conn.commit()
+        return results
 
     def retry_pending_read(self, llm_client: LLMBackend | None) -> list[dict[str, Any]]:
         """Try the oldest pending reading once more."""
@@ -2759,6 +3233,8 @@ def _try_llm_digest(
     system_prompt = experience_digestion_prompt(research_mode=research_mode)
     if source_type == OWNER_LETTER:
         system_prompt += LETTER_STANCE_PROMPT
+    elif source_type == OFFERED_SKILL:
+        system_prompt += SKILL_STANCE_PROMPT
     if development_only:
         opener = (
             "Interpret the supplied interaction episode through the current retained self. "

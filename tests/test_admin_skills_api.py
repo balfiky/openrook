@@ -24,7 +24,11 @@ Read files, write files, and search the web.
 @pytest.fixture
 def client(monkeypatch, tmp_path):
     path = tmp_path / "runtime_config.yaml"
-    RuntimeConfig(data_dir=str(tmp_path / "data"), owner_token=TEST_OWNER_TOKEN).write_yaml(str(path))
+    RuntimeConfig(
+        data_dir=str(tmp_path / "data"),
+        llm_backend="mock",
+        owner_token=TEST_OWNER_TOKEN,
+    ).write_yaml(str(path))
     monkeypatch.setattr(interface_api, "RUNTIME_CONFIG_PATH", str(path))
     set_pipeline(None)
     set_session_manager(None)
@@ -52,10 +56,14 @@ def test_admin_skills_import_list_and_enable(client):
     listing = client.get("/admin/skills").json()
     assert listing["count"] == 1
     assert listing["skills"][0]["status"] == "needs_review"
+    assert listing["skills"][0]["offer_state"] == "not_offered"
+    assert listing["skills"][0]["stance"] == ""
 
     enabled = client.post("/admin/skills/report-writer/enable")
     assert enabled.status_code == 200
     assert enabled.json()["skill"]["enabled"] is True
+    assert enabled.json()["offer"]["kind"] == "skill"
+    assert enabled.json()["decision"] is not None
 
     audited = client.post("/admin/skills/report-writer/audit")
     assert audited.status_code == 200

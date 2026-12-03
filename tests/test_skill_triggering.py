@@ -11,12 +11,15 @@ from __future__ import annotations
 import pytest
 
 from runtime.config import RuntimeConfig
+from runtime.life_history import LifeHistoryStore
 from runtime.skills import (
     audit_skill_text,
     enabled_skill_context,
     import_skill,
+    read_skill_text,
     set_skill_enabled,
 )
+from tests.support.digests import ScriptedDigest
 
 
 def _config(tmp_path):
@@ -28,8 +31,16 @@ def _config(tmp_path):
     )
 
 
-def _install_skill(config, *, name: str, description: str, applies_when: str = "", body: str = "Use the skill.") -> str:
-    """Install and enable a skill, returning its id."""
+def _install_skill(
+    config,
+    *,
+    name: str,
+    description: str,
+    applies_when: str = "",
+    body: str = "Use the skill.",
+    read: bool = True,
+) -> str:
+    """Install and enable a skill (and mark it read via offer digestion when requested)."""
     frontmatter_lines = ["---", f"name: {name}", f"description: {description}"]
     if applies_when:
         frontmatter_lines.append(f"applies_when: {applies_when}")
@@ -38,6 +49,14 @@ def _install_skill(config, *, name: str, description: str, applies_when: str = "
     record = import_skill(config, skill_markdown=text, name_hint=name)
     skill_id = record["id"]
     set_skill_enabled(config, skill_id, enabled=True)
+    if read:
+        with LifeHistoryStore(config) as store:
+            offer = store.offer_skill(skill_id=skill_id, title=name, text=read_skill_text(config, skill_id))
+            result = store.read_offer(
+                offer["id"],
+                llm_client=ScriptedDigest([], summary=f"Read {name}.", stance=f"Noted {name}."),
+            )
+            assert result["read"] is True
     return skill_id
 
 
@@ -112,6 +131,22 @@ def test_skill_with_non_matching_user_message_excluded(tmp_path):
     ctx = enabled_skill_context(
         config,
         context_hint={"user_message": "what's the weather like today"},
+    )
+    assert ctx["count"] == 0
+
+
+def test_unread_enabled_skill_with_matching_trigger_is_excluded(tmp_path):
+    config = _config(tmp_path)
+    _install_skill(
+        config,
+        name="pdf_helper",
+        description="Help with PDFs.",
+        applies_when="pdf or extract",
+        read=False,
+    )
+    ctx = enabled_skill_context(
+        config,
+        context_hint={"user_message": "can you summarize this pdf for me"},
     )
     assert ctx["count"] == 0
 

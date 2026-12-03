@@ -947,6 +947,12 @@ select:focus {
   color: var(--muted-strong);
 }
 
+.skill-stance {
+  font-size: 0.875rem;
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
 .skill-meta {
   color: var(--muted);
   font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace;
@@ -1156,6 +1162,11 @@ select:focus {
 .status-chip.needs_review { background: #fffaeb; color: #8A4300; }
 .status-chip.invalid { background: #fef3f2; color: var(--danger); }
 .status-chip.disabled { background: var(--surface-strong); color: var(--muted-strong); }
+.status-chip.skill-offer-read { background: #ecfdf3; color: #137348; }
+.status-chip.skill-offer-declined { background: #fef3f2; color: var(--danger); }
+.status-chip.skill-offer-not_offered { background: var(--surface-strong); color: var(--muted-strong); }
+.status-chip.skill-offer-read_pending { background: #fffaeb; color: #8A4300; }
+.status-chip.skill-offer-read_failed { background: #fef3f2; color: var(--danger); }
 
 .output {
   background: #0f172a;

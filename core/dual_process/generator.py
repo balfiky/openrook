@@ -19,6 +19,7 @@ from core.character_vector import (
     assemble_character_vector,
     format_character_vector_prompt,
     is_legacy_evolution_event,
+    is_undigested_experience,
 )
 from core.memory.prompt_limits import MEMORY_PROMPT_LIMIT, RELATIONSHIP_DETAIL_LIMIT
 from core.types import LongTermEntry, PipelineContext, RelationshipContext, SemanticMemoryEntry
@@ -195,7 +196,10 @@ def build_system_prompt(ctx: PipelineContext) -> str:
         parts.extend([_build_memory_section(ctx), _build_semantic_memory_section(ctx),
                       _build_life_history_section(ctx), _build_intake_receipt_section(ctx)])
         if ctx.life_history_context.get("identity_records") is not None:
-            parts.append("Grounded identity records: " + json.dumps(ctx.life_history_context["identity_records"], ensure_ascii=False))
+            parts.append(
+                "Grounded identity records: "
+                + json.dumps(_identity_records_for_prompt(ctx), ensure_ascii=False)
+            )
         parts.append(expression_contract(d))
         return "\n\n".join(part for part in parts if part)
     template = ctx.generator_prompt if ctx.generator_prompt is not None else get_config().generator_prompt
@@ -295,9 +299,26 @@ def build_system_prompt(ctx: PipelineContext) -> str:
     return "\n".join(parts)
 
 
+def _identity_records_for_prompt(ctx: PipelineContext) -> object:
+    records = ctx.life_history_context.get("identity_records")
+    if getattr(ctx, "research_mode", False) or not isinstance(records, dict):
+        return records
+    experiences = records.get("experiences")
+    if not isinstance(experiences, list):
+        return records
+    filtered = [
+        item for item in experiences
+        if isinstance(item, dict) and not is_undigested_experience(item)
+    ]
+    return {**records, "experiences": filtered}
+
+
 def _build_character_vector_section(ctx: PipelineContext) -> str:
     vector = assemble_character_vector(ctx)
-    block = format_character_vector_prompt(vector)
+    block = format_character_vector_prompt(
+        vector,
+        include_skills=bool(getattr(ctx, "research_mode", False)),
+    )
     return block if block.strip() != "## Durable Character State" else ""
 
 
@@ -526,19 +547,28 @@ def _build_skill_section(ctx: PipelineContext) -> str:
     skills_context = ctx.skill_context or {}
     if not isinstance(skills_context, dict) or skills_context.get("error"):
         return ""
+    research = bool(getattr(ctx, "research_mode", False))
     skills = [
         item for item in _as_list(skills_context.get("skills"))
-        if isinstance(item, dict)
+        if isinstance(item, dict) and (research or item.get("read"))
     ]
     if not skills:
         return ""
 
-    lines = ["## Enabled Skills"]
-    lines.append(
-        "Things you know how to do, from skills the owner imported. Whether any of it "
-        "serves this moment is yours to say. None of it has been run: only Tool "
-        "Execution Results show what was."
-    )
+    if research:
+        lines = ["## Enabled Skills"]
+        lines.append(
+            "Things you know how to do, from skills the owner imported. Whether any of it "
+            "serves this moment is yours to say. None of it has been run: only Tool "
+            "Execution Results show what was."
+        )
+    else:
+        lines = ["## Skills you have read"]
+        lines.append(
+            "Things you know how to do, from skills the owner offered that you chose to read. "
+            "Whether any of it serves this moment is yours to say. None of it has been run: "
+            "only Tool Execution Results show what was."
+        )
     for skill in skills[:5]:
         name = _trim_prompt_text(skill.get("name") or skill.get("id") or "skill", 80)
         description = _trim_prompt_text(skill.get("description") or "", 220)
@@ -556,6 +586,10 @@ def _build_skill_section(ctx: PipelineContext) -> str:
         lines.append(f"- {name}: {description}" if description else f"- {name}")
         if instructions:
             lines.append(f"  what it covers: {instructions}")
+        if not research:
+            stance = _trim_prompt_text(skill.get("stance") or "", 1200)
+            if stance:
+                lines.append(f"  what you made of it when you read it: {stance}")
         if tools:
             lines.append(f"  tool hints: {', '.join(tools)}")
         if risks:

@@ -170,13 +170,45 @@ async def admin_life_offers() -> dict:
 @router.post("/admin/life/offers/{offer_id}/offer")
 async def admin_life_offer_again(offer_id: int, user_id: str = "") -> dict:
     """Offer a document again (one that was declined, or not yet read). Each offer is a new decision."""
+    from interface.routes_skills import check_skill_offer
     from runtime.life_history import LifeHistoryError, LifeHistoryStore
 
+    config = api_mod._load_runtime_config()
     try:
-        with LifeHistoryStore(api_mod._load_runtime_config()) as store:
+        with LifeHistoryStore(config) as store:
             offer = store.get_offer(offer_id, with_text=False)
+            latest_skill_offer = (
+                store._latest_skill_offer_row(str((offer.get("metadata") or {}).get("skill_id") or ""))
+                if offer.get("kind") == "skill"
+                else None
+            )
     except LifeHistoryError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
+    if offer.get("kind") == "skill":
+        meta = offer.get("metadata") or {}
+        skill_id = str(meta.get("skill_id") or "")
+        expected_hash = str(offer.get("text_hash") or meta.get("skill_hash") or "")
+        checked = check_skill_offer(config, skill_id, expected_hash=expected_hash)
+        if not checked["available"]:
+            return {
+                "ok": True,
+                "skill": checked["skill"],
+                "offer": offer,
+                "decision": {
+                    "offer_id": offer["id"],
+                    "decided": "unavailable",
+                    "reason": checked["reason"],
+                },
+            }
+        if (
+            offer["status"] in ("cancelled", "superseded")
+            or latest_skill_offer is None
+            or int(latest_skill_offer["id"]) != int(offer["id"])
+        ):
+            raise HTTPException(
+                status_code=409,
+                detail="This skill offer is no longer active.",
+            )
     if offer["status"] == "read":
         raise HTTPException(status_code=409, detail="The character has already read this document.")
     return await _offered(offer, True, user_id)

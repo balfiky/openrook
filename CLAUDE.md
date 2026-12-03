@@ -441,7 +441,20 @@ something only makes it worth less, and that fades over real time. Do not retune
   may disagree. Only a letter it has read reaches the prompt (`## A letter from the owner`), with that view;
   it is something the character read, not a hidden instruction, so whether it speaks of or quotes it is its
   openness choice.
-  Skills are offered as know-how and which a reply drew on is recorded; no source gets a privileged weight.
+  Skills are offered the same way (`kind="skill"`, `source_type="offered_skill"`): enabling a skill offers it
+  through `pipeline/offers.py` (`POST /admin/skills/{id}/enable`, and `POST /admin/skills/{id}/offer` or
+  `POST /admin/life/offers/{id}/offer` to offer again, sharing one check that the skill exists, is enabled, and
+  matches its file hash on disk, and unavailable in research mode), the character decides whether to read it and
+  records its stance, and only enabled skills whose current `SKILL.md` text it has read reach the reply prompt
+  (`## Skills you have read`, with that stance — never under `## Durable Character State` outside research mode;
+  research mode keeps its prior enabled-skill prompt behaviour). Failed or downgraded offer reads (skill, letter
+  or document) write no experience row; outside research mode snapshots, reader context and proposals filter out
+  undigested experiences and the text of unread, disabled, deleted or superseded skill offers without deleting
+  stored rows. Pending skill reads whose skill is disabled, deleted or edited are skipped at once everywhere and
+  cancelled so they are never digested later. Editing a skill's text makes it not yet decided again, disabling
+  removes it at once, pre-existing enabled skills are not silently counted as read, tool hints grant no
+  permissions, and `pipeline/skill_use.py` records use only over skills that were actually in the prompt. No
+  source gets a privileged weight.
   Uploads are kept as offers the character decides on, a declined one can be offered again, and nothing writes
   its beliefs directly: only grounded `self_updates` of a digest change it.
 - Research mode starts from the setup personality (`research_birth_policy: configured`); a blank start
