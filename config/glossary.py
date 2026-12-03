@@ -57,5 +57,6 @@ def setting_roles(soul: dict) -> dict[str, dict[str, dict[str, str]]]:
             name: {"meaning": meaning(group, name, authored),
                    "role": "built_in" if name in BUILT_IN[group] else "reading"}
             for name in (soul.get(field) or {})}
+    result["self_preservation"] = {"self_preservation": {"meaning": meaning("settings", "self_preservation", authored), "role": "built_in"}}
     result["spontaneity"] = {"spontaneity": {"meaning": meaning("settings", "spontaneity", authored), "role": "built_in"}}
     return result

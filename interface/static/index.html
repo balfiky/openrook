@@ -114,6 +114,14 @@
       <p class="wizard-sub">Choose the base character. These are starting weights, not a permanent cage.</p>
       <div class="wizard-warning" id="wizNewCharacterWarning" role="alert" hidden>This replaces the current character. Its memory, life history, study log and sessions are archived first and can be restored, but the new character starts with none of them.</div>
       <div class="wizard-fields">
+        <div class="wizard-draft">
+          <label for="wiz-soul-description">Describe the character (optional)</label>
+          <textarea id="wiz-soul-description" rows="2" placeholder="Describe the character in a few sentences to draft its fields with your model, or pick a character preset below."></textarea>
+          <div class="wizard-draft-actions">
+            <button type="button" class="secondary" id="wiz-draft-soul-btn" data-action="wizard-draft-soul">Draft from description</button>
+            <small id="wiz-soul-draft-note"></small>
+          </div>
+        </div>
         <div class="wizard-grid">
           <div><label for="wiz-soul-name">Name</label><input id="wiz-soul-name" type="text" value="OpenRook" placeholder="Jarvis"></div>
           <div><label for="wiz-soul-archetype">Character</label><select id="wiz-soul-archetype"></select><small id="wiz-soul-archetype-desc"></small></div>

@@ -4,6 +4,31 @@ For the owner to paste into `CHANGELOG.md` under "Unreleased". `CHANGELOG.md` an
 were not edited in this checkout because they carry uncommitted work elsewhere. The plan is
 [goal-fix-plan.md](goal-fix-plan.md); the points it serves are in [goal-audit.md](goal-audit.md).
 
+## Follow-up plan, Round E item 3 & Round F item 4: `self_preservation` setting and drafted starting interests and opinions
+
+- **`self_preservation` setting (E.3).** Added `self_preservation` (a float in `[0, 1]`, default `0.5`) across
+  `config/soul.yaml`, `config/loader.py`, `config/presets.py` (steady/custom `0.5`, operator `0.65`, researcher
+  `0.55`, mentor `0.40`), `config/glossary.yaml` / `config/glossary.py`, `core/willingness.py::Personality`
+  (carried on `Personality` without yet changing any decision pricing; prior stored decisions replay identically),
+  and the soul API models (`interface/api.py`, `interface/routes_admin_identity.py`). Existing characters without
+  the field load with `0.5` without triggering archiving, warnings, new-character flow, or birth-record changes,
+  and research configurations without it load with `0.5`; default `0.5` values are omitted from birth records/state
+  and stored decision records, keeping research mode birth, digestion, and parity unchanged. After birth it moves
+  only in the slow lane (`runtime/developing_self.py`) under `dispositions` with the same two-sitting and `SLOW_STEP`
+  rules (and appears in `development_view` and `describe_self` outside research mode).
+- **Personality drafting and wizard editing (E.3, F.4).** Updated `config/prompts/soul_from_description.md` to
+  remove all `"assistant"` wording and `"what it is for"` framing, send the description once as the user message,
+  and draft `self_preservation`, `spontaneity`, `drives`, and two or three starting `interests` and `opinions` (with
+  no example subjects). `POST /admin/soul/draft` is permitted during initial setup, falls back to defaults (`0.5` /
+  empty lists) with plain notes when any of those parts are missing, null, oversized, or invalid, and returns
+  `settings` for the drafted soul without persisting anything. Both the browser wizard (`interface/static/index.html`,
+  `interface/static/chat.js`) and terminal setup (`interface/setup.py`) support drafting, preserve an owner-typed name
+  across drafting/presets, show a `"Drafted from description"` entry while a draft is active and restore presets cleanly,
+  show `self_preservation` with the temperament settings, and let the owner edit, delete, or add interests and opinions
+  before creating the character. The Character page (`interface/routes_character.py`, `interface/static/character.js`)
+  shows both `self_preservation` and `spontaneity` alongside starting interests and opinions read-only as part of the
+  birth personality and current state.
+
 ## Follow-up plan, Task A2: defaults, archive completeness, memory wipe, Testing controls, MCP and small repairs (Round A items 1, 7, 8, 9, 10, 11, 13)
 
 - **Tools on by default and own-life web reading (A.1).** `RuntimeConfig.tools_enabled` now defaults to `True`

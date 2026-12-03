@@ -127,6 +127,10 @@ document.addEventListener('keydown', e => { if (e.key === 'Escape') closeSetting
 document.addEventListener('click', handleModuleAction);
 document.addEventListener('input', e => {
   if (e.target && e.target.id && e.target.id.startsWith('wiz-val-')) wizardUpdateSliderLabels();
+  if (e.target && e.target.id === 'wiz-soul-name') {
+    const val = gv('wiz-soul-name').trim();
+    wizardOwnerTypedName = !!val && val !== 'OpenRook';
+  }
   if (e.target?.id?.startsWith('wiz-soul-')) wizardUpdateSoulPreview();
   if (e.target && ['cfg-llm_base_url','cfg-llm_api_key','wiz-llm_base_url','wiz-llm_api_key'].includes(e.target.id)) {
     modelPickerFor(e.target.id.startsWith('wiz-') ? 'wiz' : 'cfg')?.invalidate({clear: e.target.id.endsWith('llm_base_url')});
@@ -199,6 +203,7 @@ function handleModuleAction(event) {
     'wizard-save-llm': wizardSaveLLM,
     'wizard-save-runtime': wizardSaveRuntimeChannels,
     'wizard-save-soul': wizardSaveSoul,
+    'wizard-draft-soul': wizardDraftSoul,
     'wizard-add-interest': () => wizardAddRecord('interests'),
     'wizard-add-opinion': () => wizardAddRecord('opinions'),
     'wizard-remove-record': () => wizardRemoveRecord(target),
@@ -759,12 +764,19 @@ const WIZARD_PRESET_CONFIG = {
 let wizardStep = 1;
 let wizardPreset = null;
 let wizardSoulDraft = null;
+let wizardActiveSoul = null;
 let wizardConfigSnapshot = null;
 let wizardLifeStatus = 'skipped';
 let wizardFinished = false;
 let wizardGeneratedOwnerToken = '';
 let wizardSoulPresets = [];
 let wizardPresetsLoad = null;
+let wizardDraftActive = false;
+let wizardDraftedName = null;
+let wizardAutoSoulName = 'OpenRook';
+let wizardOwnerTypedName = false;
+const WIZARD_DRAFT_ARCHETYPE = '__draft__';
+const WIZARD_DRAFT_LABEL = 'Drafted from description';
 const WIZARD_SOUL_GROUPS = [
   ['core_values', 'Values'],
   ['initial_traits', 'Traits'],
@@ -803,6 +815,11 @@ function openWizard() {
   wizardStep = 1;
   wizardPreset = null;
   wizardSoulDraft = null;
+  wizardActiveSoul = null;
+  wizardDraftActive = false;
+  wizardDraftedName = null;
+  wizardAutoSoulName = 'OpenRook';
+  wizardOwnerTypedName = false;
   wizardLifeStatus = 'skipped';
   wizardFinished = false;
   wizardGeneratedOwnerToken = '';
@@ -818,8 +835,10 @@ function openWizard() {
   [
     'wiz-llm_base_url','wiz-llm_model','wiz-llm_api_key',
     'wiz-api_key','wiz-telegram_token','wiz-telegram_allowlist','wiz-tools_workspace',
-    'wiz-life-title','wiz-life-participants','wiz-life-text','wiz-life-upload'
+    'wiz-soul-description','wiz-life-title','wiz-life-participants','wiz-life-text','wiz-life-upload'
   ].forEach(id => { const e = document.getElementById(id); if (e) e.value = ''; });
+  const draftNote = document.getElementById('wiz-soul-draft-note');
+  if (draftNote) draftNote.textContent = '';
   sv('wiz-console_enabled', 'true');
   sv('wiz-telegram_poll_timeout', '30');
   sv('wiz-dedupe_ttl', '60');
@@ -830,7 +849,12 @@ function openWizard() {
   if (soulName) soulName.value = 'OpenRook';
   const lifeTitle = document.getElementById('wiz-life-title');
   if (lifeTitle) lifeTitle.value = 'Initial formative context';
-  if (wizardSoulPresets.length) wizardApplyArchetype('steady'); else wizardLoadPresets();
+  if (wizardSoulPresets.length) {
+    wizardRenderArchetypeOptions();
+    wizardApplyArchetype('steady');
+  } else {
+    wizardLoadPresets();
+  }
   ['wiz-llm-result','wiz-runtime-result','wiz-soul-result','wiz-life-result'].forEach(id => { const e = document.getElementById(id); if (e) { e.hidden = true; e.textContent = ''; } });
   const warnBox = document.getElementById('wizNewCharacterWarning');
   if (warnBox) warnBox.hidden = !wizardReplacing;
@@ -1035,6 +1059,16 @@ async function wizardSaveRuntimeChannels() {
   }
 }
 
+function wizardRenderArchetypeOptions() {
+  const select = document.getElementById('wiz-soul-archetype');
+  if (!select) return;
+  const draftOption = wizardDraftActive
+    ? '<option value="' + WIZARD_DRAFT_ARCHETYPE + '">' + esc(WIZARD_DRAFT_LABEL) + '</option>'
+    : '';
+  select.innerHTML = draftOption + wizardSoulPresets.map(p =>
+    '<option value="' + esc(p.key) + '">' + esc(p.label + ' — ' + p.description) + '</option>').join('');
+}
+
 async function wizardLoadPresets() {
   if (wizardSoulPresets.length) return;
   if (!wizardPresetsLoad) {
@@ -1044,12 +1078,10 @@ async function wizardLoadPresets() {
         const data = await readJsonResponse(res);
         if (!res.ok) throw new Error((data && data.detail) || 'HTTP ' + res.status);
         wizardSoulPresets = Array.isArray(data.presets) ? data.presets : [];
-        const select = document.getElementById('wiz-soul-archetype');
-        if (select) {
-          select.innerHTML = wizardSoulPresets.map(p =>
-            '<option value="' + esc(p.key) + '">' + esc(p.label + ' — ' + p.description) + '</option>').join('');
+        wizardRenderArchetypeOptions();
+        if (!wizardDraftActive) {
+          wizardApplyArchetype(data.default || (wizardSoulPresets[0] && wizardSoulPresets[0].key) || '');
         }
-        wizardApplyArchetype(data.default || (wizardSoulPresets[0] && wizardSoulPresets[0].key) || '');
       } catch (err) {
         wizardShowResult('wiz-soul-result', 'error', 'Could not load character presets: ' + err.message);
       } finally {
@@ -1061,36 +1093,106 @@ async function wizardLoadPresets() {
 }
 
 function wizardCurrentPreset() {
+  if (wizardDraftActive) return null;
   const key = gv('wiz-soul-archetype');
   return wizardSoulPresets.find(p => p.key === key) || wizardSoulPresets[0] || null;
 }
 
+function wizardShouldFillSoulName() {
+  const current = gv('wiz-soul-name').trim();
+  if (!current || current === 'OpenRook') return true;
+  if (wizardDraftedName && current === wizardDraftedName) return true;
+  if (!wizardOwnerTypedName && wizardAutoSoulName && current === wizardAutoSoulName) return true;
+  return false;
+}
+
 function wizardApplyArchetype(archetype) {
+  if (archetype === WIZARD_DRAFT_ARCHETYPE) return;
+  wizardDraftActive = false;
+  wizardRenderArchetypeOptions();
   const preset = wizardSoulPresets.find(p => p.key === archetype) || wizardSoulPresets[0];
   if (!preset) return;
-  const soul = preset.soul || {};
   const archetypeEl = document.getElementById('wiz-soul-archetype');
   if (archetypeEl) archetypeEl.value = preset.key;
   const desc = document.getElementById('wiz-soul-archetype-desc');
   if (desc) desc.textContent = preset.description || '';
-  sv('wiz-soul-identity', soul.identity || '');
-  sv('wiz-soul-voice', soul.voice || '');
-  sv('wiz-soul-stance', soul.relational_stance || '');
+  const noteEl = document.getElementById('wiz-soul-draft-note');
+  if (noteEl) noteEl.textContent = '';
+  const resultEl = document.getElementById('wiz-soul-result');
+  if (resultEl) { resultEl.hidden = true; resultEl.textContent = ''; }
+  wizardRenderSoul(preset.soul || {}, preset.settings || {}, { fromDraft: false });
+}
+
+function wizardRenderSoul(soul, settings = {}, { fromDraft = false } = {}) {
+  const source = soul || {};
+  wizardActiveSoul = JSON.parse(JSON.stringify(source));
+  if (wizardShouldFillSoulName()) {
+    const nextName = source.name || 'OpenRook';
+    sv('wiz-soul-name', nextName);
+    wizardAutoSoulName = nextName;
+    wizardDraftedName = fromDraft && source.name ? source.name : null;
+    wizardOwnerTypedName = false;
+  } else if (!fromDraft) {
+    wizardDraftedName = null;
+  }
+  sv('wiz-soul-identity', source.identity || '');
+  sv('wiz-soul-voice', source.voice || '');
+  sv('wiz-soul-stance', source.relational_stance || '');
   const host = document.getElementById('wiz-soul-sliders');
   if (host) {
     host.innerHTML = WIZARD_SOUL_GROUPS.map(([group, heading]) => {
-      const entries = Object.entries(soul[group] || {});
-      if (!entries.length) return '';
-      return '<div><label>' + esc(heading) + '</label><div class="wizard-slider-grid">' +
-        entries.map(([key, value]) => wizardSliderHtml(group, key, value, ((preset.settings || {})[group] || {})[key])).join('') +
-        '</div></div>';
+      const entries = Object.entries(source[group] || {});
+      let sliders = entries.map(([key, value]) => wizardSliderHtml(group, key, value, (settings[group] || {})[key])).join('');
+      if (group === 'dispositions') {
+        const selfPresVal = source.self_preservation === undefined ? 0.5 : source.self_preservation;
+        const selfPresSetting = ((settings.self_preservation || {}).self_preservation) || ((settings.dispositions || {}).self_preservation);
+        sliders += wizardSliderHtml('self_preservation', 'self_preservation', selfPresVal, selfPresSetting);
+      }
+      if (!sliders) return '';
+      return '<div><label>' + esc(heading) + '</label><div class="wizard-slider-grid">' + sliders + '</div></div>';
     }).join('') +
       '<div><label>Spontaneity</label><small>How much chance enters its choices. At 0 the same situation always gives the same choice. At 0.5 about one close call in ten goes the other way and clear choices never do; at 1 about three in ten. Strong feeling raises it.</small><div class="wizard-slider-grid">' +
-      wizardSliderHtml('spontaneity', 'spontaneity', soul.spontaneity === undefined ? 0.5 : soul.spontaneity,
-        ((preset.settings || {}).spontaneity || {}).spontaneity) + '</div></div>';
+      wizardSliderHtml('spontaneity', 'spontaneity', source.spontaneity === undefined ? 0.5 : source.spontaneity,
+        (settings.spontaneity || {}).spontaneity) + '</div></div>';
   }
-  Object.keys(WIZARD_SOUL_RECORDS).forEach(field => wizardRenderRecords(field, soul[field] || []));
+  Object.keys(WIZARD_SOUL_RECORDS).forEach(field => wizardRenderRecords(field, source[field] || []));
   wizardUpdateSliderLabels();
+}
+
+async function wizardDraftSoul() {
+  const description = gv('wiz-soul-description').trim();
+  const noteEl = document.getElementById('wiz-soul-draft-note');
+  if (description.length < 8) {
+    wizardShowResult('wiz-soul-result', 'error', 'Write at least a short sentence describing the character.');
+    return;
+  }
+  const btn = document.getElementById('wiz-draft-soul-btn');
+  if (btn) btn.disabled = true;
+  if (noteEl) noteEl.textContent = '';
+  wizardShowResult('wiz-soul-result', '', 'Drafting personality from description...');
+  try {
+    const res = await authedFetch('/admin/soul/draft', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({description}),
+    });
+    const data = await readJsonResponse(res);
+    if (!res.ok) throw new Error((data && (data.detail || (data.llm_error && data.llm_error.message))) || 'HTTP ' + res.status);
+    wizardDraftActive = true;
+    wizardRenderArchetypeOptions();
+    const archetypeEl = document.getElementById('wiz-soul-archetype');
+    if (archetypeEl) archetypeEl.value = WIZARD_DRAFT_ARCHETYPE;
+    const desc = document.getElementById('wiz-soul-archetype-desc');
+    if (desc) desc.textContent = '';
+    wizardRenderSoul(data.draft || {}, data.settings || {}, { fromDraft: true });
+    const notes = Array.isArray(data.notes) ? data.notes : [];
+    if (noteEl) noteEl.textContent = notes.join(' ');
+    wizardShowResult('wiz-soul-result', 'ok', notes.length ? notes.join(' ') : 'Draft ready. Review and edit before saving.');
+  } catch (err) {
+    wizardShowResult('wiz-soul-result', 'error', 'Draft failed: ' + err.message);
+  } finally {
+    if (btn) btn.disabled = false;
+  }
 }
 
 function wizardSliderHtml(group, key, value, setting) {
@@ -1178,8 +1280,8 @@ function wizardBuildSoulPayload() {
   const name = (document.getElementById('wiz-soul-name')?.value || '').trim();
   if (!name) throw new Error('Choose a name for the agent.');
   const preset = wizardCurrentPreset();
-  if (!preset) throw new Error('Character presets have not loaded yet.');
-  const base = preset.soul || {};
+  if (!wizardActiveSoul && !preset) throw new Error('Character presets have not loaded yet.');
+  const base = wizardActiveSoul || (preset && preset.soul) || {};
   const payload = {schema_version: 2, character_seed: 0, name};
   WIZARD_SOUL_FIELDS.forEach(field => { if (base[field] !== undefined) payload[field] = base[field]; });
   payload.identity = gv('wiz-soul-identity').trim();
@@ -1192,6 +1294,8 @@ function wizardBuildSoulPayload() {
     });
     payload[group] = values;
   });
+  const selfPres = document.getElementById('wiz-val-self_preservation-self_preservation');
+  payload.self_preservation = selfPres ? Number(selfPres.value) / 100 : (base.self_preservation === undefined ? 0.5 : base.self_preservation);
   const spontaneity = document.getElementById('wiz-val-spontaneity-spontaneity');
   payload.spontaneity = spontaneity ? Number(spontaneity.value) / 100 : (base.spontaneity === undefined ? 0.5 : base.spontaneity);
   // A row without its first field (topic or view) is an empty row, not a record.
@@ -1289,7 +1393,7 @@ function wizardRenderSummary() {
     '<div>Telegram: <strong>' + esc(gv('wiz-telegram_token') ? 'Configured' : 'Not configured') + '</strong></div>' +
     '<div>Tools: <strong>' + esc(gv('wiz-tools_enabled') === 'true' ? ('Enabled / ' + (gv('wiz-autonomy_level') || 'assisted')) : 'Disabled') + '</strong></div>' +
     '<div>Shell tool: <strong>' + esc(gv('wiz-shell_tool_enabled') === 'true' ? 'Enabled' : 'Disabled') + '</strong></div>' +
-    '<div>Character: <strong>' + esc((wizardCurrentPreset() || {}).label || 'Custom') + '</strong></div>' +
+    '<div>Character: <strong>' + esc(wizardDraftActive ? WIZARD_DRAFT_LABEL : ((wizardCurrentPreset() || {}).label || 'Custom')) + '</strong></div>' +
     '<div>First experience: <strong>' + esc(wizardLifeStatus === 'digested' ? 'Offered to the character (it decides whether to read it)' : 'Skipped') + '</strong></div>' +
     (preset && preset.base_url ? '<div>Endpoint: <strong>' + esc(gv('wiz-llm_base_url') || preset.base_url) + '</strong></div>' : '') +
     (preset ? '<div>Model: <strong>' + esc(gv('wiz-llm_model') || (preset.backend === 'codex' ? 'Codex default' : 'Not selected')) + '</strong></div>' : '');

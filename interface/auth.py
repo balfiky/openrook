@@ -30,6 +30,7 @@ SETUP_ALLOWED_ROUTES: frozenset[tuple[str, str]] = frozenset({
     ("POST", "/admin/llm/models"),
     ("POST", "/admin/test/llm"),
     ("GET", "/admin/soul/presets"),
+    ("POST", "/admin/soul/draft"),
     ("POST", "/admin/soul"),
     ("POST", "/admin/life/experiences/text"),
     ("POST", "/admin/life/experiences/upload"),

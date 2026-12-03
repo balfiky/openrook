@@ -43,6 +43,8 @@ POLICY_VERSION = "willingness-1.6"
 # nothing a 1.5 record could hold is decided differently.
 _KEEPS_DRAW = ("willingness-1.4", "willingness-1.5", POLICY_VERSION)
 _CHOSE_OPENNESS = ("willingness-1.5", POLICY_VERSION)
+# The first policy version that prices self_preservation joins this tuple.
+_HAS_SELF_PRESERVATION = ()
 # The label a turn's seed is derived from. It is not the policy version: a seeded decision
 # keeps the numbers it drew before openness was added, so earlier tables can be reproduced.
 SEED_LABEL = "willingness-1.4"
@@ -55,6 +57,7 @@ NOISE_TERM = "spontaneity"   # the random amount, as it is named among a choice'
 # The random element. Its bound is NOISE_SPAN * spontaneity * (0.5 + arousal):
 # the authored setting scales it and arousal raises it, from half the span at
 # no arousal to one and a half times at full arousal.
+DEFAULT_SELF_PRESERVATION = 0.5   # a character authored before the setting existed, or a file without it
 DEFAULT_SPONTANEITY = 0.5   # a character authored before the setting existed, or a file without it
 NOISE_SPAN = 0.46
 MAX_NOISE = NOISE_SPAN * 1.5
@@ -361,6 +364,7 @@ class Personality:
     self_state_json: str = ""
     affinity: float = 0.0
     aversion: float = 0.0
+    self_preservation: float = DEFAULT_SELF_PRESERVATION
     spontaneity: float = DEFAULT_SPONTANEITY
 
     def __post_init__(self):
@@ -368,7 +372,7 @@ class Personality:
         object.__setattr__(self, "self_weights", tuple(tuple(pair) for pair in self.self_weights))
         numbers = [getattr(self, name) for name in self.__dataclass_fields__ if name not in {"values", "self_weights", "self_state_json"}]
         numbers.extend(weight for _, weight in self.values)
-        if any(not math.isfinite(value) or not 0 <= value <= 1 for value in numbers):
+        if any(isinstance(value, bool) or not math.isfinite(value) or not 0 <= value <= 1 for value in numbers):
             raise ValueError("Personality weights must be finite and in [0, 1]")
         if any(not math.isfinite(value) or not -1 <= value <= 1 for _, value in self.self_weights):
             raise ValueError("Developed preferences must be finite and in [-1, 1]")
@@ -393,6 +397,7 @@ class Personality:
                    calm=traits.get("calm", 0.0), curiosity=traits.get("curious", 0.0), bluntness=traits.get("blunt", 0.0),
                    values=tuple(sorted((values if values is not None else soul.core_values).items())),
                    self_weights=tuple(sorted((f"self:traits:{key}", value) for key, value in traits.items())),
+                   self_preservation=getattr(soul, "self_preservation", DEFAULT_SELF_PRESERVATION),
                    spontaneity=getattr(soul, "spontaneity", DEFAULT_SPONTANEITY))
 
     @classmethod
@@ -415,15 +420,21 @@ class Personality:
                    calm=traits.get("calm", 0.0), curiosity=traits.get("curious", 0.0), bluntness=traits.get("blunt", 0.0),
                    values=tuple(sorted(state.get("values", {}).items())), self_weights=tuple(sorted(weights)),
                    affinity=max(0.0, attitude), aversion=max(0.0, -attitude),
-                   spontaneity=_spontaneity(state.get("spontaneity")),
+                   self_preservation=_unit_setting(state.get("self_preservation"), DEFAULT_SELF_PRESERVATION),
+                   spontaneity=_unit_setting(state.get("spontaneity"), DEFAULT_SPONTANEITY),
                    self_state_json=json.dumps(state, sort_keys=True, ensure_ascii=False))
+
+
+def _unit_setting(value: Any, default: float) -> float:
+    """An authored setting in [0, 1]; the documented default where a character has none."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
+        return default
+    return unit(float(value))
 
 
 def _spontaneity(value: Any) -> float:
     """The authored setting; the documented default where a character has none."""
-    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
-        return DEFAULT_SPONTANEITY
-    return unit(float(value))
+    return _unit_setting(value, DEFAULT_SPONTANEITY)
 
 
 def noise_bound(spontaneity: float, arousal: float) -> float:
@@ -564,6 +575,9 @@ class TurnDecision:
                 for key, neutral in (("standing", "same"), ("whose_say", "own")):
                     if item["component"][key] == neutral:
                         del item["component"][key]
+        if self.policy_version not in _HAS_SELF_PRESERVATION:
+            if result["personality"]["self_preservation"] == DEFAULT_SELF_PRESERVATION:
+                del result["personality"]["self_preservation"]
         if self.policy_version not in _CHOSE_OPENNESS:
             for key in ("openness_utilities", "openness_contributions", "openness_covers"):
                 if not result[key]:

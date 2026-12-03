@@ -101,7 +101,9 @@ def test_different_histories_change_retained_self_and_choice_inputs(tmp_path, ba
                 if sign:
                     history(store, sign)
                 states.append(store.effective_self())
-                assert store.birth_snapshot()["soul"] == asdict(base)
+                assert store.birth_snapshot()["soul"] == {
+                    k: v for k, v in asdict(base).items() if k != "self_preservation"
+                }
             # Restart and process the same probe, through the real consumer.
             backend = Expression()
             with closing(CognitivePipeline(backend, runtime_config=cfg)) as pipeline:
@@ -321,7 +323,9 @@ def test_migration_keeps_birth_legacy_beliefs_drives_and_bounded_traits(tmp_path
         store._conn.commit()
     with LifeHistoryStore(cfg) as store:
         migrated = store.effective_self()
-        assert store.birth_snapshot()["soul"] == asdict(base)
+        assert store.birth_snapshot()["soul"] == {
+            k: v for k, v in asdict(base).items() if k != "self_preservation"
+        }
         assert store.birth_snapshot()["provenance"]["source"] == "legacy_genesis"
         assert 0 < migrated["traits"]["curious"] - 0.45 <= 0.09 + 1e-8
         assert migrated["drives"]["curiosity"]["baseline"] == 0.63

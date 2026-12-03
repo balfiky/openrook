@@ -172,6 +172,7 @@ def test_terminal_setup_edits_spontaneity_starting_interests_and_opinions(tmp_pa
     import yaml
 
     answers = _BASE + ["n", "Jarvis", "2", "y",
+                       "0.8",                                   # self_preservation
                        "0.9",                                   # spontaneity
                        "", "", "", "",                          # first interest: kept as it is
                        "-",                                     # second interest: removed
@@ -184,6 +185,7 @@ def test_terminal_setup_edits_spontaneity_starting_interests_and_opinions(tmp_pa
                        ""]                                      # no further opinion
     out = "\n".join(_run_setup(tmp_path, answers))
     soul = yaml.safe_load((tmp_path / "identity" / "soul.yaml").read_text(encoding="utf-8"))["soul"]
+    assert soul["self_preservation"] == 0.8
     assert soul["spontaneity"] == 0.9
     assert [item["topic"] for item in soul["interests"]] == ["why projects run late", "endgames", "lighthouses"]
     assert soul["interests"][0]["weight"] == 0.5 and len(soul["interests"][0]["questions"]) == 2
@@ -196,7 +198,7 @@ def test_terminal_setup_edits_spontaneity_starting_interests_and_opinions(tmp_pa
     assert soul["opinions"][0]["topic"] == "meetings" and soul["opinions"][0]["confidence"] == 0.55
     assert soul["opinions"][1] == {"topic": "Checklists beat memory.", "view": "Checklists beat memory.",
                                    "reasons": ["Memory fails under load"], "confidence": 0.7}
-    assert "Spontaneity: 0.90" in out and "lighthouses (0.60)" in out
+    assert "Self-preservation: 0.80" in out and "Spontaneity: 0.90" in out and "lighthouses (0.60)" in out
     SoulConfig(**{key: value for key, value in soul.items()})
 
 
@@ -241,7 +243,7 @@ def test_identity_api_saves_and_returns_starting_interests_opinions_and_spontane
         assert saved.json()["settings"]["core_values"]["competence"] == {
             "meaning": "getting it right the first time", "role": "reading"}
         # Unstated means unchanged: a save that leaves the new fields and the weights out keeps them.
-        optional = {"spontaneity", "interests", "opinions", "meanings"}
+        optional = {"self_preservation", "spontaneity", "interests", "opinions", "meanings"}
         weights = {"core_values", "initial_traits", "drives", "dispositions"}
         partial = {key: value for key, value in soul.items() if key not in optional | weights}
         partial["identity"] = "A new line about itself."
@@ -262,8 +264,11 @@ def test_identity_api_saves_and_returns_starting_interests_opinions_and_spontane
         cleared = call("POST", "/admin/soul", json={**partial, "interests": [], "meanings": {}}).json()["soul"]
         assert cleared["interests"] == [] and cleared["meanings"] == {} and cleared["opinions"] == soul["opinions"]
         plain = partial
-        assert again.json()["defaults"] == {"spontaneity": 0.5, "interests": [], "opinions": [], "meanings": {}}
-        for bad in ({"spontaneity": 1.5}, {"interests": [{"topic": "x", "weight": 3}]}, {"opinions": "a view"}):
+        assert again.json()["defaults"] == {
+            "self_preservation": 0.5, "spontaneity": 0.5, "interests": [], "opinions": [], "meanings": {},
+        }
+        for bad in ({"self_preservation": 1.5}, {"self_preservation": True}, {"spontaneity": 1.5},
+                    {"interests": [{"topic": "x", "weight": 3}]}, {"opinions": "a view"}):
             assert call("POST", "/admin/soul", json={**plain, **bad}).status_code == 422
         # A pasted personality file keeps them.
         pasted = call("POST", "/admin/soul/import", json={"raw": yaml.safe_dump({"soul": soul})}).json()["draft"]

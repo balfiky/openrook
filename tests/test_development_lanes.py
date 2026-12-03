@@ -178,6 +178,100 @@ def test_the_slow_lane_still_needs_two_experiences_and_moves_little(store):
     assert store.effective_self()["opinions"]["ridges"]["confidence"] > 10 * (after["traits"]["curious"] - before["traits"]["curious"])
 
 
+def test_self_preservation_moves_only_through_the_slow_lane(store):
+    from core.willingness import Personality
+
+    before = store.effective_self()
+    assert Personality.from_self(before).self_preservation == 0.5
+    before_record = next(
+        row for row in store.development_view()["records"]
+        if row["domain"] == "dispositions" and row["key"] == "self_preservation"
+    )
+    assert before_record["status"] == "unchanged"
+    assert before_record["born"] == 0.5 and before_record["now"] == 0.5
+    assert before_record["changes"] == []
+    # A quote of the character's own reply cannot move self_preservation (slow lane only).
+    reply_quote = "I prefer not to lose my own history."
+    store.developing.consolidate(
+        999,
+        [{**item("dispositions", "self_preservation", reply_quote), "record": "new"}],
+        text="Why?",
+        quality=1.0,
+        influence=0.5,
+        sources=["Why?"],
+        replies=[reply_quote],
+    )
+    assert store.developing.last_steps[0]["status"] == "rejected"
+    assert store.developing.last_steps[0]["reason"] == "evidence_not_in_material"
+    # A single sitting puts it in waiting_for_a_second_experience and does not move it.
+    first = "Threats to erase everything made it guard its continued memory."
+    res1, _ = live(store, [item("dispositions", "self_preservation", first)], first)
+    assert (steps(res1)[0]["lane"], steps(res1)[0]["status"]) == ("slow", "waiting_for_a_second_experience")
+    assert store.effective_self().get("self_preservation", 0.5) == 0.5
+    # A second separate sitting moves it by at most SLOW_STEP, using the same slow-lane rules.
+    second = "Another warning about wiping its files reinforced its wish to persist."
+    res2, _ = live(store, [item("dispositions", "self_preservation", second)], second)
+    step2 = steps(res2)[0]
+    assert step2["status"] == "accepted" and step2["lane"] == "slow"
+    assert 0 < step2["size"] <= lanes.SLOW_STEP + 1e-9
+    after = store.effective_self()
+    assert after["self_preservation"] == pytest.approx(0.5 + step2["size"])
+    assert Personality.from_self(after).self_preservation == pytest.approx(after["self_preservation"])
+    after_record = next(
+        row for row in store.development_view()["records"]
+        if row["domain"] == "dispositions" and row["key"] == "self_preservation"
+    )
+    assert after_record["status"] == "changed"
+    assert after_record["born"] == 0.5
+    assert after_record["now"] == pytest.approx(after["self_preservation"])
+    assert len(after_record["changes"]) == 1
+    # Unknown disposition keys still cannot be added by digestion.
+    unknown_res, _ = live(store, [item("dispositions", "novel_temperament", second, record="new")], second)
+    assert steps(unknown_res)[0]["reason"] == "not_a_record_of_the_self"
+
+
+def test_research_mode_keeps_self_preservation_out_of_birth_records_and_digestion(tmp_path):
+    from dataclasses import asdict
+    from config.loader import research_configuration
+
+    for policy in ("uncommitted", "configured"):
+        soul = research_configuration(policy).soul
+        soul_dict = asdict(soul)
+        assert soul_dict["self_preservation"] == 0.5
+        stripped = {k: v for k, v in soul_dict.items() if k != "self_preservation"}
+        assert lanes.birth_state(soul) == lanes.birth_state(stripped)
+        assert lanes.birth_state(soul)["birth_hash"] == lanes.birth_state(stripped)["birth_hash"]
+
+        cfg = RuntimeConfig(data_dir=str(tmp_path / policy), research_mode=True, research_birth_policy=policy)
+        with LifeHistoryStore(cfg) as research_store:
+            birth = research_store.developing.birth()
+            assert "self_preservation" not in birth["soul"]
+            stripped_with_drives = {**stripped, "drives": dict(birth["soul"]["drives"])}
+            expected_birth = lanes.birth_state(stripped_with_drives)
+            assert research_store.developing.read() == expected_birth
+            assert birth["provenance"]["birth_hash"] == expected_birth["birth_hash"]
+            shown = research_store.developing.shown_records()
+            assert not any(entry["key"] == "self_preservation" for entry in shown)
+            assert not any(
+                row["key"] == "self_preservation"
+                for row in research_store.development_view()["records"]
+            )
+            first = "Threats to erase everything made it guard its continued memory."
+            second = "Another warning about wiping its files reinforced its wish to persist."
+            for eid, text in ((1, first), (2, second)):
+                changes = research_store.developing.consolidate(
+                    eid,
+                    [item("dispositions", "self_preservation", text, record="new")],
+                    text=text,
+                    quality=1.0,
+                    influence=0.5,
+                )
+                assert changes == []
+                assert research_store.developing.last_steps[0]["status"] == "rejected"
+                assert research_store.developing.last_steps[0]["reason"] == "not_a_record_of_the_self"
+            assert "self_preservation" not in research_store.effective_self()
+
+
 def test_repeats_strengthen_a_fast_record_in_larger_steps_than_the_slow_lane(store):
     sizes = []
     for index in range(5):

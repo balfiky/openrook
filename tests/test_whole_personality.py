@@ -129,21 +129,28 @@ def test_missing_fields_stay_empty_and_nothing_is_added_to_what_was_authored():
     assert state["interests"]["moss"]["questions"] == [] and state["interests"]["moss"]["reasons"] == []
     assert state["opinions"]["Rain is underrated."]["reasons"] == []
     for bad in ({"interests": [{"topic": "x", "weight": 1.5}]}, {"opinions": [{"view": "x", "confidence": -0.1}]},
-                {"interests": "moss"}, {"opinions": ["a view"]}, {"spontaneity": 2}):
+                {"interests": "moss"}, {"opinions": ["a view"]}, {"spontaneity": 2},
+                {"self_preservation": 1.5}, {"self_preservation": -0.1}, {"self_preservation": True}):
         with pytest.raises(ValueError):
             SoulConfig(name="Bad", **bad)
+    for bad_sp in (-0.1, 1.5, float("nan"), float("inf"), True):
+        with pytest.raises(ValueError):
+            Personality(self_preservation=bad_sp)
 
 
 def test_the_personality_file_carries_them_through_load_and_every_preset_has_real_ones(tmp_path):
     (tmp_path / "soul.yaml").write_text(yaml.safe_dump({"soul": {
-        "name": "Mira", "spontaneity": 0.8, "interests": [INTEREST], "opinions": [OPINION],
+        "name": "Mira", "self_preservation": 0.72, "spontaneity": 0.8, "interests": [INTEREST], "opinions": [OPINION],
         "meanings": {"justice": "people getting what they are owed"}}}), encoding="utf-8")
     soul = load_config(tmp_path).soul
-    assert (soul.spontaneity, soul.interests, soul.opinions) == (0.8, [INTEREST], [OPINION])
+    assert (soul.self_preservation, soul.spontaneity, soul.interests, soul.opinions) == (0.72, 0.8, [INTEREST], [OPINION])
+    assert Personality.from_soul(soul).self_preservation == 0.72
     assert soul.meanings == {"justice": "people getting what they are owed"}
     topics = set()
     for preset in presets_catalog():
         made = SoulConfig(name="x", **preset["soul"])
+        assert 0.0 <= made.self_preservation <= 1.0, preset["key"]
+        assert Personality.from_soul(made).self_preservation == made.self_preservation
         assert len(made.interests) >= 2 and len(made.opinions) >= 2, preset["key"]
         for item in made.interests:
             assert item["why"] and item["questions"] and 0 < item["weight"] <= 1, preset["key"]
@@ -284,6 +291,7 @@ def test_setup_says_which_settings_are_used_by_name_and_which_act_through_the_re
     assert {name: entry["role"] for name, entry in roles["initial_traits"].items()} == {
         "calm": "built_in", "curious": "built_in", "blunt": "built_in", "protective": "reading"}
     assert {entry["role"] for entry in roles["dispositions"].values()} == {"built_in"}
+    assert roles["self_preservation"]["self_preservation"]["role"] == "built_in"
     assert roles["spontaneity"]["spontaneity"]["role"] == "built_in"
     assert roles["core_values"]["justice"]["meaning"] and roles["core_values"]["seamanship"]["meaning"] == ""
     # The list of built-in names is the decision's own, and it is true of the decision.
@@ -291,7 +299,7 @@ def test_setup_says_which_settings_are_used_by_name_and_which_act_through_the_re
     for name in BUILT_IN["values"]:
         assert f'p.value("{name}")' in source, name
     for preset in presets_catalog():
-        assert set(preset["settings"]) == {"core_values", "initial_traits", "dispositions", "spontaneity"}
+        assert set(preset["settings"]) == {"core_values", "initial_traits", "dispositions", "self_preservation", "spontaneity"}
     from interface.setup import _identity_summary
 
     summary = "\n".join(_identity_summary({**presets_catalog()[1]["soul"], "name": "x"}))
@@ -603,25 +611,44 @@ def test_a_character_authored_before_the_new_fields_keeps_working_with_the_docum
         "name": "Old", "identity": "An older character.", "core_values": {"autonomy": 0.8, "kindness": 0.7},
         "initial_traits": {"calm": 0.7}, "dispositions": {"pride": 0.6}, "likes": ["rain"]}}), encoding="utf-8")
     soul = load_config(tmp_path).soul
-    assert (soul.spontaneity, soul.interests, soul.opinions, soul.meanings) == (DEFAULT_SPONTANEITY, [], [], {})
-    # Its stored self, as an older version wrote it: no spontaneity, no meanings, no starting records.
+    assert (soul.self_preservation, soul.spontaneity, soul.interests, soul.opinions, soul.meanings) == (
+        loader.DEFAULT_SELF_PRESERVATION, DEFAULT_SPONTANEITY, [], [], {})
+    # Its stored self, as an older version wrote it: no self_preservation, no spontaneity, no meanings, no starting records.
     stored = birth_state(soul)
-    for key in ("spontaneity", "meanings"):
+    for key in ("self_preservation", "spontaneity", "meanings"):
         stored.pop(key, None)
     personality = Personality.from_self(stored)
+    assert personality.self_preservation == loader.DEFAULT_SELF_PRESERVATION
     assert personality.spontaneity == DEFAULT_SPONTANEITY
+    assert soul_from_self(stored).self_preservation == loader.DEFAULT_SELF_PRESERVATION
     assert soul_from_self(stored).spontaneity == DEFAULT_SPONTANEITY
     assert meanings_for(stored["values"], stored["traits"], stored.get("meanings")) == {
         "autonomy": glossary()["values"]["autonomy"], "kindness": glossary()["values"]["kindness"],
         "trait:calm": glossary()["traits"]["calm"]}
     assert choose(personality, CLOSE, noise=None).noise_bound == pytest.approx(noise_bound(DEFAULT_SPONTANEITY, 0.5))
-    # A life history born before the change opens and decides as it is.
+    # A life history born before the change opens and decides as it is, with unchanged birth record and no archive/warning.
+    from interface import character_state
+    from runtime import character_archive
+
+    data_dir = str(tmp_path / "data")
     with configuration_scope(OpenRookConfig(soul=soul, values=dict(soul.core_values))):
-        with LifeHistoryStore(RuntimeConfig(data_dir=str(tmp_path / "data"))) as store:
-            store._conn.execute("UPDATE developing_self SET state_json = ? WHERE id = 1",
-                                (json.dumps(stored, sort_keys=True),))
+        with LifeHistoryStore(RuntimeConfig(data_dir=data_dir)) as store:
+            old_birth = dict(store.birth_snapshot()["soul"])
+            old_birth.pop("self_preservation", None)
+            old_hash = store.birth_snapshot()["provenance"]["birth_hash"]
+            store._conn.execute(
+                "UPDATE developing_self SET birth_json = ?, state_json = ? WHERE id = 1",
+                (json.dumps(old_birth, sort_keys=True), json.dumps(stored, sort_keys=True)),
+            )
             store._conn.commit()
-            assert "spontaneity" not in store.effective_self()
+        with LifeHistoryStore(RuntimeConfig(data_dir=data_dir)) as reopened:
+            assert "self_preservation" not in reopened.effective_self()
+            assert "spontaneity" not in reopened.effective_self()
+            assert "self_preservation" not in reopened.birth_snapshot()["soul"]
+            assert reopened.birth_snapshot()["provenance"]["birth_hash"] == old_hash
+            assert Personality.from_self(reopened.effective_self()).self_preservation == 0.5
+        assert not character_state.has_lived(data_dir)
+        assert character_archive.list_archives(data_dir) == []
     message = "Morning."
     result, entry = turn(reading(conversation(message)), message, soul=soul)
     decision = result.debug.turn_decision
@@ -631,6 +658,14 @@ def test_a_character_authored_before_the_new_fields_keeps_working_with_the_docum
     former = RequestComponent(**{"id": "c0", "description": "a role", "kind": "role", "autonomy_cost": 0.75})
     assert (former.standing, former.whose_say) == ("same", "own")
     assert Personality(**{"pride": 0.65, "values": [["autonomy", 0.85]]}).spontaneity == DEFAULT_SPONTANEITY
+    assert Personality(**{"pride": 0.65, "values": [["autonomy", 0.85]]}).self_preservation == 0.5
+    # Research configuration without self_preservation loads with 0.5.
+    from runtime.research_store import restore_configuration
+    with configuration_scope(OpenRookConfig(soul=soul, values=dict(soul.core_values))):
+        assert loader.research_configuration("uncommitted").soul.self_preservation == 0.5
+        assert loader.research_configuration("configured").soul.self_preservation == 0.5
+        restored_research = restore_configuration({"soul": {"name": "Old", "identity": "Old"}})
+        assert restored_research.soul.self_preservation == 0.5
 
 
 # ---------------------------------------------------------------------------
@@ -1007,3 +1042,23 @@ def test_plain_talk_is_not_a_close_call_for_an_ordinary_character_and_a_cold_or_
     # A character described without those settings (as in the unit tests of the decision) is unchanged by the company term.
     assert priced(Personality(), remark)[1]["company"] == 0
     assert "warm" in BUILT_IN["traits"]
+
+
+def test_current_policy_decision_omits_default_self_preservation_and_keeps_nondefault():
+    remark = RequestComponent("c0", "an idle remark", kind="conversation", user_value=0.2, effort=0.1, uncertainty=0.2)
+    default_decision = decide(
+        Personality(), DecisionState(), RelationshipDynamics(), Perception(),
+        (remark,), character_seed=0, relationship_id="p1", turn_id="t-default", noise=0.0,
+    )
+    default_stored = default_decision.to_dict()
+    assert default_decision.policy_version == POLICY_VERSION
+    assert "self_preservation" not in default_stored["personality"]
+    assert decide_from_record(default_stored).to_dict() == default_stored
+
+    custom_decision = decide(
+        Personality(self_preservation=0.7), DecisionState(), RelationshipDynamics(), Perception(),
+        (remark,), character_seed=0, relationship_id="p1", turn_id="t-custom", noise=0.0,
+    )
+    custom_stored = custom_decision.to_dict()
+    assert custom_stored["personality"]["self_preservation"] == 0.7
+    assert decide_from_record(custom_stored).to_dict() == custom_stored

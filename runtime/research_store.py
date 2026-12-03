@@ -61,10 +61,14 @@ def restore_configuration(payload: dict[str, Any]) -> Any:
                     set(saved) if isinstance(current, set) else copy.deepcopy(saved),
                 )
 
+    from config.loader import DEFAULT_SELF_PRESERVATION
+
     restore(config, payload)
     # Validate/canonicalize legacy births without changing their values or trust.
     if "dispositions" not in payload.get("soul", {}):
         config.soul.dispositions = {}
+    if "self_preservation" not in payload.get("soul", {}):
+        config.soul.self_preservation = DEFAULT_SELF_PRESERVATION
     config.soul.__post_init__()
     return config
 

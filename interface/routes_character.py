@@ -53,6 +53,8 @@ def _refuse_in_research() -> None:
 
 def _state_summary(state: dict[str, Any]) -> dict[str, Any]:
     """What the developed self is now, without other people's attitudes."""
+    from config.loader import DEFAULT_SELF_PRESERVATION, DEFAULT_SPONTANEITY
+
     def line(records: dict, *keys: str) -> list[dict]:
         return [{"name": name, **{key: record.get(key) for key in keys if key in record}}
                 for name, record in (records or {}).items() if isinstance(record, dict)]
@@ -63,6 +65,8 @@ def _state_summary(state: dict[str, Any]) -> dict[str, Any]:
         "revision": state.get("revision", 0),
         "traits": dict(state.get("traits", {})),
         "dispositions": dict(state.get("dispositions", {})),
+        "self_preservation": state.get("self_preservation", DEFAULT_SELF_PRESERVATION),
+        "spontaneity": state.get("spontaneity", DEFAULT_SPONTANEITY),
         "values": dict(state.get("values", {})),
         "drives": {name: record.get("value") for name, record in (state.get("drives") or {}).items()
                    if isinstance(record, dict)},

@@ -21,7 +21,7 @@ from pathlib import Path
 from dataclasses import asdict
 from typing import Any, Protocol
 
-from config.loader import get_config, research_configuration
+from config.loader import DEFAULT_SELF_PRESERVATION, get_config, research_configuration
 from core.character_vector import is_legacy_evolution_event, is_undigested_experience
 from core.inference import CallCapReached
 from core.inference_errors import ResearchBudgetExceeded, ResearchStudyLimit
@@ -1709,13 +1709,21 @@ class LifeHistoryStore:
         """
         state = self.effective_self()
         birth = self.birth_snapshot()["soul"]
+        self_data = {domain: state.get(domain, {}) for domain in (
+            "values", "traits", "dispositions", "opinions", "interests", "preferences", "style")}
+        if not self.config.research_mode:
+            dispositions = dict(self_data["dispositions"])
+            dispositions.setdefault(
+                "self_preservation",
+                number(state.get("self_preservation"), DEFAULT_SELF_PRESERVATION),
+            )
+            self_data["dispositions"] = dispositions
         data = {
             "name": state.get("name", ""),
             "born_as": {"identity": birth.get("identity", ""), "boundaries": birth.get("boundaries", [])},
             "current": {"identity": state.get("identity", ""), "boundaries": state.get("boundaries", [])},
             "boundaries_may_change": self.developing.boundaries_allowed(state),
-            "self": {domain: state.get(domain, {}) for domain in (
-                "values", "traits", "dispositions", "opinions", "interests", "preferences", "style")},
+            "self": self_data,
             "recent_changes": [
                 {key: change[key] for key in ("domain", "subject", "kind", "size", "reason")}
                 for change in self.developing.changes(limit=24) if change["domain"] not in {"description", "attitudes"}],
@@ -2204,6 +2212,16 @@ class LifeHistoryStore:
         for lane, domains in (("slow", SLOW_DOMAINS), ("fast", FAST_DOMAINS)):
             for domain in sorted(domains):
                 was, now = born.get(domain, {}), state.get(domain, {})
+                if domain == "dispositions" and not self.config.research_mode:
+                    was, now = dict(was), dict(now)
+                    was.setdefault(
+                        "self_preservation",
+                        number(born.get("self_preservation"), DEFAULT_SELF_PRESERVATION),
+                    )
+                    now.setdefault(
+                        "self_preservation",
+                        number(state.get("self_preservation"), DEFAULT_SELF_PRESERVATION),
+                    )
                 removed = {change["subject"] for change in changes if change["domain"] == domain}
                 for key in dict.fromkeys([*was, *now, *sorted(removed)]):
                     identifier = record_id(domain, key)

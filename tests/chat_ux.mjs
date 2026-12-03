@@ -9,10 +9,14 @@ const staticRoot = new URL("../interface/static/", import.meta.url);
 const escapeHtml = value => String(value).replaceAll("&", "&amp;")
   .replaceAll("<", "&lt;").replaceAll(">", "&gt;").replaceAll('"', "&quot;");
 
+const unescapeHtml = value => String(value).replaceAll("&quot;", '"')
+  .replaceAll("&gt;", ">").replaceAll("&lt;", "<").replaceAll("&amp;", "&");
+
 class Element {
   constructor(tagName = "div") {
     this.tagName = tagName;
     this.children = [];
+    this.parentElement = null;
     this.attributes = {};
     this.dataset = {};
     this.value = "";
@@ -50,11 +54,26 @@ class Element {
     this.text = "";
     this.children = [];
     this.htmlWrites++;
+    if (this._onHtml) this._onHtml(this.html);
   }
   get innerHTML() { return this.html ?? escapeHtml(this.text); }
-  appendChild(child) { this.children.push(child); return child; }
+  appendChild(child) { child.parentElement = this; this.children.push(child); return child; }
   append(...children) { children.forEach(child => this.appendChild(child)); }
+  _walk(pred, out = []) {
+    for (const child of this.children) {
+      if (pred(child)) out.push(child);
+      child._walk(pred, out);
+    }
+    return out;
+  }
+  querySelectorAll(selector) {
+    if (selector === "[data-key]") return this._walk(el => "key" in el.dataset);
+    return [];
+  }
   querySelector(selector) {
+    if (selector === ".wiz-val-label") {
+      return this._walk(el => (el.className || "").split(/\s+/).includes("wiz-val-label"))[0] || null;
+    }
     this.matches ||= new Map();
     if (!this.matches.has(selector)) {
       const child = new Element();
@@ -71,8 +90,24 @@ class Element {
   replaceChildren() { this.children = []; this.value = ""; }
   before(element) { this.row = element; }
   after(element) { this.hint = element; }
-  closest() { return this; }
-  remove() { this.removed = true; }
+  closest(selector) {
+    if (selector && selector.startsWith(".")) {
+      const cls = selector.slice(1);
+      let cur = this;
+      while (cur) {
+        if ((cur.className || "").split(/\s+/).includes(cls)) return cur;
+        cur = cur.parentElement;
+      }
+      return null;
+    }
+    return this;
+  }
+  remove() {
+    this.removed = true;
+    if (this.parentElement) {
+      this.parentElement.children = this.parentElement.children.filter(c => c !== this);
+    }
+  }
   focus() { this.focused = true; }
 }
 
@@ -95,10 +130,59 @@ const deferred = () => {
 
 function setup() {
   const elements = new Map();
+  const hydrateHtml = (host, html) => {
+    const voidTags = new Set(["input"]);
+    const stack = [host];
+    const tokenRe = /<\/([a-zA-Z0-9-]+)>|<([a-zA-Z0-9-]+)([^>]*)>|([^<]+)/g;
+    let match;
+    while ((match = tokenRe.exec(html))) {
+      if (match[1]) {
+        if (stack.length > 1) stack.pop();
+      } else if (match[2]) {
+        const tag = match[2].toLowerCase();
+        const attrs = match[3] || "";
+        const node = new Element(tag);
+        const attrRe = /([a-zA-Z0-9_-]+)="([^"]*)"/g;
+        let a;
+        while ((a = attrRe.exec(attrs))) {
+          const [, k, v] = a;
+          const val = unescapeHtml(v);
+          node.attributes[k] = val;
+          if (k === "id") { node.id = val; elements.set(val, node); }
+          else if (k === "class") node.className = val;
+          else if (k === "value") node.value = val;
+          else if (k === "type") node.type = val;
+          else if (k.startsWith("data-")) {
+            const camel = k.slice(5).replace(/-([a-z])/g, (_, ch) => ch.toUpperCase());
+            node.dataset[camel] = val;
+          }
+        }
+        stack[stack.length - 1].appendChild(node);
+        if (!voidTags.has(tag)) stack.push(node);
+      } else if (match[4]) {
+        const cur = stack[stack.length - 1];
+        if (cur.tagName === "textarea") cur.value += unescapeHtml(match[4]);
+        else cur.text += unescapeHtml(match[4]);
+      }
+    }
+  };
   const element = id => {
     if (!elements.has(id)) {
       const el = new Element();
       el.id = id;
+      if (id.startsWith("wiz-soul-")) {
+        el._onHtml = html => {
+          for (const [key, val] of elements) {
+            if (val !== el && key.startsWith(id + "-")) elements.delete(key);
+          }
+          if (id === "wiz-soul-sliders") {
+            for (const key of [...elements.keys()]) {
+              if (key.startsWith("wiz-val-")) elements.delete(key);
+            }
+          }
+          hydrateHtml(el, html);
+        };
+      }
       elements.set(id, el);
     }
     return elements.get(id);
@@ -121,6 +205,17 @@ function setup() {
         return element("messages").children
           .filter(child => child.className === "message-row assistant")
           .map(child => child.querySelector(".msg-name"));
+      }
+      if (selector === '#wiz-soul-sliders input[type="range"]') {
+        return element("wiz-soul-sliders")._walk(el => el.tagName === "input" && el.type === "range");
+      }
+      const groupMatch = selector.match(/^#wiz-soul-sliders input\[data-group="([^"]+)"\]$/);
+      if (groupMatch) {
+        return element("wiz-soul-sliders")._walk(el => el.tagName === "input" && el.dataset.group === groupMatch[1]);
+      }
+      const recMatch = selector.match(/^#(wiz-soul-(?:interests|opinions)) \.wizard-record$/);
+      if (recMatch) {
+        return element(recMatch[1])._walk(el => (el.className || "").split(/\s+/).includes("wizard-record"));
       }
       return [];
     },
@@ -171,11 +266,13 @@ function setup() {
       addMessage, restoreConversation, historyReady, settingsReady, applyAgentName,
       backendLabel, healthLabel, authHeaders, setApiToken, setOwnerToken,
       wizardSelectPreset, wizardSaveLLM, wizardSaveRuntimeChannels, wizardRenderSummary,
-      wizardFinish, wizardSaveSoul, openWizardFromDrawer, wizardDismiss, modelPickerFor,
+      wizardFinish, wizardSaveSoul, wizardDraftSoul, wizardApplyArchetype, openWizard,
+      wizardAddRecord, wizardRemoveRecord,
+      wizardReadRecords, wizardBuildSoulPayload, openWizardFromDrawer, wizardDismiss, modelPickerFor,
       stubSettingsHydration() { applySettings = () => {}; },
       selectBackend(name) { currentBackend = name; },
       seedReply() { addMessage("Previous reply", "assistant"); },
-      seedSoulPresets(presets) { wizardSoulPresets = presets; },
+      seedSoulPresets(presets) { wizardSoulPresets = presets; wizardRenderArchetypeOptions(); },
     };
   `, context);
   return {
@@ -506,6 +603,204 @@ if (scenario === "history_auth_restore") {
   assert.equal(JSON.parse(replaceCall.options.body).confirmation, "REPLACE");
   assert.equal(app.calls.some(c => c.url === "/admin/soul"), false);
   assert.match(app.element("wiz-soul-result").textContent, /archived as 20261203T000000Z-old/);
+} else if (scenario === "wizard_draft_edits_self_preservation_interests_and_opinions") {
+  app.setOwnerToken("real-owner-token");
+  const presetSoul = {
+    schema_version: 2,
+    character_seed: 0,
+    name: "OpenRook",
+    identity: "A steady companion with ordinary habits.",
+    voice: "Calm and direct.",
+    relational_stance: "Patient and practical.",
+    growth_policy: "Drifts gradually.",
+    likes: ["morning tea"],
+    dislikes: ["noise"],
+    boundaries: ["Keep promises."],
+    core_values: { kindness: 0.8, justice: 0.7 },
+    initial_traits: { direct: 0.6 },
+    dispositions: { pride: 0.4, patience: 0.5, forgiveness: 0.6, assertiveness: 0.5 },
+    self_preservation: 0.5,
+    spontaneity: 0.5,
+    drives: { curiosity: 0.5, competence: 0.5, autonomy: 0.5, continuity: 0.5, repair: 0.5, attachment: 0.5, caution: 0.5 },
+    interests: [
+      { topic: "weather", why: "Seasons shape the day.", questions: ["When does frost arrive?"], weight: 0.4 },
+    ],
+    opinions: [
+      { topic: "punctuality", view: "Being on time shows respect.", reasons: ["Waiting wastes trust."], confidence: 0.5 },
+    ],
+  };
+  const presetSettings = {
+    core_values: {
+      kindness: { meaning: "preset kindness meaning", role: "built_in" },
+      justice: { meaning: "preset justice meaning", role: "reading" },
+    },
+    initial_traits: { direct: { meaning: "preset direct meaning", role: "reading" } },
+    dispositions: { pride: { meaning: "preset pride meaning", role: "built_in" } },
+    self_preservation: { self_preservation: { meaning: "how much its own continued existence and memory matter to it", role: "built_in" } },
+    spontaneity: { spontaneity: { meaning: "preset spontaneity meaning", role: "built_in" } },
+  };
+  const drafted = {
+    schema_version: 2,
+    character_seed: 0,
+    name: "Maren",
+    identity: "An archivist who keeps careful track of ledgers.",
+    voice: "Plain and measured.",
+    relational_stance: "Treats people as equals.",
+    growth_policy: "Values hold steady.",
+    likes: ["old paper", "clear dates", "patient work"],
+    dislikes: ["sloppiness", "flattery", "missing citations"],
+    boundaries: ["Do not claim what a ledger does not show."],
+    core_values: { honesty: 0.9, autonomy: 0.8, temperance: 0.6 },
+    initial_traits: { calm: 0.8, thoughtful: 0.85 },
+    dispositions: { pride: 0.6, patience: 0.85, forgiveness: 0.5, assertiveness: 0.65 },
+    self_preservation: 0.7,
+    spontaneity: 0.35,
+    drives: { curiosity: 0.75, competence: 0.8, autonomy: 0.7, continuity: 0.85, repair: 0.45, attachment: 0.4, caution: 0.7 },
+    interests: [
+      { topic: "parish registers", why: "Gaps tell stories.", questions: ["Why were pages removed?"], weight: 0.7 },
+      { topic: "iron gall ink", why: "Ink ages differently.", questions: ["Which recipe lasted?"], weight: 0.5 },
+    ],
+    opinions: [
+      { topic: "undated notes", view: "An undated note is half a rumour.", reasons: ["Dates fix order."], confidence: 0.75 },
+      { topic: "tidy summaries", view: "Tidy summaries hide messy facts.", reasons: ["Clerks smooth things out."], confidence: 0.6 },
+    ],
+  };
+  const draftedSettings = {
+    core_values: {
+      honesty: { meaning: "drafted honesty meaning", role: "built_in" },
+      autonomy: { meaning: "drafted autonomy meaning", role: "built_in" },
+      temperance: { meaning: "drafted temperance meaning", role: "reading" },
+    },
+    initial_traits: {
+      calm: { meaning: "drafted calm meaning", role: "built_in" },
+      thoughtful: { meaning: "drafted thoughtful meaning", role: "reading" },
+    },
+    dispositions: { pride: { meaning: "drafted pride meaning", role: "built_in" } },
+    self_preservation: { self_preservation: { meaning: "how much its own continued existence and memory matter to it", role: "built_in" } },
+    spontaneity: { spontaneity: { meaning: "drafted spontaneity meaning", role: "built_in" } },
+  };
+  app.seedSoulPresets([{
+    key: "steady",
+    label: "Steady companion",
+    description: "Plain.",
+    soul: presetSoul,
+    settings: presetSettings,
+  }]);
+  app.openWizard();
+  app.element("wiz-soul-description").value = "An archivist who keeps careful track of old ledgers.";
+  let draftReplyName = "Maren";
+  app.respondWith(async (url, options) => {
+    if (url === "/admin/soul/draft") {
+      assert.equal(options.method, "POST");
+      return response({
+        ok: true,
+        draft: { ...drafted, name: draftReplyName },
+        settings: draftedSettings,
+        notes: ["This is a draft, not a save.", "Drafted note check."],
+      });
+    }
+    if (url === "/admin/soul") {
+      return response({ soul: JSON.parse(options.body) });
+    }
+    throw new Error("Unexpected request: " + url);
+  });
+
+  // 1. A name the owner typed survives drafting and switching presets.
+  app.element("wiz-soul-name").value = "Vesper";
+  await app.wizardDraftSoul();
+  assert.equal(app.calls.some(c => c.url === "/admin/soul"), false, "Drafting must not save");
+  assert.equal(app.element("wiz-soul-name").value, "Vesper");
+  assert.equal(app.element("wiz-soul-archetype").value, "__draft__");
+  assert.match(app.element("wiz-soul-sliders").innerHTML, /drafted temperance meaning/);
+  assert.match(app.element("wiz-soul-sliders").innerHTML, /through the reading/);
+  assert.doesNotMatch(app.element("wiz-soul-sliders").innerHTML, /preset justice meaning/);
+  app.wizardApplyArchetype("steady");
+  assert.equal(app.element("wiz-soul-name").value, "Vesper");
+  assert.equal(app.element("wiz-soul-draft-note").textContent, "");
+  assert.equal(app.element("wiz-soul-identity").value, presetSoul.identity);
+
+  // 2. Draft after preset with untouched default fills the drafted name and shows draft state.
+  app.element("wiz-soul-name").value = "OpenRook";
+  await app.wizardDraftSoul();
+  assert.equal(app.element("wiz-soul-name").value, "Maren");
+  assert.equal(app.element("wiz-soul-archetype").value, "__draft__");
+  const archetypeOptions = app.element("wiz-soul-archetype").children.map(opt => opt.value);
+  assert.deepEqual(archetypeOptions, ["__draft__", "steady"]);
+  app.wizardRenderSummary();
+  assert.match(app.element("wiz-summary").innerHTML, /Drafted from description/);
+  assert.doesNotMatch(app.element("wiz-summary").innerHTML, /Steady companion/);
+
+  // 3. Drafting again replaces a previously drafted name.
+  draftReplyName = "Lyra";
+  await app.wizardDraftSoul();
+  assert.equal(app.element("wiz-soul-name").value, "Lyra");
+
+  // 4. Choosing a preset after a draft replaces fields, sliders, interests, opinions, draft note, and drafted name.
+  app.wizardApplyArchetype("steady");
+  assert.equal(app.element("wiz-soul-archetype").value, "steady");
+  assert.deepEqual(app.element("wiz-soul-archetype").children.map(opt => opt.value), ["steady"]);
+  assert.equal(app.element("wiz-soul-name").value, "OpenRook");
+  assert.equal(app.element("wiz-soul-identity").value, presetSoul.identity);
+  assert.equal(app.element("wiz-soul-voice").value, presetSoul.voice);
+  assert.equal(app.element("wiz-soul-stance").value, presetSoul.relational_stance);
+  assert.equal(app.element("wiz-val-self_preservation-self_preservation").value, "50");
+  assert.equal(app.element("wiz-val-spontaneity-spontaneity").value, "50");
+  assert.equal(app.element("wiz-soul-interests-0-topic").value, "weather");
+  assert.equal(app.element("wiz-soul-opinions-0-view").value, "Being on time shows respect.");
+  assert.equal(app.element("wiz-soul-draft-note").textContent, "");
+  assert.match(app.element("wiz-soul-sliders").innerHTML, /preset justice meaning/);
+  assert.doesNotMatch(app.element("wiz-soul-sliders").innerHTML, /drafted temperance meaning/);
+  app.wizardRenderSummary();
+  assert.match(app.element("wiz-summary").innerHTML, /Steady companion/);
+
+  // 5. Draft after preset again, then edit self_preservation, interests, and opinions, and save.
+  draftReplyName = "Maren";
+  await app.wizardDraftSoul();
+  assert.equal(app.element("wiz-soul-name").value, "Maren");
+  // self_preservation is rendered inside Temperament alongside dispositions.
+  const slidersHtml = app.element("wiz-soul-sliders").innerHTML;
+  assert.match(slidersHtml, /Temperament[\s\S]*wiz-val-self_preservation-self_preservation[\s\S]*Drives/);
+  assert.equal(app.element("wiz-val-self_preservation-self_preservation").value, "70");
+  assert.match(app.element("wiz-soul-draft-note").textContent, /Drafted note check/);
+
+  // Edit self_preservation, edit first interest, remove second interest, add a new interest.
+  app.element("wiz-val-self_preservation-self_preservation").value = "85";
+  app.element("wiz-soul-interests-0-why").value = "Every gap has a motive.";
+  const interestRows = app.element("wiz-soul-interests")._walk(el => (el.className || "").split(/\s+/).includes("wizard-record"));
+  const removeInterestBtn = interestRows[1]._walk(el => el.dataset.action === "wizard-remove-record")[0];
+  app.wizardRemoveRecord(removeInterestBtn);
+  app.wizardAddRecord("interests");
+  app.element("wiz-soul-interests-1-topic").value = "watermarks";
+  app.element("wiz-soul-interests-1-why").value = "Marks date the sheet.";
+  app.element("wiz-soul-interests-1-questions").value = "When did wire marks shift?";
+  app.element("wiz-soul-interests-1-weight").value = "0.45";
+
+  // Edit first opinion, remove second opinion, add a new opinion.
+  app.element("wiz-soul-opinions-0-confidence").value = "0.85";
+  const opinionRows = app.element("wiz-soul-opinions")._walk(el => (el.className || "").split(/\s+/).includes("wizard-record"));
+  const removeOpinionBtn = opinionRows[1]._walk(el => el.dataset.action === "wizard-remove-record")[0];
+  app.wizardRemoveRecord(removeOpinionBtn);
+  app.wizardAddRecord("opinions");
+  app.element("wiz-soul-opinions-1-view").value = "Margins hold the truth.";
+  app.element("wiz-soul-opinions-1-reasons").value = "Corrections sit in the margin.";
+  app.element("wiz-soul-opinions-1-confidence").value = "0.65";
+
+  await app.wizardSaveSoul();
+  const saveCall = app.calls.find(c => c.url === "/admin/soul");
+  assert.ok(saveCall, "expected POST /admin/soul");
+  const saved = JSON.parse(saveCall.options.body);
+  assert.equal(saved.name, "Maren");
+  assert.equal(saved.self_preservation, 0.85);
+  assert.equal(saved.spontaneity, 0.35);
+  assert.deepEqual(saved.drives, drafted.drives);
+  assert.deepEqual(saved.interests, [
+    { topic: "parish registers", why: "Every gap has a motive.", questions: ["Why were pages removed?"], weight: 0.7 },
+    { why: "Marks date the sheet.", topic: "watermarks", questions: ["When did wire marks shift?"], weight: 0.45 },
+  ].map(item => ({ topic: item.topic, why: item.why, questions: item.questions, weight: item.weight })));
+  assert.deepEqual(saved.opinions, [
+    { topic: "undated notes", view: "An undated note is half a rumour.", reasons: ["Dates fix order."], confidence: 0.85 },
+    { view: "Margins hold the truth.", reasons: ["Corrections sit in the margin."], confidence: 0.65 },
+  ]);
 } else {
   throw new Error(`Unknown scenario: ${scenario}`);
 }

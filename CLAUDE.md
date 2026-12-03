@@ -160,7 +160,7 @@ its own choice.
   randomness and freezes it in the `TurnDecision`, so the turn replays exactly; `decide` never draws, and
   replay and the counterfactual rebuild the decision from the stored record (`decide_from_record`). Research
   mode uses the seeded draw (`draw_source` `seed`) so studies repeat; tests inject the draw (pipelines draw
-  zeros, recorded `test-zeros`); `spontaneity` absent means 0.5.
+  zeros, recorded `test-zeros`); `spontaneity` and `self_preservation` absent each mean 0.5 (`self_preservation` is carried on `Personality` and authored in setup; pricing uses it in a later task).
 - Every authored value and trait counts. The reading lists, per component, each value (by name) and trait
   (`trait:name`) it touches in `value_effects`, with one line of meaning for each (soul `meanings`, else
   `config/glossary.yaml`, else none); the decision weighs effects by authored strength. Do not add a parallel
@@ -222,7 +222,7 @@ its own choice.
   or below), each further sitting closes part of what is left to full confidence (`FAST_REPEAT`), a sitting
   against it takes `FAST_COUNTER` reduced by the record's `standing` (its strength and the sittings behind it;
   an authored record counts as `AUTHORED_SITTINGS`), and a record weakened to `FAST_REMOVE` is removed. Slow
-  lane (values, traits, dispositions, drive baselines): more than 1.0 evidence mass, so at least two sittings,
+  lane (values, traits, dispositions including `self_preservation`, drive baselines): more than 1.0 evidence mass, so at least two sittings,
   at most `SLOW_STEP` a step; a digest cannot add a disposition. Keep it continuous: no counter other than
   counting separate sittings.
 - A sitting is one conversation from start to end (the pipeline names it; learning intake in a chat carries the
@@ -440,7 +440,10 @@ a made decision); having done something only makes it worth less, and that fades
 
 - The owner differs from other people only by owning settings and tool permissions. What the owner writes or
   uploads reaches the character as experience it may take or leave.
-- A personality is authored once. Settings shows the living character read-only (born as, now). A new
+- A personality is authored once. Setup wizards (terminal and browser) can start from presets or draft a
+  personality from a description (`POST /admin/soul/draft`, `config/prompts/soul_from_description.md`),
+  writing `self_preservation`, `spontaneity`, drives, and two or three starting interests and opinions for the
+  owner to edit, delete or add before creating the character. Settings shows the living character read-only (born as, now, including `self_preservation`, `spontaneity`, starting interests and opinions). A new
   character is a new life: `POST /admin/character/replace` (confirmation `REPLACE`) archives the current one
   whole under `<data_dir>/archives/` first and archives can be restored (`RESTORE`); nothing is deleted.
   `POST /admin/soul` is refused with 409 once the character has lived. Nothing may run while files move

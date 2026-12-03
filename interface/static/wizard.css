@@ -56,6 +56,10 @@
 .wizard-record { background: var(--surface-2); border: 1px solid var(--border); border-radius: var(--radius-sm); display: flex; flex-direction: column; gap: 0.25rem; margin-bottom: 0.625rem; padding: 0.625rem 0.75rem; }
 .wizard-record textarea { min-height: 3rem; }
 .wizard-skip { margin-left: auto; }
+.wizard-draft { background: var(--surface-2); border: 1px solid var(--border); border-radius: var(--radius-sm); padding: 0.625rem 0.75rem; }
+.wizard-draft textarea { min-height: 3.5rem; background: var(--surface); }
+.wizard-draft-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 0.625rem; margin-top: 0.5rem; }
+.wizard-draft-actions small { color: var(--text-dim); flex: 1; }
 .wizard-tabs { display: flex; gap: 0.25rem; margin-bottom: 0.875rem; border-bottom: 1px solid var(--border); }
 .wizard-tab { padding: 0.625rem 0.875rem; background: transparent; color: var(--text-dim); border: none; border-bottom: 0.125rem solid transparent; cursor: pointer; font-family: var(--font); font-size: 0.8125rem; font-weight: 500; }
 .wizard-tab:hover { color: var(--text); }

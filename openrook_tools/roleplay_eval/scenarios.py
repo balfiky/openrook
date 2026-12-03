@@ -130,7 +130,7 @@ def profile(kind: str, seed: int) -> dict:
         from pathlib import Path
         import yaml
         shipped = yaml.safe_load((Path(__file__).parents[2] / "config" / "soul.yaml").read_text(encoding="utf-8"))["soul"]
-        data.update({key: shipped[key] for key in ("spontaneity", "interests", "opinions")})
+        data.update({key: shipped[key] for key in ("self_preservation", "spontaneity", "interests", "opinions")})
     return data
 
 

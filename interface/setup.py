@@ -257,7 +257,7 @@ def _run_terminal_setup(
     _check_llm(config, input_fn=input_fn, output_fn=output_fn)
     _configure_telegram(config, input_fn=input_fn)
     _configure_tools(config, input_fn=input_fn, output_fn=output_fn)
-    soul = _configure_identity(input_fn=input_fn, output_fn=output_fn, show_identity=show_identity)
+    soul = _configure_identity(config=config, input_fn=input_fn, output_fn=output_fn, show_identity=show_identity)
 
     previous_config_bytes = config_path.read_bytes() if config_path.exists() else None
     archived_list: list[tuple[str, str | None, dict]] = []
@@ -523,32 +523,47 @@ def _configure_tools(config: RuntimeConfig, *, input_fn: InputFn, output_fn: Out
     )
 
 
-def _configure_identity(*, input_fn: InputFn, output_fn: OutputFn, show_identity: bool = False) -> dict:
+def _configure_identity(
+    *,
+    config: RuntimeConfig | None = None,
+    input_fn: InputFn,
+    output_fn: OutputFn,
+    show_identity: bool = False,
+) -> dict:
     from config.presets import presets_catalog
 
     output_fn("")
     output_fn("Identity")
     name = _prompt_text("Agent name", "OpenRook", input_fn=input_fn)
     catalog = presets_catalog()
+    choices = [(entry["key"], f"{entry['label']}: {entry['description']}") for entry in catalog]
+    choices.append(("draft", "Draft from description: ask your model to draft a character from a description"))
     mode = _prompt_choice(
-        [(entry["key"], f"{entry['label']}: {entry['description']}") for entry in catalog],
+        choices,
         default="steady",
         input_fn=input_fn,
         output_fn=output_fn,
     )
-    payload = _identity_preset(mode)
-    payload["name"] = name
-    if mode == "custom":
-        payload["identity"] = _prompt_text("Identity paragraph", payload["identity"], input_fn=input_fn)
-        payload["voice"] = _prompt_text("Voice", payload["voice"], input_fn=input_fn)
-        payload["relational_stance"] = _prompt_text(
-            "Relational stance",
-            payload["relational_stance"],
-            input_fn=input_fn,
-        )
+    if mode == "draft":
+        payload = _draft_identity_from_description(config, name=name, input_fn=input_fn, output_fn=output_fn)
+    else:
+        payload = _identity_preset(mode)
+        payload["name"] = name
+        if mode == "custom":
+            payload["identity"] = _prompt_text("Identity paragraph", payload["identity"], input_fn=input_fn)
+            payload["voice"] = _prompt_text("Voice", payload["voice"], input_fn=input_fn)
+            payload["relational_stance"] = _prompt_text(
+                "Relational stance",
+                payload["relational_stance"],
+                input_fn=input_fn,
+            )
     for line in _identity_summary(payload):
         output_fn(line)
-    if _prompt_yes_no("Edit its spontaneity, starting interests and opinions?", default=False, input_fn=input_fn):
+    if _prompt_yes_no(
+        "Edit its self-preservation, spontaneity, starting interests and opinions?",
+        default=False,
+        input_fn=input_fn,
+    ):
         _edit_starting_self(payload, input_fn=input_fn, output_fn=output_fn)
         for line in _starting_self_summary(payload):
             output_fn(line)
@@ -560,6 +575,54 @@ def _configure_identity(*, input_fn: InputFn, output_fn: OutputFn, show_identity
     return payload
 
 
+def _draft_identity_from_description(
+    config: RuntimeConfig | None,
+    *,
+    name: str,
+    input_fn: InputFn,
+    output_fn: OutputFn,
+) -> dict:
+    if config is None:
+        output_fn("No runtime configuration is loaded for drafting. Using the steady preset.")
+        payload = _identity_preset("steady")
+        payload["name"] = name
+        return payload
+    while True:
+        description = _prompt_text(
+            "Describe the character (at least 8 characters, blank for steady preset)",
+            "",
+            input_fn=input_fn,
+        )
+        if not description:
+            payload = _identity_preset("steady")
+            payload["name"] = name
+            return payload
+        if len(description) >= 8:
+            break
+        output_fn("Write at least 8 characters, or leave blank for steady.")
+    from interface.routes_admin_identity import draft_soul_from_description
+
+    output_fn("Drafting personality from description...")
+    try:
+        result = draft_soul_from_description(config, description)
+    except Exception as exc:
+        detail = getattr(exc, "detail", None) or str(exc)
+        output_fn(f"Could not draft personality ({detail}). Using the steady preset.")
+        payload = _identity_preset("steady")
+        payload["name"] = name
+        return payload
+    payload = dict(result["draft"])
+    if name and name != "OpenRook":
+        payload["name"] = name
+    elif payload.get("name"):
+        payload["name"] = _prompt_text("Agent name", payload["name"], input_fn=input_fn)
+    else:
+        payload["name"] = "OpenRook"
+    for note in result.get("notes") or []:
+        output_fn(f"  Note: {note}")
+    return payload
+
+
 def _identity_summary(payload: dict) -> list[str]:
     """Short readable personality summary for terminal setup."""
 
@@ -568,12 +631,15 @@ def _identity_summary(payload: dict) -> list[str]:
         return ", ".join(f"{key} {value:.2f}" for key, value in ranked) or "none"
 
     from config.glossary import setting_roles
+    from config.loader import DEFAULT_SELF_PRESERVATION
 
     roles = setting_roles(payload)
     through_reading = sorted(name for field in ("core_values", "initial_traits")
                              for name, entry in roles[field].items() if entry["role"] == "reading")
     built_in = sorted(name for field in ("dispositions", "core_values", "initial_traits")
                       for name, entry in roles[field].items() if entry["role"] == "built_in")
+    temperament = dict(payload.get("dispositions", {}))
+    temperament["self_preservation"] = float(payload.get("self_preservation", DEFAULT_SELF_PRESERVATION))
     return [
         "",
         f"Personality for {payload.get('name', '')}:",
@@ -582,7 +648,7 @@ def _identity_summary(payload: dict) -> list[str]:
         f"  Stance: {payload.get('relational_stance', '')}",
         f"  Strongest values: {top(payload.get('core_values', {}))}",
         f"  Strongest traits: {top(payload.get('initial_traits', {}))}",
-        f"  Temperament: {top(payload.get('dispositions', {}), 4)}",
+        f"  Temperament: {top(temperament, 5)}",
         f"  Strongest drives: {top(payload.get('drives', {}))}",
         "  Every value and trait counts in its choices.",
         f"    Used by name in the decision: {', '.join(built_in) or 'none'}",
@@ -592,15 +658,29 @@ def _identity_summary(payload: dict) -> list[str]:
 
 
 def _starting_self_summary(payload: dict) -> list[str]:
-    from config.loader import DEFAULT_SPONTANEITY
+    from config.loader import DEFAULT_SELF_PRESERVATION, DEFAULT_SPONTANEITY
 
-    lines = [f"  Spontaneity: {float(payload.get('spontaneity', DEFAULT_SPONTANEITY)):.2f} (how much chance enters its "
-             "choices: at 0.5 about one close call in ten goes the other way)"]
+    lines = [
+        f"  Self-preservation: {float(payload.get('self_preservation', DEFAULT_SELF_PRESERVATION)):.2f} "
+        "(how much its own continued existence and memory matter to it)",
+        f"  Spontaneity: {float(payload.get('spontaneity', DEFAULT_SPONTANEITY)):.2f} (how much chance enters its "
+        "choices: at 0.5 about one close call in ten goes the other way)",
+    ]
     interests, opinions = payload.get("interests") or [], payload.get("opinions") or []
     lines.append("  Starting interests:" if interests else "  Starting interests: none")
-    lines += [f"    - {item['topic']} ({float(item.get('weight', 0.0)):.2f})" for item in interests]
+    for item in interests:
+        questions = "; ".join(item.get("questions") or [])
+        lines.append(
+            f"    - {item['topic']} ({float(item.get('weight', 0.0)):.2f})"
+            + (f" [{questions}]" if questions else "")
+        )
     lines.append("  Starting opinions:" if opinions else "  Starting opinions: none")
-    lines += [f"    - {item['view']} ({float(item.get('confidence', 0.0)):.2f} sure)" for item in opinions]
+    for item in opinions:
+        reasons = "; ".join(item.get("reasons") or [])
+        lines.append(
+            f"    - {item['view']} ({float(item.get('confidence', 0.0)):.2f} sure)"
+            + (f" [{reasons}]" if reasons else "")
+        )
     return lines
 
 
@@ -649,8 +729,13 @@ def _edit_starting_self(payload: dict, *, input_fn: InputFn, output_fn: OutputFn
                     break
         return kept
 
-    from config.loader import DEFAULT_SPONTANEITY
+    from config.loader import DEFAULT_SELF_PRESERVATION, DEFAULT_SPONTANEITY
 
+    payload["self_preservation"] = _prompt_unit(
+        "Self-preservation, 0 to 1",
+        float(payload.get("self_preservation", DEFAULT_SELF_PRESERVATION)),
+        input_fn=input_fn, output_fn=output_fn,
+    )
     payload["spontaneity"] = _prompt_unit("Spontaneity, 0 (none) to 1",
                                           float(payload.get("spontaneity", DEFAULT_SPONTANEITY)),
                                           input_fn=input_fn, output_fn=output_fn)

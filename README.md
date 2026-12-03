@@ -27,8 +27,9 @@ Character choice belongs to the runtime's versioned willingness policy (`willing
 Perception estimates meaning and request consequences; a pure utility calculation
 uses authored dispositions, values, resources, trust and relationship history to
 commit a continuous stance and separate grants for each request component.
-Pride, patience, forgiveness and assertiveness are editable in Settings and
-`soul.yaml`. The shipped seed declines degrading-role requests in the offline
+Pride, patience, forgiveness, assertiveness, `self_preservation` and `spontaneity` are
+authored in the setup wizards (either from presets or drafted from a description with
+starting interests and opinions) and stored in `soul.yaml`. The shipped seed declines degrading-role requests in the offline
 32-seed transcript probe; owners can author deferential characters. Courtesy,
 bluntness and swearing are personality choices.
 

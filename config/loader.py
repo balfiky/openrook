@@ -215,6 +215,7 @@ class ContagionDetectionConfig:
     ellipsis_valence: float = -0.05
 
 
+DEFAULT_SELF_PRESERVATION = 0.5  # default for a file or character without the setting
 DEFAULT_SPONTANEITY = 0.5        # the same default the decision uses for a character without the setting
 DEFAULT_INTEREST_WEIGHT = 0.5    # an authored interest that states no weight
 DEFAULT_OPINION_CONFIDENCE = 0.5  # an authored opinion that does not say how sure
@@ -241,6 +242,8 @@ class SoulConfig:
     core_values: dict[str, float] = field(default_factory=dict)
     initial_traits: dict[str, float] = field(default_factory=dict)
     drives: dict[str, float] = field(default_factory=dict)
+    # How much its own continued existence and memory matter to it, 0..1.
+    self_preservation: float = DEFAULT_SELF_PRESERVATION
     # How much chance enters its choices, 0..1. A file without it takes the documented default.
     spontaneity: float = DEFAULT_SPONTANEITY
     # Starting interests: {topic, why, questions, weight}. Starting opinions: {topic, view, reasons, confidence}.
@@ -256,7 +259,8 @@ class SoulConfig:
             raise ValueError("character_seed must be an integer")
         self.dispositions = canonical_dispositions(self.dispositions, self.initial_traits)
         self.schema_version = 2
-        for mapping in (self.core_values, self.initial_traits, self.drives, {"spontaneity": self.spontaneity}):
+        for mapping in (self.core_values, self.initial_traits, self.drives,
+                        {"self_preservation": self.self_preservation, "spontaneity": self.spontaneity}):
             for key, value in mapping.items():
                 if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value) or not 0 <= value <= 1:
                     raise ValueError(f"Soul weight {key!r} must be finite and in [0, 1]")
@@ -283,9 +287,13 @@ def _lines(value: object, limit: int = 500) -> list[str]:
 def _strength(value: object, default: float, name: str) -> float:
     if value is None:
         return default
-    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value) or not 0 <= value <= 1:
+    try:
+        num = float(value) if not isinstance(value, bool) and isinstance(value, (int, float)) else math.nan
+    except OverflowError:
+        num = math.nan
+    if not math.isfinite(num) or not 0 <= num <= 1:
         raise ValueError(f"Soul {name} must be finite and in [0, 1]")
-    return float(value)
+    return num
 
 
 def canonical_interests(items: object) -> list[dict]:
@@ -564,6 +572,7 @@ def load_config(config_dir: str | Path | None = None) -> OpenRookConfig:
             core_values=dict(soul_data.get("core_values", cfg.soul.core_values)),
             initial_traits=dict(soul_data.get("initial_traits", cfg.soul.initial_traits)),
             drives=dict(soul_data.get("drives", {})),
+            self_preservation=soul_data.get("self_preservation", DEFAULT_SELF_PRESERVATION),
             spontaneity=soul_data.get("spontaneity", DEFAULT_SPONTANEITY),
             interests=list(soul_data.get("interests") or []),
             opinions=list(soul_data.get("opinions") or []),

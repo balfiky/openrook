@@ -310,6 +310,79 @@ def test_brand_new_install_can_complete_browser_setup_and_ends_with_owner_token(
         assert token not in authed_cfg.text
 
 
+def test_setup_window_allows_soul_draft_without_token_and_refuses_after_setup(monkeypatch, tmp_path):
+    cfg_path, _ = _setup_app(
+        monkeypatch,
+        tmp_path,
+        api_key="",
+        owner_token="",
+        llm_backend="auto",
+        llm_base_url="",
+        llm_model="",
+        setup_done=False,
+    )
+
+    class _DraftBackend:
+        def generate(self, system_prompt: str, user_message: str, **kwargs) -> str:
+            return json.dumps({
+                "schema_version": 2,
+                "character_seed": 0,
+                "name": "Maren",
+                "identity": "A quiet archivist.",
+                "voice": "Plain.",
+                "relational_stance": "Equals.",
+                "growth_policy": "Values hold steady.",
+                "likes": ["old books"],
+                "dislikes": ["haste"],
+                "boundaries": ["Be honest."],
+                "core_values": {"honesty": 0.9},
+                "initial_traits": {"calm": 0.8},
+                "dispositions": {"pride": 0.6, "patience": 0.7, "forgiveness": 0.5, "assertiveness": 0.6},
+                "self_preservation": 0.7,
+                "spontaneity": 0.4,
+                "drives": {"curiosity": 0.7},
+                "interests": [],
+                "opinions": [],
+            })
+
+        def close(self) -> None:
+            return None
+
+    monkeypatch.setattr(interface_api, "create_llm_backend", lambda _cfg: _DraftBackend())
+
+    with TestClient(app) as client:
+        assert RuntimeConfig.from_yaml(str(cfg_path)).owner_token == ""
+        save_llm = client.post(
+            "/admin/config",
+            json={
+                "llm_backend": "openai_compatible",
+                "llm_base_url": "http://localhost:11434/v1",
+                "llm_model": "local-model",
+            },
+        )
+        assert save_llm.status_code == 200
+        draft_res = client.post(
+            "/admin/soul/draft",
+            json={"description": "A quiet archivist who cares about ledgers."},
+        )
+        assert draft_res.status_code == 200
+        assert draft_res.json()["draft"]["name"] == "Maren"
+
+        finished = client.post(
+            "/admin/config",
+            json={"setup_completed": True, "consent_acknowledged": True},
+        )
+        assert finished.status_code == 200
+        token = finished.json().get("generated_owner_token", "")
+        assert token and RuntimeConfig.from_yaml(str(cfg_path)).owner_token == token
+
+        refused = client.post(
+            "/admin/soul/draft",
+            json={"description": "A quiet archivist who cares about ledgers."},
+        )
+        assert refused.status_code == 401
+
+
 def test_cli_setup_generates_owner_token_and_shows_it_once(tmp_path):
     cfg_path = tmp_path / "runtime_config.yaml"
     answers = ["", "2", "", "", "local-test-model", "n", "n", "n", "Wren", "2", ""]

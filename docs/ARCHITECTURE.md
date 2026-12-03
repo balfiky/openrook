@@ -57,7 +57,8 @@ when needed → persistence writes state back.
 Per-user locking and bounded queues provide backpressure. Runtime configuration
 comes from `runtime_config.yaml`; birth personality comes from `config/soul.yaml`
 or `$OPENROOK_CONFIG_DIR/soul.yaml`. Missing fields stay empty; `values_seed.yaml`
-is not merged. The soul may state `spontaneity` (0 to 1; 0.5 when absent), starting
+is not merged. The soul may state `self_preservation` (0 to 1; 0.5 when absent; moves in
+the slow lane as temperament does), `spontaneity` (0 to 1; 0.5 when absent), starting
 `interests` and `opinions`, and the owner's own one-line `meanings` of values and
 traits ([Phase 3](development/phase3-whole-personality.md)). Shared Life History
 materializes the accepted soul once, starting interests and opinions included, and retains
@@ -816,6 +817,10 @@ gates.
 
 The web UI includes a first-run setup wizard, a quick settings drawer,
 and a full-screen `/admin` operator console linked from the chat header.
+Both the browser wizard and terminal setup (`openrook-setup`) can draft a starting
+personality (including `self_preservation`, `spontaneity`, drives, starting interests
+and starting opinions) from a description via `POST /admin/soul/draft` and let the
+owner edit, delete or add entries before creating the character.
 All three surfaces use the same `RuntimeConfig` and runtime factories as
 the rest of the app. Operational instructions live in
 [DEPLOYMENT_AND_ADMIN.md](DEPLOYMENT_AND_ADMIN.md).

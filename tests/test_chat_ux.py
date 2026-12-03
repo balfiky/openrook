@@ -30,6 +30,7 @@ pytestmark = pytest.mark.skipif(shutil.which("node") is None, reason="Node is no
     "wizard_finish_stores_and_shows_owner_token",
     "owner_route_never_falls_back_to_chat_token",
     "drawer_open_wizard_on_lived_character_enters_replace_flow",
+    "wizard_draft_edits_self_preservation_interests_and_opinions",
 ])
 def test_chat_feedback_and_actions(scenario):
     harness = Path(__file__).with_name("chat_ux.mjs")

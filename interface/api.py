@@ -598,7 +598,8 @@ class AdminSoulUpdateRequest(BaseModel):
     core_values: dict[str, float] = Field(default_factory=dict)
     initial_traits: dict[str, float] = Field(default_factory=dict)
     drives: dict[str, float] = Field(default_factory=dict)
-    # How much chance enters its choices. The same documented default as a file without the setting.
+    # How much its own continued existence and memory matter to it, and how much chance enters choices.
+    self_preservation: float = Field(default=0.5, ge=0.0, le=1.0)
     spontaneity: float = Field(default=0.5, ge=0.0, le=1.0)
     # Starting interests ({topic, why, questions, weight}) and opinions ({topic, view, reasons, confidence}).
     interests: list[dict] = Field(default_factory=list, max_length=12)
@@ -619,6 +620,13 @@ class AdminSoulUpdateRequest(BaseModel):
             self.opinions = canonical_opinions(self.opinions)
         self.schema_version = 2
         return self
+
+    @field_validator("self_preservation", "spontaneity", mode="before")
+    @classmethod
+    def _reject_bool_unit(cls, value):
+        if isinstance(value, bool):
+            raise ValueError("Setting must be a number in [0, 1], not a boolean")
+        return value
 
     @field_validator("name")
     @classmethod

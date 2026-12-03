@@ -13,6 +13,7 @@ import base64
 import copy
 import hashlib
 import json
+import math
 import os
 from pathlib import Path
 
@@ -54,21 +55,146 @@ async def admin_draft_soul(req: api_mod.AdminSoulDraftRequest) -> dict:
     before saving.
     """
     config = api_mod._load_runtime_config()
+    try:
+        return draft_soul_from_description(config, req.description)
+    except JSONResponseError as exc:
+        return exc.response
+
+
+class JSONResponseError(Exception):
+    def __init__(self, response: JSONResponse, message: str = "") -> None:
+        if not message:
+            try:
+                body = json.loads(response.body.decode("utf-8"))
+                if isinstance(body, dict):
+                    llm_err = body.get("llm_error")
+                    message = (
+                        (llm_err.get("message") if isinstance(llm_err, dict) else "")
+                        or str(body.get("detail") or "")
+                    ).strip()
+            except Exception:
+                message = ""
+        super().__init__(message or f"HTTP {response.status_code}")
+        self.response = response
+
+
+_DRAFT_DRIVE_KEYS = (
+    "curiosity", "competence", "autonomy", "continuity", "repair", "attachment", "caution",
+)
+
+
+def _is_valid_unit(value: object) -> bool:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return False
+    try:
+        num = float(value)
+    except OverflowError:
+        return False
+    return math.isfinite(num) and 0.0 <= num <= 1.0
+
+
+def _sanitize_soul_draft(payload: dict) -> tuple[dict, list[str]]:
+    from config.loader import (
+        DEFAULT_SELF_PRESERVATION,
+        DEFAULT_SPONTANEITY,
+        canonical_interests,
+        canonical_opinions,
+    )
+
+    cleaned = dict(payload)
+    notes: list[str] = []
+
+    for field, default in (
+        ("self_preservation", DEFAULT_SELF_PRESERVATION),
+        ("spontaneity", DEFAULT_SPONTANEITY),
+    ):
+        if field not in cleaned or cleaned[field] is None:
+            cleaned[field] = default
+            notes.append(f"Drafted {field} was missing and fell back to {default:.1f}.")
+        elif not _is_valid_unit(cleaned[field]):
+            cleaned[field] = default
+            notes.append(f"Drafted {field} was invalid and fell back to {default:.1f}.")
+        else:
+            cleaned[field] = float(cleaned[field])
+
+    if "drives" not in cleaned or cleaned.get("drives") is None:
+        cleaned["drives"] = {key: 0.5 for key in _DRAFT_DRIVE_KEYS}
+        notes.append("Drafted drives were missing and fell back to 0.5.")
+    elif not isinstance(cleaned.get("drives"), dict):
+        cleaned["drives"] = {key: 0.5 for key in _DRAFT_DRIVE_KEYS}
+        notes.append("Drafted drives were invalid and fell back to 0.5.")
+    else:
+        raw_drives = cleaned["drives"]
+        if len(raw_drives) > 32 or any(len(str(key).strip()) > 64 for key in raw_drives):
+            cleaned["drives"] = {key: 0.5 for key in _DRAFT_DRIVE_KEYS}
+            notes.append("Drafted drives exceeded allowed limits and fell back to 0.5.")
+        else:
+            drives: dict[str, float] = {}
+            invalid_drives: list[str] = []
+            for key, value in raw_drives.items():
+                name = str(key).strip()
+                if not name:
+                    continue
+                if _is_valid_unit(value):
+                    drives[name] = float(value)
+                else:
+                    drives[name] = 0.5
+                    invalid_drives.append(name)
+            for key in _DRAFT_DRIVE_KEYS:
+                drives.setdefault(key, 0.5)
+            if len(drives) > 32:
+                cleaned["drives"] = {key: 0.5 for key in _DRAFT_DRIVE_KEYS}
+                notes.append("Drafted drives exceeded allowed limits and fell back to 0.5.")
+            else:
+                if invalid_drives:
+                    notes.append(
+                        f"Drafted drive value(s) ({', '.join(invalid_drives)}) were invalid and fell back to 0.5."
+                    )
+                cleaned["drives"] = drives
+
+    for field, validator, label in (
+        ("interests", canonical_interests, "starting interests"),
+        ("opinions", canonical_opinions, "starting opinions"),
+    ):
+        if field not in cleaned or cleaned[field] is None:
+            cleaned[field] = []
+            notes.append(f"Drafted {label} were missing and left empty.")
+            continue
+        raw_items = cleaned[field]
+        try:
+            parsed = validator(raw_items)
+        except (ValueError, TypeError, OverflowError):
+            cleaned[field] = []
+            notes.append(f"Drafted {label} failed validation and were left empty.")
+            continue
+        if isinstance(raw_items, (list, tuple)) and len(raw_items) > 0 and not parsed:
+            cleaned[field] = []
+            notes.append(f"Drafted {label} failed validation and were left empty.")
+        else:
+            cleaned[field] = parsed
+
+    return cleaned, notes
+
+
+def draft_soul_from_description(config: RuntimeConfig, description: str) -> dict:
+    """Ask the configured model to draft a starting personality without saving it."""
+    from config.glossary import setting_roles
+
     prompt_template = _load_soul_draft_prompt()
     if not prompt_template:
         raise HTTPException(
             status_code=500,
             detail="Soul draft prompt template not found in config/prompts/.",
         )
-    system_prompt = prompt_template.replace("{{description}}", req.description)
     backend = None
     try:
         backend = api_mod.create_llm_backend(config)
-        raw = backend.generate(system_prompt, req.description)
+        raw = backend.generate(prompt_template, description)
     except Exception as exc:  # pragma: no cover - depends on provider
         payload = llm_error_payload(exc, config)
         if payload is not None:
-            return JSONResponse(status_code=503, content=payload)
+            message = str(payload.get("detail") or (payload.get("llm_error") or {}).get("message") or "")
+            raise JSONResponseError(JSONResponse(status_code=503, content=payload), message) from exc
         raise HTTPException(
             status_code=502,
             detail=api_mod._redact_error(
@@ -80,8 +206,14 @@ async def admin_draft_soul(req: api_mod.AdminSoulDraftRequest) -> dict:
         if close:
             close()
     payload = _parse_soul_draft_json(raw)
+    if not isinstance(payload, dict):
+        raise HTTPException(
+            status_code=502,
+            detail="LLM did not return a JSON object for the soul draft.",
+        )
     try:
-        draft = api_mod.AdminSoulUpdateRequest.model_validate(payload)
+        cleaned, validation_notes = _sanitize_soul_draft(payload)
+        draft = api_mod.AdminSoulUpdateRequest.model_validate(cleaned)
     except Exception as exc:
         raise HTTPException(
             status_code=502,
@@ -89,13 +221,21 @@ async def admin_draft_soul(req: api_mod.AdminSoulDraftRequest) -> dict:
                 f"LLM draft did not match the soul schema: {exc}", config,
             ),
         )
+    draft_data = draft.model_dump()
     return {
         "ok": True,
-        "draft": draft.model_dump(),
+        "draft": draft_data,
+        "settings": setting_roles({
+            "core_values": draft_data.get("core_values", {}),
+            "initial_traits": draft_data.get("initial_traits", {}),
+            "dispositions": draft_data.get("dispositions", {}),
+            "meanings": draft_data.get("meanings", {}),
+        }),
         "backend": config.llm_backend,
         "notes": [
-            "This is a draft, not a save. Review the fields and press Save Identity to commit.",
+            "This is a draft, not a save. Review the fields and create the character to commit.",
             "LLM-authored drafts may drift from the description on second reading; edit anything that feels off.",
+            *validation_notes,
         ],
     }
 
@@ -311,7 +451,7 @@ def _parse_soul_draft_json(raw: str) -> dict:
 
 # Fields a personality file may leave out. The identity routes write and return them only when
 # they are stated, so a file without them is never given values its owner did not write.
-_OPTIONAL_SOUL_FIELDS = ("spontaneity", "interests", "opinions", "meanings")
+_OPTIONAL_SOUL_FIELDS = ("self_preservation", "spontaneity", "interests", "opinions", "meanings")
 
 # What a save carries over from the file in use when the request does not state it.
 _CARRIED_SOUL_FIELDS = (*_OPTIONAL_SOUL_FIELDS, "core_values", "initial_traits", "drives", "dispositions")
@@ -365,7 +505,7 @@ _SOUL_FIELDS = {
     "boundaries",
     "core_values",
     "initial_traits", "drives",
-    "spontaneity", "interests", "opinions", "meanings",
+    "self_preservation", "spontaneity", "interests", "opinions", "meanings",
 }
 
 
@@ -574,7 +714,7 @@ def _admin_soul_payload(
                 "Active chat sessions were rebuilt; their stored developed self is retained."
             )
     from config.glossary import setting_roles
-    from config.loader import DEFAULT_SPONTANEITY, _DEFAULT_CONFIG_DIR
+    from config.loader import DEFAULT_SELF_PRESERVATION, DEFAULT_SPONTANEITY, _DEFAULT_CONFIG_DIR
 
     # The file in use (the active runtime configuration's), not the environment's default.
     stated = set(_stated_soul(_soul_path_in_use(path or api_mod._soul_yaml_path())))
@@ -603,7 +743,13 @@ def _admin_soul_payload(
             **{field: copy.deepcopy(getattr(soul, field)) for field in _OPTIONAL_SOUL_FIELDS if field in stated},
         },
         # What a file that leaves the optional fields out is taken to say.
-        "defaults": {"spontaneity": DEFAULT_SPONTANEITY, "interests": [], "opinions": [], "meanings": {}},
+        "defaults": {
+            "self_preservation": DEFAULT_SELF_PRESERVATION,
+            "spontaneity": DEFAULT_SPONTANEITY,
+            "interests": [],
+            "opinions": [],
+            "meanings": {},
+        },
         # Each setting's one-line meaning, and whether the decision uses it by name or through the reading.
         "settings": setting_roles({"core_values": soul.core_values, "initial_traits": soul.initial_traits,
                                    "dispositions": soul.dispositions, "meanings": soul.meanings}),

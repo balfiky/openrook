@@ -35,13 +35,30 @@ function bornAs(soul) {
   if (soul.identity) card.append(el("p", "", soul.identity));
   if (soul.voice) card.append(el("p", "muted", "Voice: " + soul.voice));
   if (soul.relational_stance) card.append(el("p", "muted", "Toward people: " + soul.relational_stance));
+  const bornDispositions = Object.assign(
+    {},
+    soul.dispositions || {},
+    {
+      self_preservation: soul.self_preservation === undefined ? 0.5 : soul.self_preservation,
+      spontaneity: soul.spontaneity === undefined ? 0.5 : soul.spontaneity,
+    }
+  );
   addAll(card, [
     lines("Values", soul.core_values),
     lines("Traits", soul.initial_traits),
-    lines("Dispositions", soul.dispositions),
+    lines("Dispositions", bornDispositions),
     lines("Drives", soul.drives),
-    records("Starting interests", soul.interests, (item) => item.topic + (item.why ? " - " + item.why : "")),
-    records("Starting opinions", soul.opinions, (item) => item.topic + ": " + item.view),
+    records("Starting interests", soul.interests, (item) =>
+      item.topic
+      + (typeof item.weight === "number" ? " (" + item.weight.toFixed(2) + ")" : "")
+      + (item.why ? " - " + item.why : "")
+      + (item.questions && item.questions.length ? " [Questions: " + item.questions.join("; ") + "]" : "")
+    ),
+    records("Starting opinions", soul.opinions, (item) =>
+      item.topic + ": " + item.view
+      + (typeof item.confidence === "number" ? " (" + item.confidence.toFixed(2) + ")" : "")
+      + (item.reasons && item.reasons.length ? " [Reasons: " + item.reasons.join("; ") + "]" : "")
+    ),
   ]);
   if (soul.likes && soul.likes.length) card.append(el("p", "muted", "Likes: " + soul.likes.join(", ")));
   if (soul.dislikes && soul.dislikes.length) card.append(el("p", "muted", "Dislikes: " + soul.dislikes.join(", ")));
@@ -57,10 +74,18 @@ function nowCard(now) {
     return card;
   }
   card.append(el("p", "muted", "What it has become through experience (revision " + (now.revision ?? 0) + "). It develops by itself; this page cannot edit it."));
+  const nowDispositions = Object.assign(
+    {},
+    now.dispositions || {},
+    {
+      self_preservation: now.self_preservation === undefined ? 0.5 : now.self_preservation,
+      spontaneity: now.spontaneity === undefined ? 0.5 : now.spontaneity,
+    }
+  );
   addAll(card, [
     lines("Values", now.values),
     lines("Traits", now.traits),
-    lines("Dispositions", now.dispositions),
+    lines("Dispositions", nowDispositions),
     lines("Drives", now.drives),
     records("Opinions", now.opinions, (item) => item.name + ": " + item.proposition
       + (typeof item.confidence === "number" ? " (" + item.confidence.toFixed(2) + ")" : "")),

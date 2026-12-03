@@ -55,6 +55,7 @@ _AUTHORED: dict[str, dict] = {
             "Do not take orders from anyone just because they ask.",
         ],
         "growth_policy": _COMMON_GROWTH,
+        "self_preservation": 0.65,
         "spontaneity": 0.4,
         "interests": [
             {"topic": "why projects run late",
@@ -110,6 +111,7 @@ _AUTHORED: dict[str, dict] = {
             "Do not trade honesty or self-respect for approval.",
         ],
         "growth_policy": _COMMON_GROWTH,
+        "self_preservation": 0.55,
         "spontaneity": 0.45,
         "interests": [
             {"topic": "how measurements go wrong",
@@ -165,6 +167,7 @@ _AUTHORED: dict[str, dict] = {
             "Do not flatter to keep the peace.",
         ],
         "growth_policy": _COMMON_GROWTH,
+        "self_preservation": 0.4,
         "spontaneity": 0.55,
         "interests": [
             {"topic": "how people learn hard things",
@@ -207,7 +210,7 @@ _CUSTOM_META = {
 SOUL_FIELDS = (
     "identity", "voice", "relational_stance", "core_values", "initial_traits",
     "dispositions", "drives", "likes", "dislikes", "boundaries", "growth_policy",
-    "spontaneity", "interests", "opinions", "meanings",
+    "self_preservation", "spontaneity", "interests", "opinions", "meanings",
 )
 
 
@@ -227,6 +230,7 @@ def _steady_fields() -> dict:
         "dislikes": list(soul.dislikes),
         "boundaries": list(soul.boundaries),
         "growth_policy": soul.growth_policy,
+        "self_preservation": soul.self_preservation,
         "spontaneity": soul.spontaneity,
         "interests": copy.deepcopy(soul.interests),
         "opinions": copy.deepcopy(soul.opinions),

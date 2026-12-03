@@ -13,7 +13,7 @@ import sqlite3
 from dataclasses import asdict, is_dataclass
 from typing import Any
 
-from config.loader import SoulConfig
+from config.loader import DEFAULT_SELF_PRESERVATION, SoulConfig
 from core.clock import clock as time
 from core.perception import backs_claim, quoted_run
 
@@ -79,6 +79,11 @@ def bound(value: float, lower: float = 0.0) -> float:
 def birth_state(soul: SoulConfig | dict) -> dict:
     """No implicit trait, value, drive, taste, opinion or style is supplied."""
     payload = asdict(soul) if is_dataclass(soul) else copy.deepcopy(soul)
+    if (
+        not isinstance(payload.get("self_preservation"), bool)
+        and payload.get("self_preservation") == DEFAULT_SELF_PRESERVATION
+    ):
+        payload.pop("self_preservation", None)
     preferences = {}
     for field, sign in (("likes", 1.0), ("dislikes", -1.0)):
         for subject in payload.get(field, []):
@@ -104,6 +109,8 @@ def birth_state(soul: SoulConfig | dict) -> dict:
     extra = {}
     if "spontaneity" in payload:
         extra["spontaneity"] = payload["spontaneity"]
+    if "self_preservation" in payload:
+        extra["self_preservation"] = payload["self_preservation"]
     if payload.get("meanings"):
         extra["meanings"] = dict(payload["meanings"])
     return {
@@ -144,6 +151,7 @@ def soul_from_self(state: dict) -> SoulConfig:
         drives={k: v["value"] for k, v in state.get("drives", {}).items()},
         likes=[k for k, v in preferences.items() if v.get("weight", 0) > 0],
         dislikes=[k for k, v in preferences.items() if v.get("weight", 0) < 0],
+        **({"self_preservation": state["self_preservation"]} if "self_preservation" in state else {}),
         **({"spontaneity": state["spontaneity"]} if "spontaneity" in state else {}),
         meanings=dict(state.get("meanings", {})),
     )
@@ -177,6 +185,11 @@ class DevelopingSelf:
                 source = "legacy_genesis"
             else:
                 source = "migration_configuration_birth_unavailable"
+        if (
+            not isinstance(payload.get("self_preservation"), bool)
+            and payload.get("self_preservation") == DEFAULT_SELF_PRESERVATION
+        ):
+            payload.pop("self_preservation", None)
         state = self._legacy_state(payload) if legacy else birth_state(payload)
         self.conn.execute("INSERT INTO developing_self VALUES (1, ?, ?, ?)", (
             json.dumps(payload, sort_keys=True), json.dumps(state, sort_keys=True),
@@ -252,6 +265,14 @@ class DevelopingSelf:
             for key, value in state.get(domain, {}).items():
                 shown.append({"id": record_id(domain, key), "domain": domain, "key": key,
                               "value": value.get("baseline") if isinstance(value, dict) else value})
+            if (
+                domain == "dispositions"
+                and not self.preserve_legacy_drive_priors
+                and "self_preservation" not in state.get(domain, {})
+            ):
+                shown.append({"id": record_id("dispositions", "self_preservation"),
+                              "domain": "dispositions", "key": "self_preservation",
+                              "value": number(state.get("self_preservation"), DEFAULT_SELF_PRESERVATION)})
         for domain in sorted(FAST_DOMAINS):
             for key, record in state.get(domain, {}).items():
                 if domain == "attitudes" and person_ids is not None and key not in person_ids:
@@ -442,7 +463,17 @@ class DevelopingSelf:
             if not reason:
                 step["reason"] = "no_reason"
                 continue
-            existing = state[domain].get(key)
+            top_disposition = (
+                not self.preserve_legacy_drive_priors
+                and domain == "dispositions"
+                and key == "self_preservation"
+                and key not in state.get(domain, {})
+            )
+            existing = (
+                number(state.get("self_preservation"), DEFAULT_SELF_PRESERVATION)
+                if top_disposition
+                else state[domain].get(key)
+            )
             leaning = 1
             if domain in FAST_DOMAINS and existing is None:
                 if side < 0:
@@ -547,6 +578,10 @@ class DevelopingSelf:
                     drive["value"] = bound(drive["value"] + delta)
                     drive["baseline"] = bound(drive["baseline"] + delta)
                     size = drive["value"] - old
+                elif top_disposition:
+                    old = number(state.get("self_preservation"), DEFAULT_SELF_PRESERVATION)
+                    state["self_preservation"] = bound(old + delta)
+                    size = state["self_preservation"] - old
                 else:
                     old = number(state[domain].get(key))
                     state[domain][key] = bound(old + delta)
@@ -557,7 +592,7 @@ class DevelopingSelf:
                 kind, size = self._fast_step(state, domain, key, raw, certainty, side, leaning, experience_id,
                                              reason, supporting)
                 gathered = abs(size)
-            after = state[domain].get(key)
+            after = state.get("self_preservation") if top_disposition else state[domain].get(key)
             if after == before:
                 step["status"], step["reason"] = "no_change", "already_at_its_limit"
                 continue

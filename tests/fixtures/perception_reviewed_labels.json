@@ -508,6 +508,7 @@
   "record",
   "record_id",
   "rejected",
+  "self_preservation",
   "sitting",
   "size",
   "style",
@@ -528,6 +529,7 @@
   "preferences",
   "proposition",
   "questions",
+  "self_preservation",
   "style",
   "subject",
   "traits",
@@ -535,6 +537,7 @@
   "weight"
  ],
  "runtime/developing_self.py::soul_from_self": [
+  "self_preservation",
   "spontaneity"
  ],
  "runtime/learning_intake.py::_collect_material": [
