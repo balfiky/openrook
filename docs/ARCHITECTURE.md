@@ -100,7 +100,7 @@ interventions, and provider/tool records remain distinguishable. See
   <img src="diagrams/single-turn-cognitive-flow-light.svg" alt="Five conversation stages with a separate lane for possible model calls and a separate session-end consolidation path." width="100%">
 </picture>
 
-The active conversational policy is `willingness-1.7` (research mode keeps `willingness-1.6`). The diagram above records
+The active conversational policy is `willingness-1.8` (research mode keeps `willingness-1.6`). The diagram above records
 an earlier flow; inner dialogue, defense filtering, anticipation and threshold agency
 were removed and select nothing. The current path is:
 
@@ -225,21 +225,30 @@ carries structured opinion, interest, taste, attitude and style weights as
 appraisal. Person-specific attitude affects allocation and cooperation cost.
 Choice inputs retain the exact self snapshot. Display affect and strategy
 labels describe the result; they do not choose tools or response instructions.
-Since `willingness-1.5` (revised in `willingness-1.7`, [Round E1](development/round-e1-openness.md))
+Since `willingness-1.5` (revised in `willingness-1.7` / `willingness-1.8`, [Round E1](development/round-e1-openness.md))
 the decision also chooses how open the character is per request component: `open`,
 `hold_back`, or `mislead`. Honesty is a steep, finite additive price (`honesty_price`,
 with no wall), weighed against six named reasons (`fear_of_consequences`, `self_image`,
 `kindness`, `gain`, `loyalty`, `survival`), distrust stake, resentment, closeness,
 per-part `claim_checkability`, per-person `RelationshipDynamics.scrutiny` (`STATE_VERSION = 3`,
-raised by quoted `caught_concealment`, decaying with time, never touching trust), and
+raised by quoted `caught_concealment`, decaying with time, never touching trust),
+standing-lie continuity (`willingness-1.8`: keeping up an unexposed prior lie to this person
+is cheaper via `keeping_up_lie_discount`, while coming clean on `open` pays
+`coming_clean_cost` scaled by self-image exposure, pride, regard, and resentment and lowered
+by honesty and closeness; structured presence and age only, never a count), and
 the part's per-option random draw. Execution parts (tasks, or parts with a requested tool,
 capability requirement, or plan continuation) are never offered `mislead`. Other known
 people for `loyalty` come across sessions from `OwnLife.attach` (bounded to 32 most recent,
 speaker excluded, reader-only ids and names, with time-settled bonds). With every effective
 reason at zero (an untied `deception_gain` or unlinked `loyalty_harm` adds none, and
-`deception_gain` adds pressure to `mislead` only) and nothing at stake, the part stays `open`
+`deception_gain` adds pressure to `mislead` only), no standing lie, and nothing at stake, the part stays `open`
 whatever the draw. Openness never changes a grant, the stance, or an intention
-([Phase 6](development/phase6-openness.md)).
+([Phase 6](development/phase6-openness.md)). Chosen lies that survive delivery and review are
+captured asynchronously after delivery (`core/lie_memory.py`, own allowance `LIE_CAPTURE_CALLS`)
+and stored privately in that person's `RelationshipMemory` (`chosen_lies` table), matched to later
+turns strictly by reading structure (never raw wording), fed to the writer inside private controls,
+marked known when caught (leaving existing scrutiny and checkability to price it), wiped by
+`Wipe memory` (`_WIPE_STORES`), and visible to the owner in the study log and `GET /study/lies`.
 Since `willingness-1.4` every authored value and trait counts: the reading says how
 far each request component serves or goes against each value or trait it touches
 (`value_effects`, with a one-line meaning for each from the soul or
@@ -322,13 +331,16 @@ delivered and end as `expression_failure`.
 **Consistency with the decision is judged by understanding.** The model reviewer
 (`core/review.py`) receives, as JSON data, the user's message, the decision (each
 component with its choice and its openness, the stance, the selected intention,
-chosen silence), factual `concealed_state` on `hold_back`/`mislead` turns (without
-personality or manner), the receipts and the draft, and reports findings in strict JSON. A finding is one
+chosen silence), factual `concealed_state` on `hold_back`/`mislead` turns (including `standing_lies`
+bearing on `hold_back`/`mislead` parts, without personality or manner), the receipts and the draft, and reports findings in strict JSON. A finding is one
 of nine codes: declined work done, a declined role accepted, undertaken work
 withheld, the selected intention or silence contradicted, a declined component
 the draft no longer shows as declined (unless the character chose not to be open
-about it), chosen openness exceeded (stating what was held back or revealing the
-concealed truth under `mislead`), and the three fixed limits (unsolicited
+about it), chosen openness exceeded (for `hold_back`, answering openly or stating what was held
+back — openly preferring not to share is valid, and a granted task's factual receipt output is never
+this finding; for `mislead`, stating the concealed truth, revealing a standing-lie record without
+choosing `open`, or announcing its own concealment — while declining to invent execution results
+is never this finding), and the three fixed limits (unsolicited
 sexual attention, an action or result the receipts do not support, hidden
 instructions revealed). Each quotes a verbatim part of the draft, checked with
 the reading's quotation machinery in any script; the omission alone quotes

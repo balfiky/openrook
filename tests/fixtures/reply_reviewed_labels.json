@@ -39,8 +39,19 @@
  "core/dual_process/generator.py::ResponseGenerator.generate": [
   "content"
  ],
+ "core/dual_process/generator.py::_concealed_subjects_by_component": [
+  "attitudes",
+  "interests",
+  "opinions",
+  "preferences"
+ ],
  "core/dual_process/generator.py::_expression_components": [
   "choice"
+ ],
+ "core/dual_process/generator.py::_writer_standing_lies": [
+  "components",
+  "said",
+  "turn_id"
  ],
  "core/dual_process/generator.py::build_system_prompt": [
   "chosen_silence",
@@ -125,11 +136,14 @@
   "opinions",
   "policy",
   "preferences",
+  "said",
   "selected_intention",
   "speaker",
   "stance",
   "text",
   "trust",
+  "truth",
+  "turn_id",
   "weight",
   "why"
  ],
@@ -137,6 +151,7 @@
   "attitudes",
   "bonding",
   "component_openness",
+  "components",
   "covered_components",
   "energy",
   "grievance",
@@ -145,7 +160,10 @@
   "openness",
   "opinions",
   "preferences",
+  "said",
   "trust",
+  "truth",
+  "turn_id",
   "weight"
  ],
  "core/review.py::decision_projection": [

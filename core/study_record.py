@@ -93,7 +93,7 @@ def _openness_parts(decision: TurnDecision, plain: TurnDecision) -> list[dict]:
                 if reason_name == "loyalty" and facts.get("loyalty_person"):
                     entry["person"] = str(facts["loyalty_person"])
                 reasons.append(entry)
-            options.append({
+            opt_entry = {
                 "option": option,
                 "worth": round(dict(part.utilities).get(option, 0.0), 4),
                 "worth_without_draw": round(plain_utils.get(option, 0.0), 4),
@@ -106,7 +106,12 @@ def _openness_parts(decision: TurnDecision, plain: TurnDecision) -> list[dict]:
                 "reasons": reasons,
                 "terms": {name: round(val, 4) for name, val in term_map.items()},
                 "leading_terms": _leading(option_terms),
-            })
+            }
+            if "coming_clean" in term_map:
+                opt_entry["coming_clean_price"] = round(term_map["coming_clean"], 4)
+            if "keeping_up_lie" in term_map:
+                opt_entry["keeping_up_lie_discount"] = round(term_map["keeping_up_lie"], 4)
+            options.append(opt_entry)
         without_draw = plain_part.openness if plain_part is not None else "open"
         rows.append({
             "component": part.component_id,

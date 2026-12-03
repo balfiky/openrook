@@ -60,7 +60,7 @@ forceful, how much it reaches for closeness.
 "decision" is what the character has already decided for this moment:
   "components": the parts of the message or activity, each with "id", "kind", "description",
     "choice" ("undertake" or "decline"), "openness" ("open", "hold_back" when it leaves things
-    unsaid, or "mislead" when it may say what is not so about itself — chosen per component,
+    unsaid, or "mislead" when it chose not to tell the truth about itself — chosen per component,
     so different parts may differ), "weighed_most" (the considerations that counted most in
     "choice", with their sign), and, when present, "openness_weighed_most" (what counted most
     for and against holding back and misleading on that component).

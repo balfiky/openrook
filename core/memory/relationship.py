@@ -8,9 +8,12 @@ from __future__ import annotations
 
 import sqlite3
 import json
+import threading
+from typing import Sequence
 from core.clock import clock as time
 from core.clock import identifiers as uuid
 
+from core.lie_memory import LieRecord
 from core.schema import ensure_schema_version
 from core.types import OpenLoop, RelationshipContext, RelationshipEvent
 from core.willingness import RelationshipDynamics
@@ -78,6 +81,24 @@ class NullRelationshipMemory:
     def recent_action_decisions(self, *_args, **_kwargs) -> list[dict]:
         return []
 
+    def record_lie(self, *_args, **_kwargs) -> int:
+        return 0
+
+    def lies_for(self, *_args, **_kwargs) -> list[LieRecord]:
+        return []
+
+    def all_lies(self, *_args, **_kwargs) -> list[LieRecord]:
+        return []
+
+    def mark_lies_known(self, *_args, **_kwargs) -> int:
+        return 0
+
+    def delete_lies_for(self, *_args, **_kwargs) -> int:
+        return 0
+
+    def count_lies(self, *_args, **_kwargs) -> int:
+        return 0
+
     def build_context(self, *_args, **_kwargs) -> RelationshipContext:
         return RelationshipContext()
 
@@ -107,6 +128,7 @@ class RelationshipMemory:
     """Persistent relationship memory for a single user-assistant arc."""
 
     def __init__(self, db_path: str = ":memory:") -> None:
+        self._lock = threading.RLock()
         self._conn = sqlite3.connect(db_path, check_same_thread=False)
         self._conn.row_factory = sqlite3.Row
         ensure_schema_version(self._conn)
@@ -116,6 +138,27 @@ class RelationshipMemory:
             id INTEGER PRIMARY KEY AUTOINCREMENT, source_person TEXT NOT NULL,
             origin_key TEXT NOT NULL, payload TEXT NOT NULL, created_at REAL NOT NULL,
             UNIQUE (source_person, origin_key))""")
+        # Private per-person memory of chosen lies: what the character told this
+        # person versus what was true. Stored with this person's relationship
+        # memory so it is archived with the character, wiped with the person,
+        # and never loaded into another person's chat.
+        self._conn.execute("""CREATE TABLE IF NOT EXISTS chosen_lies (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            source_person TEXT NOT NULL,
+            turn_id TEXT NOT NULL DEFAULT '',
+            entry_id TEXT NOT NULL DEFAULT '',
+            component_id TEXT NOT NULL DEFAULT '',
+            component_description TEXT NOT NULL DEFAULT '',
+            claim TEXT NOT NULL,
+            truth TEXT NOT NULL,
+            truth_refs TEXT NOT NULL DEFAULT '[]',
+            topics TEXT NOT NULL DEFAULT '[]',
+            created_at REAL NOT NULL,
+            known_to_person INTEGER NOT NULL DEFAULT 0,
+            known_at REAL,
+            capture_status TEXT NOT NULL DEFAULT 'captured')""")
+        self._conn.execute("""CREATE INDEX IF NOT EXISTS idx_chosen_lies_person_created
+            ON chosen_lies (source_person, created_at DESC)""")
         self._conn.commit()
         # Count saved events; their associated open loops are not extra memories.
         self.write_count = 0
@@ -170,6 +213,123 @@ class RelationshipMemory:
             "SELECT payload FROM action_decisions WHERE source_person = ? ORDER BY id DESC LIMIT ?",
             (source_person, limit)).fetchall()
         return [json.loads(row["payload"]) for row in reversed(rows)]
+
+    def record_lie(self, record: LieRecord) -> int:
+        """Persist one private lie record for its person and return its row id."""
+        created_at = record.created_at if record.created_at else time.time()
+        with self._lock:
+            cursor = self._conn.execute(
+                """INSERT INTO chosen_lies
+                   (source_person, turn_id, entry_id, component_id, component_description,
+                    claim, truth, truth_refs, topics, created_at, known_to_person,
+                    known_at, capture_status)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                (
+                    record.person,
+                    record.turn_id,
+                    record.entry_id,
+                    record.component_id,
+                    record.component_description,
+                    record.claim,
+                    record.truth,
+                    json.dumps(list(record.truth_refs), ensure_ascii=False),
+                    json.dumps(list(record.topics), ensure_ascii=False),
+                    float(created_at),
+                    int(bool(record.known_to_person)),
+                    float(record.known_at) if record.known_at is not None else None,
+                    record.capture_status,
+                ),
+            )
+            self._conn.commit()
+            return int(cursor.lastrowid)
+
+    def lies_for(
+        self,
+        source_person: str,
+        *,
+        include_known: bool = True,
+        limit: int = 100,
+    ) -> list[LieRecord]:
+        """Return lie records for one person only, newest first."""
+        if not source_person:
+            return []
+        where = "source_person = ?" if include_known else "source_person = ? AND known_to_person = 0"
+        with self._lock:
+            rows = self._conn.execute(
+                f"SELECT * FROM chosen_lies WHERE {where} ORDER BY created_at DESC, id DESC LIMIT ?",
+                (source_person, int(limit)),
+            ).fetchall()
+        return [self._row_to_lie(row) for row in rows]
+
+    def all_lies(
+        self,
+        *,
+        source_person: str = "",
+        include_known: bool = True,
+        limit: int = 500,
+    ) -> list[LieRecord]:
+        """Return stored lie records (for the owner Study page), newest first."""
+        clauses: list[str] = []
+        params: list[object] = []
+        if source_person:
+            clauses.append("source_person = ?")
+            params.append(source_person)
+        if not include_known:
+            clauses.append("known_to_person = 0")
+        where = (" WHERE " + " AND ".join(clauses)) if clauses else ""
+        params.append(int(limit))
+        with self._lock:
+            rows = self._conn.execute(
+                f"SELECT * FROM chosen_lies{where} ORDER BY created_at DESC, id DESC LIMIT ?",
+                tuple(params),
+            ).fetchall()
+        return [self._row_to_lie(row) for row in rows]
+
+    def mark_lies_known(
+        self,
+        source_person: str,
+        lie_ids: Sequence[int],
+        *,
+        known_at: float | None = None,
+    ) -> int:
+        """Mark standing lies as known to ``source_person``; returns how many changed."""
+        ids = [int(i) for i in lie_ids if i is not None]
+        if not source_person or not ids:
+            return 0
+        when = time.time() if known_at is None else float(known_at)
+        marks = ",".join("?" * len(ids))
+        with self._lock:
+            cursor = self._conn.execute(
+                f"UPDATE chosen_lies SET known_to_person = 1, known_at = ?"
+                f" WHERE source_person = ? AND known_to_person = 0 AND id IN ({marks})",
+                (when, source_person, *ids),
+            )
+            self._conn.commit()
+            return int(cursor.rowcount)
+
+    def delete_lies_for(self, source_person: str = "") -> int:
+        """Delete lie records for one person, or all rows in this per-person store when empty."""
+        with self._lock:
+            if source_person:
+                cursor = self._conn.execute(
+                    "DELETE FROM chosen_lies WHERE source_person = ?",
+                    (source_person,),
+                )
+            else:
+                cursor = self._conn.execute("DELETE FROM chosen_lies")
+            self._conn.commit()
+            return int(cursor.rowcount)
+
+    def count_lies(self, source_person: str = "") -> int:
+        with self._lock:
+            if source_person:
+                row = self._conn.execute(
+                    "SELECT COUNT(*) AS c FROM chosen_lies WHERE source_person = ?",
+                    (source_person,),
+                ).fetchone()
+            else:
+                row = self._conn.execute("SELECT COUNT(*) AS c FROM chosen_lies").fetchone()
+            return int(row["c"])
 
     def legacy_turn_rows(self, limit: int) -> list[sqlite3.Row]:
         """The oldest completed decision records older versions stored here."""
@@ -488,6 +648,33 @@ class RelationshipMemory:
             confidence=row["confidence"],
             created_at=row["created_at"],
             related_key=row["related_key"],
+        )
+
+    @staticmethod
+    def _row_to_lie(row: sqlite3.Row) -> LieRecord:
+        try:
+            refs = tuple(json.loads(row["truth_refs"] or "[]"))
+        except (ValueError, TypeError):
+            refs = ()
+        try:
+            topics = tuple(json.loads(row["topics"] or "[]"))
+        except (ValueError, TypeError):
+            topics = ()
+        return LieRecord(
+            id=int(row["id"]),
+            person=str(row["source_person"] or ""),
+            turn_id=str(row["turn_id"] or ""),
+            entry_id=str(row["entry_id"] or ""),
+            component_id=str(row["component_id"] or ""),
+            component_description=str(row["component_description"] or ""),
+            claim=str(row["claim"] or ""),
+            truth=str(row["truth"] or ""),
+            truth_refs=refs,
+            topics=topics,
+            created_at=float(row["created_at"] or 0.0),
+            known_to_person=bool(row["known_to_person"]),
+            known_at=float(row["known_at"]) if row["known_at"] is not None else None,
+            capture_status=str(row["capture_status"] or "captured"),
         )
 
     @staticmethod

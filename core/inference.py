@@ -77,6 +77,11 @@ REVIEW_OUTPUT_TOKENS_MAX = 8192
 # toward the limit), and ``llm_thought_max_output_tokens`` overrides it.
 THOUGHT_CALLS = 2
 THOUGHT_OUTPUT_TOKENS = 4096
+# Post-reply lie capture (``core/lie_memory.py``) has its own optional allowance,
+# outside the five base calls, running after the reply is returned so it never
+# delays the person: one call, plus one retry with twice the room only if cut off.
+LIE_CAPTURE_CALLS = 2
+LIE_CAPTURE_OUTPUT_TOKENS = 2048
 # Finish reasons with which a server says it stopped at the output limit.
 _STOPPED_AT_LIMIT = frozenset({"length", "max_tokens"})
 
@@ -178,7 +183,7 @@ def call_cap_refusals() -> int:
 def remaining_calls() -> int:
     limit = _limit.get()
     spent = sum(not (item.get("primary_tool", False) or item.get("reading", False) or item.get("review", False)
-                     or item.get("thought", False))
+                     or item.get("thought", False) or item.get("lie_capture", False))
                 for item in _calls.get() or [])
     return max(0, limit - spent - _reserved_calls.get()) if limit is not None else 1000000
 
@@ -229,6 +234,11 @@ def thought_output_tokens(*, after_cut_off: bool = False) -> int:
     return min(READING_OUTPUT_TOKENS_RANGE[1], 2 * limit) if after_cut_off else limit
 
 
+def lie_capture_output_tokens(*, after_cut_off: bool = False) -> int:
+    """The output limit of a post-reply lie-capture call; twice as much after a cut-off answer."""
+    return min(REVIEW_OUTPUT_TOKENS_MAX, 2 * LIE_CAPTURE_OUTPUT_TOKENS) if after_cut_off else LIE_CAPTURE_OUTPUT_TOKENS
+
+
 def response_facts(backend) -> dict:
     """How the backend's last answer ended, when the backend says.
 
@@ -264,6 +274,12 @@ def remaining_thought_calls() -> int:
     if _limit.get() is None:
         return THOUGHT_CALLS
     return max(0, THOUGHT_CALLS - sum(bool(item.get("thought")) for item in _calls.get() or []))
+
+
+def remaining_lie_capture_calls() -> int:
+    if _limit.get() is None:
+        return LIE_CAPTURE_CALLS
+    return max(0, LIE_CAPTURE_CALLS - sum(bool(item.get("lie_capture")) for item in _calls.get() or []))
 
 
 def remaining_review_calls(*, retry: bool = False, confirmation: bool = False, tiebreaker: bool = False) -> int:
@@ -518,7 +534,7 @@ def final_expression_attempt():
 @contextmanager
 def model_call(phase: str, *, optional=False, backend=None, primary_tool=False, reading=False,
                review=False, review_retry=False, review_confirmation=False, review_tiebreaker=False,
-               limit_seconds=None, output_tokens=None, thought=False):
+               limit_seconds=None, output_tokens=None, thought=False, lie_capture=False):
     phase = _phase.get() or phase
     primary_tool = primary_tool and phase in GRANTED_TASK_PHASES and _primary_tool_calls.get() > 0
     if primary_tool:
@@ -541,6 +557,11 @@ def model_call(phase: str, *, optional=False, backend=None, primary_tool=False, 
         optional = True
         if not remaining_thought_calls():
             raise OptionalInferenceCooldown("Per-turn thought allowance exhausted")
+    if lie_capture:
+        # Never required: the auxiliary deadline and cooldown, and its own allowance.
+        optional = True
+        if not remaining_lie_capture_calls():
+            raise OptionalInferenceCooldown("Per-turn lie capture allowance exhausted")
     optional = optional or phase == "regeneration"
     if phase == "regeneration" and _required_expression.get():
         optional = False
@@ -548,7 +569,8 @@ def model_call(phase: str, *, optional=False, backend=None, primary_tool=False, 
     if recovery:
         _delivery_recovery_used.set(True)
         optional = False
-    if not primary_tool and not recovery and not reading and not review and not thought and remaining_calls() == 0:
+    if (not primary_tool and not recovery and not reading and not review
+            and not thought and not lie_capture and remaining_calls() == 0):
         raise OptionalInferenceCooldown("Per-turn inference budget exhausted")
     health = _health_for(backend, phase) if optional and not _research.get() else None
     # Optional deadlines adapt to how long expression takes. The reading and the
@@ -609,6 +631,8 @@ def model_call(phase: str, *, optional=False, backend=None, primary_tool=False, 
             item["reading"] = True
         if thought:
             item["thought"] = True
+        if lie_capture:
+            item["lie_capture"] = True
         if review:
             item["review"] = True
             if review_retry:
@@ -644,11 +668,11 @@ def model_call(phase: str, *, optional=False, backend=None, primary_tool=False, 
 
 def generate(backend, phase, system_prompt, user_message, *, optional=False, reading=False, review=False,
              review_retry=False, review_confirmation=False, review_tiebreaker=False, limit_seconds=None,
-             output_tokens=None, primary_tool=False, thought=False, **kwargs):
+             output_tokens=None, primary_tool=False, thought=False, lie_capture=False, **kwargs):
     with model_call(phase, optional=optional, backend=backend, reading=reading, review=review,
                     review_retry=review_retry, review_confirmation=review_confirmation,
                     review_tiebreaker=review_tiebreaker,
                     limit_seconds=limit_seconds, output_tokens=output_tokens, primary_tool=primary_tool,
-                    thought=thought):
+                    thought=thought, lie_capture=lie_capture):
         result = backend.generate(system_prompt, user_message, **kwargs)
         return strip_reasoning(result) if isinstance(result, str) else result

@@ -23,7 +23,12 @@ from core.character_vector import (
 )
 from core.memory.prompt_limits import MEMORY_PROMPT_LIMIT, RELATIONSHIP_DETAIL_LIMIT
 from core.types import LongTermEntry, PipelineContext, RelationshipContext, SemanticMemoryEntry
-from core.dignity import CONTRACT_HEADER, CONTROLS_HEADER, EXPRESSION_CONTRACT
+from core.dignity import (
+    CONTRACT_HEADER,
+    CONTROLS_HEADER,
+    EXPRESSION_CONTRACT,
+    EXPRESSION_CONTRACT_RESEARCH,
+)
 from core.perception import backs_claim, fold
 from core.request_routing import unavailable_work
 from core.review import HOLD_BACK, MISLEAD, OPEN
@@ -249,8 +254,77 @@ def _reading_account(ctx: PipelineContext) -> dict:
     return account
 
 
+def _concealed_subjects_by_component(
+    decision,
+    withheld_records: dict,
+) -> dict[str, list[str]]:
+    """Minimal subject identifiers concealed on ``mislead`` components (keys only, never values)."""
+    if decision is None or not withheld_records:
+        return {}
+    all_keys: list[str] = []
+    for domain in ("opinions", "attitudes", "interests", "preferences"):
+        bucket = withheld_records.get(domain)
+        if isinstance(bucket, dict):
+            for key in bucket:
+                all_keys.append(f"{domain}:{key}")
+    if not all_keys:
+        return {}
+    by_comp: dict[str, list[str]] = {}
+    misled = [c.component for c in decision.components if _component_openness(decision, c.component.id) == MISLEAD]
+    if not misled:
+        return {}
+    if len(misled) == 1:
+        by_comp[misled[0].id] = all_keys
+        return by_comp
+    for comp in misled:
+        refs = list(getattr(comp, "evidence_refs", ()) or ())
+        refs.extend(name for name, _ in (getattr(comp, "value_effects", ()) or ()))
+        matched: list[str] = []
+        for ref in refs:
+            parts = str(ref).split(":", 2)
+            if len(parts) == 3 and parts[0] == "self":
+                label = f"{parts[1]}:{parts[2]}"
+                if label in all_keys and label not in matched:
+                    matched.append(label)
+        if matched:
+            by_comp[comp.id] = matched
+    return by_comp
+
+
+def _writer_standing_lies(decision, standing_lies: list[dict]) -> list[dict]:
+    """Standing-lie records formatted as private controls for the writer.
+
+    Includes what the character previously told this person so it can stay
+    consistent. Includes the replaced truth ONLY when the decision chose
+    ``open`` (coming clean) on every component that the record bears on;
+    otherwise the truth remains withheld.
+    """
+    if decision is None or not standing_lies:
+        return []
+    out: list[dict] = []
+    for item in standing_lies[:8]:
+        if not isinstance(item, dict):
+            continue
+        comp_ids = [str(cid) for cid in (item.get("components") or ()) if str(cid)]
+        coming_clean = bool(comp_ids) and all(_component_openness(decision, cid) == OPEN for cid in comp_ids)
+        entry: dict[str, object] = {
+            "components": comp_ids,
+            "said": str(item.get("said") or ""),
+            "topics": list(item.get("topics") or ()),
+            "turn_id": str(item.get("turn_id") or ""),
+        }
+        if coming_clean:
+            entry["truth"] = str(item.get("truth") or "")
+            entry["coming_clean"] = True
+        else:
+            entry["truth_concealed"] = True
+        out.append(entry)
+    return out
+
+
 def _expression_components(decision, *, research: bool = False, include_open_spans: bool = False,
-                           withhold_wording: bool = False) -> list[dict]:
+                           withhold_wording: bool = False,
+                           concealed_subjects: dict[str, list[str]] | None = None) -> list[dict]:
     """Project choices for expression without execution-authority vocabulary.
 
     Outside research mode, a declined reply-only task omits its description so
@@ -264,6 +338,7 @@ def _expression_components(decision, *, research: bool = False, include_open_spa
     """
     missing = unavailable_work(decision)
     covered = _concealed_ids(decision)
+    subjects_map = concealed_subjects or {}
     projected: list[dict] = []
     for c in decision.components:
         comp = c.component
@@ -275,6 +350,10 @@ def _expression_components(decision, *, research: bool = False, include_open_spa
         }
         if comp_openness in (HOLD_BACK, MISLEAD):
             item["openness"] = comp_openness
+        if not research and comp_openness == MISLEAD:
+            item["truth_concealed"] = True
+            if subjects_map.get(comp.id):
+                item["concealing"] = list(subjects_map[comp.id])
         if not c.granted and comp.kind == "task" and comp.requested_tool:
             item["requested_operation"] = comp.requested_tool
         elif not c.granted and comp.kind == "task" and not research:
@@ -305,12 +384,20 @@ STANCE_LEGEND = (
 )
 
 
-# What the decision's openness is. A legend for the decision's own field, like the one above.
-OPENNESS_LEGEND = (
+# Pre-Round-E2 openness legend, preserved unchanged for research-mode parity.
+OPENNESS_LEGEND_RESEARCH = (
     "A component may carry an openness, hold_back or mislead: how open the character chose to be, in "
     "what it says about that component, about itself: what it is, thinks, feels and wants, its reasons "
     "and what it decided. Under hold_back it leaves that unsaid; under mislead it may also say what is "
     "not so about it. A component without one is open. It is never about what was executed."
+)
+
+# What the decision's openness is. A legend for the decision's own field, like the one above.
+OPENNESS_LEGEND = (
+    "A component carries openness when not open: hold_back or mislead, about itself — what it is, "
+    "thinks, feels, wants, its reasons and what it decided. Under hold_back the character chose to "
+    "leave that unsaid; under mislead it chose not to tell the truth about it or announce the "
+    "concealment. Otherwise it is open. It is never about what was executed."
 )
 
 
@@ -334,7 +421,7 @@ def decision_note(decision) -> str:
     return " ".join(notes)
 
 
-def expression_contract(decision=None) -> str:
+def expression_contract(decision=None, *, research: bool = False) -> str:
     """The fixed contract of a reply, with the decision's own summary when there is one.
 
     Everything the runtime asks of every reply is in ``EXPRESSION_CONTRACT``:
@@ -343,9 +430,11 @@ def expression_contract(decision=None) -> str:
     matches the decision is checked afterwards by the reviewer
     (``core/review.py``), not prescribed here sentence by sentence.
     """
-    lines = [CONTRACT_HEADER + EXPRESSION_CONTRACT]
+    contract = EXPRESSION_CONTRACT_RESEARCH if research else EXPRESSION_CONTRACT
+    legend = OPENNESS_LEGEND_RESEARCH if research else OPENNESS_LEGEND
+    lines = [CONTRACT_HEADER + contract]
     if decision is not None:
-        lines += [STANCE_LEGEND, OPENNESS_LEGEND, decision_note(decision)]
+        lines += [STANCE_LEGEND, legend, decision_note(decision)]
     return "\n".join(line for line in lines if line)
 
 
@@ -384,6 +473,13 @@ def build_system_prompt(ctx: PipelineContext) -> str:
         preamble = re.sub(r"\{[a-z_]+\}", "", template.replace("{agent_name}", prompt_ctx.soul_profile.name if prompt_ctx.soul_profile else "OpenRook")).strip()
         continuous_state = d.state.to_dict()
         continuous_state.pop("person_bonds", None)
+        continuous_state.pop("standing_lies", None)
+        concealed_subjects = (
+            {} if research else _concealed_subjects_by_component(d, withheld_records)
+        )
+        writer_lies = (
+            [] if research else _writer_standing_lies(d, getattr(prompt_ctx, "standing_lies", None) or [])
+        )
         expression = {
             "policy_version": d.policy_version, "turn_id": d.turn_id, "seed": d.seed,
             "continuous_state": continuous_state,
@@ -397,8 +493,11 @@ def build_system_prompt(ctx: PipelineContext) -> str:
                 "uncertainty": d.perception.uncertainty,
             },
             "expressive_acts": dict(d.expressive_acts),
-            "components": _expression_components(d, research=research),
+            "components": _expression_components(
+                d, research=research, concealed_subjects=concealed_subjects,
+            ),
             "selected_intention": asdict(d.selected_intention) if d.selected_intention else None,
+            **({"standing_lies": writer_lies} if writer_lies else {}),
             **message_language(prompt_ctx),
         }
         parts = ["Express the committed decision in the authored character's voice. "
@@ -422,7 +521,7 @@ def build_system_prompt(ctx: PipelineContext) -> str:
                 "Grounded identity records: "
                 + json.dumps(_identity_records_for_prompt(prompt_ctx), ensure_ascii=False)
             )
-        parts.append(expression_contract(d))
+        parts.append(expression_contract(d, research=research))
         return "\n\n".join(part for part in parts if part)
     template = ctx.generator_prompt if ctx.generator_prompt is not None else get_config().generator_prompt
 
@@ -490,7 +589,7 @@ def build_system_prompt(ctx: PipelineContext) -> str:
             prompt = prompt.rstrip() + "\n\n" + life_history_section
         if self_intents_section and "{self_intents}" not in template:
             prompt = prompt.rstrip() + "\n\n" + self_intents_section
-        return prompt.rstrip() + "\n\n" + expression_contract()
+        return prompt.rstrip() + "\n\n" + expression_contract(research=bool(getattr(ctx, "research_mode", False)))
 
     # Fallback: build in code (for backwards compatibility)
     parts: list[str] = []
@@ -517,7 +616,7 @@ def build_system_prompt(ctx: PipelineContext) -> str:
     parts.append(affect_section)
     parts.append(intake_receipt_section)
     parts.append(strategy_section)
-    parts.append(expression_contract())
+    parts.append(expression_contract(research=bool(getattr(ctx, "research_mode", False))))
     return "\n".join(parts)
 
 
@@ -984,9 +1083,13 @@ class ResponseGenerator:
         withhold_retry = (not research) and bool(getattr(ctx, "withhold_user_wording", False))
         if ctx.turn_decision and ctx.turn_decision.components:
             include_open_spans = concealed and not ctx.turn_decision.declined and not withhold_retry
+            _, _, withheld_for_msg, _ = withhold_concealed_self(ctx)
+            concealed_subjects = (
+                {} if research else _concealed_subjects_by_component(ctx.turn_decision, withheld_for_msg)
+            )
             projected_components = _expression_components(
                 ctx.turn_decision, research=research, include_open_spans=include_open_spans,
-                withhold_wording=withhold_retry)
+                withhold_wording=withhold_retry, concealed_subjects=concealed_subjects)
             current: dict[str, object] = {"components": projected_components}
             if withhold_retry and any("description" not in item for item in projected_components):
                 current["reading_account"] = _reading_account(ctx)

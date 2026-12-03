@@ -57,7 +57,18 @@ from core.appraisal import (
 from core.affect import resolve_affect
 from core.strategy import agency_summary, decision_trace, summarize_decision
 from core.dignity import correction_instruction, excisable_choice_issues
-from core.review import ExpressionReviewer, receipt_projection, review_draft
+from core.lie_memory import (
+    MAX_PROMPT_LIES,
+    UNAVAILABLE as LIE_UNAVAILABLE,
+    CaptureResult,
+    LieCapturer,
+    capture_evidence,
+    capture_lies,
+    fallback_records,
+    match_caught_lies,
+    match_lies_for_turn,
+)
+from core.review import ExpressionReviewer, concealed_state_projection, receipt_projection, review_draft
 from core.action_variables import derive_action_variables
 from core.task_planning import summarize_plan_status
 from core.artifact_writer import ArtifactWriteRequest, generate_artifact_draft
@@ -89,7 +100,7 @@ from core.memory.study_log import DEVELOPMENT, StudyLog, study_log_path
 from core.study_record import counterfactual
 from core.thought import Thought, ThoughtWriter, missing as thought_missing, not_due as thought_not_due
 from core.thought import thought_evidence, write_thought
-from pipeline.pending_thought import PendingThought
+from pipeline.pending_thought import PendingLieCapture, PendingThought
 from core.memory.semantic import (
     BRIEF_REPLIES_TAG,
     NullSemanticMemory,
@@ -201,6 +212,12 @@ def default_thought_writer(pipeline: "CognitivePipeline") -> ThoughtWriter | Non
     return write_thought
 
 
+def default_lie_capturer(pipeline: "CognitivePipeline") -> LieCapturer | None:
+    """The post-reply lie capturer when none is injected: the model's."""
+    del pipeline
+    return capture_lies
+
+
 # ---------------------------------------------------------------------------
 # CognitivePipeline
 # ---------------------------------------------------------------------------
@@ -228,6 +245,7 @@ class CognitivePipeline(OwnLifeMixin):
         expression_reviewer: ExpressionReviewer | None = None,
         draw_source: Callable[[int], tuple[float, ...]] | None = None,
         thought_writer: ThoughtWriter | None | bool = None,
+        lie_capturer: LieCapturer | None | bool = None,
     ) -> None:
         """Create a cognitive pipeline.
 
@@ -378,6 +396,13 @@ class CognitivePipeline(OwnLifeMixin):
         self._thought_lock = threading.Lock()
         self._thought_state_lock = threading.Lock()
         self._pending_thought: PendingThought | None = None
+        # Post-reply lie capture: extracts what was claimed and what was true after delivery.
+        self._lie_capturer: LieCapturer | None = (
+            default_lie_capturer(self) if lie_capturer is None else lie_capturer or None)
+        self._lie_lock = threading.Lock()
+        self._lie_state_lock = threading.Lock()
+        self._turn_record_lock = threading.Lock()
+        self._pending_lie_capture: PendingLieCapture | None = None
         # Consolidate ordinary episodes; the store bounds identity development.
         self._autobiographical_learning = bool(
             getattr(runtime_config, "autobiographical_learning", False)
@@ -602,6 +627,7 @@ class CognitivePipeline(OwnLifeMixin):
     def process(self, user_message: str, user_id: str = "default") -> PipelineResponse:
         if not self._research_mode:
             self.complete_pending_thought()
+            self.complete_pending_lie_capture()
         calls = []
         with inference_turn(calls, research=self._research_mode, max_calls=5,
                             request_timeout_seconds=getattr(self._runtime_config, "llm_request_timeout_seconds", None),
@@ -809,6 +835,19 @@ class CognitivePipeline(OwnLifeMixin):
             elapsed=elapsed, now=now, turn_id=st.turn_id,
         )
         st.dynamics = dynamics
+        if (not self._research_mode
+                and appraisal.provenance != "unavailable"
+                and appraisal.perception.caught_concealment > 0.0):
+            unknown_lies = self.relationship_memory.lies_for(user_id, include_known=False)
+            caught_lies = match_caught_lies(unknown_lies, appraisal, appraisal.request_components)
+            if caught_lies:
+                caught_ids = [rec.id for rec in caught_lies if rec.id is not None]
+                if caught_ids:
+                    self.relationship_memory.mark_lies_known(user_id, caught_ids, known_at=now)
+                st.lies_marked_known = [
+                    replace(rec, known_to_person=True, known_at=now).to_dict()
+                    for rec in caught_lies
+                ]
         # Changes describe injury, not a category-triggered reaction. No energy
         # restoration, task-readiness clamp or pressure-derived bonding shift.
         dh, dr = dynamics.h - previous.h, dynamics.r - previous.r
@@ -1486,6 +1525,7 @@ class CognitivePipeline(OwnLifeMixin):
     ) -> PipelineResponse:
         if not self._research_mode:
             self.complete_pending_thought()
+            self.complete_pending_lie_capture()
         user_id = getattr(self, "_research_user_id", "self")
         self._ensure_bound_user(user_id)
         debug = DebugState(user_message="[self-directed activity]", user_id=user_id)
@@ -1681,7 +1721,8 @@ class CognitivePipeline(OwnLifeMixin):
             prior_tool_receipts=self._receipt_history,
             recalled_memories=expression_memory_evidence(st.ctx) if st.ctx else (),
             requested_copies=self._requested_copies(st),
-            concealed_records=concealed_records)
+            concealed_records=concealed_records,
+            standing_lies=None if (self._research_mode or not st.standing_lies) else list(st.standing_lies))
 
         def research_review_due():
             """Research keeps its bounded call contract: a review is one counted call, and it is
@@ -1908,18 +1949,49 @@ class CognitivePipeline(OwnLifeMixin):
             st.pending_thought.debug = debug
             with self._thought_state_lock:
                 self._pending_thought = st.pending_thought
+        if st.pending_lie_capture is not None:
+            st.pending_lie_capture.turn_record = st.turn_record
+            st.pending_lie_capture.debug = debug
+            with self._lie_state_lock:
+                self._pending_lie_capture = st.pending_lie_capture
 
         return PipelineResponse(response=gen_result.response, debug=debug, backend_error=st.backend_error)
 
     def _record_chosen_concealment(self, st: _TurnState) -> None:
-        """Hook where Round E records chosen lies in the character's private lie memory.
+        """Schedule post-reply capture of chosen lies into private lie memory.
 
         Invoked from :meth:`_record_social_turn` only when the decision chose
-        ``mislead`` on at least one component and the reply was delivered as
-        chosen (never for ``delivered_degraded``, ``expression_failure``,
-        ``backend_failure``, or ``chosen_silence``).
+        ``mislead`` on at least one component, the reply was delivered as
+        chosen, and the review passed (never for ``delivered_degraded``,
+        ``delivered_uncertain``, ``expression_failure``, ``backend_failure``,
+        or ``chosen_silence``). Capture runs after delivery so it never delays
+        the person.
         """
-        del st
+        if self._research_mode or st.turn_decision is None:
+            return
+        withheld: dict[str, Any] | None = None
+        if st.ctx is not None:
+            _, _, withheld_map, _ = withhold_concealed_self(st.ctx)
+            withheld = withheld_map or None
+        concealed = concealed_state_projection(st.turn_decision, withheld) or {}
+        evidence = copy.deepcopy(capture_evidence(
+            person=st.user_id,
+            turn_id=st.turn_id,
+            entry_id=st.study_entry,
+            decision=st.turn_decision,
+            appraisal=st.appraisal,
+            delivered_reply=st.gen_result.response,
+            concealed_records=concealed,
+            created_at=st.turn_started_at or time.time(),
+        ))
+        if not evidence.get("parts_meta"):
+            return
+        st.pending_lie_capture = PendingLieCapture(
+            entry_id=st.study_entry,
+            turn_id=st.turn_id,
+            user_id=st.user_id,
+            evidence=evidence,
+        )
 
     def _record_social_turn(self, st: _TurnState) -> None:
         if st.turn_decision is None:
@@ -1951,7 +2023,9 @@ class CognitivePipeline(OwnLifeMixin):
                 for ref in list(self._owned_pursuits):
                     if {ref, f"goal:conversation:{ref}"} & set(intention.evidence_refs):
                         self._owned_pursuits.pop(ref)
-        if (not self._research_mode and chosen_delivery
+        if (not self._research_mode
+                and st.debug.delivery_outcome == "delivered"
+                and st.debug.self_check_passed
                 and bool((st.gen_result.response or "").strip())
                 and any(st.turn_decision.openness_of(c.component.id) == "mislead"
                         for c in st.turn_decision.components)):
@@ -2017,6 +2091,8 @@ class CognitivePipeline(OwnLifeMixin):
             record["conversation_left"] = (
                 st.debug.delivery_outcome.startswith("delivered") if self._research_mode else True
             )
+        if not self._research_mode and st.lies_marked_known:
+            record["lies_marked_known"] = list(st.lies_marked_known)
         if st.thought is not None:
             record["thought"] = st.thought.to_dict()
         st.turn_record = record
@@ -2124,6 +2200,30 @@ class CognitivePipeline(OwnLifeMixin):
             bonds.append((pid, bond))
         return tuple(bonds)
 
+    @staticmethod
+    def _group_standing_lies(matched_by_comp: dict[str, list[Any]]) -> list[dict[str, Any]]:
+        """Deduplicate matched lie records across components, newest first."""
+        grouped: dict[Any, dict[str, Any]] = {}
+        order: list[Any] = []
+        for cid, records in matched_by_comp.items():
+            for rec in records:
+                key = rec.id if rec.id is not None else (rec.turn_id, rec.component_id, rec.claim)
+                if key not in grouped:
+                    grouped[key] = {
+                        "components": [cid],
+                        "said": rec.claim,
+                        "truth": rec.truth,
+                        "topics": list(rec.topics),
+                        "turn_id": rec.turn_id,
+                        "created_at": rec.created_at,
+                    }
+                    order.append(key)
+                elif cid not in grouped[key]["components"]:
+                    grouped[key]["components"].append(cid)
+        items = [grouped[k] for k in order]
+        items.sort(key=lambda item: float(item.get("created_at") or 0.0), reverse=True)
+        return items[:MAX_PROMPT_LIES]
+
     def _commit_turn_decision(self, st: _TurnState, *, scope: str = "user", seeded: bool = False) -> None:
         if st.turn_decision is not None:
             return
@@ -2148,8 +2248,25 @@ class CognitivePipeline(OwnLifeMixin):
                 personality=personality,
             )
         )
+        standing_lies_state: tuple[tuple[str, float], ...] = ()
+        if scope == "user" and not self._research_mode:
+            active_lies = self.relationship_memory.lies_for(st.user_id, include_known=False)
+            matched_by_comp = match_lies_for_turn(active_lies, st.appraisal, st.appraisal.request_components)
+            if matched_by_comp:
+                st.matched_lies = matched_by_comp
+                now_ts = st.turn_started_at or time.time()
+                age_pairs: list[tuple[str, float]] = []
+                for comp in st.appraisal.request_components:
+                    hits = matched_by_comp.get(comp.id)
+                    if not hits:
+                        continue
+                    newest = max(hits, key=lambda rec: (rec.created_at, rec.id or 0))
+                    age_hours = max(0.0, (now_ts - newest.created_at) / 3600.0) if newest.created_at else 0.0
+                    age_pairs.append((comp.id, round(age_hours, 4)))
+                standing_lies_state = tuple(age_pairs)
+                st.standing_lies = self._group_standing_lies(matched_by_comp)
         state = DecisionState(**self.engine.snapshot(), trust=max(0.0, min(1.0, st.person.trust + st.trust_delta)) if st.person else 0.5,
-                              history_refs=references, person_bonds=person_bonds)
+                              history_refs=references, person_bonds=person_bonds, standing_lies=standing_lies_state)
         components = st.appraisal.request_components
         proposals = ()
         if scope == "user":
@@ -2303,34 +2420,169 @@ class CognitivePipeline(OwnLifeMixin):
                 except Exception:
                     logging.getLogger("openrook.study_log").exception("Private thought could not be stored")
                 if pending.turn_record is not None:
-                    pending.turn_record["thought"] = thought.to_dict()
-                    timings = dict(pending.turn_record.get("stage_timings_ms") or {})
-                    timings["private_thought"] = elapsed_ms
-                    pending.turn_record["stage_timings_ms"] = timings
-                    if thought_calls:
-                        pending.turn_record["llm_calls"] = [
-                            *list(pending.turn_record.get("llm_calls") or []),
-                            *thought_calls,
-                        ]
-                    with self._thought_state_lock:
-                        if pending.discarded:
-                            return None
-                    try:
-                        self.study_log.complete(pending.entry_id, pending.turn_record)
-                    except Exception:
-                        logging.getLogger("openrook.study_log").exception("Study entry thought update failed")
+                    with self._turn_record_lock:
+                        with self._thought_state_lock:
+                            if pending.discarded:
+                                return None
+                        pending.turn_record["thought"] = thought.to_dict()
+                        timings = dict(pending.turn_record.get("stage_timings_ms") or {})
+                        timings["private_thought"] = elapsed_ms
+                        pending.turn_record["stage_timings_ms"] = timings
+                        if thought_calls:
+                            pending.turn_record["llm_calls"] = [
+                                *list(pending.turn_record.get("llm_calls") or []),
+                                *thought_calls,
+                            ]
+                        try:
+                            self.study_log.complete(pending.entry_id, pending.turn_record)
+                        except Exception:
+                            logging.getLogger("openrook.study_log").exception("Study entry thought update failed")
                 if pending.debug is not None:
-                    pending.debug.stage_timings_ms["private_thought"] = elapsed_ms
-                    if thought_calls:
-                        pending.debug.llm_calls = [
-                            *list(pending.debug.llm_calls or []),
-                            *thought_calls,
-                        ]
+                    with self._turn_record_lock:
+                        pending.debug.stage_timings_ms["private_thought"] = elapsed_ms
+                        if thought_calls:
+                            pending.debug.llm_calls = [
+                                *list(pending.debug.llm_calls or []),
+                                *thought_calls,
+                            ]
                 return thought
             finally:
                 with self._thought_state_lock:
                     if self._pending_thought is pending:
                         self._pending_thought = None
+
+    @property
+    def has_pending_lie_capture(self) -> bool:
+        with self._lie_state_lock:
+            return self._pending_lie_capture is not None and not self._pending_lie_capture.discarded
+
+    def pending_lie_capture_entry(self) -> str:
+        with self._lie_state_lock:
+            pending = self._pending_lie_capture
+            if pending is None or pending.discarded:
+                return ""
+            return pending.key
+
+    def discard_pending_lie_capture(self) -> None:
+        with self._lie_state_lock:
+            if self._pending_lie_capture is not None:
+                self._pending_lie_capture.discarded = True
+                self._pending_lie_capture = None
+
+    def complete_pending_lie_capture(self, *, entry_id: str | None = None) -> CaptureResult | None:
+        """Run deferred post-reply lie capture and persist kept records to relationship memory.
+
+        Runs inside its own bounded ``inference_turn`` (lie-capture allowance only,
+        never consuming the next turn's base calls) so the person never waits on
+        it. A capture marked discarded mid-call writes nothing when it finishes.
+        """
+        with self._lie_state_lock:
+            pending = self._pending_lie_capture
+            if pending is None or pending.discarded or (entry_id is not None and pending.key != entry_id):
+                return None
+        with self._lie_lock:
+            with self._lie_state_lock:
+                pending = self._pending_lie_capture
+                if pending is None or pending.discarded or (entry_id is not None and pending.key != entry_id):
+                    return None
+            started = time.perf_counter()
+            capture_calls: list[dict[str, Any]] = []
+            try:
+                try:
+                    if self._research_mode:
+                        return None
+                    if self._lie_capturer is None:
+                        result = CaptureResult(
+                            status=LIE_UNAVAILABLE,
+                            records=fallback_records(pending.evidence),
+                            reason="no lie capturer",
+                        )
+                    else:
+                        with inference_turn(
+                            capture_calls,
+                            research=False,
+                            max_calls=0,
+                            request_timeout_seconds=getattr(self._runtime_config, "llm_request_timeout_seconds", None),
+                            auxiliary_timeout_seconds=getattr(self._runtime_config, "llm_auxiliary_timeout_seconds", None),
+                            auxiliary_cooldown_seconds=getattr(self._runtime_config, "llm_auxiliary_cooldown_seconds", 30.0),
+                        ):
+                            result = self._lie_capturer(
+                                backend=self._llm_backend_fast,
+                                evidence=pending.evidence,
+                            )
+                except (ResearchBudgetExceeded, ResearchStudyLimit):
+                    raise
+                except Exception as error:
+                    with self._lie_state_lock:
+                        if pending.discarded:
+                            return None
+                    log.exception("Post-reply lie capture failed")
+                    result = CaptureResult(
+                        status=LIE_UNAVAILABLE,
+                        records=fallback_records(pending.evidence),
+                        reason=type(error).__name__,
+                    )
+                with self._lie_state_lock:
+                    if pending.discarded:
+                        return None
+                stored = []
+                for rec in result.records:
+                    with self._lie_state_lock:
+                        if pending.discarded:
+                            return None
+                    try:
+                        row_id = self.relationship_memory.record_lie(rec)
+                        stored.append(replace(rec, id=row_id if row_id else rec.id))
+                    except Exception:
+                        log.exception("Lie record could not be stored in relationship memory")
+                final = CaptureResult(
+                    status=result.status,
+                    records=tuple(stored),
+                    dropped=result.dropped,
+                    reason=result.reason,
+                    finish_reason=result.finish_reason,
+                    completion_tokens=result.completion_tokens,
+                )
+                elapsed_ms = (time.perf_counter() - started) * 1000
+                if pending.turn_record is not None:
+                    with self._turn_record_lock:
+                        with self._lie_state_lock:
+                            if pending.discarded:
+                                return None
+                        pending.turn_record["chosen_lies"] = [r.to_dict() for r in stored]
+                        pending.turn_record["lie_capture"] = {
+                            "status": final.status,
+                            "dropped": [dict(d) for d in final.dropped],
+                            "reason": final.reason,
+                            **({"finish_reason": final.finish_reason} if final.finish_reason else {}),
+                            **({"completion_tokens": final.completion_tokens}
+                               if final.completion_tokens is not None else {}),
+                        }
+                        timings = dict(pending.turn_record.get("stage_timings_ms") or {})
+                        timings["lie_capture"] = elapsed_ms
+                        pending.turn_record["stage_timings_ms"] = timings
+                        if capture_calls:
+                            pending.turn_record["llm_calls"] = [
+                                *list(pending.turn_record.get("llm_calls") or []),
+                                *capture_calls,
+                            ]
+                        try:
+                            self.study_log.complete(pending.entry_id, pending.turn_record)
+                        except Exception:
+                            logging.getLogger("openrook.study_log").exception("Study entry lie update failed")
+                if pending.debug is not None:
+                    with self._turn_record_lock:
+                        pending.debug.stage_timings_ms["lie_capture"] = elapsed_ms
+                        if capture_calls:
+                            pending.debug.llm_calls = [
+                                *list(pending.debug.llm_calls or []),
+                                *capture_calls,
+                            ]
+                return final
+            finally:
+                with self._lie_state_lock:
+                    if self._pending_lie_capture is pending:
+                        self._pending_lie_capture = None
 
     def _think(self, st: _TurnState, *, own_activity: bool, not_due: str = "") -> None:
         """The private thought of this moment, written from the frozen decision before anything is said.
@@ -2418,6 +2670,8 @@ class CognitivePipeline(OwnLifeMixin):
         """What an independent activity decided and did, for the owner's log."""
         record = {"input": st.user_message, "decision": st.turn_decision.to_dict(), "delivered": delivered,
                   "delivery_outcome": outcome, "generation_attempts": st.debug.generation_attempts}
+        if not self._research_mode and st.lies_marked_known:
+            record["lies_marked_known"] = list(st.lies_marked_known)
         if st.thought is not None:
             record["thought"] = st.thought.to_dict()
         try:
@@ -2490,6 +2744,7 @@ class CognitivePipeline(OwnLifeMixin):
             last_intake_receipt=self.last_intake_receipt,
             research_mode=self._research_mode,
             generator_prompt=self._config.generator_prompt if self._research_mode else None,
+            standing_lies=[] if self._research_mode else list(st.standing_lies),
         )
 
     def _append_conversation_history(self, *messages: dict[str, str]) -> None:
@@ -2968,6 +3223,7 @@ class CognitivePipeline(OwnLifeMixin):
         """
         if not self._research_mode:
             self.complete_pending_thought()
+            self.complete_pending_lie_capture()
         if self._research_owner is not None:
             self._research_owner.detach(self)
         self.long_term.close()
@@ -3241,6 +3497,7 @@ class CognitivePipeline(OwnLifeMixin):
             return self._research_owner.end_session(self, user_id)
         if not self._research_mode:
             self.complete_pending_thought()
+            self.complete_pending_lie_capture()
         self._ensure_bound_user(user_id)
         result = digest_session(
             self.short_term,
@@ -3367,6 +3624,7 @@ class CognitivePipeline(OwnLifeMixin):
         if self._research_mode or self._research_owner is not None:
             return None
         self.complete_pending_thought()
+        self.complete_pending_lie_capture()
         if not self.short_term.all():
             return None
         history = list(self._conversation_history)

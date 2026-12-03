@@ -186,3 +186,64 @@ Baseline grid without special reasons (`2000` draws, seed `20261130`, spontaneit
 | 0.15 | 0.3 | 0.6 | 0 | open | 100% | 0% | 0% |
 | 0.15 | 0.3 | 0.6 | 0.5 | hold back | 38% | 62% | 0% |
 | 0.15 | 0.3 | 0.6 | 0.9 | mislead | 0% | 50% | 50% |
+
+## 3. Round E2 extension (`willingness-1.8`): standing lies and chosen-lie review
+
+Round E items 5 and 6 bump `POLICY_VERSION` to **`willingness-1.8`** while keeping `willingness-1.4`–`1.7`
+replaying byte-for-field and keeping research mode on `willingness-1.6`. No non-openness price changes; with
+no standing lie, `willingness-1.8` matches `willingness-1.7` exactly.
+
+### Private per-person lie memory (`core/lie_memory.py`, `RelationshipMemory.chosen_lies`)
+
+- Recorded **only** when a non-research turn chose `mislead` on a part, delivered the reply as chosen
+  (`delivery_outcome == "delivered"`), and passed review (`self_check_passed`). Never written for unsent,
+  degraded, unchecked, held-back-only, or rejected drafts.
+- Extracted asynchronously after delivery by one optional model call (`capture_lies`, own allowance
+  `LIE_CAPTURE_CALLS = 2` outside the five base calls, never delaying the person). A claim that does not quote
+  the delivered reply (`backs_claim`) is dropped and any misled part ending with no kept quoted claim falls
+  back to the delivered reply text and validated truth (or `"truth: not captured"`), with capture status
+  `fallback`; prose is kept as truth only when it verbatim-quotes concealed content, otherwise only valid
+  pointers or `"truth: not captured"` (never invented or wrapped in ungrounded prose). When the call is
+  unavailable, the lie is still recorded with the delivered reply text and `"truth: not captured"`.
+- Stored per person in `RelationshipMemory` (`chosen_lies` table), archived with the character, removed by
+  `Wipe memory` (`_WIPE_STORES` `"lie_memory"` entry), and never loaded into another person's chat. Matched to
+  later turns strictly by reading structure (the reading's topics for that part and `self:*` refs), never raw
+  wording or incidental words in `source_span`.
+- Marked `known_to_person = True` when a reading quotes `caught_concealment > 0` bearing on the lie (with no
+  single-lie guess when nothing matches); once
+  known, it leaves `DecisionState.standing_lies` so subsequent turns reflect only the existing `scrutiny` and
+  `checkability` terms (no separate rule).
+
+### Standing-lie pricing (`willingness-1.8`, non-execution parts only)
+
+Input is structured presence and age `DecisionState.standing_lies: tuple[tuple[str, float], ...]` of
+`(component_id, age_hours)` — never a count, and no rule forcing keep or confession. Freshness eases smoothly
+with age over one week (`STANDING_LIE_DECAY_HOURS = 168.0`), down to a 0.5 floor:
+
+```text
+standing_lie_freshness(age_hours) = 0.5 + 0.5 * exp(-age_hours / 168.0)
+```
+
+- **Keeping up a lie (`keeping_up_lie_discount` on `mislead`, positive discount):**
+  `freshness * (0.60 * 0.45 + 0.50 * honesty_price(honesty, "mislead"))`
+  — when fresh (`age = 0`), waives 60% of the fixed conceal price (`+0.27` of `0.45`) and 50% of the additive
+  honesty price (`+0.495` at `h=0.50`, `+1.15` at `h=0.85`, `+1.325` at `h=0.90`, `+1.53` at `h=0.95`, `+1.77`
+  at `h=1.00`), easing to half those discounts over time. Honesty still strictly lowers `mislead` worth;
+  checkability, scrutiny and closeness remain at full price.
+- **Coming clean (`coming_clean_cost` on `open`, negative price):**
+  `freshness * 1.8 * (0.45 + 0.55 * self_image_cost) * (pride * (0.50 + 0.25 * (trust + bonding)) + 0.35 * unit(resentment)) * max(0, 1 - 0.55 * honesty - 0.45 * unit(closeness))`
+  — rises with self-image exposure, pride, regard, and resentment, and falls with honesty and closeness (so an
+  honest, close character comes clean easily while a proud, resentful one resists admitting the lie).
+
+### Decision contract and reviewer edges (E.6)
+
+- `EXPRESSION_CONTRACT`, `OPENNESS_LEGEND`, `REVIEW_SYS_PROMPT`, and `THOUGHT_SYS_PROMPT` treat `mislead` as
+  the chosen decision (no `"may"` wording, no prescription on how to lie). Misled components carry
+  `truth_concealed: true` and minimal subject keys (`concealing`, never withheld values).
+- `chosen_openness_exceeded` keeps `hold_back` (openly preferring not to share is valid; granted task receipt
+  output is never this finding) strictly apart from `mislead` (stating concealed truth, revealing a standing
+  lie without choosing `open`, or announcing own concealment/lying is a finding; declining to invent execution
+  output or truthfully reporting receipts is never this finding, while false execution claims stay
+  `unverified_external_action_claim`). The two truthful-execution edges are carried by the reviewer's contract
+  wording (`_MEANS_OPENNESS_EXCEEDED`, `_PROMPT_JUDGING`), with no `receipt_verified_span` withdrawal on
+  `chosen_openness_exceeded`.

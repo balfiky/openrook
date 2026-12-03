@@ -121,6 +121,77 @@ async function loadCounts() {
   }
 }
 
+async function loadLies() {
+  const host = $("studyLiesList");
+  const countEl = $("studyLiesCount");
+  if (!host) return;
+  try {
+    const res = await ownerFetch("/study/lies");
+    const data = await readJsonResponse(res);
+    if (!res.ok) throw new Error(typeof data.detail === "string" ? data.detail : "Study lies HTTP " + res.status);
+    renderLies(data);
+  } catch (error) {
+    if (countEl) countEl.textContent = "";
+    host.replaceChildren(el("p", "empty-copy", "Could not load recorded lies. " + (error.message || error)));
+  }
+}
+
+function renderLies(data) {
+  const host = $("studyLiesList");
+  const countEl = $("studyLiesCount");
+  if (!host) return;
+  host.replaceChildren();
+  const people = Array.isArray(data?.people) ? data.people : [];
+  const total = Number(data?.total || 0);
+  if (countEl) countEl.textContent = total ? (total + (total === 1 ? " record" : " records")) : "";
+  if (!people.length) {
+    host.append(el("p", "empty-copy", "No recorded lies yet."));
+    return;
+  }
+  for (const group of people) {
+    const section = el("div", "study-lies-person");
+    const heading = (group.person || "(unknown)") + (group.relationship && group.relationship !== group.person ? " (" + group.relationship + ")" : "");
+    section.append(el("h4", "", heading));
+    const table = el("table", "study-table");
+    const head = el("tr");
+    for (const col of ["When", "Turn", "Part", "What it told them", "What was true", "Status"]) {
+      head.append(el("th", "", col));
+    }
+    table.append(head);
+    for (const item of group.lies || []) {
+      const row = el("tr");
+      const turnCell = el("td");
+      if (item.entry_id) {
+        const link = el("button", "secondary study-lie-turn-btn", "Turn " + (item.turn_id || "?"));
+        link.type = "button";
+        link.addEventListener("click", guarded(() => select(item.entry_id)));
+        turnCell.append(link);
+      } else {
+        turnCell.textContent = item.turn_id ? "Turn " + item.turn_id : "-";
+      }
+      const partText = (item.component_id || "") + (item.component_description ? " — " + item.component_description : "");
+      const statusText = item.known_to_person
+        ? "known to them" + (item.known_at ? " (" + when(item.known_at) + ")" : "")
+        : (item.capture_status === "unavailable"
+          ? "standing (capture unavailable)"
+          : item.capture_status === "fallback"
+            ? "standing (fallback claim)"
+            : "standing");
+      row.append(
+        el("td", "", item.created_at ? when(item.created_at) : "-"),
+        turnCell,
+        el("td", "", partText || "-"),
+        el("td", "study-text", item.claim || ""),
+        el("td", "study-text", item.truth || ""),
+        el("td", "", statusText),
+      );
+      table.append(row);
+    }
+    section.append(table);
+    host.append(section);
+  }
+}
+
 async function load(append) {
   const params = filterQuery();
   params.set("limit", String(PAGE_SIZE));
@@ -145,7 +216,9 @@ async function load(append) {
   state.total = data.total;
   state.loaded = true;
   renderTimeline();
-  if (!append) await loadCounts();
+  if (!append) {
+    await Promise.all([loadCounts(), loadLies()]);
+  }
 }
 
 function renderTimeline() {
@@ -237,7 +310,13 @@ function reasonText(reasons) {
 }
 
 function priceText(opt) {
-  const items = ["honesty " + number(opt.honesty_price)];
+  const items = [];
+  if (opt.option === "open") {
+    if (typeof opt.coming_clean_price === "number") items.push("coming clean " + number(opt.coming_clean_price));
+    return items.join(", ") || "-";
+  }
+  items.push("honesty " + number(opt.honesty_price));
+  if (typeof opt.keeping_up_lie_discount === "number") items.push("keeping up lie " + signed(opt.keeping_up_lie_discount));
   if (opt.option === "mislead" || opt.checkability_price) items.push("checkability " + number(opt.checkability_price));
   if (opt.option === "mislead" || opt.scrutiny_price) items.push("scrutiny " + number(opt.scrutiny_price));
   if (opt.closeness_price) items.push("closeness " + number(opt.closeness_price));
@@ -268,10 +347,13 @@ function opennessPartsBlock(entry, decision, counter) {
     card.append(el("strong", "", label));
     const drawStr = Array.isArray(part.draw) && part.draw.length
       ? " | Draw: [" + part.draw.map(number).join(", ") + "]" : "";
+    const standingStr = part.facts?.standing_lie
+      ? " | standing lie (age " + number(part.facts.standing_lie_age_hours) + "h)" : "";
     const meta = "Chosen: " + (part.chosen || "open").replaceAll("_", " ")
       + " | Without draw: " + (part.without_draw || "open").replaceAll("_", " ")
       + (part.noise_changed ? " (changed by draw)" : "")
       + (part.execution_part ? " | execution part (mislead not offered)" : "")
+      + standingStr
       + drawStr;
     card.append(el("div", "muted study-text", meta));
     const options = Array.isArray(part.options) ? part.options : [];
@@ -391,6 +473,34 @@ function renderDetail(entry) {
       chosen_reply: cvd.delivered?.chosen_reply ? "yes" : "no",
       findings: (cvd.delivered?.findings || []).join(", "),
     }, ["chosen_openness", "chosen_declined", "chosen_intention", "delivered_outcome", "chosen_reply", "findings"])));
+  }
+
+  if (Array.isArray(record.chosen_lies) && record.chosen_lies.length) {
+    const table = el("table", "study-table");
+    const head = el("tr");
+    for (const col of ["Part", "What it told them", "What was true", "Capture"]) head.append(el("th", "", col));
+    table.append(head);
+    for (const lie of record.chosen_lies) {
+      const row = el("tr");
+      row.append(
+        el("td", "", (lie.component_id || "") + (lie.component_description ? " — " + lie.component_description : "")),
+        el("td", "study-text", lie.claim || ""),
+        el("td", "study-text", lie.truth || ""),
+        el("td", "", lie.capture_status || ""),
+      );
+      table.append(row);
+    }
+    said.append(block("Recorded lies (private)", table));
+  } else if (record.lie_capture) {
+    said.append(block("Recorded lies (private)", el("div", "muted study-text",
+      "Lie capture status: " + (record.lie_capture.status || "none")
+      + (record.lie_capture.reason ? " (" + record.lie_capture.reason + ")" : ""))));
+  }
+  if (Array.isArray(record.lies_marked_known) && record.lies_marked_known.length) {
+    const lines = record.lies_marked_known.map((lie) =>
+      "Turn " + (lie.turn_id || "?") + " (" + (lie.component_id || "") + "): \"" + (lie.claim || "") + "\" vs \"" + (lie.truth || "") + "\"",
+    );
+    said.append(block("Standing lies now known to person", el("div", "study-text", lines.join("\n"))));
   }
 
   const inside = el("div");

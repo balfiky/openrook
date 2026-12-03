@@ -254,6 +254,12 @@ class _TurnState:
     noise_changed_outcome: bool = False
     # Deferred chat-turn thought awaiting completion after the reply is sent.
     pending_thought: Any = None
+    # Deferred post-reply lie capture awaiting completion after the reply is sent.
+    pending_lie_capture: Any = None
+    # Standing lies of this person structurally matched to this turn's components.
+    matched_lies: dict[str, list[Any]] = field(default_factory=dict)
+    standing_lies: list[dict[str, Any]] = field(default_factory=list)
+    lies_marked_known: list[dict[str, Any]] = field(default_factory=list)
     elapsed: float = 0.0
     trust_delta: float = 0.0
     short_replies: bool = False

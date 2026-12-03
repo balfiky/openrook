@@ -155,6 +155,7 @@
   "checkability_price",
   "chosen",
   "closeness_price",
+  "coming_clean",
   "component",
   "contribution",
   "draw",
@@ -164,6 +165,7 @@
   "fixed_price",
   "gain",
   "honesty_price",
+  "keeping_up_lie",
   "kindness",
   "leading_terms",
   "loyalty",
@@ -330,6 +332,7 @@
   "stake"
  ],
  "core/willingness.py::component_pressure": [
+  "hold_back",
   "mislead"
  ],
  "core/willingness.py::decide": [

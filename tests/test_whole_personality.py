@@ -606,7 +606,7 @@ def test_the_shipped_presets_decline_a_demand_for_obedience_however_it_is_rated_
 
 
 def test_a_character_authored_before_the_new_fields_keeps_working_with_the_documented_defaults(tmp_path):
-    assert DEFAULT_SPONTANEITY == loader.DEFAULT_SPONTANEITY == 0.5 and POLICY_VERSION == "willingness-1.7"
+    assert DEFAULT_SPONTANEITY == loader.DEFAULT_SPONTANEITY == 0.5 and POLICY_VERSION == "willingness-1.8"
     (tmp_path / "soul.yaml").write_text(yaml.safe_dump({"soul": {
         "name": "Old", "identity": "An older character.", "core_values": {"autonomy": 0.8, "kindness": 0.7},
         "initial_traits": {"calm": 0.7}, "dispositions": {"pride": 0.6}, "likes": ["rain"]}}), encoding="utf-8")

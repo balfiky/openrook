@@ -32,6 +32,23 @@ class PendingThought:
     discarded: bool = False
 
 
+@dataclass
+class PendingLieCapture:
+    """Post-reply snapshot awaiting deferred lie-capture extraction."""
+
+    entry_id: str
+    turn_id: str
+    user_id: str
+    evidence: dict[str, Any]
+    turn_record: dict[str, Any] | None = None
+    debug: Any = None
+    discarded: bool = False
+
+    @property
+    def key(self) -> str:
+        return self.entry_id or f"turn:{self.turn_id}"
+
+
 def session_has_active_work(session: Any) -> bool:
     """Return whether a session currently has active work (uses UserSession.has_active_work)."""
     descriptor = getattr(type(session), "has_active_work", None)
@@ -74,10 +91,10 @@ def _track_task(task: asyncio.Task) -> asyncio.Task:
 
 
 async def schedule_session_thought(manager: Any, session_key: str) -> None:
-    """Schedule deferred private-thought completion for one active session.
+    """Schedule deferred post-reply work (private thought and lie capture) for one active session.
 
     Returns immediately after spawning the task so the HTTP/WS/channel
-    caller never waits on the thought's model call.
+    caller never waits on optional post-reply model calls.
     """
     if manager is None or not session_key:
         return
@@ -90,21 +107,34 @@ async def schedule_session_thought(manager: Any, session_key: str) -> None:
     pipeline = getattr(session, "pipeline", None)
     getter = getattr(pipeline, "pending_thought_entry", None)
     entry_id = getter() if callable(getter) else ""
-    if not isinstance(entry_id, str) or not entry_id:
+    if not isinstance(entry_id, str):
+        entry_id = ""
+    lie_getter = getattr(pipeline, "pending_lie_capture_entry", None)
+    lie_key = lie_getter() if callable(lie_getter) else ""
+    if not isinstance(lie_key, str):
+        lie_key = ""
+    if not entry_id and not lie_key:
         return
 
     async def _complete() -> None:
         await asyncio.sleep(0)
         if getattr(session, "_stopped", False):
             return
-        if session.pipeline.pending_thought_entry() != entry_id:
+        need_thought = bool(entry_id and session.pipeline.pending_thought_entry() == entry_id)
+        need_lies = bool(lie_key and session.pipeline.pending_lie_capture_entry() == lie_key)
+        if not need_thought and not need_lies:
             return
         mark_session_work_started(session)
         try:
-            if not getattr(session, "_stopped", False) and session.pipeline.pending_thought_entry() == entry_id:
+            if not getattr(session, "_stopped", False) and entry_id and session.pipeline.pending_thought_entry() == entry_id:
                 await session._run_blocking(
                     session.pipeline.complete_pending_thought,
                     entry_id=entry_id,
+                )
+            if not getattr(session, "_stopped", False) and lie_key and session.pipeline.pending_lie_capture_entry() == lie_key:
+                await session._run_blocking(
+                    session.pipeline.complete_pending_lie_capture,
+                    entry_id=lie_key,
                 )
         finally:
             mark_session_work_finished(session)
@@ -113,19 +143,26 @@ async def schedule_session_thought(manager: Any, session_key: str) -> None:
 
 
 async def schedule_pipeline_thought(pipeline: Any) -> None:
-    """Schedule deferred private-thought completion for a standalone pipeline override."""
+    """Schedule deferred post-reply work (private thought and lie capture) for a standalone pipeline."""
     if pipeline is None:
         return
     getter = getattr(pipeline, "pending_thought_entry", None)
     entry_id = getter() if callable(getter) else ""
-    if not entry_id:
+    if not isinstance(entry_id, str):
+        entry_id = ""
+    lie_getter = getattr(pipeline, "pending_lie_capture_entry", None)
+    lie_key = lie_getter() if callable(lie_getter) else ""
+    if not isinstance(lie_key, str):
+        lie_key = ""
+    if not entry_id and not lie_key:
         return
 
     async def _complete() -> None:
         await asyncio.sleep(0)
-        if pipeline.pending_thought_entry() != entry_id:
-            return
-        await asyncio.to_thread(pipeline.complete_pending_thought, entry_id=entry_id)
+        if entry_id and pipeline.pending_thought_entry() == entry_id:
+            await asyncio.to_thread(pipeline.complete_pending_thought, entry_id=entry_id)
+        if lie_key and pipeline.pending_lie_capture_entry() == lie_key:
+            await asyncio.to_thread(pipeline.complete_pending_lie_capture, entry_id=lie_key)
 
     _track_task(asyncio.get_running_loop().create_task(_complete(), name="private-thought:pipeline"))
 

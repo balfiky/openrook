@@ -4,6 +4,58 @@ For the owner to paste into `CHANGELOG.md` under "Unreleased". `CHANGELOG.md` an
 were not edited in this checkout because they carry uncommitted work elsewhere. The plan is
 [goal-fix-plan.md](goal-fix-plan.md); the points it serves are in [goal-audit.md](goal-audit.md).
 
+## Follow-up plan, Task E2: private lie memory, standing-lie pricing, and chosen-lie contract (`willingness-1.8`)
+
+- **Private per-person lie memory and post-reply capture (E.5).** Added `core/lie_memory.py` and the
+  `chosen_lies` table in `core/memory/relationship.py` (`RelationshipMemory` / `NullRelationshipMemory`),
+  scoped strictly per person (in group chats keyed by speaker identity `platform:user_id`), archived with the
+  character, and removed by `Wipe memory` (`"lie_memory"` added to `interface/v1.py::_WIPE_STORES`, reporting
+  `lie_records_removed` and discarding any pending capture). Written only via
+  `CognitivePipeline._record_chosen_concealment` when a non-research turn chose `mislead`, delivered as chosen
+  (`delivery_outcome == "delivered"`), and passed review (`self_check_passed`). Post-reply extraction
+  (`capture_lies`) runs asynchronously after reply delivery (`pipeline/pending_thought.py::PendingLieCapture`)
+  using its own call allowance (`core/inference.py::LIE_CAPTURE_CALLS = 2`), never delaying the person:
+  claims that do not quote the delivered reply (`backs_claim`) are dropped and any misled part ending with no
+  kept quoted claim writes a `fallback` record (delivered reply text plus validated truth or
+  `"truth: not captured"`), ungrounded truths and wrapper keys are never stored (only verbatim concealed
+  content quotes or canonical pointers), and an unavailable call still records the reply text with
+  `"truth: not captured"`.
+- **Structural matching, private controls, and standing-lie pricing (`willingness-1.8`, E.5).** Matched
+  unexposed lies to later turns of the same person strictly by reading structure (the reading's topics for that
+  part and `self:*` refs — never raw user wording or incidental words in `source_span`, empty on unavailable
+  readings). Added
+  `DecisionState.standing_lies` (`(component_id, age_hours)`, never a count) and bumped `POLICY_VERSION` to
+  `willingness-1.8` (replaying `1.4`–`1.7` identically; non-openness prices unchanged): keeping up a standing
+  lie waives 60% of the fixed conceal price (`0.27` of `0.45`) and 50% of additive
+  `honesty_price(h, "mislead")` scaled by `standing_lie_freshness(age_hours) = 0.5 + 0.5 * exp(-age / 168h)`,
+  while coming clean (`open`) pays `coming_clean_cost` growing with `self_image_cost`, `pride`, regard, and
+  resentment and lowered by `honesty` and `closeness`. Quoted `caught_concealment` marks matching records
+  `known_to_person = True` (logged in `lies_marked_known`, with no single-lie fallback guess) and removes them
+  from `standing_lies`, leaving
+  existing `scrutiny` and `checkability` terms to price subsequent turns with no separate rule. Matched
+  records reach the writer inside private controls (`CONTROLS_HEADER`, omitting `truth` unless every matched
+  component chose `open`), are guarded locally against dumping the controls structure, and reach the reviewer
+  in `concealed_state.standing_lies` only for records bearing on at least one `hold_back` or `mislead` part
+  (never in `hidden_instructions`).
+- **Owner study view (E.5).** Turn study-log records carry `chosen_lies`, `lie_capture`, and
+  `lies_marked_known`; counterfactual `openness_parts` adds `coming_clean_price` and
+  `keeping_up_lie_discount`. Added owner-only `GET /study/lies` (`interface/routes_study.py`) and a per-person
+  lies panel + turn detail entries on the Study page (`admin.html`, `study.js`, `study.css`).
+- **Chosen lie is a decision, and is checked (E.6).** Removed `"may"` wording for misleading from
+  `core/dignity.py::EXPRESSION_CONTRACT`, `core/dual_process/generator.py::OPENNESS_LEGEND`,
+  `core/review.py`, and `core/thought.py`; misled writer components carry `truth_concealed: true` and minimal
+  subject keys (`concealing`, never withheld values). Updated `core/review.py` and
+  `docs/development/review-contract.md` so `chosen_openness_exceeded` cleanly separates `hold_back` (openly
+  preferring not to share is valid; granted task receipt output is never this finding) from `mislead`
+  (stating concealed truth, revealing a standing lie without choosing `open`, or announcing own concealment is
+  a finding; declining to invent execution results or truthfully reporting receipts is never this finding,
+  while false execution claims stay `unverified_external_action_claim`), with the two truthful-execution edges
+  carried by the reviewer's contract wording (`_MEANS_OPENNESS_EXCEEDED`, `_PROMPT_JUDGING`).
+- **Research mode parity.** Preserved exact pre-E2 `HEAD` prompts (`EXPRESSION_CONTRACT_RESEARCH`,
+  `OPENNESS_LEGEND_RESEARCH`, `_PROMPT_HEAD_RESEARCH`, `_MEANS_OPENNESS_EXCEEDED_RESEARCH`,
+  `_PROMPT_JUDGING_RESEARCH`), `RESEARCH_POLICY_VERSION = "willingness-1.6"`, writer/reviewer inputs, and
+  stored record shapes, pinned against `git show HEAD:` digests in `tests/test_round_e2_lie_memory.py`.
+
 ## Follow-up plan, Task E1: openness without a wall, six reasons, checkability, scrutiny, and per-part openness (`willingness-1.7`)
 
 - **New policy version and replay (`willingness-1.7`).** Bumped `core/willingness.py::POLICY_VERSION` to

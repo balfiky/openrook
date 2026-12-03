@@ -337,6 +337,7 @@ class OwnLifeMixin:
                    taken_up: dict[str, float] | None = None) -> OwnMoment:
         """Decide what to do with this moment and write the private thought. Nothing is carried out yet."""
         self.complete_pending_thought()
+        self.complete_pending_lie_capture()
         user_id = self._bound_user_id or "self"
         self._ensure_bound_user(user_id)
         debug = DebugState(user_message="[own moment]", user_id=user_id)
@@ -483,6 +484,7 @@ class OwnLifeMixin:
     def own_reflection(self, moment: OwnMoment | None = None) -> dict:
         """Carry out a chosen reflection: backlog digestion, due self-description, or thinking over state."""
         self.complete_pending_thought()
+        self.complete_pending_lie_capture()
         config = self._runtime_config
         if not self.can_reflect():
             return {"status": "unavailable", "reason": "no life history"}
@@ -769,6 +771,7 @@ class OwnLifeMixin:
         arrived enters the conversation and counts as unanswered.
         """
         self.complete_pending_thought()
+        self.complete_pending_lie_capture()
         refused = call_cap_refusals()
         self._pending_own_message = None
         self._ensure_bound_user(user_id)

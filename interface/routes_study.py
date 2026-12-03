@@ -10,15 +10,20 @@ from __future__ import annotations
 
 import json
 import os
+from pathlib import Path
+import sqlite3
 import time
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.responses import StreamingResponse
 
+from core.memory.relationship import RelationshipMemory
 from core.memory.study_log import CHAT_TURN, StudyLog, record_testing_entry, study_log_path
 from interface import api as api_mod
 from pipeline.pending_thought import mark_session_work_finished, mark_session_work_started
+from runtime.character_archive import KEPT_IN_PLACE
+from runtime.storage import existing_user_db_path
 
 router = APIRouter(prefix="/study", dependencies=[Depends(api_mod._require_owner)])
 
@@ -28,29 +33,38 @@ _EXPORT_PAGE = 200
 
 
 def _flush_session_thought(session) -> None:
-    """Finish an active session's pending thought while marking the session busy."""
+    """Finish an active session's pending thought and lie capture while marking the session busy."""
     if session is None or getattr(session, "_stopped", False):
         return
     pipeline = getattr(session, "pipeline", None)
-    if pipeline is None or not getattr(pipeline, "has_pending_thought", False):
+    if pipeline is None:
+        return
+    need_thought = bool(getattr(pipeline, "has_pending_thought", False))
+    need_lies = bool(getattr(pipeline, "has_pending_lie_capture", False))
+    if not need_thought and not need_lies:
         return
     complete = getattr(pipeline, "complete_pending_thought", None)
-    if not callable(complete):
-        return
+    complete_lies = getattr(pipeline, "complete_pending_lie_capture", None)
     mark_session_work_started(session)
     try:
-        complete()
+        if need_thought and callable(complete):
+            complete()
+        if need_lies and callable(complete_lies):
+            complete_lies()
     finally:
         mark_session_work_finished(session)
 
 
 def _flush_pending_thoughts(session_key: str | None = None) -> None:
-    """Finish any deferred chat-turn thoughts before reading the study log."""
+    """Finish any deferred chat-turn thoughts and lie captures before reading the study log."""
     override = api_mod._pipeline_override
     if override is not None:
         complete = getattr(override, "complete_pending_thought", None)
         if callable(complete):
             complete()
+        complete_lies = getattr(override, "complete_pending_lie_capture", None)
+        if callable(complete_lies):
+            complete_lies()
         return
     manager = api_mod._session_manager
     if manager is None:
@@ -205,6 +219,107 @@ def study_development() -> dict:
         return {"available": True, **store.development_view()}
 
 
+def _read_lies_from_db(db_path: str, *, include_known: bool, limit: int) -> list[dict]:
+    """Read stored chosen_lies from one per-person SQLite database without modifying it."""
+    if not os.path.exists(db_path):
+        return []
+    uri = Path(db_path).resolve().as_uri() + "?mode=ro"
+    try:
+        conn = sqlite3.connect(uri, uri=True, timeout=1)
+    except sqlite3.Error:
+        return []
+    try:
+        conn.row_factory = sqlite3.Row
+        has_table = conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'chosen_lies'",
+        ).fetchone()
+        if not has_table:
+            return []
+        where = "" if include_known else " WHERE known_to_person = 0"
+        rows = conn.execute(
+            f"SELECT * FROM chosen_lies{where} ORDER BY created_at DESC, id DESC LIMIT ?",
+            (int(limit),),
+        ).fetchall()
+        return [RelationshipMemory._row_to_lie(row).to_dict() for row in rows]
+    except sqlite3.Error:
+        return []
+    finally:
+        conn.close()
+
+
+@router.get("/lies")
+def study_lies(
+    person: str = "",
+    include_known: bool = True,
+    limit: int = Query(500, ge=1, le=2000),
+) -> dict:
+    """Per-person list of what the character told each person against what was true (owner only)."""
+    _flush_pending_thoughts()
+    groups: dict[tuple[str, str], list[dict]] = {}
+
+    def _add(rel_label: str, items: list[dict]) -> None:
+        for item in items:
+            who = str(item.get("person") or "")
+            if person and person not in (who, rel_label):
+                continue
+            key = (rel_label, who)
+            groups.setdefault(key, []).append({**item, "relationship": rel_label})
+
+    override = api_mod._pipeline_override
+    if override is not None:
+        rel_label = str(getattr(override, "_study_relationship", "") or "")
+        rel_mem = getattr(override, "relationship_memory", None)
+        if rel_mem is not None and callable(getattr(rel_mem, "all_lies", None)):
+            items = [r.to_dict() for r in rel_mem.all_lies(include_known=include_known, limit=limit)]
+            _add(rel_label, items)
+    else:
+        config = api_mod._load_runtime_config()
+        data_root = Path(config.data_dir).expanduser()
+        seen_paths: set[str] = set()
+        if data_root.is_dir():
+            for folder in sorted(data_root.iterdir(), key=lambda p: p.name):
+                if folder.is_symlink() or not folder.is_dir():
+                    continue
+                if folder.name in KEPT_IN_PLACE or folder.name in {"shared", "self"} or folder.name.startswith("."):
+                    continue
+                db_path = existing_user_db_path(str(folder))
+                if os.path.exists(db_path):
+                    seen_paths.add(os.path.realpath(db_path))
+                    _add(folder.name, _read_lies_from_db(db_path, include_known=include_known, limit=limit))
+        manager = api_mod._session_manager
+        sessions = getattr(manager, "active_sessions", None) if manager is not None else None
+        if isinstance(sessions, dict):
+            for session in list(sessions.values()):
+                pipeline = getattr(session, "pipeline", None)
+                if pipeline is None:
+                    continue
+                db = str(getattr(pipeline, "_db_path", "") or "")
+                if db and db != ":memory:" and os.path.realpath(db) in seen_paths:
+                    continue
+                rel_mem = getattr(pipeline, "relationship_memory", None)
+                if rel_mem is not None and callable(getattr(rel_mem, "all_lies", None)):
+                    rel_label = str(getattr(pipeline, "_study_relationship", "") or getattr(session, "rel_key", "") or "")
+                    items = [r.to_dict() for r in rel_mem.all_lies(include_known=include_known, limit=limit)]
+                    _add(rel_label, items)
+
+    people: list[dict] = []
+    total = 0
+    for (rel_label, who), lies in groups.items():
+        lies.sort(key=lambda item: (float(item.get("created_at") or 0.0), int(item.get("id") or 0)), reverse=True)
+        capped = lies[:limit]
+        total += len(capped)
+        people.append({
+            "person": who,
+            "relationship": rel_label,
+            "lies": capped,
+        })
+    people.sort(
+        key=lambda grp: float(grp["lies"][0].get("created_at") or 0.0) if grp["lies"] else 0.0,
+        reverse=True,
+    )
+    return {"total": total, "people": people}
+
+
 @router.get("/last-turn")
 def study_last_turn(user_id: str = "default", chat_id: str = "default", platform: str = "") -> dict:
     """The study entry and full turn record of one live web session's latest turn: how evaluation tools
@@ -223,6 +338,9 @@ def study_last_turn(user_id: str = "default", chat_id: str = "default", platform
         complete = getattr(pipeline, "complete_pending_thought", None)
         if callable(complete):
             complete()
+        complete_lies = getattr(pipeline, "complete_pending_lie_capture", None)
+        if callable(complete_lies):
+            complete_lies()
     else:
         manager = api_mod.get_session_manager()
         key = f"{platform or api_mod.WEB_PLATFORM}:{user_id}:{chat_id}"

@@ -739,6 +739,7 @@ def _count_user_rows(db_path: str, user_id: str) -> dict[str, int | None]:
         "open_loops": None,
         "observations": None,
         "semantic_memories": None,
+        "chosen_lies": None,
     }
     if not os.path.exists(db_path):
         return {k: 0 for k in counts}
@@ -756,6 +757,7 @@ def _count_user_rows(db_path: str, user_id: str) -> dict[str, int | None]:
             ("open_loops", "source_person"),
             ("observations", "entity_id"),
             ("semantic_memories", "source_person"),
+            ("chosen_lies", "source_person"),
         )
         for table, filter_col in queries:
             try:
@@ -819,6 +821,44 @@ def _clear_own_life_store(cfg, target: _WipeTarget) -> dict[str, int]:
     return LifeStore(own_life_path(cfg.data_dir)).forget_person(target.rel_key)
 
 
+def _clear_lie_memory_store(_cfg, target: _WipeTarget) -> int:
+    """Remove this person's private lie records from their relationship memory.
+
+    Clears ``chosen_lies`` directly from any readable user SQLite database
+    (current or legacy) without running schema migrations, so an unreadable or
+    corrupt database file never blocks the filesystem wipe in ``user_dir``.
+    """
+    from runtime.storage import LEGACY_USER_DB_NAME, USER_DB_NAME
+
+    if not os.path.isdir(target.user_dir):
+        return 0
+    removed = 0
+    for filename in (USER_DB_NAME, LEGACY_USER_DB_NAME):
+        db_path = os.path.join(target.user_dir, filename)
+        if not os.path.isfile(db_path):
+            continue
+        conn = None
+        try:
+            conn = sqlite3.connect(db_path)
+            has_table = conn.execute(
+                "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'chosen_lies'"
+            ).fetchone()
+            if has_table is None:
+                continue
+            cur = conn.execute("DELETE FROM chosen_lies")
+            conn.commit()
+            removed += int(cur.rowcount or 0)
+        except sqlite3.DatabaseError as exc:
+            if isinstance(exc, sqlite3.OperationalError):
+                raise
+            # Corrupt/unreadable DB file (e.g. broken legacy DB): leave to user_dir wipe.
+            continue
+        finally:
+            if conn is not None:
+                conn.close()
+    return removed
+
+
 def _clear_user_dir_store(_cfg, target: _WipeTarget) -> bool:
     """Remove the person's per-user directory if it exists."""
     if not os.path.isdir(target.user_dir):
@@ -828,13 +868,15 @@ def _clear_user_dir_store(_cfg, target: _WipeTarget) -> bool:
 
 
 # All persisted stores cleared during a person wipe.
-# Adding another store (such as round B's ``pending_sessions``) is one entry
-# here: ``delete_user_data`` runs every entry under the per-user lock, reports
-# failures without swallowing them, and lets a repeated wipe finish what failed.
+# Adding another store (such as round B's ``pending_sessions`` or round E's
+# ``lie_memory``) is one entry here: ``delete_user_data`` runs every entry
+# under the per-user lock, reports failures without swallowing them, and lets
+# a repeated wipe finish what failed.
 _WIPE_STORES: tuple[tuple[str, Callable[[Any, _WipeTarget], Any]], ...] = (
     ("study_log", _clear_study_log_store),
     ("pending_development", _clear_pending_development_store),
     ("own_life", _clear_own_life_store),
+    ("lie_memory", _clear_lie_memory_store),
     ("user_dir", _clear_user_dir_store),
 )
 
@@ -870,10 +912,13 @@ def _discard_pipeline_undigested(session: Any) -> None:
     pipeline = getattr(session, "pipeline", None)
     if pipeline is None:
         return
-    # A thought still owed for this person's last turn is dropped, never written.
+    # A thought or lie capture still owed for this person's last turn is dropped, never written.
     discard = getattr(pipeline, "discard_pending_thought", None)
     if callable(discard):
         discard()
+    discard_lies = getattr(pipeline, "discard_pending_lie_capture", None)
+    if callable(discard_lies):
+        discard_lies()
     short_term = getattr(pipeline, "short_term", None)
     if short_term is not None and callable(getattr(short_term, "clear", None)):
         short_term.clear()
@@ -1061,6 +1106,7 @@ async def delete_user_data(
                 if isinstance(own_life_raw, dict)
                 else {"people": 0, "inbox": 0, "taken": 0}
             )
+            lie_records_removed = int(store_results.get("lie_memory") or 0)
             user_dir_removed = bool(store_results.get("user_dir"))
 
             had_rows = any(isinstance(v, int) and v > 0 for v in rows_deleted.values())
@@ -1102,6 +1148,7 @@ async def delete_user_data(
                 "study_entries_redacted": study_entries_redacted,
                 "pending_episodes_removed": pending_episodes_removed,
                 "own_life_records_removed": own_life_removed,
+                "lie_records_removed": lie_records_removed,
                 "session_files_removed": session_files_removed,
                 "sessions_evicted": evict_keys,
                 "path_removed": user_dir if user_dir_removed else None,

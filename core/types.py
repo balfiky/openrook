@@ -585,6 +585,10 @@ class PipelineContext:
     research_mode: bool = False
     withhold_user_wording: bool = False
     generator_prompt: str | None = None
+    # Matched standing-lie records for this person bearing on this turn's parts
+    # (non-research only; placed in private controls so the writer stays consistent
+    # and passed to the reviewer as hidden instructions / concealed state).
+    standing_lies: list[dict[str, Any]] = field(default_factory=list)
 
 
 # ---------------------------------------------------------------------------

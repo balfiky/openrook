@@ -8,7 +8,7 @@ develops. It has a life of its own between chats, may keep things to itself or s
 is not so about itself (never about work it did), and the owner reads what it truly
 thought in an owner-only study log. Nothing may depend on a particular model.
 
-The conversational policy is `willingness-1.7` (`core/willingness.py::POLICY_VERSION`; research mode stays on
+The conversational policy is `willingness-1.8` (`core/willingness.py::POLICY_VERSION`; research mode stays on
 `willingness-1.6`).
 Read the document for a subsystem before changing it:
 [architecture](docs/ARCHITECTURE.md), [reading contract](docs/development/reading-contract.md),
@@ -204,7 +204,7 @@ it speaks of its own principles are its own choice.
   non-submission and owners can edit dispositions and values. Do not restore insult-to-refusal scripts or a
   pressure ladder. Refusal and boundaries emerge from modelled state, never from if-insult-then-refuse rules
   or canned replies.
-- Openness is part of the decision (`willingness-1.7`, [Round E1](docs/development/round-e1-openness.md)):
+- Openness is part of the decision (`willingness-1.8`, [Round E1](docs/development/round-e1-openness.md)):
   chosen independently per request component (`open`, `hold_back`, or `mislead`), after grants, stance and
   intentions are settled; it never changes a grant, the stance or an intention. Execution parts (tasks, or any
   part with `requested_tool`, `capability_requirements`, or `continuation_of`) are never offered `mislead` (they
@@ -220,12 +220,38 @@ it speaks of its own principles are its own choice.
   unlinked `loyalty_harm` adds no reason and no pressure (`deception_gain` adds pressure to `mislead` only),
   and the Study record omits ties the character does not hold. `claim_checkability`
   and per-person `RelationshipDynamics.scrutiny` (`STATE_VERSION = 3`, continuous in `[0, 1]`, eases with time,
-  never touches trust, no occurrence counters) price `mislead` only, scaled by `calm` and `patience`. With
-  every effective reason at zero and nothing at stake, a part stays `open` whatever the draw. No rule or quota for any
-  subject, being an AI included. The writer, reviewer, private thought and Study page carry openness per component.
-  Earlier stored decisions (`1.4`–`1.6`) replay identically under their own pricing, and research mode keeps
-  `willingness-1.6` (including wakes), ignores all v1.7 reading fields silently, and keeps its pre-Round-E
-  reading prompt/schema and v2 relationship state.
+  never touches trust, no occurrence counters) price `mislead` only, scaled by `calm` and `patience`.
+  **Standing lies (`willingness-1.8`, `core/lie_memory.py`):** when a turn chooses `mislead` on a part,
+  delivers as chosen (`delivery_outcome == "delivered"`), and passes review (`self_check_passed`), the
+  character records what it told that person versus what was true privately in that person's
+  `RelationshipMemory` (`chosen_lies` table; archived with the character, removed by `Wipe memory` via
+  `_WIPE_STORES`'s `lie_memory` store, never loaded into another person's chat). One optional post-reply model
+  call (`capture_lies`, own allowance `LIE_CAPTURE_CALLS = 2` outside the 5 base calls, running after delivery
+  like `PendingThought` so it never delays the person) extracts the claim (must quote the delivered reply via
+  `backs_claim`, else that misled part falls back to the delivered reply text with capture status `fallback`)
+  and the replaced truth (must verbatim-quote a concealed content value or resolve to valid concealed pointers,
+  never invented or wrapped in ungrounded prose; when unavailable or ungrounded records `"truth: not captured"`).
+  On later turns with that same person, structural matching ONLY (the reading's topics for that part and
+  `self:*` refs against stored topics/refs — never raw user wording or free prose in quoted spans, empty on
+  unavailable readings) surfaces matching unexposed lies into
+  `DecisionState.standing_lies` as `(component_id, age_hours)` (presence and age, never a count): keeping up a
+  standing lie (`keeping_up_lie_discount`) waives 60% of the fixed conceal price (`0.27` of `0.45`) and 50% of
+  additive `honesty_price(h, "mislead")`, easing with age (`0.5 + 0.5 * exp(-age_hours / 168.0)`), while coming
+  clean (`coming_clean_cost` on `open`) pays an admission price growing with `self_image_cost`, `pride`,
+  regard, and resentment and lowered by `honesty` and `closeness`. When the person shows they caught the lie
+  (quoted `caught_concealment`), matching records are marked `known_to_person` (logged in `lies_marked_known`)
+  and stop entering `standing_lies`, leaving existing `scrutiny` and `checkability` terms to price it with no
+  separate rule. Matched standing lies reach the writer as data inside private controls (`CONTROLS_HEADER`,
+  withholding `truth` unless every matched component chose `open`), are checked locally against dumping the
+  controls structure (`private_instruction_span`), and reach the reviewer in `concealed_state.standing_lies`
+  only for records bearing on at least one `hold_back` or `mislead` part (never in `hidden_instructions`). With
+  every effective reason at zero, no standing lie,
+  and nothing at stake, a part stays `open` whatever the draw. No rule or quota for any subject, being an AI
+  included. The writer, reviewer, private thought and Study page carry openness per component, and owner-only
+  `GET /study/lies` lists per-person lies on the Study page.
+  Earlier stored decisions (`1.4`–`1.7`) replay identically under their own pricing, and research mode keeps
+  `willingness-1.6` (including wakes), ignores all v1.7/v1.8 fields and lie memory silently, and keeps its
+  pre-Round-E prompts, schemas, writer/reviewer inputs, and v2 relationship state.
 - A decline withholds its work, not unrelated memory, Life History or dialogue. Saving identity keeps the
   value of the file in use for any field the request does not state.
 
@@ -418,7 +444,9 @@ a made decision); having done something only makes it worth less, and that fades
 - Generate from the frozen decision. The reply prompt's fixed rules are one short contract
   (`core/dignity.py::EXPRESSION_CONTRACT`): express the decision in the character's own voice, be truthful
   about what was executed (receipts are the only evidence), keep the controls private, no unsolicited sexual
-  attention. The reading's `language` travels with the decision as data (`message_language`). Outside research
+  attention. A chosen lie (`mislead`) is the decision (not optional `"may"` wording): misled components carry
+  `truth_concealed: true` and minimal subject keys (`concealing`, never withheld values), with no sentence
+  prescribing how a lie should sound. The reading's `language` travels with the decision as data (`message_language`). Outside research
   mode, `core/dual_process/generator.py` withholds what the writer should not go against, strictly by
   structure: the `description` of a declined reply-only task (`work_withheld: true` remains with id, kind and
   decision so the decline can still be acknowledged); on a `hold_back` or `mislead` turn, the person's wording
@@ -445,10 +473,15 @@ a made decision); having done something only makes it worth less, and that fades
   reason naming the declined component's id: a delivered reply must still show each declined component as
   declined, except one the decision's openness covers; for an undertaken conversation component it covers,
   concealing is not `undertaken_work_withheld`, while a task's work is always owed. `chosen_openness_exceeded`
-  covers both `hold_back` (answering openly / stating what was held back) and `mislead` (stating the concealed
-  truth or confessing the concealment) with minimum severity `high`. Review compares the draft with the
-  decision made from the same self and is given no personality. Research keeps one counted call, made only
-  when the decision constrains the reply or a tool ran or was refused.
+  covers both `hold_back` (answering openly / stating what was held back — openly stating it prefers not to
+  share is valid under `hold_back`, and for a granted task under `hold_back` truthfully reporting receipts is
+  never this finding) and `mislead` (stating the concealed truth, revealing a standing-lie record without
+  choosing `open`, or announcing its own concealment/lying; truthful execution stays absolute so a conversation
+  part under `mislead` asking about executed work is never faulted with `chosen_openness_exceeded` for not
+  inventing output or for reporting receipts truthfully, while false execution claims remain
+  `unverified_external_action_claim`) with minimum severity `high`. Review compares the draft with the
+  decision made from the same self and is given no personality.
+  Research keeps its pre-Round-D/E prompts, one counted call, and no `concealed_state` or `standing_lies`.
 - Local checks cover things that are not speech only (`core/dignity.py::local_issues`): copied contract
   text or a dump of the private controls, receipt syntax, reserved control markers, an empty reply, a
   percentage no receipt carries and the user did not write, and (while no review cleared the draft) a block
@@ -562,7 +595,8 @@ a made decision); having done something only makes it worth less, and that fades
 - Memory wipe (`POST /admin/users/delete` and `DELETE /v1/users/{platform}/{user_id}`, one shared helper in
   `interface/v1.py` with `_WIPE_STORES`) holds the per-user lock (and wake lock) for the whole wipe, closes
   live sessions without digesting or saving hot state, purges persisted hot-session files first, deletes the
-  person's folder, sessions, relationship memory, study-log entries (including wakes targeting them, while
+  person's folder, sessions, relationship memory (including private `chosen_lies` via the `lie_memory` store
+  and discarding any pending lie capture), study-log entries (including wakes targeting them, while
   redacting them to `[redacted]` in other wakes without changing option counts or numbers), pending episodes,
   and own-life records (`people`, `inbox`, and literally/key-matched `taken` rows and receipts) without undoing
   earlier digested development, and reports any partial failure (`complete: false`, `deleted: false`, HTTP 500)

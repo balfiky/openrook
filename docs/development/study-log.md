@@ -31,7 +31,7 @@ One table, `entries`, one row per turn:
 | `declined`, `self_initiated`, `noise_changed` | Filter columns, derived when the entry is written. `noise_changed` is null when no counterfactual exists. |
 | `openness` | Summary openness for the turn (`open`, `hold_back`, or `mislead`; [Phase 6](phase6-openness.md), [Round E1](round-e1-openness.md)). Under `willingness-1.7`, `held_back` and `misled` boolean flags record whether **any** component chose `hold_back` or `mislead`, so mixed turns match both filters while older entries still match via `openness`. Empty for an entry written before the choice existed. |
 | `thought`, `thought_status`, `thought_reason` | The character's private thought about the moment before replying or acting (`core/thought.py`); whether there is one: `written`, `missing` (asked for and not obtained, or `not written` if stopped before deferred completion) or `not_due` (not asked for, as in research mode or an unchanged `nothing` wake); and why not. Empty for an older entry. |
-| `record` | The full turn record (JSON), the same content the old relationship events held: input, perception, reading, frozen decision, delivery outcome, attempts, reviews, model-call telemetry, timings, state after. |
+| `record` | The full turn record (JSON), the same content the old relationship events held: input, perception, reading, frozen decision, delivery outcome, attempts, reviews, model-call telemetry, timings, state after; plus (outside research mode) `chosen_lies` and `lie_capture` when a delivered, reviewed reply kept a chosen lie, and `lies_marked_known` when the person showed they caught a prior lie. |
 | `counterfactual` | See below (JSON, null for migrated entries). |
 | `source_key` | Unique key of entries moved from relationship memory; null for live entries. |
 
@@ -88,7 +88,8 @@ records:
 - `openness` and `openness_parts`: turn-level summary plus (`willingness-1.7+`) per-component openness
   breakdown — component id/kind/description, whether it is an execution part, chosen vs no-draw choice,
   the part's draw, each reason that weighed (reported fact and contribution), honesty price, checkability
-  price, and scrutiny price — all computed from the recorded decision with no model call;
+  price, scrutiny price, and (`willingness-1.8+`, when a standing lie bears on the part) `coming_clean_price`
+  and `keeping_up_lie_discount` — all computed from the recorded decision with no model call;
 - per request: willingness, margin with and without noise, the random amount, and the three terms
   that weighed most (by absolute value, noise excluded);
 - `noise_changed_stance` and `stance_shift_max`, apart from the grant/silence/intention flag: the
@@ -135,7 +136,8 @@ The owner area:
 - `/study/development`: how the character has changed (born as, now, each change with its experience).
 - `/study/*`: `entries` (filters `declined`, `self_initiated`, `noise_changed`, `held_back`, `misled`, `kind`, `person`, a
   `before_time`/`before_row` cursor), `entries/{id}`, `counts` (delivery and failure counts over a chosen span,
-  no model calls), `export` (streamed JSON download) and
+  no model calls), `lies` (per-person list of recorded lies — what it told each person against what was true,
+  with `?person=` and `?include_known=` filters, backing the Study page panel), `export` (streamed JSON download) and
   `last-turn`. The Study page is part of Settings (`/settings#study`; `/study` redirects there).
 - `/admin/*`, `/debug`, `/config`, `/session/end`, `/rest`, the standalone debug port, and the evaluation, backup, skills, life and research routes.
 - `/v1` routes that expose internal state or manage sessions: sessions list, snapshot, reset, end and rest,

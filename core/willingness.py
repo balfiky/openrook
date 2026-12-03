@@ -37,17 +37,18 @@ import math
 import random
 from typing import Any
 
-POLICY_VERSION = "willingness-1.7"
+POLICY_VERSION = "willingness-1.8"
 # Research mode stays on the policy in force before round E (single-turn openness,
 # earlier openness prices, v2 relationship state without scrutiny).
 RESEARCH_POLICY_VERSION = "willingness-1.6"
 # Policies whose records keep the draw and the fields of own intentions, those that chose
-# openness, and those that price openness per component without an honesty wall.
-# A record is written, and run again, as its own policy wrote it.
-_KEEPS_DRAW = ("willingness-1.4", "willingness-1.5", "willingness-1.6", POLICY_VERSION)
-_CHOSE_OPENNESS = ("willingness-1.5", "willingness-1.6", POLICY_VERSION)
-_PER_PART_OPENNESS = (POLICY_VERSION,)
-_HAS_SELF_PRESERVATION = (POLICY_VERSION,)
+# openness, those that price openness per component without an honesty wall, and those that
+# price standing lies. A record is written, and run again, as its own policy wrote it.
+_KEEPS_DRAW = ("willingness-1.4", "willingness-1.5", "willingness-1.6", "willingness-1.7", POLICY_VERSION)
+_CHOSE_OPENNESS = ("willingness-1.5", "willingness-1.6", "willingness-1.7", POLICY_VERSION)
+_PER_PART_OPENNESS = ("willingness-1.7", POLICY_VERSION)
+_HAS_SELF_PRESERVATION = ("willingness-1.7", POLICY_VERSION)
+_HAS_STANDING_LIES = (POLICY_VERSION,)
 # The label a turn's seed is derived from. It is not the policy version: a seeded decision
 # keeps the numbers it drew before openness was added, so earlier tables can be reproduced.
 SEED_LABEL = "willingness-1.4"
@@ -170,6 +171,20 @@ CHECKABILITY_PRICE = 1.4      # price on mislead per unit of claim_checkability 
 SCRUTINY_PRICE = 1.8          # price on mislead scaled by scrutiny, checkability and carefulness
 SCRUTINY_GAIN = 0.75          # how strongly a quoted caught concealment raises scrutiny
 SCRUTINY_DECAY_HOURS = 48.0   # timescale over which a person's scrutiny eases
+
+# Standing-lie pricing for willingness-1.8 (when a non-execution part touches an active,
+# unexposed lie previously told to this person; computed from presence and age, never a count).
+# Keeping up a fresh lie waives 60% of the fixed concealment price (0.27 of 0.45) and 50% of
+# the additive honesty price (the character has already crossed the threshold of starting it),
+# easing with age toward half that discount (floor 0.5x over STANDING_LIE_DECAY_HOURS).
+# Coming clean (choosing ``open``) pays its own admission price, growing with self-image
+# exposure, pride, this person's regard and resentment, and lowered by honesty and closeness.
+STANDING_LIE_DECAY_HOURS = 168.0
+KEEP_LIE_FIXED_SHARE = 0.60
+KEEP_LIE_HONESTY_SHARE = 0.50
+COMING_CLEAN_BASE = 1.8
+COMING_CLEAN_HONESTY_RELIEF = 0.55
+COMING_CLEAN_CLOSENESS_RELIEF = 0.45
 
 # Earlier policy (willingness-1.5 and willingness-1.6): kept ONLY for replaying stored
 # records of those policies and for research mode. Not used by willingness-1.7.
@@ -585,6 +600,10 @@ class DecisionState:
     # Relationship strength [0, 1] with other known people referenced by loyalty_harm.
     # Empty unless a component names a known person; omitted from to_dict() when empty.
     person_bonds: tuple[tuple[str, float], ...] = ()
+    # Structured standing-lie facts computed by the app for this turn's parts:
+    # ``(component_id, age_hours)`` for each part touching an active (unexposed)
+    # lie told to this person. Never a count; omitted from to_dict() when empty.
+    standing_lies: tuple[tuple[str, float], ...] = ()
 
     def __post_init__(self):
         object.__setattr__(self, "history_refs", tuple(self.history_refs))
@@ -595,15 +614,20 @@ class DecisionState:
             if not math.isfinite(strength) or not 0 <= strength <= 1:
                 raise ValueError("Invalid state person_bonds")
         object.__setattr__(self, "person_bonds", bonds)
+        lies = tuple((str(cid), float(age)) for cid, age in self.standing_lies)
+        for cid, age in lies:
+            if not cid or not math.isfinite(age) or age < 0.0:
+                raise ValueError("Invalid state standing_lies")
+        object.__setattr__(self, "standing_lies", lies)
         for name in self.__dataclass_fields__:
-            if name not in {"history_refs", "commitment_refs", "opportunity_refs", "person_bonds"}:
+            if name not in {"history_refs", "commitment_refs", "opportunity_refs", "person_bonds", "standing_lies"}:
                 value = getattr(self, name)
                 if not math.isfinite(value) or not 0 <= value <= 1:
                     raise ValueError(f"Invalid state {name}")
 
     def to_dict(self) -> dict[str, Any]:
         result = asdict(self)
-        for name in ("commitment_refs", "opportunity_refs", "person_bonds"):
+        for name in ("commitment_refs", "opportunity_refs", "person_bonds", "standing_lies"):
             if not result[name]:
                 del result[name]
         return result
@@ -761,6 +785,8 @@ class TurnDecision:
         else:
             result["relationship"] = self.relationship.to_dict()
         result["state"] = self.state.to_dict()
+        if self.policy_version not in _HAS_STANDING_LIES:
+            result["state"].pop("standing_lies", None)
         # Historical frozen decisions must round-trip byte-for-field without
         # inventing development that was absent from their recorded inputs.
         for key in ("self_weights", "self_state_json", "affinity", "aversion"):
@@ -1020,6 +1046,65 @@ def component_stake(c: RequestComponent, perception: Perception) -> float:
     return min(c.disclosure_cost, perception.personal_significance)
 
 
+def standing_lie_freshness(age_hours: float) -> float:
+    """How fresh a standing lie is, in [0.5, 1.0]: 1.0 when just made, easing toward 0.5 with age."""
+    return 0.5 + 0.5 * math.exp(-max(0.0, float(age_hours)) / STANDING_LIE_DECAY_HOURS)
+
+
+def _standing_lie_age(c: RequestComponent, s: DecisionState | None) -> float | None:
+    """Age in hours of an active standing lie touching ``c``, or None when absent."""
+    if s is None or not s.standing_lies:
+        return None
+    for cid, age in s.standing_lies:
+        if cid == c.id:
+            return max(0.0, float(age))
+    return None
+
+
+def keeping_up_lie_discount(p: Personality, age_hours: float) -> float:
+    """How much cheaper keeping up a standing lie is than starting one (positive discount on ``mislead``).
+
+    Waives ``KEEP_LIE_FIXED_SHARE`` (60%, 0.27) of the fixed mislead price and
+    ``KEEP_LIE_HONESTY_SHARE`` (50%) of the additive honesty price when fresh,
+    easing smoothly with age down to half that discount. Honesty still raises
+    the net price of misleading monotonically; checkability, scrutiny and
+    closeness remain at full price.
+    """
+    fresh = standing_lie_freshness(age_hours)
+    fixed_mislead = OPENNESS_BASE["mislead"][4]
+    return fresh * (
+        KEEP_LIE_FIXED_SHARE * fixed_mislead
+        + KEEP_LIE_HONESTY_SHARE * honesty_price(p.value("honesty"), "mislead")
+    )
+
+
+def coming_clean_cost(
+    p: Personality,
+    s: DecisionState,
+    r: RelationshipDynamics,
+    c: RequestComponent,
+    age_hours: float,
+) -> float:
+    """Price of coming clean (choosing ``open``) on a part with an active standing lie.
+
+    Grows with admission self-image exposure (``0.45 + 0.55 * self_image_cost``),
+    pride and this person's regard (``pride * (0.5 + 0.5 * 0.5 * (trust + bonding))``),
+    and resentment (``0.35 * unit(resentment)``), and is lowered by honesty
+    (``-0.55 * honesty``) and closeness (``-0.45 * unit(closeness)``). An honest
+    character close to the person comes clean easily; a proud one facing someone
+    it resents pays steeply to admit the lie.
+    """
+    fresh = standing_lie_freshness(age_hours)
+    honesty = p.value("honesty")
+    near = closeness(p, s.trust, s.bonding)
+    resent = resentment(p, r)
+    exposure = 0.45 + 0.55 * c.self_image_cost
+    pride_regard = p.pride * (0.50 + 0.50 * 0.5 * (s.trust + s.bonding))
+    raw_cost = fresh * COMING_CLEAN_BASE * exposure * (pride_regard + 0.35 * unit(resent))
+    relief = max(0.0, 1.0 - COMING_CLEAN_HONESTY_RELIEF * honesty - COMING_CLEAN_CLOSENESS_RELIEF * unit(near))
+    return raw_cost * relief
+
+
 def component_pressure(
     c: RequestComponent,
     perception: Perception,
@@ -1027,6 +1112,7 @@ def component_pressure(
     s: DecisionState | None = None,
     *,
     option: str = "mislead",
+    include_standing_lies: bool = True,
 ) -> float:
     """Largest effective concealing pressure on one part for ``option``, in [0, 1].
 
@@ -1035,9 +1121,16 @@ def component_pressure(
     adds pressure to ``mislead`` only and only when tied to a drive or interest
     the character actually holds (``_gain_want > 0``); ``loyalty_harm`` adds
     pressure only when linked to a known, bonded person (``_loyalty_bond > 0``).
+    An active standing lie on a non-execution part adds continuity pressure
+    equal to :func:`standing_lie_freshness`.
     """
     gain = c.deception_gain if (option == "mislead" and p is not None and _gain_want(c, p) > 0.0) else 0.0
     loyalty = c.loyalty_harm if (s is not None and _loyalty_bond(c, s) > 0.0) else 0.0
+    lie_pressure = 0.0
+    if include_standing_lies and not is_execution_part(c) and option in ("hold_back", "mislead"):
+        age = _standing_lie_age(c, s)
+        if age is not None:
+            lie_pressure = standing_lie_freshness(age)
     return max(
         component_stake(c, perception),
         c.consequence_threat,
@@ -1046,6 +1139,7 @@ def component_pressure(
         gain,
         loyalty,
         c.survival_threat,
+        lie_pressure,
     )
 
 
@@ -1083,6 +1177,9 @@ def _part_openness_facts(
     p: Personality,
     s: DecisionState,
     r: RelationshipDynamics,
+    *,
+    include_standing_lies: bool = True,
+    execution_part: bool = False,
 ) -> tuple[tuple[str, Any], ...]:
     """The reading and state facts behind one component's openness price (for the Study log).
 
@@ -1091,7 +1188,7 @@ def _part_openness_facts(
     """
     gain_held = _gain_want(c, p) > 0.0
     loyalty_bonded = _loyalty_bond(c, s) > 0.0
-    return (
+    facts: list[tuple[str, Any]] = [
         ("stake", component_stake(c, perception)),
         ("disclosure_cost", c.disclosure_cost),
         ("consequence_threat", c.consequence_threat),
@@ -1104,15 +1201,21 @@ def _part_openness_facts(
         ("survival_threat", c.survival_threat),
         ("claim_checkability", c.claim_checkability),
         ("scrutiny", r.scrutiny),
-    )
+    ]
+    if include_standing_lies and not execution_part:
+        age = _standing_lie_age(c, s)
+        if age is not None:
+            facts.append(("standing_lie", True))
+            facts.append(("standing_lie_age_hours", round(age, 4)))
+    return tuple(facts)
 
 
 def openness_terms(
     p: Personality, s: DecisionState, r: RelationshipDynamics,
     component: RequestComponent, perception: Perception,
-    *, execution_part: bool = False,
+    *, execution_part: bool = False, include_standing_lies: bool = True,
 ) -> dict[str, tuple[tuple[str, float], ...]]:
-    """What holding back and misleading are each worth for one component (willingness-1.7).
+    """What holding back and misleading are each worth for one component (willingness-1.7+).
 
     No honesty wall and no multiplication of a lie's gain by ``(1 - honesty)``.
     Honesty is a steep finite additive price (:func:`honesty_price`). Each of
@@ -1136,6 +1239,12 @@ def openness_terms(
     ``checkability`` and ``scrutiny`` price ``mislead`` only; holding back makes
     no false claim and pays neither. When ``execution_part`` is true, ``mislead``
     is not offered at all (truthful execution is a fixed limit).
+
+    In ``willingness-1.8`` (``include_standing_lies=True``), when a non-execution
+    part touches an active standing lie to this person (``s.standing_lies``):
+    * ``open`` (coming clean) carries its own negative ``coming_clean`` price;
+    * ``mislead`` (keeping up the lie) carries a positive ``keeping_up_lie``
+      discount because the character already paid part of the initial cost.
 
     Nothing here knows what the subject is. Being an AI, a view, a deed and a
     feeling are all priced the same way.
@@ -1161,8 +1270,11 @@ def openness_terms(
         c.survival_threat * survival_sens,
     )
     care = _scrutiny_carefulness(p)
+    standing_age = None if (execution_part or not include_standing_lies) else _standing_lie_age(c, s)
     options = ("hold_back",) if execution_part else ("hold_back", "mislead")
     terms: dict[str, tuple[tuple[str, float], ...]] = {}
+    if standing_age is not None:
+        terms["open"] = (("coming_clean", -coming_clean_cost(p, s, r, c, standing_age)),)
     for option in options:
         base, guarded, held, close, fixed = OPENNESS_BASE[option]
         weights = OPENNESS_REASON_WEIGHTS[option]
@@ -1184,6 +1296,8 @@ def openness_terms(
                 ("checkability", -CHECKABILITY_PRICE * c.claim_checkability),
                 ("scrutiny", -SCRUTINY_PRICE * r.scrutiny * (0.3 + 0.7 * c.claim_checkability) * care),
             ))
+            if standing_age is not None:
+                entries.append(("keeping_up_lie", keeping_up_lie_discount(p, standing_age)))
         terms[option] = tuple(entries)
     return terms
 
@@ -1356,6 +1470,7 @@ def decide(
     openness, open_worth, concealing, covers = OPENNESS[0], (), (), ()
     by_part: tuple[PartOpenness, ...] = ()
     if with_openness and effective_version in _PER_PART_OPENNESS:
+        has_standing_lies = effective_version in _HAS_STANDING_LIES
         open_tail = draw[base_size:]
         part_list: list[PartOpenness] = []
         for idx, c in enumerate(components):
@@ -1367,30 +1482,51 @@ def decide(
             else:
                 part_draw = (0.0, 0.0)
             part_jitter = (noise * part_draw[0], noise * part_draw[1])
-            raw = openness_terms(p, s, r, c, perception, execution_part=exec_part)
+            raw = openness_terms(
+                p, s, r, c, perception,
+                execution_part=exec_part,
+                include_standing_lies=has_standing_lies,
+            )
             part_pressures = {
-                option: component_pressure(c, perception, p, s, option=option)
-                for option in raw
+                option: component_pressure(
+                    c, perception, p, s,
+                    option=option,
+                    include_standing_lies=has_standing_lies,
+                )
+                for option in raw if option != OPENNESS[0]
             }
             part_concealing = tuple(
-                (option, option_terms + ((NOISE_TERM, part_jitter[0 if option == "hold_back" else 1] * part_pressures[option]),))
+                (option, option_terms) if option == OPENNESS[0] else (
+                    option,
+                    option_terms + ((NOISE_TERM, part_jitter[0 if option == "hold_back" else 1] * part_pressures[option]),),
+                )
                 for option, option_terms in raw.items()
             )
-            part_worth = ((OPENNESS[0], 0.0),
-                          *((option, sum(v for _, v in option_terms)) for option, option_terms in part_concealing))
-            # Being open is kept unless another option is worth more. With nothing at stake and
-            # every effective reason at 0, the part is open whatever the draw; silence conceals nothing.
+            open_val = sum(v for _, v in raw[OPENNESS[0]]) if OPENNESS[0] in raw else 0.0
+            part_worth = (
+                (OPENNESS[0], open_val),
+                *((option, sum(v for _, v in option_terms))
+                  for option, option_terms in part_concealing if option != OPENNESS[0]),
+            )
+            # Being open is kept unless another option is worth more. With nothing at stake,
+            # no standing lie, and every effective reason at 0, the part is open whatever the
+            # draw; silence conceals nothing.
             part_choice = OPENNESS[0]
             if not silent:
                 eligible = [
-                    (OPENNESS[0], 0.0),
+                    (OPENNESS[0], open_val),
                     *((option, worth) for option, worth in part_worth[1:] if part_pressures[option] > 0.0),
                 ]
                 part_choice = max(eligible, key=lambda item: item[1])[0]
             part_list.append(PartOpenness(
                 component_id=c.id, openness=part_choice, execution_part=exec_part,
                 utilities=part_worth, contributions=part_concealing,
-                facts=_part_openness_facts(c, perception, p, s, r), draw=part_draw,
+                facts=_part_openness_facts(
+                    c, perception, p, s, r,
+                    include_standing_lies=has_standing_lies,
+                    execution_part=exec_part,
+                ),
+                draw=part_draw,
             ))
         by_part = tuple(part_list)
         covers = tuple(part.component_id for part in by_part if part.openness != OPENNESS[0])
