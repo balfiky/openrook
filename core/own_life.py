@@ -27,7 +27,8 @@ from typing import Any
 
 from core.self_intent import conversation_sources
 from core.willingness import (
-    COMPANY, MAX_PROPOSALS, DecisionState, Perception, Personality, RelationshipDynamics, SelfProposal,
+    COMPANY, LEGACY_STATE_VERSION, MAX_PROPOSALS, POLICY_VERSION, STATE_VERSION, _PER_PART_OPENNESS,
+    DecisionState, Perception, Personality, RelationshipDynamics, SelfProposal,
     TurnDecision, closeness, decide, resentment, unit, update_relationship,
 )
 
@@ -330,12 +331,14 @@ def wake_options(current_self: dict, matters: tuple[Matter, ...], people: tuple[
 
 def decide_wake(personality: Personality, state: DecisionState, options: tuple[SelfProposal, ...], *,
                 character_seed: int, turn_id: str, soul_version: int = 2,
-                draw: tuple[float, ...] | None = None, draw_source: str = "") -> TurnDecision:
+                draw: tuple[float, ...] | None = None, draw_source: str = "",
+                policy_version: str = POLICY_VERSION) -> TurnDecision:
     """The one decision of a wake: the same function, scope ``self``, no request, the options as intentions."""
-    return decide(personality, state, RelationshipDynamics(), Perception(), (),
+    rel_version = STATE_VERSION if policy_version in _PER_PART_OPENNESS else LEGACY_STATE_VERSION
+    return decide(personality, state, RelationshipDynamics(schema_version=rel_version), Perception(), (),
                   character_seed=character_seed, relationship_id="self", turn_id=turn_id,
                   soul_version=soul_version, scope="self", proposals=options, draw=draw,
-                  draw_source=draw_source)
+                  draw_source=draw_source, policy_version=policy_version)
 
 
 def action_of(decision: TurnDecision) -> str:

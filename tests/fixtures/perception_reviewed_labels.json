@@ -27,6 +27,10 @@
   "belief",
   "future_behavior"
  ],
+ "core/character_vector.py::is_undigested_experience": [
+  "high",
+  "undigested"
+ ],
  "core/dual_process/tool_loop.py::_build_step_gate": [
   "execute"
  ],
@@ -100,6 +104,10 @@
   "leave",
   "withhold"
  ],
+ "core/memory/study_log.py::_openness_flags": [
+  "hold_back",
+  "mislead"
+ ],
  "core/request_routing.py": [
   "goal",
   "optional_arguments",
@@ -143,6 +151,37 @@
  "core/self_intent.py::ground_conversation_allocation": [
   "goals"
  ],
+ "core/study_record.py::_openness_parts": [
+  "checkability_price",
+  "chosen",
+  "closeness_price",
+  "component",
+  "contribution",
+  "draw",
+  "execution_part",
+  "facts",
+  "fear_of_consequences",
+  "fixed_price",
+  "gain",
+  "honesty_price",
+  "kindness",
+  "leading_terms",
+  "loyalty",
+  "noise_changed",
+  "option",
+  "options",
+  "reasons",
+  "resentment",
+  "scrutiny_price",
+  "self_image",
+  "spontaneity",
+  "stake",
+  "survival",
+  "terms",
+  "without_draw",
+  "worth",
+  "worth_without_draw"
+ ],
  "core/study_record.py::_outcome": [
   "chosen_silence",
   "declined",
@@ -184,6 +223,9 @@
   "worth_without_noise"
  ],
  "core/study_record.py::decide_from_record": [
+  "draw",
+  "draw_source",
+  "noise",
   "openness",
   "openness_utilities",
   "willingness-1.4",
@@ -279,6 +321,17 @@
   "personal_attitude",
   "user_benefit"
  ],
+ "core/willingness.py::_gain_want": [
+  "self:drives:",
+  "self:interests:"
+ ],
+ "core/willingness.py::_part_openness_facts": [
+  "scrutiny",
+  "stake"
+ ],
+ "core/willingness.py::component_pressure": [
+  "mislead"
+ ],
  "core/willingness.py::decide": [
   "assertiveness",
   "bluntness",
@@ -295,14 +348,22 @@
   "withhold"
  ],
  "core/willingness.py::openness_terms": [
+  "checkability",
   "closeness",
   "concealment",
+  "fear_of_consequences",
+  "gain",
   "hold_back",
   "honesty",
+  "kindness",
+  "loyalty",
   "mislead",
   "pride",
   "resentment",
-  "stake"
+  "scrutiny",
+  "self_image",
+  "stake",
+  "survival"
  ],
  "core/willingness.py::proposal_terms": [
   "character_benefit"
@@ -359,6 +420,10 @@
   "decision",
   "input",
   "stage"
+ ],
+ "pipeline/core.py::CognitivePipeline._other_known_people": [
+  "dynamics",
+  "trust"
  ],
  "pipeline/core.py::CognitivePipeline._episode_material": [
   "assistant_dialogue_is_expression_not_independent_self_evidence",
@@ -431,6 +496,7 @@
   "llm_calls",
   "mislead",
   "openness",
+  "openness_by_component",
   "openness_covers",
   "outcome",
   "path",
@@ -487,6 +553,17 @@
   "delivered_uncertain",
   "strength",
   "turn_id"
+ ],
+ "pipeline/skill_use.py::note_skills_offered": [
+  "not_asked",
+  "offered",
+  "used"
+ ],
+ "pipeline/skill_use.py::record_skill_use": [
+  "delivered_degraded",
+  "offered",
+  "reply",
+  "used"
  ],
  "runtime/developing_self.py::DevelopingSelf._fast_step": [
   "attitudes",
@@ -646,6 +723,12 @@
   "summary",
   "title"
  ],
+ "runtime/own_life.py::OwnLife.other_known_people": [
+  "dynamics",
+  "life:self",
+  "life:self:own",
+  "trust"
+ ],
  "runtime/own_life.py::OwnLife.remember": [
   "dynamics",
   "held_turns",
@@ -673,20 +756,5 @@
   "risk_flags",
   "root",
   "skills"
- ],
- "pipeline/skill_use.py::record_skill_use": [
-  "delivered_degraded",
-  "offered",
-  "reply",
-  "used"
- ],
- "pipeline/skill_use.py::note_skills_offered": [
-  "not_asked",
-  "offered",
-  "used"
- ],
- "core/character_vector.py::is_undigested_experience": [
-  "high",
-  "undigested"
  ]
 }

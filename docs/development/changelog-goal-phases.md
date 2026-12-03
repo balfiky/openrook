@@ -4,6 +4,45 @@ For the owner to paste into `CHANGELOG.md` under "Unreleased". `CHANGELOG.md` an
 were not edited in this checkout because they carry uncommitted work elsewhere. The plan is
 [goal-fix-plan.md](goal-fix-plan.md); the points it serves are in [goal-audit.md](goal-audit.md).
 
+## Follow-up plan, Task E1: openness without a wall, six reasons, checkability, scrutiny, and per-part openness (`willingness-1.7`)
+
+- **New policy version and replay (`willingness-1.7`).** Bumped `core/willingness.py::POLICY_VERSION` to
+  `willingness-1.7` and added `RESEARCH_POLICY_VERSION = "willingness-1.6"`. Earlier stored decisions
+  (`1.4`, `1.5`, `1.6`) replay identically under their own openness pricing (`_legacy_openness_terms`); added
+  `tests/fixtures/decisions_willingness_1_7.json`. Added `willingness-1.7` to `_HAS_SELF_PRESERVATION`.
+- **No honesty wall (E.1).** Removed `(1 - honesty)` gain scaling and `never_misleads_above()` from current
+  pricing. Honesty is now a steep, finite additive price (`honesty_price`: `0.25*h + 0.55*h**4` for
+  `hold_back`; `0.60*h + 2.40*h**4` for `mislead`). Shipped presets stay open in ordinary talk and protect
+  themselves under full quoted existence threats.
+- **Six named reasons & neutral reading facts (E.2, E.3).** Added per-component reading facts in `nondefault`
+  (`consequence_threat`, `self_image_cost`, `other_hurt_cost`, `deception_gain`, `loyalty_harm`,
+  `survival_threat`, `claim_checkability`) and `disclosure_links` (`consequence_quote`, `survival_quote`,
+  `gain_source`, `loyalty_person`) plus `observation_context.known_people` (bounded to `KNOWN_PEOPLE = 32`,
+  most recently talked-to first, excluding the current speaker by relationship key and user id, provided across
+  sessions via `OwnLife.attach` with time-settled bonds and kept reader-only). Priced `fear_of_consequences`,
+  `self_image` (replacing old `pride * stake`), `kindness`, `gain` (requires a held drive/interest tie; adds
+  pressure to `mislead` only), `loyalty` (requires a known, bonded person; unknown or empty person drops
+  `loyalty_harm` and records it), and `survival`. `self_preservation` enters only `fear_of_consequences`
+  and `survival`. Unquoted threats are rejected/withdrawn and recorded; untied gain and unlinked loyalty harm
+  add no pressure and unheld ties are omitted from Study records.
+- **Checkability & per-person scrutiny (E.4).** `claim_checkability` prices `mislead` only. Quoted
+  `caught_concealment` in `perception.nondefault` raises continuous `RelationshipDynamics.scrutiny`
+  (`STATE_VERSION = 3`; old v2 state loads with `0.0`), easing with time and never touching trust, with no
+  occurrence counters; scrutiny penalises `mislead` scaled by checkability and `calm` + `patience`.
+- **Per-part openness, truthful execution, Study log & Study page (E.7).** Openness is decided per component
+  with two draw slots per component (`draw_size`). Execution parts (tasks, or parts with `requested_tool`,
+  `capability_requirements`, or `continuation_of`) are never offered `mislead`. Wired per-part openness
+  through writer, reviewer, dignity, private thought (`THOUGHT_SYS_PROMPT` + `thought_evidence`), Study log
+  filters (`held_back` and `misled` match when any part did; older entries still load/filter), counterfactual
+  (`openness_parts`), Study page UI (`study.js`, no `innerHTML`), and `openrook_tools/openness_sim.py`
+  (documented in `docs/development/round-e1-openness.md`).
+- **Research mode parity.** Research mode keeps `willingness-1.6` (including wakes via `begin_wake` /
+  `decide_wake`), the exact pre-Round-E reading prompt and schema (`READING_SYS_PROMPT_RESEARCH`,
+  `reading_schema(..., research=True)`), ignores all Round-E1 reading fields silently in parser and
+  reconciler, keeps v2 relationship state without `scrutiny`, and keeps pre-Round-E stored turn/decision/debug
+  shapes (`runtime/debug/api.py` uses legacy frame serialization for any pre-1.7 policy or research debug
+  state without a decision).
+
 ## Follow-up plan, Round E item 3 & Round F item 4: `self_preservation` setting and drafted starting interests and opinions
 
 - **`self_preservation` setting (E.3).** Added `self_preservation` (a float in `[0, 1]`, default `0.5`) across

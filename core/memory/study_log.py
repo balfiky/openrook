@@ -62,20 +62,24 @@ _COLUMNS = """
     source TEXT NOT NULL DEFAULT '',
     relationship TEXT NOT NULL DEFAULT '',
     openness TEXT NOT NULL DEFAULT '',
+    held_back INTEGER NOT NULL DEFAULT 0,
+    misled INTEGER NOT NULL DEFAULT 0,
     thought TEXT NOT NULL DEFAULT '',
     thought_status TEXT NOT NULL DEFAULT '',
     thought_reason TEXT NOT NULL DEFAULT ''
 """
 # Columns added after the first version of the table. An older file gets them on opening, and
-# its entries keep the empty default: no openness was chosen and no thought was asked for then.
+# its entries keep the empty/zero default: no openness was chosen and no thought was asked for then.
 _ADDED_COLUMNS = ("source", "relationship", "openness", "thought", "thought_status", "thought_reason")
+_ADDED_INT_COLUMNS = ("held_back", "misled")
 
 _SUMMARY_FIELDS = ("entry_id", "kind", "person", "turn_id", "created_at", "status", "user_input", "reply",
-                   "declined", "self_initiated", "noise_changed", "openness", "thought", "thought_status",
-                   "thought_reason")
+                   "declined", "self_initiated", "noise_changed", "openness", "held_back", "misled",
+                   "thought", "thought_status", "thought_reason")
 MIGRATION_BATCH = 300
 _FILTERS = {"declined": "declined = 1", "self_initiated": "self_initiated = 1", "noise_changed": "noise_changed = 1",
-            "held_back": "openness = 'hold_back'", "misled": "openness = 'mislead'"}
+            "held_back": "(held_back = 1 OR openness = 'hold_back')",
+            "misled": "(misled = 1 OR openness = 'mislead')"}
 FILTER_NAMES = tuple(_FILTERS)
 EXPRESSION_FAILURE_CAUSES = (
     "reversal_confirmed",
@@ -119,6 +123,16 @@ def _review_was_unavailable_when_sent(delivery: dict[str, Any]) -> bool:
     if isinstance(review, dict) and str(review.get("provenance") or "") in (UNAVAILABLE, UNREVIEWED):
         return True
     return False
+
+
+def _openness_flags(decision: dict) -> tuple[bool, bool]:
+    """Whether any part of this decision held back or misled (handles both per-part and turn-wide records)."""
+    parts = decision.get("openness_by_part")
+    if isinstance(parts, list) and parts:
+        choices = {str(item.get("openness") or "") for item in parts if isinstance(item, dict)}
+        return "hold_back" in choices, "mislead" in choices
+    openness = str(decision.get("openness") or "")
+    return openness == "hold_back", openness == "mislead"
 
 
 def _flags(decision: dict) -> tuple[bool, bool]:
@@ -551,6 +565,13 @@ class StudyLog:
                     except sqlite3.OperationalError as error:
                         if "duplicate column" not in str(error):   # another session added it meanwhile
                             raise
+            for column in _ADDED_INT_COLUMNS:
+                if column not in have:
+                    try:
+                        conn.execute(f"ALTER TABLE entries ADD COLUMN {column} INTEGER NOT NULL DEFAULT 0")
+                    except sqlite3.OperationalError as error:
+                        if "duplicate column" not in str(error):   # another session added it meanwhile
+                            raise
             conn.execute("CREATE INDEX IF NOT EXISTS idx_study_entries_created ON entries (created_at DESC)")
             conn.execute("CREATE INDEX IF NOT EXISTS idx_study_entries_kind ON entries (kind, created_at DESC)")
             conn.commit()
@@ -589,21 +610,22 @@ class StudyLog:
             entry_id = uuid.uuid4().hex
             now = time.time()
             declined, self_initiated = _flags(decision)
+            held_back, misled = _openness_flags(decision)
             kind = OWN_ACTIVITY if decision.get("scope") == "self" else CHAT_TURN
             changed = None if not counterfactual or not counterfactual.get("available") \
                 else int(bool(counterfactual.get("noise_changed_outcome")))
             params = (entry_id, kind, person, turn_id, now, now, user_input, int(declined), int(self_initiated),
                       changed, _dumps({"input": user_input, "decision": decision}),
                       _dumps(counterfactual) if counterfactual is not None else None, source, relationship,
-                      str(decision.get("openness") or ""))
+                      str(decision.get("openness") or ""), int(held_back), int(misled))
         except Exception:
             log.exception("Study entry could not be prepared")
             return ""
         done = self._write(
             "INSERT INTO entries (entry_id, kind, person, turn_id, created_at, updated_at, status, user_input,"
             " reply, declined, self_initiated, noise_changed, record, counterfactual, source, relationship,"
-            " openness)"
-            " VALUES (?, ?, ?, ?, ?, ?, 'committed', ?, '', ?, ?, ?, ?, ?, ?, ?, ?)", params)
+            " openness, held_back, misled)"
+            " VALUES (?, ?, ?, ?, ?, ?, 'committed', ?, '', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", params)
         return entry_id if done else ""
 
     def think(self, entry_id: str, thought: dict) -> None:
@@ -628,14 +650,16 @@ class StudyLog:
         if not entry_id:
             return
         try:
-            declined, self_initiated = _flags(record.get("decision") or {})
+            decision = record.get("decision") or {}
+            declined, self_initiated = _flags(decision)
+            held_back, misled = _openness_flags(decision)
             params = (time.time(), str(record.get("delivered") or ""), int(declined), int(self_initiated),
-                      _dumps(record), entry_id)
+                      int(held_back), int(misled), _dumps(record), entry_id)
         except Exception:
             log.exception("Study entry could not be completed")
             return
         self._write("UPDATE entries SET status = 'complete', updated_at = ?, reply = ?, declined = ?,"
-                    " self_initiated = ?, record = ? WHERE entry_id = ?", params)
+                    " self_initiated = ?, held_back = ?, misled = ?, record = ? WHERE entry_id = ?", params)
 
     def note(self, *, kind: str, person: str, record: dict, source: str = "", relationship: str = "") -> str:
         """A complete entry that belongs to no turn; returns its id ("" if it could not be written)."""
@@ -949,6 +973,8 @@ class StudyLog:
         item["cursor"] = [row["created_at"], row["_rowid"]]
         for key in ("declined", "self_initiated"):
             item[key] = bool(item[key])
+        item["held_back"] = bool(item["held_back"]) or item["openness"] == "hold_back"
+        item["misled"] = bool(item["misled"]) or item["openness"] == "mislead"
         item["noise_changed"] = None if item["noise_changed"] is None else bool(item["noise_changed"])
         if full:
             item["updated_at"] = row["updated_at"]

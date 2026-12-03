@@ -248,6 +248,8 @@ class _TurnState:
     # The private thought of this moment (``core.thought.Thought``). It is kept here and in the
     # study log only: never in the debug record, the conversation or any prompt.
     thought: Any = None
+    # Other known people (settled trust and dynamics) sampled once for reader/loyalty in non-research turns.
+    known_people_records: list[dict[str, Any]] | None = None
     # Whether the recorded random draw changed the chosen outcome of this moment.
     noise_changed_outcome: bool = False
     # Deferred chat-turn thought awaiting completion after the reply is sent.

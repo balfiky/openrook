@@ -16,6 +16,7 @@ from collections.abc import Callable
 
 from fastapi import Depends, FastAPI, Header, HTTPException, status
 
+from core.willingness import _PER_PART_OPENNESS
 from runtime.debug.explain import explain_turn
 from runtime.debug.persona_view import build_persona_view
 from runtime.debug.relationship_view import build_relationship_view
@@ -122,7 +123,10 @@ def create_debug_app(
                 for item in unresolved
             ],
             # Last turn's full debug snapshot
-            "last_turn": _debug_to_dict(session.last_debug) if session.last_debug else None,
+            "last_turn": (
+                _debug_to_dict(session.last_debug, research_mode=bool(getattr(pipeline, "_research_mode", False)))
+                if session.last_debug else None
+            ),
             "persona_view": build_persona_view(session=session, session_key=session_key),
         }
         return result
@@ -157,7 +161,17 @@ def create_debug_app(
 # Debug-state serialization (preserves existing OpenRook debug fields)
 # ---------------------------------------------------------------------------
 
-def _debug_to_dict(debug) -> dict:
+def _uses_legacy_frame(debug, *, research_mode: bool = False) -> bool:
+    """Pre-1.7 decisions and research debug states without a decision keep the legacy frame shape."""
+    decision = getattr(debug, "turn_decision", None)
+    if decision is not None:
+        version = str(getattr(decision, "policy_version", "") or "")
+        if version:
+            return version not in _PER_PART_OPENNESS
+    return bool(research_mode or getattr(debug, "_research_mode", False) or getattr(debug, "research_mode", False))
+
+
+def _debug_to_dict(debug, *, research_mode: bool = False) -> dict:
     """Convert a DebugState to a JSON-serializable dict.
 
     Mirrors the field set from the v1/v2 debug dashboard so existing
@@ -177,8 +191,9 @@ def _debug_to_dict(debug) -> dict:
     )
 
     # Appraisal
+    legacy_frame = _uses_legacy_frame(debug, research_mode=research_mode)
     d["appraisal_frame"] = (
-        debug.appraisal_frame.to_dict() if getattr(debug, "appraisal_frame", None) else None
+        debug.appraisal_frame.to_dict(legacy=legacy_frame) if getattr(debug, "appraisal_frame", None) else None
     )
     # Whether the model's reading of the message was obtained ("model") or not ("unavailable").
     d["reading"] = dict(getattr(debug, "reading", None) or {})

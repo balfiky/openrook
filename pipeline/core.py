@@ -68,9 +68,11 @@ from core.request_routing import (
 )
 from config.glossary import meanings_for
 from core import spontaneity
+from core.own_life import settle
 from core.willingness import (
-    OWN_SUBJECT, DecisionState, Personality, RelationshipDynamics, RequestComponent,
-    commit_relationship, decide, draw_size, turning_away, update_relationship,
+    LEGACY_STATE_VERSION, OWN_SUBJECT, POLICY_VERSION, RESEARCH_POLICY_VERSION, STATE_VERSION,
+    DecisionState, Personality, RelationshipDynamics, RequestComponent,
+    commit_relationship, decide, draw_size, perception_dict, turning_away, update_relationship,
 )
 from core.emotional_engine import EmotionalEngine
 from core.memory.short_term import ShortTermMemory
@@ -158,6 +160,7 @@ log = logging.getLogger(__name__)
 # again afterwards, as structured output is (``runtime/llm/backend.py``).
 TOOL_SELECTION_PAUSE_TURNS = 10
 KNOWN_GAPS = 8                   # how many known capability gaps the reader is shown
+KNOWN_PEOPLE = 32                # how many other known people the reader is shown (most recently talked-to first)
 SELECTION_TURN_CHARS = 1500      # how much of one earlier turn the selecting model is shown
 SELECTION_RECEIPT_CHARS = 1200   # how much of one receipt's output it is shown
 WRITE_FILE = "fs.write_file"
@@ -411,6 +414,7 @@ class CognitivePipeline(OwnLifeMixin):
         self._own_unanswered: int = 0
         self._shared_mood = None
         self._life_observer: Callable[..., Any] | None = None
+        self._known_people_provider: Callable[..., list[dict[str, Any]]] | None = None
         self.last_own_moment = None
         self._last_own_message_debug = None
         self._pending_own_message = None   # an approved message of its own, until its delivery is known
@@ -621,10 +625,13 @@ class CognitivePipeline(OwnLifeMixin):
         if self._research_owner is not None and not self._research_in_transition:
             return self._research_owner.process(self, user_message, user_id)
         self._ensure_bound_user(user_id)
+        debug = DebugState(user_message=user_message, user_id=user_id)
+        if self._research_mode:
+            debug._research_mode = True
         st = _TurnState(
             user_message=user_message,
             user_id=user_id,
-            debug=DebugState(user_message=user_message, user_id=user_id),
+            debug=debug,
         )
 
         # Stage 1: deterministic pre-pass (Steps 0-11b).
@@ -713,6 +720,14 @@ class CognitivePipeline(OwnLifeMixin):
             self._tool_selection_pause -= 1
         offers = self._capability_offers()
         plan = self._running_plan()
+        if self._research_mode:
+            known_records = None
+            known_people = None
+        else:
+            known_personality = Personality.from_self(st.developing_self, "")
+            known_records = self._other_known_people(user_id, personality=known_personality)
+            known_people = self._known_people_for_reader(user_id, known_records)
+        st.known_people_records = known_records
         reading = self._message_reader(
             user_message, backend=self._llm_backend_fast,
             recent_context=self._conversation_history,
@@ -734,12 +749,15 @@ class CognitivePipeline(OwnLifeMixin):
                 # One line for each of its values and traits, so that the reading can say which
                 # of them a request touches.
                 meanings=meanings_for(st.developing_self.get("values"), st.developing_self.get("traits"),
-                                      st.developing_self.get("meanings"))),
+                                      st.developing_self.get("meanings")),
+                known_people=known_people),
             research=self._research_mode,
         )
         base_appraisal = reconcile_social_appraisal(user_message, None, reading,
                                                     recent_context=self._conversation_history,
-                                                    available_capabilities=offers, plan_running=plan is not None)
+                                                    available_capabilities=offers, plan_running=plan is not None,
+                                                    known_people=known_people,
+                                                    research=self._research_mode)
         attempts = [dict(item) for item in base_appraisal.reading_attempts]
         debug.reading = dict(provenance=base_appraisal.provenance, reason=base_appraisal.reason,
                              language=base_appraisal.language, attempts_used=len(attempts),
@@ -782,7 +800,8 @@ class CognitivePipeline(OwnLifeMixin):
         st.appraisal = appraisal
         debug.appraisal_frame = appraisal
         personality = Personality.from_self(st.developing_self, st.user_id)
-        previous = self._dynamics or RelationshipDynamics()
+        previous = self._dynamics or RelationshipDynamics(
+            schema_version=LEGACY_STATE_VERSION if self._research_mode else STATE_VERSION)
         elapsed = max(0.0, now - previous.updated_at) if previous.updated_at else st.elapsed
         dynamics, st.trust_delta = update_relationship(
             previous, personality, appraisal.perception,
@@ -1470,6 +1489,8 @@ class CognitivePipeline(OwnLifeMixin):
         user_id = getattr(self, "_research_user_id", "self")
         self._ensure_bound_user(user_id)
         debug = DebugState(user_message="[self-directed activity]", user_id=user_id)
+        if self._research_mode:
+            debug._research_mode = True
         st = _TurnState(user_message=purpose, user_id=user_id, debug=debug, self_directed=True)
         task_only = (
             self._research_owner is not None
@@ -1932,12 +1953,12 @@ class CognitivePipeline(OwnLifeMixin):
                         self._owned_pursuits.pop(ref)
         if (not self._research_mode and chosen_delivery
                 and bool((st.gen_result.response or "").strip())
-                and st.turn_decision.openness == "mislead"
-                and bool(st.turn_decision.openness_covers)):
+                and any(st.turn_decision.openness_of(c.component.id) == "mislead"
+                        for c in st.turn_decision.components)):
             self._record_chosen_concealment(st)
         # Raw input, interpretation, choice and delivery are separate evidence.
         record: dict[str, Any] = {
-            "input": st.user_message, "perception": asdict(st.appraisal.perception),
+            "input": st.user_message, "perception": perception_dict(st.appraisal.perception, legacy=self._research_mode),
             "reading": dict(st.debug.reading),
             "decision": st.turn_decision.to_dict(), "delivered": st.gen_result.response,
             "delivery_outcome": st.debug.delivery_outcome,
@@ -1964,6 +1985,9 @@ class CognitivePipeline(OwnLifeMixin):
                     "declined": [c.component.id for c in decision.components if not c.granted],
                     "openness": decision.openness,
                     "openness_covers": list(decision.openness_covers),
+                    "openness_by_component": {
+                        c.component.id: decision.openness_of(c.component.id) for c in decision.components
+                    },
                     "selected_intention": intention.kind if intention else None,
                     "chosen_silence": bool(decision.chosen_silence),
                 },
@@ -2009,6 +2033,97 @@ class CognitivePipeline(OwnLifeMixin):
             except Exception:
                 log.exception("Own-life observer failed")
 
+    def _other_known_people(
+        self,
+        user_id: str,
+        *,
+        personality: Personality | None = None,
+    ) -> list[dict[str, Any]]:
+        """Other people the character knows with time-settled trust and dynamics, most recent first.
+
+        Uses the shared life provider attached by ``OwnLife.attach`` when present; a standalone
+        pipeline without a provider falls back to its own ``person_profiles`` and
+        ``relationship_memory``. Never consulted in research mode.
+        """
+        if self._research_mode:
+            return []
+        if self._known_people_provider is not None:
+            try:
+                provided = self._known_people_provider(
+                    current_user_id=user_id, limit=KNOWN_PEOPLE, personality=personality,
+                )
+                return list(provided[:KNOWN_PEOPLE])
+            except Exception:
+                log.exception("Known-people provider failed")
+                return []
+        now = time.time()
+        who = personality
+        if who is None:
+            try:
+                who = Personality.from_soul(self.soul)
+            except Exception:
+                who = Personality()
+        state = DecisionState()
+        out: list[dict[str, Any]] = []
+        for prof in self.person_profiles.all_profiles():
+            if not prof.person_id or prof.person_id == user_id:
+                continue
+            dyn, _ = self.relationship_memory.load_dynamics(prof.person_id)
+            settled = settle(dyn, who, state, now)
+            out.append({
+                "id": prof.person_id,
+                "name": prof.name or prof.person_id,
+                "trust": max(0.0, min(1.0, float(prof.trust))),
+                "dynamics": settled,
+            })
+            if len(out) >= KNOWN_PEOPLE:
+                break
+        return out
+
+    def _known_people_for_reader(
+        self,
+        user_id: str,
+        records: list[dict[str, Any]] | None = None,
+    ) -> list[dict[str, str]]:
+        """Other people the character has a relationship with, as ids and names only for the reader."""
+        if self._research_mode:
+            return []
+        items = self._other_known_people(user_id) if records is None else records
+        return [
+            {"id": str(item["id"]), "name": str(item.get("name") or item["id"])}
+            for item in items[:KNOWN_PEOPLE]
+            if item.get("id")
+        ]
+
+    def _loyalty_bonds(
+        self,
+        components: tuple[RequestComponent, ...],
+        user_id: str,
+        *,
+        known_records: list[dict[str, Any]] | None = None,
+        personality: Personality | None = None,
+    ) -> tuple[tuple[str, float], ...]:
+        """Attachment strength [0, 1] for each known person named by a component's loyalty_person."""
+        if self._research_mode:
+            return ()
+        wanted = list(dict.fromkeys(c.loyalty_person for c in components if c.loyalty_person and c.loyalty_person != user_id))
+        if not wanted:
+            return ()
+        records = self._other_known_people(user_id, personality=personality) if known_records is None else known_records
+        by_id = {str(item["id"]): item for item in records if item.get("id")}
+        bonds: list[tuple[str, float]] = []
+        for pid in wanted:
+            rec = by_id.get(pid)
+            if rec is None:
+                continue
+            dyn = rec.get("dynamics")
+            if not isinstance(dyn, RelationshipDynamics):
+                dyn = RelationshipDynamics()
+            trust = max(0.0, min(1.0, float(rec.get("trust", 0.5))))
+            bond = max(0.0, min(1.0, trust * (1.0 - 0.5 * dyn.h) * (1.0 - 0.5 * dyn.r)))
+            bonds.append((pid, bond))
+        return tuple(bonds)
+
     def _commit_turn_decision(self, st: _TurnState, *, scope: str = "user", seeded: bool = False) -> None:
         if st.turn_decision is not None:
             return
@@ -2024,8 +2139,17 @@ class CognitivePipeline(OwnLifeMixin):
                 now=now, turn_id=st.turn_id,
             )
         references = tuple(str(loop.id) for loop in (st.relationship_context.active_loops if st.relationship_context else []))
+        person_bonds = (
+            () if self._research_mode
+            else self._loyalty_bonds(
+                st.appraisal.request_components,
+                st.user_id,
+                known_records=st.known_people_records,
+                personality=personality,
+            )
+        )
         state = DecisionState(**self.engine.snapshot(), trust=max(0.0, min(1.0, st.person.trust + st.trust_delta)) if st.person else 0.5,
-                              history_refs=references)
+                              history_refs=references, person_bonds=person_bonds)
         components = st.appraisal.request_components
         proposals = ()
         if scope == "user":
@@ -2048,6 +2172,7 @@ class CognitivePipeline(OwnLifeMixin):
         capabilities = {offer.name for offer in self._capability_offers()}
         components = tuple(replace(c, feasible=c.feasible and set(c.capability_requirements).issubset(capabilities))
                            for c in components)
+        policy_version = RESEARCH_POLICY_VERSION if self._research_mode else POLICY_VERSION
         # The random element is drawn here, from real randomness, and kept with the decision.
         # A study must be repeatable: in research mode the draw is derived from the turn seed
         # (character seed, person and turn), so two runs with the same inputs decide alike.
@@ -2055,18 +2180,20 @@ class CognitivePipeline(OwnLifeMixin):
             # A decision that must repeat for the same inputs (an offer made again): the draw comes from the turn seed.
             random_element = {}
         elif self._draw_source is not None:
-            random_element = dict(draw=self._draw_source(draw_size(len(components), len(proposals))),
-                                  draw_source="injected")
+            random_element = dict(draw=self._draw_source(
+                draw_size(len(components), len(proposals), policy_version=policy_version)),
+                draw_source="injected")
         elif self._research_mode:
             random_element = {}
         else:
-            random_element = dict(draw=spontaneity.fresh_draw(draw_size(len(components), len(proposals))),
-                                  draw_source=spontaneity.SOURCE)
+            random_element = dict(draw=spontaneity.fresh_draw(
+                draw_size(len(components), len(proposals), policy_version=policy_version)),
+                draw_source=spontaneity.SOURCE)
         decision = decide(personality, state, st.dynamics, st.appraisal.perception,
                           components, character_seed=self.soul.character_seed,
                           relationship_id=st.user_id, turn_id=st.turn_id,
                           soul_version=self.soul.schema_version, scope=scope, proposals=proposals,
-                          **random_element)
+                          policy_version=policy_version, **random_element)
         st.turn_decision = decision
         st.agency_decision = agency_summary(decision)
         st.debug.turn_decision = decision
@@ -2306,6 +2433,8 @@ class CognitivePipeline(OwnLifeMixin):
     def _refresh_relationship_state(self, user_id: str) -> None:
         """Other serialized chats may have advanced this relationship's ledger."""
         saved, index = self.relationship_memory.load_dynamics(user_id)
+        if self._research_mode and (saved.schema_version != LEGACY_STATE_VERSION or saved.scrutiny != 0.0):
+            saved = replace(saved, schema_version=LEGACY_STATE_VERSION, scrutiny=0.0)
         if self._dynamics is None or index > self._turn_index:
             self._dynamics, self._turn_index = saved, index
 
@@ -2975,7 +3104,7 @@ class CognitivePipeline(OwnLifeMixin):
             )
         saved = state.get("relationship_dynamics") or state.get("social_state")
         if saved:
-            self._dynamics = RelationshipDynamics.from_dict(saved)
+            self._dynamics = RelationshipDynamics.from_dict(saved, keep_version=self._research_mode)
         self._turn_index = int(state.get("turn_index", 0))
         self._short_replies = bool(state.get("short_replies", False))
         self._saved_session_memory_writes = int(state.get("session_memories_written", 0))

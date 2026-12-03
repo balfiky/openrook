@@ -58,6 +58,8 @@ WAITING_SHOWN = 8      # how many waiting experiences are put on the agenda (a b
 # The fewest calls a message of its own needs to go all the way: its private thought, the writing
 # and one review. A message is not started with fewer left under the hourly cap.
 MESSAGE_CALLS = 3
+# Maximum number of other known people surfaced to the message reader for loyalty pricing.
+KNOWN_PEOPLE_LIMIT = 32
 # Delivered inbox rows are kept a while and then let go: at most this many per person, and none
 # older than this.
 INBOX_KEEP = 50
@@ -391,8 +393,72 @@ class OwnLife:
         pipeline._shared_mood = self.mood
         if session_key != LIFE_SESSION[0]:
             pipeline._life_observer = partial(self._observe_turn, session_key, rel_key)
+            pipeline._known_people_provider = partial(self.other_known_people, rel_key, user_id, pipeline)
         if self._loop is None and _has_loop():
             self._loop = asyncio.get_running_loop()
+
+    def other_known_people(
+        self,
+        speaker_rel_key: str,
+        speaker_user_id: str,
+        pipeline: Any,
+        *,
+        current_user_id: str = "",
+        limit: int = KNOWN_PEOPLE_LIMIT,
+        personality: Personality | None = None,
+        now: float | None = None,
+    ) -> list[dict[str, Any]]:
+        """Other people the character knows from the shared life store, most recently talked-to first.
+
+        Excludes the current speaker by relationship key as well as by user id (the same person
+        on two channels is one person). Stored dynamics are eased for elapsed time with ``settle``.
+        """
+        now = time.time() if now is None else now
+        excluded_rel = str(speaker_rel_key or "").strip()
+        excluded_ids = {uid for uid in (str(speaker_user_id or "").strip(), str(current_user_id or "").strip()) if uid}
+        latest: dict[str, tuple[tuple[float, float], dict[str, Any]]] = {}
+        custom_names: dict[str, tuple[float, str]] = {}
+        for record in self.store.people():
+            if record.get("key") == LIFE_SESSION[0] or record.get("rel_key") == LIFE_SESSION[1]:
+                continue
+            rel = str(record.get("rel_key") or "").strip()
+            uid = str(record.get("user_id") or "").strip()
+            if not uid or (excluded_rel and rel == excluded_rel) or uid in excluded_ids or rel in excluded_ids:
+                continue
+            recency = float(record.get("last_exchange_at") or record.get("updated_at") or 0.0)
+            updated = float(record.get("updated_at") or 0.0)
+            rank = (recency, updated)
+            raw_name = str(record.get("name") or "").strip()
+            if raw_name and raw_name != uid:
+                prev_name = custom_names.get(uid)
+                if prev_name is None or recency >= prev_name[0]:
+                    custom_names[uid] = (recency, raw_name)
+            known = latest.get(uid)
+            if known is None or rank >= known[0]:
+                latest[uid] = (rank, record)
+        ordered = sorted(latest.items(), key=lambda item: (-item[1][0][0], -item[1][0][1], item[0]))
+        capped = [(uid, pair[1]) for uid, pair in ordered[: max(0, int(limit))]]
+        who = personality
+        if who is None:
+            try:
+                who = Personality.from_soul(pipeline.soul)
+            except Exception:
+                who = Personality()
+        state = DecisionState()
+        result: list[dict[str, Any]] = []
+        for uid, record in capped:
+            try:
+                dynamics = settle(RelationshipDynamics.from_dict(record.get("dynamics")), who, state, now)
+            except (ValueError, TypeError):
+                dynamics = RelationshipDynamics()
+            try:
+                trust = max(0.0, min(1.0, float(record.get("trust", 0.5))))
+            except (TypeError, ValueError):
+                trust = 0.5
+            raw_name = str(record.get("name") or "").strip()
+            name = raw_name if (raw_name and raw_name != uid) else (custom_names.get(uid, (0.0, ""))[1] or raw_name or uid)
+            result.append({"id": uid, "name": name, "trust": trust, "dynamics": dynamics})
+        return result
 
     def _observe_turn(self, session_key: str, rel_key: str, pipeline: Any, st: Any) -> None:
         """After every delivered turn: who this is, how things stand with them, what was left open."""
@@ -404,7 +470,15 @@ class OwnLife:
     def remember(self, session_key: str, rel_key: str, pipeline: Any) -> None:
         try:
             person = pipeline.as_person(session_key)
+            profile_name = ""
+            profiles = getattr(pipeline, "person_profiles", None)
+            if profiles is not None:
+                try:
+                    profile_name = str(profiles.get_or_create(person.name).name or "").strip()
+                except Exception:
+                    profile_name = ""
             self.store.save_person(session_key, rel_key, person.name, {
+                "name": profile_name or person.name,
                 "dynamics": person.dynamics.to_dict(), "trust": person.trust,
                 "last_exchange_at": time.time() - person.absence, "unanswered": person.unanswered,
                 "matters": [_matter_dict(m) for m in pipeline.person_matters(session_key)],

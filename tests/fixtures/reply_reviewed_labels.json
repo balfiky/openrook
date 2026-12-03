@@ -110,6 +110,7 @@
   "chosen_silence",
   "cmd",
   "component_id",
+  "component_openness",
   "components",
   "covered_components",
   "decision_policy",
@@ -135,6 +136,7 @@
  "core/review.py::concealed_state_projection": [
   "attitudes",
   "bonding",
+  "component_openness",
   "covered_components",
   "energy",
   "grievance",

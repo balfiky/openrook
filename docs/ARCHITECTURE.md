@@ -100,7 +100,7 @@ interventions, and provider/tool records remain distinguishable. See
   <img src="diagrams/single-turn-cognitive-flow-light.svg" alt="Five conversation stages with a separate lane for possible model calls and a separate session-end consolidation path." width="100%">
 </picture>
 
-The active conversational policy is `willingness-1.6`. The diagram above records
+The active conversational policy is `willingness-1.7` (research mode keeps `willingness-1.6`). The diagram above records
 an earlier flow; inner dialogue, defense filtering, anticipation and threshold agency
 were removed and select nothing. The current path is:
 
@@ -225,13 +225,20 @@ carries structured opinion, interest, taste, attitude and style weights as
 appraisal. Person-specific attitude affects allocation and cooperation cost.
 Choice inputs retain the exact self snapshot. Display affect and strategy
 labels describe the result; they do not choose tools or response instructions.
-Since `willingness-1.5` the decision also chooses how open the character is about
-the parts of a message that put something of its own at stake: open, holding back
-or misleading, priced from its honesty value, trust, bonding, injury, grievance,
-pride, the stake (the reading's `disclosure_cost`, never more than its
-`personal_significance`) and the random element. With nothing at stake it is open.
-The choice applies to the staked components only, never changes a grant, the
-stance or its own intention, and never covers what was executed
+Since `willingness-1.5` (revised in `willingness-1.7`, [Round E1](development/round-e1-openness.md))
+the decision also chooses how open the character is per request component: `open`,
+`hold_back`, or `mislead`. Honesty is a steep, finite additive price (`honesty_price`,
+with no wall), weighed against six named reasons (`fear_of_consequences`, `self_image`,
+`kindness`, `gain`, `loyalty`, `survival`), distrust stake, resentment, closeness,
+per-part `claim_checkability`, per-person `RelationshipDynamics.scrutiny` (`STATE_VERSION = 3`,
+raised by quoted `caught_concealment`, decaying with time, never touching trust), and
+the part's per-option random draw. Execution parts (tasks, or parts with a requested tool,
+capability requirement, or plan continuation) are never offered `mislead`. Other known
+people for `loyalty` come across sessions from `OwnLife.attach` (bounded to 32 most recent,
+speaker excluded, reader-only ids and names, with time-settled bonds). With every effective
+reason at zero (an untied `deception_gain` or unlinked `loyalty_harm` adds none, and
+`deception_gain` adds pressure to `mislead` only) and nothing at stake, the part stays `open`
+whatever the draw. Openness never changes a grant, the stance, or an intention
 ([Phase 6](development/phase6-openness.md)).
 Since `willingness-1.4` every authored value and trait counts: the reading says how
 far each request component serves or goes against each value or trait it touches

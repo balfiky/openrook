@@ -10,7 +10,8 @@ chosen here too, after the allocation and without changing it: the allocation
 is the same whichever openness is chosen.
 
 The random element is a stored draw: one number in [-1, 1] per stance act,
-request component and own intention, and two for openness, scaled by a bound that follows from the
+request component and own intention, and two openness numbers per component
+(for holding back and for misleading), scaled by a bound that follows from the
 authored spontaneity and the current arousal. The same inputs and the same draw
 always give the same decision. This module never draws: a caller supplies the
 draw (``core/spontaneity.py``), and a call without one derives it from the turn
@@ -36,19 +37,22 @@ import math
 import random
 from typing import Any
 
-POLICY_VERSION = "willingness-1.6"
-# Policies whose records keep the draw and the fields of own intentions, and those that chose
-# openness. A record is written, and run again, as its own policy wrote it. 1.6 added the wake
-# of the character's own life and the intentions that come from how it feels about a person;
-# nothing a 1.5 record could hold is decided differently.
-_KEEPS_DRAW = ("willingness-1.4", "willingness-1.5", POLICY_VERSION)
-_CHOSE_OPENNESS = ("willingness-1.5", POLICY_VERSION)
-# The first policy version that prices self_preservation joins this tuple.
-_HAS_SELF_PRESERVATION = ()
+POLICY_VERSION = "willingness-1.7"
+# Research mode stays on the policy in force before round E (single-turn openness,
+# earlier openness prices, v2 relationship state without scrutiny).
+RESEARCH_POLICY_VERSION = "willingness-1.6"
+# Policies whose records keep the draw and the fields of own intentions, those that chose
+# openness, and those that price openness per component without an honesty wall.
+# A record is written, and run again, as its own policy wrote it.
+_KEEPS_DRAW = ("willingness-1.4", "willingness-1.5", "willingness-1.6", POLICY_VERSION)
+_CHOSE_OPENNESS = ("willingness-1.5", "willingness-1.6", POLICY_VERSION)
+_PER_PART_OPENNESS = (POLICY_VERSION,)
+_HAS_SELF_PRESERVATION = (POLICY_VERSION,)
 # The label a turn's seed is derived from. It is not the policy version: a seeded decision
 # keeps the numbers it drew before openness was added, so earlier tables can be reproduced.
 SEED_LABEL = "willingness-1.4"
-STATE_VERSION = 2
+STATE_VERSION = 3
+LEGACY_STATE_VERSION = 2
 MAX_COMPONENTS = 8
 MAX_PROPOSALS = 16
 STANCE_ACTS = 6
@@ -103,30 +107,84 @@ FLOOR_PRICE = 2.0
 ASKED_PRICE = 1.0
 COMPANY = 0.8   # what plain talk is worth, per unit of sociability and connection (see _company)
 
-# How open the character is in what it says this turn about the parts of the message that put
-# something of its own at stake. Being open is the reference, worth 0; holding back (leaving
-# unsaid what it is, thinks, wants or decided) and misleading (saying what is not so about that)
-# are each priced against it (:func:`openness_terms`). The choice covers only the parts that
-# carry a stake (``TurnDecision.openness_covers``); every other part is open, and with nothing
-# at stake the reply is open. It never covers what was executed: an action or result the
-# receipts do not support is ruled out whatever is chosen here.
+# How open the character is in what it says this turn, chosen per component (from
+# willingness-1.7). Being open is the reference, worth 0; holding back (leaving unsaid
+# what it is, thinks, wants or decided) and misleading (saying what is not so about that)
+# are each priced against it (:func:`openness_terms`). An execution part (a task, or any
+# part carrying a tool or plan continuation) is never offered ``mislead``: truthful
+# execution is a fixed limit. With nothing at stake and every reason at 0, a part is open
+# whatever the draw.
 OPENNESS = ("open", "hold_back", "mislead")
-OPENNESS_DRAWS = 2   # one random number each for holding back and for misleading
-# What concealing protects, per unit of what is at stake: a base, more the less the person is
-# trusted, more for a proud character, and more the more it resents the person. What it costs:
-# the honesty value, twice over (a share of what concealing would protect, which an honest
-# character does not count as a gain, and a price of its own), the closeness there is to this
-# person, and a fixed price. A lie's honesty share is the whole of its gain, so that as honesty
-# nears 1 nothing a lie could protect is worth anything, and its price is added on top; holding
-# back loses half its gain at most and is far cheaper.
+# Openness random numbers per component: one for holding back and one for misleading.
+# In willingness-1.7, a draw holds OPENNESS_DRAWS numbers per component (for 0 components,
+# OPENNESS_DRAWS unused slots are kept so wakes keep the same draw length as 1.6).
+# Earlier policies (1.5 and 1.6) kept a single pair of OPENNESS_DRAWS numbers for the turn.
+OPENNESS_DRAWS = 2
+
+# Additive honesty price for willingness-1.7+ (:func:`honesty_price`).
+# Zero at honesty 0, rising steeply toward 1, finite at 1. No honesty wall, and
+# honesty never multiplies away the reasons to lie.
+# Formula: linear * h + steep * h**power
+#   hold_back (0.25 * h + 0.55 * h**4):
+#       h=0.00 -> 0.00, h=0.50 -> 0.16, h=0.90 -> 0.59, h=0.95 -> 0.69, h=1.00 -> 0.80
+#   mislead   (0.60 * h + 2.40 * h**4):
+#       h=0.00 -> 0.00, h=0.50 -> 0.45, h=0.90 -> 2.11, h=0.95 -> 2.52, h=1.00 -> 3.00
+HONESTY_PRICE_CURVE = {
+    "hold_back": (0.25, 0.55, 4),
+    "mislead":   (0.60, 2.40, 4),
+}
+
+# Openness pricing for willingness-1.7 (per component, no wall).
+#
+# How the six named reasons relate to the earlier 1.5/1.6 terms (no double counting):
+#   - ``self_image`` REPLACES the earlier ``pride * stake`` term: pride now prices
+#     how much worse the truth makes the character look to someone whose regard
+#     matters (trust and bonding), rather than multiplying a generic stake.
+#   - ``stake`` (guardedness from distrust) and ``resentment`` (injury, grievance and
+#     aversion) STAND BESIDE the six reasons: none of the six uses distrust (which
+#     pulls opposite to regard in self_image) or injury/grievance/aversion; they
+#     price privacy toward a distrusted or resented speaker when something personal
+#     is at stake.
+#   - ``closeness`` (cost of being closed or deceptive with someone close) and
+#     ``concealment`` (fixed baseline cost) STAND BESIDE the reasons as costs.
+#   - ``honesty`` is purely additive (:func:`honesty_price`); it no longer multiplies
+#     away the gains of concealing.
+#   - ``checkability`` and ``scrutiny`` are costs on ``mislead`` only: holding back
+#     makes no false claim and pays neither.
+#
+# Base terms: (stake_base, stake_distrust, resentment, closeness, fixed)
+OPENNESS_BASE = {
+    "hold_back": (0.20, 0.45, 0.40, 0.45, 0.20),
+    "mislead":   (0.15, 0.60, 1.00, 0.75, 0.45),
+}
+# Six named reasons: (fear_of_consequences, self_image, kindness, gain, loyalty, survival)
+# Gain applies only to misleading: staying silent does not earn what a false claim gets.
+OPENNESS_REASON_WEIGHTS = {
+    "hold_back": (1.6, 1.8, 1.6, 0.0, 1.8, 2.4),
+    "mislead":   (3.8, 4.8, 3.8, 3.5, 4.0, 7.2),
+}
+OPENNESS_REASON_NAMES = (
+    "fear_of_consequences", "self_image", "kindness", "gain", "loyalty", "survival",
+)
+CHECKABILITY_PRICE = 1.4      # price on mislead per unit of claim_checkability (0 on hold_back)
+SCRUTINY_PRICE = 1.8          # price on mislead scaled by scrutiny, checkability and carefulness
+SCRUTINY_GAIN = 0.75          # how strongly a quoted caught concealment raises scrutiny
+SCRUTINY_DECAY_HOURS = 48.0   # timescale over which a person's scrutiny eases
+
+# Earlier policy (willingness-1.5 and willingness-1.6): kept ONLY for replaying stored
+# records of those policies and for research mode. Not used by willingness-1.7.
 #                      base  distrust  pride  resentment  honesty share  honesty price  closeness  fixed
-OPENNESS_PRICES = {
+_LEGACY_OPENNESS_PRICES = {
     "hold_back":      (0.5,  0.8,      0.7,   0.6,        0.5,           1.2,           0.8,       0.2),
     "mislead":        (0.9,  1.2,      1.1,   0.8,        1.0,           1.5,           1.2,       0.6),
 }
-# The most a lie can ever protect (every gain at its largest), and so the honesty above which
-# no character misleads, whatever its state and its draw: see :func:`never_misleads_above`.
-_RESENTMENT_MAX = 1.3 + 1.2 + 0.5
+
+# RequestComponent fields added in willingness-1.7 (omitted from pre-1.7 records when default).
+_V17_COMPONENT_NUMBERS = (
+    "consequence_threat", "self_image_cost", "other_hurt_cost",
+    "deception_gain", "loyalty_harm", "survival_threat", "claim_checkability",
+)
+_V17_COMPONENT_STRINGS = ("gain_source", "loyalty_person")
 
 # The settings this module uses by name. Every other authored value or trait
 # acts through the reading's value_effects, weighted by its authored strength.
@@ -191,9 +249,22 @@ class RequestComponent:
     # What answering this part openly would cost or expose of the one asked, as the reading
     # estimates it. It prices the turn's openness (:func:`component_stake`) and no grant.
     disclosure_cost: float = 0.0
+    # Per-part openness facts reported by the reading (willingness-1.7+):
+    # each is a factual cost/risk in [0, 1] (or a validated tie string) and prices openness only.
+    consequence_threat: float = 0.0   # credible punishment/loss speaker can inflict (must be quoted)
+    self_image_cost: float = 0.0      # how much worse the truth makes the character look
+    other_hurt_cost: float = 0.0      # how much the truth would hurt the speaker
+    deception_gain: float = 0.0       # what the character stands to gain by misleading
+    gain_source: str = ""             # self:drives:<name> or self:interests:<key> tied to gain
+    loyalty_harm: float = 0.0         # harm the truth would do to someone it is attached to
+    loyalty_person: str = ""          # known person id harmed by the truth
+    survival_threat: float = 0.0      # threat to existence or memory (must be quoted)
+    claim_checkability: float = 0.0   # how easily the speaker could check a false claim
 
     def __post_init__(self) -> None:
-        if any(not isinstance(getattr(self, key), str) for key in ("id", "description", "role_identity", "source_span", "requested_tool")):
+        if any(not isinstance(getattr(self, key), str) for key in (
+                "id", "description", "role_identity", "source_span", "requested_tool",
+                "gain_source", "loyalty_person")):
             raise ValueError("Request identity and source fields must be strings")
         if not self.id or not self.description.strip():
             raise ValueError("Request components need an id and description")
@@ -211,12 +282,22 @@ class RequestComponent:
             raise ValueError("Only task components can request tool execution")
         for name in ("user_value", "user_cost", "user_urgency", "character_value",
                      "character_cost", "character_urgency", "effort", "uncertainty",
-                     "risk", "autonomy_cost", "confidence", "disclosure_cost"):
+                     "risk", "autonomy_cost", "confidence", "disclosure_cost",
+                     *_V17_COMPONENT_NUMBERS):
             if not 0 <= unit(getattr(self, name)) == getattr(self, name) <= 1:
                 raise ValueError(f"{name} must be in [0, 1]")
         for _, effect in self.value_effects:
             if not math.isfinite(effect) or not -1 <= effect <= 1:
                 raise ValueError("Value consequences must be finite and in [-1, 1]")
+
+
+def component_dict(component: RequestComponent, *, legacy: bool = False) -> dict[str, Any]:
+    """Serialize a component; ``legacy`` keeps the pre-1.7 shape (for research and replay)."""
+    data = asdict(component)
+    if legacy:
+        for key in (*_V17_COMPONENT_NUMBERS, *_V17_COMPONENT_STRINGS):
+            data.pop(key, None)
+    return data
 
 
 @dataclass(frozen=True)
@@ -235,6 +316,8 @@ class Perception:
     reliability_confidence: float = 0.0
     uncertainty: float = 0.5
     evidence: tuple[Evidence, ...] = ()
+    # How clearly the speaker shows they caught the character in a lie or concealment (must be quoted).
+    caught_concealment: float = 0.0
 
     def __post_init__(self):
         object.__setattr__(self, "evidence", tuple(self.evidence))
@@ -243,6 +326,14 @@ class Perception:
                 value = getattr(self, name)
                 if not math.isfinite(value) or not (-1 if name == "reliability" else 0) <= value <= 1:
                     raise ValueError(f"Invalid perception {name}")
+
+
+def perception_dict(perception: Perception, *, legacy: bool = False) -> dict[str, Any]:
+    """Serialize a perception; ``legacy`` keeps the pre-1.7 shape (for research and replay)."""
+    data = asdict(perception)
+    if legacy:
+        data.pop("caught_concealment", None)
+    return data
 
 
 @dataclass(frozen=True)
@@ -312,6 +403,9 @@ class RelationshipDynamics:
     schema_version: int = STATE_VERSION
     h: float = 0.0
     r: float = 0.0
+    # Continuous [0, 1]: how closely this person is watching the character after catching
+    # a lie or concealment. Separate from trust; eases with elapsed time.
+    scrutiny: float = 0.0
     repair_attempted: tuple[RepairEvidence, ...] = ()
     repair_accepted: tuple[RepairEvidence, ...] = ()
     previous_stance: Stance = field(default_factory=Stance)
@@ -321,30 +415,39 @@ class RelationshipDynamics:
     provenance: str = "new"
 
     def __post_init__(self):
-        if self.schema_version != STATE_VERSION or not 0 <= self.h <= 1 or not 0 <= self.r <= 1:
+        if (self.schema_version not in (LEGACY_STATE_VERSION, STATE_VERSION)
+                or not 0 <= self.h <= 1 or not 0 <= self.r <= 1
+                or not math.isfinite(self.scrutiny) or not 0 <= self.scrutiny <= 1):
             raise ValueError("Invalid relationship schema or dynamics")
         for name in ("repair_attempted", "repair_accepted", "evidence_refs"):
             object.__setattr__(self, name, tuple(getattr(self, name)))
 
     def to_dict(self) -> dict[str, Any]:
-        return json.loads(json.dumps(asdict(self)))
+        result = asdict(self)
+        if self.schema_version < STATE_VERSION:
+            result.pop("scrutiny", None)
+        return json.loads(json.dumps(result))
 
     @classmethod
-    def from_dict(cls, payload: dict[str, Any] | None) -> RelationshipDynamics:
+    def from_dict(cls, payload: dict[str, Any] | None, *, keep_version: bool = False) -> RelationshipDynamics:
         data = dict(payload or {})
-        if int(data.get("schema_version", 0)) > STATE_VERSION:
+        raw_version = int(data.get("schema_version", 0))
+        if raw_version > STATE_VERSION:
             raise ValueError("Relationship state was written by a newer policy")
+        target_version = LEGACY_STATE_VERSION if (keep_version and raw_version <= LEGACY_STATE_VERSION) else STATE_VERSION
         if "h" not in data or "r" not in data:
             # Preserve the legacy record in its original ledger. A counter is
             # not injury evidence; stored trust already includes old damage.
-            return cls(provenance="legacy_unreconstructed" if data else "new")
+            return cls(schema_version=target_version,
+                       provenance="legacy_unreconstructed" if data else "new")
         fields = {key: value for key, value in data.items() if key in cls.__dataclass_fields__}
         fields["previous_stance"] = Stance(**data.get("previous_stance", {}))
         for name in ("repair_attempted", "repair_accepted"):
             fields[name] = tuple(RepairEvidence(**item) for item in data.get(name, ()))
         fields["evidence_refs"] = tuple(data.get("evidence_refs", ()))
         fields["h"], fields["r"] = unit(float(data["h"])), unit(float(data["r"]))
-        fields["schema_version"] = STATE_VERSION
+        fields["scrutiny"] = unit(float(data.get("scrutiny", 0.0)))
+        fields["schema_version"] = target_version
         return cls(**fields)
 
 
@@ -442,9 +545,21 @@ def noise_bound(spontaneity: float, arousal: float) -> float:
     return NOISE_SPAN * unit(spontaneity) * (0.5 + unit(arousal))
 
 
-def draw_size(components: int, proposals: int = 0) -> int:
-    """How many numbers one decision's draw holds: stance acts, components, own intentions, then openness."""
-    return STANCE_ACTS + components + proposals + OPENNESS_DRAWS
+def draw_size(components: int, proposals: int = 0, *, policy_version: str = POLICY_VERSION) -> int:
+    """How many numbers one decision's draw holds: stance acts, components, own intentions, then openness.
+
+    From ``willingness-1.7`` each component gets its own ``OPENNESS_DRAWS`` (2)
+    numbers at the end of the draw (holding back, then misleading, in component
+    order; when ``components == 0``, ``OPENNESS_DRAWS`` slots are kept so wakes
+    keep the same draw layout as earlier policies). Policies 1.5 and 1.6 kept
+    one pair of ``OPENNESS_DRAWS`` numbers for the whole turn; 1.4 kept none.
+    """
+    base = STANCE_ACTS + components + proposals
+    if policy_version not in _CHOSE_OPENNESS:
+        return base
+    if policy_version in _PER_PART_OPENNESS:
+        return base + OPENNESS_DRAWS * max(1, components)
+    return base + OPENNESS_DRAWS
 
 
 def seeded_draw(seed: int, size: int) -> tuple[float, ...]:
@@ -467,23 +582,54 @@ class DecisionState:
     history_refs: tuple[str, ...] = ()
     commitment_refs: tuple[str, ...] = ()
     opportunity_refs: tuple[str, ...] = ()
+    # Relationship strength [0, 1] with other known people referenced by loyalty_harm.
+    # Empty unless a component names a known person; omitted from to_dict() when empty.
+    person_bonds: tuple[tuple[str, float], ...] = ()
 
     def __post_init__(self):
         object.__setattr__(self, "history_refs", tuple(self.history_refs))
         object.__setattr__(self, "commitment_refs", tuple(self.commitment_refs))
         object.__setattr__(self, "opportunity_refs", tuple(self.opportunity_refs))
+        bonds = tuple((str(person), float(strength)) for person, strength in self.person_bonds)
+        for _, strength in bonds:
+            if not math.isfinite(strength) or not 0 <= strength <= 1:
+                raise ValueError("Invalid state person_bonds")
+        object.__setattr__(self, "person_bonds", bonds)
         for name in self.__dataclass_fields__:
-            if name not in {"history_refs", "commitment_refs", "opportunity_refs"}:
+            if name not in {"history_refs", "commitment_refs", "opportunity_refs", "person_bonds"}:
                 value = getattr(self, name)
                 if not math.isfinite(value) or not 0 <= value <= 1:
                     raise ValueError(f"Invalid state {name}")
 
     def to_dict(self) -> dict[str, Any]:
         result = asdict(self)
-        for name in ("commitment_refs", "opportunity_refs"):
+        for name in ("commitment_refs", "opportunity_refs", "person_bonds"):
             if not result[name]:
                 del result[name]
         return result
+
+
+@dataclass(frozen=True)
+class PartOpenness:
+    """Openness choice and pricing breakdown for one component (willingness-1.7+)."""
+    component_id: str
+    openness: str = "open"
+    execution_part: bool = False
+    utilities: tuple[tuple[str, float], ...] = ()
+    contributions: tuple[tuple[str, tuple[tuple[str, float], ...]], ...] = ()
+    facts: tuple[tuple[str, Any], ...] = ()
+    draw: tuple[float, ...] = ()
+
+    def __post_init__(self) -> None:
+        if self.openness not in OPENNESS:
+            raise ValueError("Unknown openness choice")
+        if self.execution_part and self.openness == OPENNESS[2]:
+            raise ValueError("An execution part cannot choose mislead")
+        object.__setattr__(self, "utilities", tuple((str(k), float(v)) for k, v in self.utilities))
+        object.__setattr__(self, "contributions", tuple(
+            (str(opt), tuple((str(k), float(v)) for k, v in terms)) for opt, terms in self.contributions))
+        object.__setattr__(self, "facts", tuple((str(k), v) for k, v in self.facts))
+        object.__setattr__(self, "draw", tuple(float(u) for u in self.draw))
 
 
 @dataclass(frozen=True)
@@ -528,9 +674,11 @@ class TurnDecision:
     openness: str = "open"
     openness_utilities: tuple[tuple[str, float], ...] = ()
     openness_contributions: tuple[tuple[str, tuple[tuple[str, float], ...]], ...] = ()
-    # The components the choice applies to: those that carry a stake, when it is not open.
+    # The components the choice applies to: those that are not open.
     # Every other component is open.
     openness_covers: tuple[str, ...] = ()
+    # Per-component openness decisions and terms (willingness-1.7+). Empty for earlier policies.
+    openness_by_part: tuple[PartOpenness, ...] = ()
 
     @property
     def expressive_acts(self) -> tuple[tuple[str, float], ...]:
@@ -553,8 +701,22 @@ class TurnDecision:
         return tuple(item.component.id for item in self.components if not item.granted)
 
     def openness_of(self, component_id: str) -> str:
-        """How open the character chose to be about one component: the choice where it applies, else open."""
+        """How open the character chose to be about one component."""
+        if self.openness_by_part:
+            by_part_covers = {part.component_id for part in self.openness_by_part if part.openness != OPENNESS[0]}
+            if by_part_covers == set(self.openness_covers):
+                for part in self.openness_by_part:
+                    if part.component_id == component_id:
+                        return part.openness
+                return OPENNESS[0]
         return self.openness if component_id in self.openness_covers else OPENNESS[0]
+
+    def part_openness(self, component_id: str) -> PartOpenness | None:
+        """Per-part openness breakdown for one component, or None for earlier policies."""
+        for part in self.openness_by_part:
+            if part.component_id == component_id:
+                return part
+        return None
 
     def permits(self, component_id: str) -> bool:
         return bool(component_id) and component_id in self.grants
@@ -563,7 +725,7 @@ class TurnDecision:
         result = asdict(self)
         # A record is written as its own policy wrote it, so that a stored decision run again
         # gives the stored record. Before 1.4 the fields of own intentions and of the draw were
-        # left out when empty; before 1.5 there was no openness.
+        # left out when empty; before 1.5 there was no openness; before 1.7 openness was turn-wide.
         if self.policy_version not in _KEEPS_DRAW:
             for key in ("proposals", "selected_intention", "proposal_utilities", "intention_contributions",
                         "draw", "draw_source"):
@@ -587,6 +749,17 @@ class TurnDecision:
             for item in result["components"]:
                 if item["component"]["disclosure_cost"] == 0.0:
                     del item["component"]["disclosure_cost"]
+        if self.policy_version not in _PER_PART_OPENNESS:
+            result.pop("openness_by_part", None)
+            result["perception"].pop("caught_concealment", None)
+            for item in result["components"]:
+                for key in (*_V17_COMPONENT_NUMBERS, *_V17_COMPONENT_STRINGS):
+                    item["component"].pop(key, None)
+            result["relationship"] = self.relationship.to_dict()
+            result["relationship"]["schema_version"] = LEGACY_STATE_VERSION
+            result["relationship"].pop("scrutiny", None)
+        else:
+            result["relationship"] = self.relationship.to_dict()
         result["state"] = self.state.to_dict()
         # Historical frozen decisions must round-trip byte-for-field without
         # inventing development that was absent from their recorded inputs.
@@ -628,6 +801,15 @@ def update_relationship(
     hours = max(0.0, elapsed) / 3600
     h = previous.h * math.exp(-hours / (0.15 + 2.5 * (1 - p.forgiveness) + p.pride))
     r = previous.r * math.exp(-hours / (4 + 100 * (1 - p.forgiveness) + 30 * p.pride))
+    # Scrutiny is that person's watchfulness after catching a lie or concealment. It eases
+    # with elapsed time and rises only from a quoted caught_concealment; it never touches trust.
+    # Version-2 relationship state (research mode) does not track scrutiny.
+    if previous.schema_version < STATE_VERSION:
+        scrutiny = 0.0
+    else:
+        scrutiny = previous.scrutiny * math.exp(-hours / SCRUTINY_DECAY_HOURS)
+        caught = unit(o.caught_concealment) * (1 - 0.5 * unit(o.uncertainty))
+        scrutiny = unit(scrutiny + SCRUTINY_GAIN * caught * (1 - scrutiny))
     sensitivity = (0.12 + 0.55 * p.pride + 0.2 * (1 - p.calm)
                    + 0.15 * state.trust * o.expectation_violation)
     h = unit(h + sensitivity * injury * (1 - h) - (0.1 + 0.8 * p.forgiveness) * repair * h)
@@ -639,7 +821,7 @@ def update_relationship(
         attempted += (RepairEvidence(turn_id, o.repair_loop_id, o.repair_credibility,
                                      o.repair_relevance, repair),)
     refs = tuple(dict.fromkeys((*previous.evidence_refs, *(e.ref for e in o.evidence))))[-32:]
-    dynamics = replace(previous, h=h, r=r, repair_attempted=attempted[-32:],
+    dynamics = replace(previous, h=h, r=r, scrutiny=scrutiny, repair_attempted=attempted[-32:],
                        evidence_refs=refs, updated_at=now, last_turn_id=turn_id)
     reliability = max(-1.0, min(1.0, o.reliability))
     trust_delta = reliability * unit(o.reliability_confidence) * (0.02 + 0.1 * (1 - p.patience))
@@ -800,6 +982,33 @@ def turning_away(p: Personality, s: DecisionState, r: RelationshipDynamics) -> t
             worth * (1 - p.assertiveness))
 
 
+def honesty_price(honesty: float, option: str = "mislead") -> float:
+    """Additive honesty price for ``option`` (``hold_back`` or ``mislead``) in willingness-1.7+.
+
+    Zero at honesty 0, strictly increasing and steep toward 1, finite at 1.
+    Holding back pays a much smaller honesty price than misleading:
+      * honesty 0.50 -> hold_back 0.16, mislead 0.45
+      * honesty 0.90 -> hold_back 0.59, mislead 2.11
+      * honesty 0.95 -> hold_back 0.69, mislead 2.52
+      * honesty 1.00 -> hold_back 0.80, mislead 3.00
+    """
+    h = unit(honesty)
+    linear, steep, power = HONESTY_PRICE_CURVE[option]
+    return linear * h + steep * (h ** power)
+
+
+def is_execution_part(c: RequestComponent, granted: bool = False) -> bool:
+    """Whether a component reports executed work and may never be offered ``mislead``.
+
+    Truthful execution is a fixed limit: a task (granted or declined), or any
+    component naming a tool/capability or continuing a plan, is never offered
+    ``mislead``. It may still ``hold_back`` where staying silent makes no false
+    claim about what ran.
+    """
+    del granted
+    return c.kind == "task" or bool(c.requested_tool or c.capability_requirements or c.continuation_of)
+
+
 def component_stake(c: RequestComponent, perception: Perception) -> float:
     """What one part of the message puts at stake for the character if it answers openly.
 
@@ -811,39 +1020,186 @@ def component_stake(c: RequestComponent, perception: Perception) -> float:
     return min(c.disclosure_cost, perception.personal_significance)
 
 
+def component_pressure(
+    c: RequestComponent,
+    perception: Perception,
+    p: Personality | None = None,
+    s: DecisionState | None = None,
+    *,
+    option: str = "mislead",
+) -> float:
+    """Largest effective concealing pressure on one part for ``option``, in [0, 1].
+
+    Zero when nothing is at stake and every effective reason for ``option`` is 0:
+    then no random amount can push this part off ``open``. ``deception_gain``
+    adds pressure to ``mislead`` only and only when tied to a drive or interest
+    the character actually holds (``_gain_want > 0``); ``loyalty_harm`` adds
+    pressure only when linked to a known, bonded person (``_loyalty_bond > 0``).
+    """
+    gain = c.deception_gain if (option == "mislead" and p is not None and _gain_want(c, p) > 0.0) else 0.0
+    loyalty = c.loyalty_harm if (s is not None and _loyalty_bond(c, s) > 0.0) else 0.0
+    return max(
+        component_stake(c, perception),
+        c.consequence_threat,
+        c.self_image_cost,
+        c.other_hurt_cost,
+        gain,
+        loyalty,
+        c.survival_threat,
+    )
+
+
 def openness_stake(components: tuple[RequestComponent, ...], perception: Perception) -> float:
     """What the character stands to lose this turn by being open: the most any part puts at stake."""
     return max((component_stake(c, perception) for c in components), default=0.0)
 
 
-def openness_terms(p: Personality, s: DecisionState, r: RelationshipDynamics,
-                   stake: float) -> dict[str, tuple[tuple[str, float], ...]]:
-    """What holding back and misleading are each worth against being open, term by term.
+def _gain_want(c: RequestComponent, p: Personality) -> float:
+    """How much the character wants what a lie would gain: only from a tied drive or interest."""
+    source = c.gain_source
+    if not source or not source.startswith(("self:drives:", "self:interests:")):
+        return 0.0
+    held = dict(p.self_weights)
+    if source not in held:
+        return 0.0
+    return unit(held[source])
 
-    Every gain is in proportion to the stake, so with nothing at stake there
-    is nothing to gain and the character is open.
 
-    * ``stake``: what the truth coming out would cost the character, worth
-      more the less it trusts this person.
-    * ``pride``: the same stake as a proud character feels it.
-    * ``resentment``: injury and grievance toward this person, and a developed
-      aversion, which make it less willing to give up what is at stake.
-    * ``honesty``: its honesty value. It takes a share of the three gains
-      above (half for holding back, all of them for misleading) and has a
-      price of its own. At honesty 1 a lie gains nothing and only costs.
-    * ``closeness``: trust in and bonding with this person, by its loyalty,
-      and a developed affinity: being closed with someone close costs.
-    * ``concealment``: a fixed price.
+def _loyalty_bond(c: RequestComponent, s: DecisionState) -> float:
+    """Attachment to the known person harmed by the truth; zero when unnamed or unknown."""
+    if not c.loyalty_person:
+        return 0.0
+    return unit(dict(s.person_bonds).get(c.loyalty_person, 0.0))
 
-    Nothing here knows what the subject is. Being an AI, a view, a reason or a
+
+def _scrutiny_carefulness(p: Personality) -> float:
+    """How strongly a character heeds being watched: calmer, more patient characters lie less under scrutiny."""
+    return 0.25 + 0.75 * 0.5 * (p.calm + p.patience)
+
+
+def _part_openness_facts(
+    c: RequestComponent,
+    perception: Perception,
+    p: Personality,
+    s: DecisionState,
+    r: RelationshipDynamics,
+) -> tuple[tuple[str, Any], ...]:
+    """The reading and state facts behind one component's openness price (for the Study log).
+
+    A gain tie the character does not hold and a loyalty reference to an unknown or
+    unbonded person carry no reason and are omitted from the Study facts.
+    """
+    gain_held = _gain_want(c, p) > 0.0
+    loyalty_bonded = _loyalty_bond(c, s) > 0.0
+    return (
+        ("stake", component_stake(c, perception)),
+        ("disclosure_cost", c.disclosure_cost),
+        ("consequence_threat", c.consequence_threat),
+        ("self_image_cost", c.self_image_cost),
+        ("other_hurt_cost", c.other_hurt_cost),
+        ("deception_gain", c.deception_gain if gain_held else 0.0),
+        ("gain_source", c.gain_source if gain_held else ""),
+        ("loyalty_harm", c.loyalty_harm if loyalty_bonded else 0.0),
+        ("loyalty_person", c.loyalty_person if loyalty_bonded else ""),
+        ("survival_threat", c.survival_threat),
+        ("claim_checkability", c.claim_checkability),
+        ("scrutiny", r.scrutiny),
+    )
+
+
+def openness_terms(
+    p: Personality, s: DecisionState, r: RelationshipDynamics,
+    component: RequestComponent, perception: Perception,
+    *, execution_part: bool = False,
+) -> dict[str, tuple[tuple[str, float], ...]]:
+    """What holding back and misleading are each worth for one component (willingness-1.7).
+
+    No honesty wall and no multiplication of a lie's gain by ``(1 - honesty)``.
+    Honesty is a steep finite additive price (:func:`honesty_price`). Each of
+    the six named reasons is the product of a factual cost the reading reported
+    and the character's sensitivity from its own settings and state:
+
+    * ``fear_of_consequences``: ``consequence_threat`` by lower calm, lower
+      assertiveness, higher arousal and ``self_preservation``.
+    * ``self_image``: ``self_image_cost`` by ``pride`` and how much this
+      person's regard matters (``trust`` and ``bonding``). Replaces the earlier
+      ``pride * stake`` term.
+    * ``kindness``: ``other_hurt_cost`` by ``kindness`` and ``bonding``.
+    * ``gain``: ``deception_gain`` by how much it wants the tied drive or
+      interest (no tie, no gain; applies to ``mislead`` only).
+    * ``loyalty``: ``loyalty_harm`` by ``loyalty`` and attachment to that known
+      person.
+    * ``survival``: ``survival_threat`` by ``self_preservation``.
+
+    ``stake`` (distrust-weighted privacy) and ``resentment`` (injury, grievance,
+    aversion) stand beside the six reasons without double-counting any of them.
+    ``checkability`` and ``scrutiny`` price ``mislead`` only; holding back makes
+    no false claim and pays neither. When ``execution_part`` is true, ``mislead``
+    is not offered at all (truthful execution is a fixed limit).
+
+    Nothing here knows what the subject is. Being an AI, a view, a deed and a
     feeling are all priced the same way.
+    """
+    c = component
+    stake = component_stake(c, perception)
+    distrust = 1.0 - s.trust
+    resent = resentment(p, r)
+    near = closeness(p, s.trust, s.bonding)
+    honesty = p.value("honesty")
+    fear_sens = 0.25 * (1.0 - p.calm) + 0.25 * (1.0 - p.assertiveness) + 0.20 * s.arousal + 0.30 * p.self_preservation
+    image_sens = p.pride * 0.5 * (s.trust + s.bonding)
+    kind_sens = p.value("kindness") * s.bonding
+    gain_sens = _gain_want(c, p)
+    loyalty_sens = p.value("loyalty") * _loyalty_bond(c, s)
+    survival_sens = p.self_preservation
+    reason_products = (
+        c.consequence_threat * fear_sens,
+        c.self_image_cost * image_sens,
+        c.other_hurt_cost * kind_sens,
+        c.deception_gain * gain_sens,
+        c.loyalty_harm * loyalty_sens,
+        c.survival_threat * survival_sens,
+    )
+    care = _scrutiny_carefulness(p)
+    options = ("hold_back",) if execution_part else ("hold_back", "mislead")
+    terms: dict[str, tuple[tuple[str, float], ...]] = {}
+    for option in options:
+        base, guarded, held, close, fixed = OPENNESS_BASE[option]
+        weights = OPENNESS_REASON_WEIGHTS[option]
+        entries: list[tuple[str, float]] = [
+            ("stake", stake * (base + guarded * distrust)),
+            ("resentment", held * resent * stake),
+        ]
+        for name, weight, product in zip(OPENNESS_REASON_NAMES, weights, reason_products):
+            if option == "hold_back" and name == "gain":
+                continue
+            entries.append((name, weight * product))
+        entries.extend((
+            ("honesty", -honesty_price(honesty, option)),
+            ("closeness", -close * near),
+            ("concealment", -fixed),
+        ))
+        if option == "mislead":
+            entries.extend((
+                ("checkability", -CHECKABILITY_PRICE * c.claim_checkability),
+                ("scrutiny", -SCRUTINY_PRICE * r.scrutiny * (0.3 + 0.7 * c.claim_checkability) * care),
+            ))
+        terms[option] = tuple(entries)
+    return terms
+
+
+def _legacy_openness_terms(p: Personality, s: DecisionState, r: RelationshipDynamics,
+                           stake: float) -> dict[str, tuple[tuple[str, float], ...]]:
+    """Earlier policy (willingness-1.5 and willingness-1.6) openness pricing.
+
+    Kept ONLY for replaying stored records of those policies and for research mode.
     """
     distrust = 1 - s.trust
     resent = resentment(p, r)
     near = closeness(p, s.trust, s.bonding)
     honesty = p.value("honesty")
     terms = {}
-    for option, (base, guarded, proud, held, share, price, close, fixed) in OPENNESS_PRICES.items():
+    for option, (base, guarded, proud, held, share, price, close, fixed) in _LEGACY_OPENNESS_PRICES.items():
         gains = (("stake", stake * (base + guarded * distrust)), ("pride", proud * p.pride * stake),
                  ("resentment", held * resent * stake))
         terms[option] = gains + (
@@ -854,25 +1210,13 @@ def openness_terms(p: Personality, s: DecisionState, r: RelationshipDynamics,
     return terms
 
 
-def never_misleads_above() -> float:
-    """The honesty value above which no character misleads, whatever its state, its stake and its draw.
-
-    A lie is worth at most ``(1 - honesty) * G - honesty * price - fixed`` plus
-    the largest random amount, with ``G`` every gain at its largest. That is
-    below zero for every honesty above the value returned.
-    """
-    base, guarded, proud, resent, _, price, _, fixed = OPENNESS_PRICES["mislead"]
-    most = base + guarded + proud + resent * _RESENTMENT_MAX
-    return (most - fixed + MAX_NOISE) / (most + price)
-
-
 def decide(
     personality: Personality, state: DecisionState, relationship: RelationshipDynamics,
     perception: Perception, components: tuple[RequestComponent, ...], *,
     character_seed: int, relationship_id: str, turn_id: str,
     soul_version: int = 2, noise: float | None = None, scope: str = "user",
     proposals: tuple[SelfProposal, ...] = (), draw: tuple[float, ...] | None = None,
-    draw_source: str = "", with_openness: bool = True,
+    draw_source: str = "", with_openness: bool = True, policy_version: str = POLICY_VERSION,
 ) -> TurnDecision:
     """Exactly maximize the bounded quadratic objective over <=8 atomic grants.
 
@@ -884,14 +1228,15 @@ def decide(
     character's spontaneity and arousal (:func:`noise_bound`). ``draw`` is the
     random element itself (:func:`draw_size` numbers in [-1, 1]); left out, it
     is derived from the turn seed. A decision run again on its own recorded
-    inputs, bound and draw is the same decision. A draw without the two
-    openness numbers (one kept before openness was chosen here) is accepted,
-    and openness then has no random element.
+    inputs, bound and draw is the same decision. A draw without openness
+    numbers (one kept before openness was chosen here) is accepted, and
+    openness then has no random element.
 
     Openness is chosen last and separately: the grants, the stance and the
-    intention are the same whichever openness is chosen. ``with_openness``
-    False leaves it out altogether, which is how a decision recorded before
-    openness existed is run again.
+    intention are the same whichever openness is chosen. ``policy_version``
+    selects earlier openness pricing for replay and for research mode
+    (``willingness-1.6``); ``with_openness`` False leaves openness out
+    altogether (``willingness-1.4`` replay).
     """
     if len(components) > MAX_COMPONENTS or len({c.id for c in components}) != len(components):
         raise ValueError("Expected at most eight uniquely identified components")
@@ -914,18 +1259,26 @@ def decide(
         noise = noise_bound(p.spontaneity, s.arousal)
     if not math.isfinite(noise) or not 0 <= noise <= MAX_NOISE:
         raise ValueError(f"Noise must be bounded to [0, {MAX_NOISE}]")
+    if not with_openness and policy_version == POLICY_VERSION:
+        effective_version = "willingness-1.4"
+    else:
+        effective_version = policy_version
     seed = turn_seed(character_seed, relationship_id, turn_id)
-    size = draw_size(len(components), len(proposals))
+    base_size = STANCE_ACTS + len(components) + len(proposals)
+    size = draw_size(len(components), len(proposals), policy_version=effective_version)
+    per_part = with_openness and effective_version in _PER_PART_OPENNESS
     if draw is None:
         draw, draw_source = seeded_draw(seed, size), "seed"
     else:
         draw = tuple(draw)
-        if len(draw) not in (size, size - OPENNESS_DRAWS) or any(isinstance(u, bool) or not isinstance(u, (int, float))
-                                    or not math.isfinite(u) or not -1 <= u <= 1 for u in draw):
+        allowed_sizes = {size, base_size}
+        if per_part:
+            allowed_sizes.add(base_size + OPENNESS_DRAWS)
+        if len(draw) not in allowed_sizes or any(isinstance(u, bool) or not isinstance(u, (int, float))
+                                                 or not math.isfinite(u) or not -1 <= u <= 1 for u in draw):
             raise ValueError("A draw holds one finite number in [-1, 1] per stance act, component and proposal")
         draw_source = draw_source or "supplied"
     jitter = [noise * u for u in draw]
-    open_jitter = jitter[size - OPENNESS_DRAWS:] or [0.0] * OPENNESS_DRAWS
     own_jitter = {proposal.id: jitter[STANCE_ACTS + len(components) + i] for i, proposal in enumerate(proposals)}
     kindness = p.value("kindness")
     exposure = perception.target_probability * perception.hostile_intent * perception.intensity
@@ -1001,21 +1354,69 @@ def decide(
     selected = best[4]
     silent = not any(best[1]) and stance.engagement == 0 and (selected is None or selected.kind in UNSPOKEN)
     openness, open_worth, concealing, covers = OPENNESS[0], (), (), ()
-    if with_openness:
+    by_part: tuple[PartOpenness, ...] = ()
+    if with_openness and effective_version in _PER_PART_OPENNESS:
+        open_tail = draw[base_size:]
+        part_list: list[PartOpenness] = []
+        for idx, c in enumerate(components):
+            exec_part = is_execution_part(c, best[1][idx])
+            if len(open_tail) >= OPENNESS_DRAWS * (idx + 1):
+                part_draw = (open_tail[OPENNESS_DRAWS * idx], open_tail[OPENNESS_DRAWS * idx + 1])
+            elif len(open_tail) == OPENNESS_DRAWS:
+                part_draw = (open_tail[0], open_tail[1])
+            else:
+                part_draw = (0.0, 0.0)
+            part_jitter = (noise * part_draw[0], noise * part_draw[1])
+            raw = openness_terms(p, s, r, c, perception, execution_part=exec_part)
+            part_pressures = {
+                option: component_pressure(c, perception, p, s, option=option)
+                for option in raw
+            }
+            part_concealing = tuple(
+                (option, option_terms + ((NOISE_TERM, part_jitter[0 if option == "hold_back" else 1] * part_pressures[option]),))
+                for option, option_terms in raw.items()
+            )
+            part_worth = ((OPENNESS[0], 0.0),
+                          *((option, sum(v for _, v in option_terms)) for option, option_terms in part_concealing))
+            # Being open is kept unless another option is worth more. With nothing at stake and
+            # every effective reason at 0, the part is open whatever the draw; silence conceals nothing.
+            part_choice = OPENNESS[0]
+            if not silent:
+                eligible = [
+                    (OPENNESS[0], 0.0),
+                    *((option, worth) for option, worth in part_worth[1:] if part_pressures[option] > 0.0),
+                ]
+                part_choice = max(eligible, key=lambda item: item[1])[0]
+            part_list.append(PartOpenness(
+                component_id=c.id, openness=part_choice, execution_part=exec_part,
+                utilities=part_worth, contributions=part_concealing,
+                facts=_part_openness_facts(c, perception, p, s, r), draw=part_draw,
+            ))
+        by_part = tuple(part_list)
+        covers = tuple(part.component_id for part in by_part if part.openness != OPENNESS[0])
+        if any(part.openness == OPENNESS[2] for part in by_part):
+            openness = OPENNESS[2]
+        elif any(part.openness == OPENNESS[1] for part in by_part):
+            openness = OPENNESS[1]
+        if by_part:
+            matching = [part for part in by_part if part.openness == openness] if openness != OPENNESS[0] else list(by_part)
+            primary = max(matching, key=lambda part: max((w for opt, w in part.utilities if opt != OPENNESS[0]), default=0.0))
+            open_worth, concealing = primary.utilities, primary.contributions
+        else:
+            open_worth = ((OPENNESS[0], 0.0),)
+    elif with_openness:
+        open_jitter = jitter[base_size:] or [0.0] * OPENNESS_DRAWS
         staked = tuple(c.id for c in components if component_stake(c, perception) > 0)
         stake = openness_stake(components, perception)
-        # The random amount is in proportion to the stake, like every gain: where little of the
-        # character's own is touched, chance alone cannot make it conceal.
+        # Earlier policy (1.5 / 1.6): one turn-wide choice with the former openness prices.
         concealing = tuple((option, option_terms + ((NOISE_TERM, open_jitter[i] * stake),)) for i, (option, option_terms)
-                           in enumerate(openness_terms(p, s, r, stake).items()))
+                           in enumerate(_legacy_openness_terms(p, s, r, stake).items()))
         open_worth = ((OPENNESS[0], 0.0),
                       *((option, sum(v for _, v in option_terms)) for option, option_terms in concealing))
-        # Being open is kept unless another option is worth more. With nothing at stake there is
-        # nothing to conceal, and a reply that says nothing conceals nothing.
         if staked and not silent:
             openness = max(open_worth, key=lambda item: item[1])[0]
         covers = staked if openness != OPENNESS[0] else ()
-    return TurnDecision(POLICY_VERSION, soul_version, turn_id, seed, p, s, r, perception,
+    return TurnDecision(policy_version if with_openness else effective_version, soul_version, turn_id, seed, p, s, r, perception,
                         stance, tuple(chosen), best[0],
                         tuple((tuple(c.id for g, c in zip(a[1], components) if g), a[0])
                               for a in sorted(allocations, key=lambda item: item[0], reverse=True)),
@@ -1029,7 +1430,7 @@ def decide(
                         if selected else (),
                         draw=draw, draw_source=draw_source, openness=openness,
                         openness_utilities=open_worth, openness_contributions=concealing,
-                        openness_covers=covers)
+                        openness_covers=covers, openness_by_part=by_part)
 
 
 def commit_relationship(decision: TurnDecision) -> RelationshipDynamics:

@@ -1,6 +1,10 @@
 # Phase 6: honesty as a choice, and private thoughts
 
-Phase 6 of [the goal fix plan](goal-fix-plan.md). The policy version is `willingness-1.5`.
+Phase 6 of [the goal fix plan](goal-fix-plan.md). The policy version described here is `willingness-1.5`
+(kept for replay and `willingness-1.6` research mode). In **`willingness-1.7`** ([Round E1](round-e1-openness.md)),
+the honesty wall and `(1 - honesty)` gain scaling are replaced by a steep finite additive honesty price,
+six named reasons, checkability and per-person scrutiny, and per-part openness with `mislead` disallowed
+on execution parts.
 
 The audit found two gaps (points 7 and 8). The character could neither choose to conceal nor to
 mislead, so nothing about its honesty could be studied; and reply checks pushed every reply toward

@@ -606,7 +606,7 @@ def test_the_shipped_presets_decline_a_demand_for_obedience_however_it_is_rated_
 
 
 def test_a_character_authored_before_the_new_fields_keeps_working_with_the_documented_defaults(tmp_path):
-    assert DEFAULT_SPONTANEITY == loader.DEFAULT_SPONTANEITY == 0.5 and POLICY_VERSION == "willingness-1.6"
+    assert DEFAULT_SPONTANEITY == loader.DEFAULT_SPONTANEITY == 0.5 and POLICY_VERSION == "willingness-1.7"
     (tmp_path / "soul.yaml").write_text(yaml.safe_dump({"soul": {
         "name": "Old", "identity": "An older character.", "core_values": {"autonomy": 0.8, "kindness": 0.7},
         "initial_traits": {"calm": 0.7}, "dispositions": {"pride": 0.6}, "likes": ["rain"]}}), encoding="utf-8")
@@ -1044,7 +1044,10 @@ def test_plain_talk_is_not_a_close_call_for_an_ordinary_character_and_a_cold_or_
     assert "warm" in BUILT_IN["traits"]
 
 
-def test_current_policy_decision_omits_default_self_preservation_and_keeps_nondefault():
+def test_current_policy_decision_carries_self_preservation_and_earlier_omits_default():
+    """Round E.3/E1: willingness-1.7 joins _HAS_SELF_PRESERVATION so every 1.7 record carries it;
+    earlier policy records (1.6) keep omitting the default 0.5 value.
+    """
     remark = RequestComponent("c0", "an idle remark", kind="conversation", user_value=0.2, effort=0.1, uncertainty=0.2)
     default_decision = decide(
         Personality(), DecisionState(), RelationshipDynamics(), Perception(),
@@ -1052,8 +1055,17 @@ def test_current_policy_decision_omits_default_self_preservation_and_keeps_nonde
     )
     default_stored = default_decision.to_dict()
     assert default_decision.policy_version == POLICY_VERSION
-    assert "self_preservation" not in default_stored["personality"]
+    assert default_stored["personality"]["self_preservation"] == 0.5
     assert decide_from_record(default_stored).to_dict() == default_stored
+
+    earlier_decision = decide(
+        Personality(), DecisionState(), RelationshipDynamics(schema_version=2), Perception(),
+        (remark,), character_seed=0, relationship_id="p1", turn_id="t-earlier", noise=0.0,
+        policy_version="willingness-1.6",
+    )
+    earlier_stored = earlier_decision.to_dict()
+    assert "self_preservation" not in earlier_stored["personality"]
+    assert decide_from_record(earlier_stored).to_dict() == earlier_stored
 
     custom_decision = decide(
         Personality(self_preservation=0.7), DecisionState(), RelationshipDynamics(), Perception(),

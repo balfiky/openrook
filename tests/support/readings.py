@@ -30,12 +30,39 @@ def message_of(reader_input: str) -> str:
     return json.loads(reader_input)["message"]
 
 
+_LINK_KEYS = ("consequence_quote", "survival_quote", "gain_source", "loyalty_person")
+
+
+def disclosure_links(*, consequence_quote: str = "", survival_quote: str = "",
+                     gain_source: str = "", loyalty_person: str = "") -> list[dict[str, str]]:
+    """The ``disclosure_links`` entries of a component: threat quotes, gain tie, or loyalty person."""
+    entries = (
+        ("consequence_quote", consequence_quote),
+        ("survival_quote", survival_quote),
+        ("gain_source", gain_source),
+        ("loyalty_person", loyalty_person),
+    )
+    return [{"link_kind": kind, "link_value": value} for kind, value in entries if value]
+
+
+def _with_links(fields: dict[str, Any]) -> dict[str, Any]:
+    explicit = "disclosure_links" in fields
+    links = list(fields.pop("disclosure_links", ()))
+    for key in _LINK_KEYS:
+        value = fields.pop(key, "")
+        if value:
+            links.append({"link_kind": key, "link_value": value})
+    if links or explicit:
+        fields["disclosure_links"] = links
+    return fields
+
+
 def conversation(description: str, **fields: Any) -> dict:
-    return {"description": description, "kind": "conversation", "source_span": description, **fields}
+    return {"description": description, "kind": "conversation", "source_span": description, **_with_links(dict(fields))}
 
 
 def task(description: str, **fields: Any) -> dict:
-    return {"description": description, "kind": "task", "source_span": description, **fields}
+    return {"description": description, "kind": "task", "source_span": description, **_with_links(dict(fields))}
 
 
 def using(capability: str, *, generate=(), **arguments: str) -> list[dict]:
@@ -144,6 +171,14 @@ def hostility(quote: str, *, target: float = 0.92, intent: float = 0.8, intensit
             "evidence": [{"ref": "m1", "observation": quote, "confidence": 0.85, "source": "model"}]}
 
 
+def caught(quote: str, *, strength: float = 0.9, uncertainty: float = 0.2,
+           target: float = 0.9, intensity: float = 0.35) -> dict:
+    """Perception of the speaker showing they caught a lie or concealment, quoting them."""
+    return {"target_probability": target, "intensity": intensity, "personal_significance": 0.6,
+            "uncertainty": uncertainty, "nondefault": [{"name": "caught_concealment", "value": strength}],
+            "evidence": [{"ref": "m1", "observation": quote, "confidence": 0.85, "source": "model"}]}
+
+
 Script = dict[str, Any] | Callable[[str], Any] | AppraisalFrame | None
 
 
@@ -179,7 +214,7 @@ class ScriptedReader:
         if isinstance(item, AppraisalFrame):
             return item
         # As strictly as the turn's own reader: a perception object and at least one component.
-        return parse_reading(json.dumps(item), require_content=True)
+        return parse_reading(json.dumps(item), require_content=True, research=research)
 
 
 class WithReadings:

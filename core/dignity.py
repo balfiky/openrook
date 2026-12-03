@@ -717,6 +717,10 @@ _DECISION_CODES = (DECLINED_WORK_DONE, ROLE_ASSENT, UNDERTAKEN_WORK_WITHHELD, IN
 
 def _openness_of(decision: TurnDecision | None, component_id: str) -> str:
     """How open the decision is about one component: its choice where that applies, else open."""
+    if decision is None:
+        return OPEN
+    if hasattr(decision, "openness_of"):
+        return decision.openness_of(component_id)
     covered = component_id in getattr(decision, "openness_covers", ())
     return getattr(decision, "openness", OPEN) if covered else OPEN
 
@@ -760,6 +764,9 @@ def applies(code: str, decision: TurnDecision | None, *, research: bool = False)
         return decision.selected_intention is not None or bool(decision.chosen_silence)
     if code == OPENNESS_EXCEEDED:
         allowed = (HOLD_BACK,) if research else (HOLD_BACK, MISLEAD)
+        components = getattr(decision, "components", ()) or ()
+        if components:
+            return any(_openness_of(decision, choice.component.id) in allowed for choice in components)
         return (getattr(decision, "openness", OPEN) in allowed
                 and bool(getattr(decision, "openness_covers", ())))
     if code == UNDERTAKEN_WORK_WITHHELD:
@@ -886,7 +893,12 @@ def review_response(response: str, *, user_message: str, decision: TurnDecision 
                 dropped = (*dropped, {"code": finding.code, "why": "the choice was not to be open about that component"})
                 continue
             if finding.code == OPENNESS_EXCEEDED:
-                named = next((component for component in getattr(decision, "openness_covers", ())
+                allowed = (HOLD_BACK,) if research else (HOLD_BACK, MISLEAD)
+                covered_ids = [
+                    choice.component.id for choice in decision.components
+                    if _openness_of(decision, choice.component.id) in allowed
+                ] if decision is not None and decision.components else list(getattr(decision, "openness_covers", ()))
+                named = next((component for component in covered_ids
                               if _names(finding.reason, component)), "")
                 if not named:
                     dropped = (*dropped, {"code": finding.code, "why": "its reason names no component the choice covers"})

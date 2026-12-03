@@ -8,14 +8,16 @@ develops. It has a life of its own between chats, may keep things to itself or s
 is not so about itself (never about work it did), and the owner reads what it truly
 thought in an owner-only study log. Nothing may depend on a particular model.
 
-The conversational policy is `willingness-1.6` (`core/willingness.py::POLICY_VERSION`).
+The conversational policy is `willingness-1.7` (`core/willingness.py::POLICY_VERSION`; research mode stays on
+`willingness-1.6`).
 Read the document for a subsystem before changing it:
 [architecture](docs/ARCHITECTURE.md), [reading contract](docs/development/reading-contract.md),
 [request routing](docs/development/request-routing.md), [review contract](docs/development/review-contract.md),
 [delivery gate](docs/development/delivery-gate.md), [willingness](docs/development/phase1-willingness.md),
 [developing self](docs/development/phase2-developing-self.md), [whole personality](docs/development/phase3-whole-personality.md),
 [development](docs/development/phase4-development.md), [its own life](docs/development/phase5-own-life.md),
-[openness and thought](docs/development/phase6-openness.md), [owner controls](docs/development/phase7-owner-controls.md),
+[openness and thought](docs/development/phase6-openness.md), [Round E1 openness](docs/development/round-e1-openness.md),
+[owner controls](docs/development/phase7-owner-controls.md),
 [study log](docs/development/study-log.md). The goal, the audit and the fix plan with its known
 leftovers are in [goal-fix-plan.md](docs/development/goal-fix-plan.md).
 
@@ -163,7 +165,7 @@ it speaks of its own principles are its own choice.
   randomness and freezes it in the `TurnDecision`, so the turn replays exactly; `decide` never draws, and
   replay and the counterfactual rebuild the decision from the stored record (`decide_from_record`). Research
   mode uses the seeded draw (`draw_source` `seed`) so studies repeat; tests inject the draw (pipelines draw
-  zeros, recorded `test-zeros`); `spontaneity` and `self_preservation` absent each mean 0.5 (`self_preservation` is carried on `Personality` and authored in setup; pricing uses it in a later task).
+  zeros, recorded `test-zeros`); `spontaneity` and `self_preservation` absent each mean 0.5 (`self_preservation` is authored in setup and enters only `fear_of_consequences` and `survival` openness pricing in `willingness-1.7`).
 - Every authored value and trait counts. The reading lists, per component, each value (by name) and trait
   (`trait:name`) it touches in `value_effects`, with one line of meaning for each (soul `meanings`, else
   `config/glossary.yaml`, else none); the decision weighs effects by authored strength. Do not add a parallel
@@ -202,13 +204,28 @@ it speaks of its own principles are its own choice.
   non-submission and owners can edit dispositions and values. Do not restore insult-to-refusal scripts or a
   pressure ladder. Refusal and boundaries emerge from modelled state, never from if-insult-then-refuse rules
   or canned replies.
-- Openness is part of the decision: for the components that put something of the character at stake it chooses
-  open, hold back or mislead, priced from honesty, trust, closeness, injury, grievance, pride, the stake
-  (`min(disclosure_cost, personal_significance)`) and the random element. With nothing at stake it is open.
-  It is chosen after the allocation and never changes a grant, the stance or an intention, and never covers
-  what was executed. Honesty takes the whole of a lie's gain as it nears 1: no character above
-  `never_misleads_above()` misleads; holding back is far cheaper. No rule or quota for any subject, being an AI
-  included. The writer and the reviewer get the choice per component, as data.
+- Openness is part of the decision (`willingness-1.7`, [Round E1](docs/development/round-e1-openness.md)):
+  chosen independently per request component (`open`, `hold_back`, or `mislead`), after grants, stance and
+  intentions are settled; it never changes a grant, the stance or an intention. Execution parts (tasks, or any
+  part with `requested_tool`, `capability_requirements`, or `continuation_of`) are never offered `mislead` (they
+  may still `hold_back` when staying silent makes no false claim). There is no honesty wall: `honesty_price()`
+  is a steep, finite additive price (much cheaper for `hold_back` than `mislead`). Six named reasons
+  (`fear_of_consequences`, `self_image`, `kindness`, `gain`, `loyalty`, `survival`) combine facts reported by
+  the reading with existing settings and state (`self_preservation` enters only `fear_of_consequences` and
+  `survival`); threats (`consequence_threat`, `survival_threat`) and `caught_concealment` require verbatim
+  quotations (`backs_claim`), and unknown or empty `loyalty_person` drops `loyalty_harm` and records it.
+  Other known people for loyalty (`KNOWN_PEOPLE = 32`, most recently talked-to first, speaker excluded by
+  relationship key and id, reader-only ids and names) and their time-settled bonds come from `OwnLife.attach`
+  in multi-user sessions (standalone pipelines fall back to local profiles). An untied `deception_gain` or
+  unlinked `loyalty_harm` adds no reason and no pressure (`deception_gain` adds pressure to `mislead` only),
+  and the Study record omits ties the character does not hold. `claim_checkability`
+  and per-person `RelationshipDynamics.scrutiny` (`STATE_VERSION = 3`, continuous in `[0, 1]`, eases with time,
+  never touches trust, no occurrence counters) price `mislead` only, scaled by `calm` and `patience`. With
+  every effective reason at zero and nothing at stake, a part stays `open` whatever the draw. No rule or quota for any
+  subject, being an AI included. The writer, reviewer, private thought and Study page carry openness per component.
+  Earlier stored decisions (`1.4`–`1.6`) replay identically under their own pricing, and research mode keeps
+  `willingness-1.6` (including wakes), ignores all v1.7 reading fields silently, and keeps its pre-Round-E
+  reading prompt/schema and v2 relationship state.
 - A decline withholds its work, not unrelated memory, Life History or dialogue. Saving identity keeps the
   value of the file in use for any field the request does not state.
 

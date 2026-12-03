@@ -4,7 +4,9 @@ This implements migration steps 1–5: versioned preferences and relationship
 state, perception separated from choice, one pure utility owner, retirement of
 competing conversational policies, and component grants before execution.
 The current policy is `willingness-1.2`; soul and relationship state schemas are v2,
-and the shared database schema is v3.
+and the shared database schema is v3. (Later extensions are documented in
+[Phase 6](phase6-openness.md) and [Round E1](round-e1-openness.md), where the active
+policy is `willingness-1.7` and relationship dynamics schema is v3 with `scrutiny`.)
 
 `core/willingness.py` receives numeric observations and consequences, with no
 raw-message branches, language matching, model calls or I/O. It jointly compares

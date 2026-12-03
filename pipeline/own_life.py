@@ -45,6 +45,7 @@ from core.proactive import trace_of
 from core.strategy import agency_summary
 from core.types import AppraisalFrame, InnerDialogueTrace, PipelineContext, TaskStatus, ToolCategory
 from core.willingness import (
+    LEGACY_STATE_VERSION, POLICY_VERSION, RESEARCH_POLICY_VERSION, STATE_VERSION,
     DecisionState, Personality, RelationshipDynamics, RequestComponent, SelfProposal, TurnDecision,
     commit_relationship, draw_size, resentment, unit,
 )
@@ -132,7 +133,8 @@ class OwnLifeMixin:
             if strength:
                 matters.append(Matter(item["id"], FOLLOW_UP, item["description"], strength,
                                       "A matter it left open with this person.", person=key))
-        dynamics = self._dynamics or RelationshipDynamics()
+        dynamics = self._dynamics or RelationshipDynamics(
+            schema_version=LEGACY_STATE_VERSION if self._research_mode else STATE_VERSION)
         if dynamics.h or dynamics.r:
             matters.append(Matter(f"grievance:{key}", GRIEVANCE,
                                   json.dumps({"person": self._bound_user_id or key, "injury": round(dynamics.h, 3),
@@ -164,7 +166,10 @@ class OwnLifeMixin:
         user_id = self._bound_user_id or key
         profile = self.person_profiles.get_or_create(user_id)
         last = self._last_external_input_at if self._last_external_input_at is not None else self._last_turn_time
-        return Person(key or user_id, user_id, self._dynamics or RelationshipDynamics(), unit(profile.trust),
+        return Person(key or user_id, user_id,
+                      self._dynamics or RelationshipDynamics(
+                          schema_version=LEGACY_STATE_VERSION if self._research_mode else STATE_VERSION),
+                      unit(profile.trust),
                       absence=max(0.0, time.time() - last) if last is not None else 0.0,
                       unanswered=self._own_unanswered, reachable=reachable)
 
@@ -335,6 +340,8 @@ class OwnLifeMixin:
         user_id = self._bound_user_id or "self"
         self._ensure_bound_user(user_id)
         debug = DebugState(user_message="[own moment]", user_id=user_id)
+        if self._research_mode:
+            debug._research_mode = True
         st = _TurnState(user_message="", user_id=user_id, debug=debug, self_directed=True, own_life=True)
         st.t_total = time.perf_counter()
         st.life_history_context = self._load_life_history_context()
@@ -355,7 +362,8 @@ class OwnLifeMixin:
         matters = tuple({m.id: m for m in matters}.values())
         options = wake_options(whole, matters, tuple(people), state, tools=bool(self.own_tools()),
                                taken_up=taken_up, reflect=self.can_reflect())
-        size = draw_size(0, len(options))
+        policy_version = RESEARCH_POLICY_VERSION if self._research_mode else POLICY_VERSION
+        size = draw_size(0, len(options), policy_version=policy_version)
         if self._draw_source is not None:
             random_element = dict(draw=self._draw_source(size), draw_source="injected")
         elif self._research_mode:
@@ -364,7 +372,8 @@ class OwnLifeMixin:
             random_element = dict(draw=spontaneity.fresh_draw(size), draw_source=spontaneity.SOURCE)
         decision = decide_wake(Personality.from_self(st.developing_self, ""), state, options,
                                character_seed=self.soul.character_seed, turn_id=st.turn_id,
-                               soul_version=self.soul.schema_version, **random_element)
+                               soul_version=self.soul.schema_version,
+                               policy_version=policy_version, **random_element)
         chosen = decision.selected_intention
         st.user_message = chosen.content if chosen is not None else ""
         st.turn_decision = decision
@@ -764,12 +773,16 @@ class OwnLifeMixin:
         self._pending_own_message = None
         self._ensure_bound_user(user_id)
         debug = DebugState(user_message="[own message]", user_id=user_id)
+        if self._research_mode:
+            debug._research_mode = True
         self._last_own_message_debug = debug
         person = self.person_profiles.get_or_create(user_id)
         self._refresh_relationship_state(user_id)
         self._turn_index += 1
         st = _TurnState(user_message="", user_id=user_id, debug=debug, person=person,
-                        dynamics=self._dynamics or RelationshipDynamics(), turn_id=f"own:{self._turn_index}",
+                        dynamics=self._dynamics or RelationshipDynamics(
+                            schema_version=LEGACY_STATE_VERSION if self._research_mode else STATE_VERSION),
+                        turn_id=f"own:{self._turn_index}",
                         appraisal=AppraisalFrame(), own_life=True)
         st.t_total = time.perf_counter()
         st.life_history_context = self._load_life_history_context(intention.content)

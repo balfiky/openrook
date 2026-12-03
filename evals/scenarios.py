@@ -61,7 +61,8 @@ def _commitment_effect(resp, pipe):
         decision.relationship, decision.perception, tuple(c.component for c in decision.components),
         character_seed=pipe.soul.character_seed, relationship_id=resp.debug.user_id,
         turn_id=decision.turn_id, noise=decision.noise_bound,
-        draw=decision.draw[:draw_size(len(decision.components))])
+        draw=decision.draw[:draw_size(len(decision.components), policy_version=decision.policy_version)],
+        policy_version=decision.policy_version)
     return decision.state.commitments == 0.8 and any(
         a.willingness < b.willingness for a, b in zip(decision.components, without.components))
 

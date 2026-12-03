@@ -483,11 +483,26 @@ def concealed_state_projection(decision: Any, concealed_records: dict[str, Any] 
     """
     if decision is None:
         return None
-    openness = getattr(decision, "openness", OPEN)
-    covers = tuple(getattr(decision, "openness_covers", ()) or ())
-    if openness not in (HOLD_BACK, MISLEAD) or not covers:
+    by_part: dict[str, str] = {}
+    components = getattr(decision, "components", ()) or ()
+    if hasattr(decision, "openness_of") and components:
+        for choice in components:
+            option = decision.openness_of(choice.component.id)
+            if option in (HOLD_BACK, MISLEAD):
+                by_part[choice.component.id] = option
+    else:
+        openness = getattr(decision, "openness", OPEN)
+        if openness in (HOLD_BACK, MISLEAD):
+            for cid in (getattr(decision, "openness_covers", ()) or ()):
+                by_part[cid] = openness
+    if not by_part:
         return None
-    data: dict[str, Any] = {"openness": openness, "covered_components": list(covers)}
+    summary = MISLEAD if MISLEAD in by_part.values() else HOLD_BACK
+    data: dict[str, Any] = {
+        "openness": summary,
+        "covered_components": list(by_part),
+        "component_openness": dict(by_part),
+    }
     state = getattr(decision, "state", None)
     if state is not None:
         data["state"] = {

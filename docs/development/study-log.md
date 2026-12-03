@@ -29,7 +29,7 @@ One table, `entries`, one row per turn:
 | `status` | `committed` (decision made, turn not finished) or `complete`. |
 | `user_input`, `reply` | The message and what was delivered (empty until complete). |
 | `declined`, `self_initiated`, `noise_changed` | Filter columns, derived when the entry is written. `noise_changed` is null when no counterfactual exists. |
-| `openness` | How open the character chose to be in what it said: `open`, `hold_back` or `mislead` ([Phase 6](phase6-openness.md)). Empty for an entry written before the choice existed. |
+| `openness` | Summary openness for the turn (`open`, `hold_back`, or `mislead`; [Phase 6](phase6-openness.md), [Round E1](round-e1-openness.md)). Under `willingness-1.7`, `held_back` and `misled` boolean flags record whether **any** component chose `hold_back` or `mislead`, so mixed turns match both filters while older entries still match via `openness`. Empty for an entry written before the choice existed. |
 | `thought`, `thought_status`, `thought_reason` | The character's private thought about the moment before replying or acting (`core/thought.py`); whether there is one: `written`, `missing` (asked for and not obtained, or `not written` if stopped before deferred completion) or `not_due` (not asked for, as in research mode or an unchanged `nothing` wake); and why not. Empty for an older entry. |
 | `record` | The full turn record (JSON), the same content the old relationship events held: input, perception, reading, frozen decision, delivery outcome, attempts, reviews, model-call telemetry, timings, state after. |
 | `counterfactual` | See below (JSON, null for migrated entries). |
@@ -85,8 +85,10 @@ records:
   utility, stance) and the stance shift;
 - `noise_changed_outcome` and `changes`: which grants, silence, intention or openness the random element
   flipped;
-- `openness`: what holding back and misleading were each worth against being open, with and without the
-  random element, and the terms that weighed most;
+- `openness` and `openness_parts`: turn-level summary plus (`willingness-1.7+`) per-component openness
+  breakdown — component id/kind/description, whether it is an execution part, chosen vs no-draw choice,
+  the part's draw, each reason that weighed (reported fact and contribution), honesty price, checkability
+  price, and scrutiny price — all computed from the recorded decision with no model call;
 - per request: willingness, margin with and without noise, the random amount, and the three terms
   that weighed most (by absolute value, noise excluded);
 - `noise_changed_stance` and `stance_shift_max`, apart from the grant/silence/intention flag: the

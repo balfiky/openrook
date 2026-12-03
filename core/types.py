@@ -7,13 +7,13 @@ between components — the shared language of the system.
 from __future__ import annotations
 
 from core.clock import clock as time
-from dataclasses import asdict, dataclass, field
+from dataclasses import dataclass, field
 from core.clock import datetime
 from enum import Enum
 from typing import Any, Literal, Optional
 
 from config.loader import SoulConfig
-from core.willingness import Perception, RequestComponent, TurnDecision
+from core.willingness import Perception, RequestComponent, TurnDecision, component_dict, perception_dict
 
 
 # ---------------------------------------------------------------------------
@@ -394,7 +394,7 @@ class AppraisalFrame:
             value = getattr(self, field_name)
             setattr(self, field_name, max(0.0, min(1.0, value)))
 
-    def to_dict(self) -> dict[str, Any]:
+    def to_dict(self, *, legacy: bool = False) -> dict[str, Any]:
         return {
             "speaker_role": self.speaker_role,
             "primary_target": self.primary_target,
@@ -408,8 +408,8 @@ class AppraisalFrame:
             "mixed_affect": self.mixed_affect,
             "targets_assistant": self.targets_assistant,
             "reason": self.reason,
-            "perception": asdict(self.perception),
-            "request_components": [asdict(c) for c in self.request_components],
+            "perception": perception_dict(self.perception, legacy=legacy),
+            "request_components": [component_dict(c, legacy=legacy) for c in self.request_components],
             "provenance": self.provenance,
             "language": self.language,
             "reply_length": self.reply_length,

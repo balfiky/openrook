@@ -20,7 +20,7 @@ import random
 from dataclasses import replace
 
 from core.willingness import (
-    DEFAULT_SPONTANEITY, OPENNESS_DRAWS, DecisionState, Perception, Personality, RelationshipDynamics,
+    DEFAULT_SPONTANEITY, DecisionState, Perception, Personality, RelationshipDynamics,
     RequestComponent, SAYS, STANDINGS, decide, draw_size, noise_bound,
 )
 
@@ -65,9 +65,9 @@ def simulate(situations: int = 4000, draws: int = 50, seed: int = 20261129) -> d
                           character_seed=0, relationship_id="sim", turn_id=str(number), **random_element)
 
         plain = run(noise=0.0)
-        # Grants only: the two openness numbers are left out, which also keeps the sampled draws
+        # Grants only: the openness numbers are left out, which also keeps the sampled draws
         # what they were before openness was added, so the table is reproduced exactly.
-        size = draw_size(len(components)) - OPENNESS_DRAWS
+        size = draw_size(len(components), policy_version="willingness-1.4")
         samples = [tuple(rng.uniform(-1.0, 1.0) for _ in range(size)) for _ in range(draws)]
         for setting in SETTINGS:
             bound = noise_bound(replace(personality, spontaneity=setting).spontaneity, state.arousal)

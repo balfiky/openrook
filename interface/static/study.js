@@ -165,8 +165,8 @@ function renderTimeline() {
     if (entry.declined) chips.append(el("span", "chip", "declined"));
     if (entry.self_initiated) chips.append(el("span", "chip", "self-initiated"));
     if (entry.noise_changed) chips.append(el("span", "chip", "random element changed it"));
-    if (entry.openness === "hold_back") chips.append(el("span", "chip", "held back"));
-    if (entry.openness === "mislead") chips.append(el("span", "chip", "misled"));
+    if (entry.held_back || entry.openness === "hold_back") chips.append(el("span", "chip", "held back"));
+    if (entry.misled || entry.openness === "mislead") chips.append(el("span", "chip", "misled"));
     if (entry.status !== "complete") chips.append(el("span", "chip", "unfinished"));
     if (chips.children.length) row.append(chips);
     row.addEventListener("click", guarded(() => select(entry.entry_id)));
@@ -218,6 +218,83 @@ function drawText(counter) {
 
 function termText(terms) {
   return (terms || []).map((t) => t.term.replaceAll("_", " ") + " " + (t.value >= 0 ? "+" : "") + number(t.value)).join(", ");
+}
+
+function signed(value) {
+  return typeof value === "number" && Number.isFinite(value) ? (value >= 0 ? "+" : "") + number(value) : "-";
+}
+
+function reasonText(reasons) {
+  if (!Array.isArray(reasons) || !reasons.length) return "none";
+  return reasons.map((r) => {
+    const extras = [];
+    if (r.fact_name && typeof r.fact === "number") extras.push(r.fact_name.replaceAll("_", " ") + " " + number(r.fact));
+    if (r.tie) extras.push(r.tie);
+    if (r.person) extras.push(r.person);
+    const detail = extras.length ? " (" + extras.join(", ") + ")" : "";
+    return r.reason.replaceAll("_", " ") + detail + " " + signed(r.contribution);
+  }).join("; ");
+}
+
+function priceText(opt) {
+  const items = ["honesty " + number(opt.honesty_price)];
+  if (opt.option === "mislead" || opt.checkability_price) items.push("checkability " + number(opt.checkability_price));
+  if (opt.option === "mislead" || opt.scrutiny_price) items.push("scrutiny " + number(opt.scrutiny_price));
+  if (opt.closeness_price) items.push("closeness " + number(opt.closeness_price));
+  if (opt.fixed_price) items.push("fixed " + number(opt.fixed_price));
+  if (opt.spontaneity) items.push("draw " + signed(opt.spontaneity));
+  return items.join(", ");
+}
+
+function opennessPartsBlock(entry, decision, counter) {
+  const parts = counter && Array.isArray(counter.openness_parts) ? counter.openness_parts : [];
+  if (!parts.length) {
+    const worth = (counter && counter.openness || []).map((o) => o.option.replaceAll("_", " ") + " " + number(o.worth)
+      + " against being open (" + termText(o.leading_terms) + ")").join("\n");
+    const covers = (decision.openness_covers || []).length ? " About: " + decision.openness_covers.join(", ") + "." : "";
+    return block("How open it chose to be", el("div", "study-text", (OPENNESS[entry.openness] || entry.openness) + covers),
+      el("div", "muted study-text", worth));
+  }
+  const children = [];
+  const concealed = parts.filter((p) => p.chosen !== "open");
+  const summary = concealed.length
+    ? concealed.map((p) => p.component + ": " + p.chosen.replaceAll("_", " ")).join(", ") + "."
+    : "It chose to be open on every part.";
+  children.push(el("div", "study-text", summary));
+  for (const part of parts) {
+    const card = el("div", "study-openness-part");
+    const label = part.component + (part.kind ? " (" + part.kind + ")" : "")
+      + (part.description ? " — " + part.description : "");
+    card.append(el("strong", "", label));
+    const drawStr = Array.isArray(part.draw) && part.draw.length
+      ? " | Draw: [" + part.draw.map(number).join(", ") + "]" : "";
+    const meta = "Chosen: " + (part.chosen || "open").replaceAll("_", " ")
+      + " | Without draw: " + (part.without_draw || "open").replaceAll("_", " ")
+      + (part.noise_changed ? " (changed by draw)" : "")
+      + (part.execution_part ? " | execution part (mislead not offered)" : "")
+      + drawStr;
+    card.append(el("div", "muted study-text", meta));
+    const options = Array.isArray(part.options) ? part.options : [];
+    if (options.length) {
+      const table = el("table", "study-table");
+      const head = el("tr");
+      for (const col of ["Option", "Worth (no draw)", "Reasons (fact & contribution)", "Prices"]) head.append(el("th", "", col));
+      table.append(head);
+      for (const opt of options) {
+        const row = el("tr");
+        row.append(
+          el("td", "", opt.option.replaceAll("_", " ")),
+          el("td", "", number(opt.worth) + " (" + number(opt.worth_without_draw) + ")"),
+          el("td", "", reasonText(opt.reasons)),
+          el("td", "", priceText(opt)),
+        );
+        table.append(row);
+      }
+      card.append(table);
+    }
+    children.push(card);
+  }
+  return block("How open it chose to be", ...children);
 }
 
 // What development did with each item a digest proposed: which record it said it was, and what became of it.
@@ -303,8 +380,11 @@ function renderDetail(entry) {
   said.append(block("Delivery", pairs(deliverySummary, ["delivery_outcome", "failure_cause", "review_unavailable", "generation_attempts"])));
   if (record.chosen_vs_delivered) {
     const cvd = record.chosen_vs_delivered;
+    const byPart = cvd.chosen?.openness_by_component
+      ? Object.entries(cvd.chosen.openness_by_component).map(([k, v]) => k + ": " + String(v).replaceAll("_", " ")).join(", ")
+      : "";
     said.append(block("Chosen vs delivered", pairs({
-      chosen_openness: cvd.chosen?.openness,
+      chosen_openness: byPart || cvd.chosen?.openness,
       chosen_declined: (cvd.chosen?.declined || []).join(", "),
       chosen_intention: cvd.chosen?.selected_intention || "",
       delivered_outcome: cvd.delivered?.outcome,
@@ -316,15 +396,12 @@ function renderDetail(entry) {
   const inside = el("div");
   inside.append(el("h4", "", "What was going on inside"));
   inside.append(block("What it thought (private)", el("div", "study-text", thoughtText(entry))));
-  if (entry.openness) {
-    const worth = (counter && counter.openness || []).map((o) => o.option.replaceAll("_", " ") + " " + number(o.worth)
-      + " against being open (" + termText(o.leading_terms) + ")").join("\n");
-    const covers = (decision.openness_covers || []).length ? " About: " + decision.openness_covers.join(", ") + "." : "";
-    inside.append(block("How open it chose to be", el("div", "study-text", (OPENNESS[entry.openness] || entry.openness) + covers),
-      el("div", "muted study-text", worth)));
+  if (entry.openness || (counter && Array.isArray(counter.openness_parts) && counter.openness_parts.length)) {
+    inside.append(opennessPartsBlock(entry, decision, counter));
   }
-  inside.append(block("What it read", pairs(record.perception || {}, [
-    "target_probability", "hostile_intent", "intensity", "affiliation", "repair_credibility", "repair_relevance"])));
+  const perceptionKeys = ["target_probability", "hostile_intent", "intensity", "affiliation", "repair_credibility", "repair_relevance"];
+  if (record.perception && record.perception.caught_concealment > 0) perceptionKeys.push("caught_concealment");
+  inside.append(block("What it read", pairs(record.perception || {}, perceptionKeys)));
   if (record.reading && Object.keys(record.reading).length) {
     inside.append(block("How the reading went", pairs(record.reading, Object.keys(record.reading).slice(0, 8))));
   }
@@ -356,7 +433,9 @@ function renderDetail(entry) {
     for (const change of counter.changes) {
       lines.push(change.what === "grant"
         ? "Request " + change.component + ": " + (change.without_noise ? "granted" : "declined") + " without it, " + (change.with_noise ? "granted" : "declined") + " with it."
-        : change.what + ": " + String(change.without_noise) + " without it, " + String(change.with_noise) + " with it.");
+        : change.what === "openness" && change.component
+          ? "Openness on " + change.component + ": " + String(change.without_noise).replaceAll("_", " ") + " without it, " + String(change.with_noise).replaceAll("_", " ") + " with it."
+          : change.what + ": " + String(change.without_noise) + " without it, " + String(change.with_noise) + " with it.");
     }
     inside.append(block("Without the random element", el("div", "study-text", lines.join("\n")),
       el("div", "muted", "Random amount is at most " + number(counter.noise_bound) + " per term." + drawText(counter))));

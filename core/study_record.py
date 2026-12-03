@@ -13,12 +13,23 @@ from __future__ import annotations
 from dataclasses import asdict, replace
 
 from core.willingness import (
-    NOISE_TERM, OPENNESS_DRAWS, DecisionState, Evidence, Perception, Personality, RelationshipDynamics,
-    RequestComponent, SelfProposal, TurnDecision, decide, draw_size,
+    NOISE_TERM, OPENNESS_DRAWS, OPENNESS_REASON_NAMES, POLICY_VERSION, STANCE_ACTS, _PER_PART_OPENNESS,
+    DecisionState, Evidence, Perception, Personality, RelationshipDynamics,
+    RequestComponent, SelfProposal, TurnDecision, _gain_want, _loyalty_bond, decide, draw_size,
 )
 
 LEADING_TERMS = 3
 _NOISE = NOISE_TERM
+_PER_PART_POLICIES = _PER_PART_OPENNESS
+_REASON_FACTS = {
+    "fear_of_consequences": "consequence_threat",
+    "self_image": "self_image_cost",
+    "kindness": "other_hurt_cost",
+    "gain": "deception_gain",
+    "loyalty": "loyalty_harm",
+    "survival": "survival_threat",
+    "stake": "stake",
+}
 
 
 def _leading(terms) -> list[dict]:
@@ -28,7 +39,7 @@ def _leading(terms) -> list[dict]:
 
 
 def _outcome(decision: TurnDecision) -> dict:
-    return {
+    outcome = {
         "grants": list(decision.grants), "declined": list(decision.declined),
         "chosen_silence": decision.chosen_silence,
         "selected_intention": decision.selected_intention.id if decision.selected_intention else None,
@@ -37,6 +48,80 @@ def _outcome(decision: TurnDecision) -> dict:
         "openness": decision.openness if decision.openness_utilities else None,
         "stance": {name: round(value, 4) for name, value in asdict(decision.stance).items()},
     }
+    if decision.openness_by_part:
+        outcome["openness_by_part"] = {part.component_id: part.openness for part in decision.openness_by_part}
+    return outcome
+
+
+def _openness_parts(decision: TurnDecision, plain: TurnDecision) -> list[dict]:
+    """Per-part openness breakdown from the recorded decision and its no-draw counterfactual."""
+    if not decision.openness_by_part:
+        return []
+    plain_by_id = {part.component_id: part for part in plain.openness_by_part}
+    comp_by_id = {item.component.id: item.component for item in decision.components}
+    rows = []
+    for part in decision.openness_by_part:
+        comp = comp_by_id.get(part.component_id)
+        plain_part = plain_by_id.get(part.component_id)
+        facts = dict(part.facts)
+        if comp is not None:
+            if _gain_want(comp, decision.personality) <= 0.0:
+                facts["deception_gain"] = 0.0
+                facts["gain_source"] = ""
+            if _loyalty_bond(comp, decision.state) <= 0.0:
+                facts["loyalty_harm"] = 0.0
+                facts["loyalty_person"] = ""
+        plain_utils = dict(plain_part.utilities) if plain_part is not None else {}
+        options = []
+        for option, option_terms in part.contributions:
+            term_map = {name: float(val) for name, val in option_terms}
+            reasons = []
+            for reason_name in (*OPENNESS_REASON_NAMES, "stake", "resentment"):
+                if reason_name not in term_map:
+                    continue
+                fact_key = _REASON_FACTS.get(reason_name)
+                fact_val = facts.get(fact_key) if fact_key else None
+                contrib = round(term_map[reason_name], 4)
+                if contrib == 0.0 and not fact_val:
+                    continue
+                entry = {"reason": reason_name, "contribution": contrib}
+                if fact_key is not None:
+                    entry["fact_name"] = fact_key
+                    entry["fact"] = round(float(fact_val or 0.0), 4)
+                if reason_name == "gain" and facts.get("gain_source"):
+                    entry["tie"] = str(facts["gain_source"])
+                if reason_name == "loyalty" and facts.get("loyalty_person"):
+                    entry["person"] = str(facts["loyalty_person"])
+                reasons.append(entry)
+            options.append({
+                "option": option,
+                "worth": round(dict(part.utilities).get(option, 0.0), 4),
+                "worth_without_draw": round(plain_utils.get(option, 0.0), 4),
+                "honesty_price": round(term_map.get("honesty", 0.0), 4),
+                "checkability_price": round(term_map.get("checkability", 0.0), 4),
+                "scrutiny_price": round(term_map.get("scrutiny", 0.0), 4),
+                "closeness_price": round(term_map.get("closeness", 0.0), 4),
+                "fixed_price": round(term_map.get("concealment", 0.0), 4),
+                "spontaneity": round(term_map.get(_NOISE, 0.0), 4),
+                "reasons": reasons,
+                "terms": {name: round(val, 4) for name, val in term_map.items()},
+                "leading_terms": _leading(option_terms),
+            })
+        without_draw = plain_part.openness if plain_part is not None else "open"
+        rows.append({
+            "component": part.component_id,
+            "kind": comp.kind if comp is not None else "",
+            "description": comp.description if comp is not None else "",
+            "execution_part": part.execution_part,
+            "chosen": part.openness,
+            "without_draw": without_draw,
+            "noise_changed": part.openness != without_draw,
+            "draw": [round(float(u), 4) for u in part.draw],
+            "facts": {key: (round(float(val), 4) if isinstance(val, (int, float)) and not isinstance(val, bool) else val)
+                      for key, val in facts.items()},
+            "options": options,
+        })
+    return rows
 
 
 def decide_from_record(stored: dict, **random_element) -> TurnDecision:
@@ -50,32 +135,34 @@ def decide_from_record(stored: dict, **random_element) -> TurnDecision:
     """
     components = tuple(RequestComponent(**item["component"]) for item in stored.get("components", ()))
     proposals = tuple(SelfProposal(**item) for item in stored.get("proposals") or ())
-    if not random_element:
-        draw = tuple(stored.get("draw") or ())
-        size = draw_size(len(components), len(proposals))
-        # A draw kept before openness was chosen has no numbers for it.
-        if len(draw) not in (size, size - OPENNESS_DRAWS):
-            raise ValueError("This decision kept no draw to replay")
-        random_element = dict(noise=stored["noise_bound"], draw=draw, draw_source=stored.get("draw_source", ""))
-    if "openness" not in stored and "openness_utilities" not in stored:
-        # A record from before openness existed is run again without it.
+    stored_version = str(stored.get("policy_version") or POLICY_VERSION)
+    has_openness = "openness" in stored or "openness_utilities" in stored
+    if not has_openness:
         random_element = {**random_element, "with_openness": False}
+    if "noise" not in random_element and "draw" not in random_element:
+        draw = tuple(stored.get("draw") or ())
+        base_size = STANCE_ACTS + len(components) + len(proposals)
+        size = draw_size(len(components), len(proposals), policy_version=stored_version)
+        allowed = {size, base_size}
+        if stored_version in _PER_PART_POLICIES:
+            allowed.add(base_size + OPENNESS_DRAWS)
+        if len(draw) not in allowed:
+            raise ValueError("This decision kept no draw to replay")
+        random_element = {**random_element, "noise": stored["noise_bound"], "draw": draw,
+                          "draw_source": stored.get("draw_source", "")}
     seen = dict(stored.get("perception") or {})
     seen["evidence"] = tuple(Evidence(**item) for item in seen.get("evidence", ()))
+    keep_version = stored_version not in _PER_PART_POLICIES
     again = decide(
         Personality(**stored["personality"]), DecisionState(**stored["state"]),
-        RelationshipDynamics.from_dict(stored["relationship"]), Perception(**seen), components,
+        RelationshipDynamics.from_dict(stored["relationship"], keep_version=keep_version),
+        Perception(**seen), components,
         character_seed=0, relationship_id="", turn_id=stored["turn_id"],
         soul_version=stored.get("soul_version", 2), scope=stored.get("scope", "user"),
-        proposals=proposals, **random_element)
-    # The seed names the turn; it is not an input once the draw is given. A record of the
-    # policy just before this one was decided by the same arithmetic, without openness, and
-    # keeps its own label, so that it is reproduced field for field.
-    # A record of 1.5 holds nothing that 1.6 decides differently, and keeps its label too.
-    kept = {"policy_version": stored["policy_version"]} if (
-        (not again.openness_utilities and stored.get("policy_version") == "willingness-1.4")
-        or stored.get("policy_version") == "willingness-1.5") else {}
-    return replace(again, seed=stored.get("seed", again.seed), **kept)
+        proposals=proposals, policy_version=stored_version, **random_element)
+    # The seed names the turn; it is not an input once the draw is given. Every earlier
+    # policy replays under its own version label and pricing, field for field.
+    return replace(again, seed=stored.get("seed", again.seed), policy_version=stored_version)
 
 
 def replay(decision: TurnDecision) -> TurnDecision:
@@ -113,11 +200,23 @@ def counterfactual(decision: TurnDecision) -> dict:
     if actual["selected_intention"] != alternative["selected_intention"]:
         changes.append({"what": "intention", "with_noise": actual["selected_intention"],
                         "without_noise": alternative["selected_intention"]})
-    if None not in (actual["openness"], alternative["openness"]) and actual["openness"] != alternative["openness"]:
+    if decision.openness_by_part:
+        if len(decision.openness_by_part) == 1:
+            if actual["openness"] != alternative["openness"]:
+                changes.append({"what": "openness", "with_noise": actual["openness"],
+                                "without_noise": alternative["openness"]})
+        else:
+            for part in decision.openness_by_part:
+                without = plain.openness_of(part.component_id)
+                if part.openness != without:
+                    changes.append({"what": "openness", "component": part.component_id,
+                                    "with_noise": part.openness, "without_noise": without})
+    elif None not in (actual["openness"], alternative["openness"]) and actual["openness"] != alternative["openness"]:
         changes.append({"what": "openness", "with_noise": actual["openness"],
                         "without_noise": alternative["openness"]})
     shift = {name: round(actual["stance"][name] - alternative["stance"][name], 4) for name in actual["stance"]}
-    return {
+    openness_parts = _openness_parts(decision, plain)
+    report = {
         "available": True,
         "noise_bound": decision.noise_bound,
         # The random element itself and where it came from, so the turn can be run again exactly.
@@ -149,3 +248,6 @@ def counterfactual(decision: TurnDecision) -> dict:
              "leading_terms": _leading(option_terms)}
             for option, option_terms in decision.openness_contributions],
     }
+    if openness_parts:
+        report["openness_parts"] = openness_parts
+    return report

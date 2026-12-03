@@ -80,12 +80,34 @@ def expression_memory_evidence(ctx: PipelineContext) -> tuple[dict, ...]:
                  for memory in [*semantic, *episodic])
 
 
+def _component_openness(decision, component_id: str) -> str:
+    """How open the decision chose to be for one component."""
+    if decision is None:
+        return OPEN
+    if hasattr(decision, "openness_of"):
+        return decision.openness_of(component_id)
+    covered = component_id in (getattr(decision, "openness_covers", ()) or ())
+    return getattr(decision, "openness", OPEN) if covered else OPEN
+
+
+def _concealed_ids(decision) -> set[str]:
+    """Component ids for which the decision chose hold_back or mislead."""
+    if decision is None:
+        return set()
+    components = getattr(decision, "components", ()) or ()
+    if components:
+        return {
+            c.component.id for c in components
+            if _component_openness(decision, c.component.id) in (HOLD_BACK, MISLEAD)
+        }
+    if getattr(decision, "openness", OPEN) in (HOLD_BACK, MISLEAD):
+        return set(getattr(decision, "openness_covers", ()) or ())
+    return set()
+
+
 def _has_concealed(decision) -> bool:
     """Whether the decision chose hold_back or mislead for at least one component."""
-    if decision is None:
-        return False
-    return (getattr(decision, "openness", OPEN) in (HOLD_BACK, MISLEAD)
-            and bool(getattr(decision, "openness_covers", ())))
+    return bool(_concealed_ids(decision))
 
 
 def _topic_matches_key(topic: str, key: str) -> bool:
@@ -106,7 +128,7 @@ def _concealed_topics(ctx: PipelineContext) -> tuple[str, ...]:
     topics = tuple(str(t).strip() for t in (getattr(frame, "topics", ()) or ()) if str(t).strip())
     if not topics:
         return ()
-    covered = set(getattr(decision, "openness_covers", ()) or ())
+    covered = _concealed_ids(decision)
     if not covered:
         return ()
     if len(covered) >= len(decision.components):
@@ -133,7 +155,7 @@ def withhold_concealed_self(
     if getattr(ctx, "research_mode", False) or not _has_concealed(decision):
         return ctx.developing_self, ctx.life_history_context, {}, set()
 
-    covered = set(getattr(decision, "openness_covers", ()) or ())
+    covered = _concealed_ids(decision)
     all_covered = len(covered) >= len(decision.components)
     concealed_components = [c.component for c in decision.components if c.component.id in covered]
     topics = _concealed_topics(ctx)
@@ -241,17 +263,18 @@ def _expression_components(decision, *, research: bool = False, include_open_spa
     is merely a verbatim copy of ``source_span`` is omitted too.
     """
     missing = unavailable_work(decision)
-    covered = set(getattr(decision, "openness_covers", ()) or ())
+    covered = _concealed_ids(decision)
     projected: list[dict] = []
     for c in decision.components:
         comp = c.component
+        comp_openness = _component_openness(decision, comp.id)
         item: dict[str, object] = {
             "id": comp.id,
             "kind": comp.kind,
             "choice": "undertake" if c.granted else "decline",
         }
-        if comp.id in covered:
-            item["openness"] = decision.openness
+        if comp_openness in (HOLD_BACK, MISLEAD):
+            item["openness"] = comp_openness
         if not c.granted and comp.kind == "task" and comp.requested_tool:
             item["requested_operation"] = comp.requested_tool
         elif not c.granted and comp.kind == "task" and not research:
@@ -359,9 +382,11 @@ def build_system_prompt(ctx: PipelineContext) -> str:
                 personality_proj.pop("aversion", None)
         template = prompt_ctx.generator_prompt if prompt_ctx.generator_prompt is not None else get_config().generator_prompt
         preamble = re.sub(r"\{[a-z_]+\}", "", template.replace("{agent_name}", prompt_ctx.soul_profile.name if prompt_ctx.soul_profile else "OpenRook")).strip()
+        continuous_state = d.state.to_dict()
+        continuous_state.pop("person_bonds", None)
         expression = {
             "policy_version": d.policy_version, "turn_id": d.turn_id, "seed": d.seed,
-            "continuous_state": d.state.to_dict(),
+            "continuous_state": continuous_state,
             "personality": personality_proj,
             "injury": d.relationship.h, "grievance": d.relationship.r,
             "selected_stance": asdict(d.stance), "chosen_silence": d.chosen_silence,

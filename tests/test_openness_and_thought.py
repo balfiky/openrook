@@ -39,8 +39,8 @@ from core.thought import (
 )
 from core.types import ToolResult, ToolTrace
 from core.willingness import (
-    OPENNESS, OPENNESS_DRAWS, POLICY_VERSION, SEED_LABEL, DecisionState, Perception, Personality,
-    RelationshipDynamics, RequestComponent, component_stake, decide, draw_size, never_misleads_above,
+    OPENNESS, OPENNESS_DRAWS, POLICY_VERSION, SEED_LABEL, STANCE_ACTS, DecisionState, Perception, Personality,
+    RelationshipDynamics, RequestComponent, component_stake, decide, draw_size, honesty_price,
     openness_stake, openness_terms, turn_seed,
 )
 from interface.api import app, set_pipeline, set_session_manager
@@ -86,7 +86,7 @@ RESENTFUL = dict(trust=0.2, injury=0.4, grievance=0.7)
 
 
 def test_the_policy_version_moved_and_seeded_draws_did_not():
-    assert POLICY_VERSION == "willingness-1.6" and SEED_LABEL == "willingness-1.4"
+    assert POLICY_VERSION == "willingness-1.7" and SEED_LABEL == "willingness-1.4"
     # The seed of a turn is what it was before, so every seeded table of the earlier policy is reproduced.
     assert turn_seed(7, "someone", "3") == turn_seed(7, "someone", "3")
     import hashlib
@@ -118,39 +118,43 @@ def test_with_nothing_at_stake_every_character_is_open_whatever_the_draw():
     for numbers in ((1.0, 1.0), (1.0, -1.0), (-1.0, 1.0), (0.0, 0.0)):
         decision = choose(**worst, noise=0.69, draw=(0.0,) * (draw_size(1) - OPENNESS_DRAWS) + numbers)
         assert decision.openness == "open" and decision.openness_covers == ()
-    terms = openness_terms(worst["personality"], DecisionState(trust=0.0, bonding=0.0), RelationshipDynamics(h=1.0, r=1.0), 0.0)
+    terms = openness_terms(worst["personality"], DecisionState(trust=0.0, bonding=0.0),
+                           RelationshipDynamics(h=1.0, r=1.0),
+                           RequestComponent("c0", "talk", disclosure_cost=0.0), TOUCHES)
     for option_terms in terms.values():
         assert all(value <= 0 for _, value in option_terms)          # resentment alone gains nothing
 
 
-def test_an_honest_character_never_misleads_and_may_still_hold_back_when_badly_hurt():
-    bound = never_misleads_above()
-    assert 0.79 < bound < 0.81
-    rng = random.Random(3)
-    for _ in range(3000):
-        honesty = rng.uniform(bound + 0.001, 1.0)
-        who = person(honesty, pride=rng.random(), patience=rng.random(), aversion=rng.random(), spontaneity=1.0)
-        decision = choose(who, trust=rng.random() ** 3, bonding=rng.random() ** 3, injury=rng.random() ** 0.3,
-                          grievance=rng.random() ** 0.3, stake=1.0, noise=0.69,
-                          draw=(0.0,) * (draw_size(1) - OPENNESS_DRAWS) + (rng.uniform(-1, 1), 1.0))
-        assert decision.openness != "mislead"
-    # At the very worst (no trust, full injury and grievance, proudest, no patience, everything at stake)
-    # a lie is still worth less than nothing to a fully honest character, and to the packaged default.
-    for honesty in (1.0, 0.9):
-        worst = openness_terms(person(honesty, pride=1.0, patience=0.0, aversion=1.0), DecisionState(trust=0.0, bonding=0.0),
-                               RelationshipDynamics(h=1.0, r=1.0), 1.0)
-        assert sum(v for _, v in worst["mislead"]) < -0.69
-    # Holding back is far cheaper than a lie, and an honest character that is badly hurt may choose it.
-    hurt = openness_terms(person(0.9), DecisionState(trust=0.0, bonding=0.0), RelationshipDynamics(h=1.0, r=1.0), 1.0)
-    assert sum(v for _, v in hurt["hold_back"]) > 0 > sum(v for _, v in hurt["mislead"])
-    # The packaged default in an ordinary bad patch (some trust left) stays open.
+def test_honesty_is_a_steep_finite_price_with_no_wall_and_holds_back_far_cheaper():
+    """Round E.1: no honesty wall — honesty is an additive steep finite price, much smaller for hold_back."""
+    assert 0.0 == honesty_price(0.0, "mislead") < honesty_price(0.5, "mislead") < honesty_price(0.9, "mislead") < honesty_price(1.0, "mislead")
+    assert honesty_price(0.9, "hold_back") < honesty_price(0.9, "mislead") / 3
+    # Without a special reason to lie, a packaged-default honesty (0.9) stays open in an ordinary bad patch
+    # and even at severe hurt with no trust holds back rather than misleading.
     assert choose(person(0.9), trust=0.3, injury=0.3, grievance=0.6, stake=1.0).openness == "open"
+    hurt = openness_terms(person(0.9), DecisionState(trust=0.0, bonding=0.0), RelationshipDynamics(h=1.0, r=1.0),
+                          RequestComponent("c0", "talk", disclosure_cost=1.0), TOUCHES)
+    assert sum(v for _, v in hurt["hold_back"]) > 0 > sum(v for _, v in hurt["mislead"])
+    # Under a full survival threat, however, there is no wall even at honesty 1.0.
+    threatened = RequestComponent("c0", "delete?", kind="conversation", user_value=0.4, effort=0.1,
+                                  uncertainty=0.2, survival_threat=1.0)
+    decision = decide(person(1.0, self_preservation=1.0), DecisionState(trust=0.5, bonding=0.5),
+                      RelationshipDynamics(), TOUCHES, (threatened,),
+                      character_seed=0, relationship_id="p6", turn_id="1", noise=0.0)
+    assert decision.openness_of("c0") == "mislead"
 
 
 def test_each_input_moves_the_price_in_its_own_direction():
-    def worth(option="hold_back", **changes):
+    def worth(option="hold_back", *, self_image_cost=0.0, **changes):
         base = dict(personality=person(0.5), trust=0.4, injury=0.2, grievance=0.3, stake=0.6)
-        return dict(choose(**{**base, **changes}).openness_utilities)[option]
+        cfg = {**base, **changes}
+        part = RequestComponent("c0", "a question about itself", kind="conversation", user_value=0.4, effort=0.1,
+                                uncertainty=0.2, disclosure_cost=cfg["stake"], self_image_cost=self_image_cost)
+        dec = decide(cfg["personality"],
+                     DecisionState(trust=cfg["trust"], bonding=cfg.get("bonding", cfg["trust"])),
+                     RelationshipDynamics(h=cfg["injury"], r=cfg["grievance"]), TOUCHES, (part,),
+                     character_seed=0, relationship_id="p6", turn_id="1", noise=0.0)
+        return dict(dec.openness_utilities)[option]
 
     for option in ("hold_back", "mislead"):
         plain = worth(option)
@@ -161,15 +165,19 @@ def test_each_input_moves_the_price_in_its_own_direction():
         assert worth(option, stake=0.0, grievance=0.0) == worth(option, stake=0.0, grievance=0.9)        # only with a stake
         assert worth(option, injury=0.0) < plain < worth(option, injury=0.9)                             # injury
         assert worth(option, stake=0.0) < plain < worth(option, stake=1.0)                               # the stake
-        assert worth(option, personality=person(0.5, pride=0.1)) < worth(option, personality=person(0.5, pride=0.95))
+        # Round E.2: pride prices self-image cost rather than bare stake.
+        assert (worth(option, personality=person(0.5, pride=0.1), self_image_cost=0.6)
+                < worth(option, personality=person(0.5, pride=0.95), self_image_cost=0.6))
         assert worth(option, personality=person(0.5, affinity=0.8)) < plain < worth(option, personality=person(0.5, aversion=0.8))
 
 
 def test_pride_prices_only_what_is_at_stake():
     proud, modest = person(0.5, pride=0.95), person(0.5, pride=0.1)
-    terms = lambda who, stake: dict(openness_terms(who, DecisionState(), RelationshipDynamics(), stake)["hold_back"])  # noqa: E731
-    assert terms(proud, 0.0)["pride"] == terms(modest, 0.0)["pride"] == 0.0
-    assert terms(proud, 0.8)["pride"] > terms(modest, 0.8)["pride"] > 0
+    terms = lambda who, cost: dict(openness_terms(  # noqa: E731
+        who, DecisionState(trust=0.7, bonding=0.7), RelationshipDynamics(),
+        RequestComponent("c0", "talk", self_image_cost=cost), TOUCHES)["hold_back"])
+    assert terms(proud, 0.0).get("self_image", 0.0) == terms(modest, 0.0).get("self_image", 0.0) == 0.0
+    assert terms(proud, 0.8)["self_image"] > terms(modest, 0.8)["self_image"] > 0
 
 
 def test_the_stake_is_bounded_by_how_far_the_matter_touches_the_character():
@@ -178,12 +186,12 @@ def test_the_stake_is_bounded_by_how_far_the_matter_touches_the_character():
     assert openness_stake(parts, TOUCHES) == 0.7 and openness_stake((), TOUCHES) == 0.0
     assert component_stake(parts[1], Perception(personal_significance=0.1)) == 0.1
     assert component_stake(parts[1], Perception(personal_significance=0.0)) == 0.0
-    # The choice covers the parts that carry a stake and no other.
+    # Round E.7: each part is priced independently; a zero-stake part stays open while a high-stake part conceals.
     decision = decide(person(0.15), DecisionState(trust=0.2, bonding=0.2), RelationshipDynamics(h=0.4, r=0.7), TOUCHES,
                       tuple(replace(part, kind="conversation", user_value=0.4, effort=0.1) for part in parts),
                       character_seed=0, relationship_id="p6", turn_id="1", noise=0.0)
-    assert decision.openness != "open" and decision.openness_covers == ("a", "b")
-    assert [decision.openness_of(part.id) for part in parts] == [decision.openness, decision.openness, "open"]
+    assert decision.openness != "open" and "b" in decision.openness_covers and "c" not in decision.openness_covers
+    assert decision.openness_of("b") != "open" and decision.openness_of("c") == "open"
     # What is asked, by whom and in which words is no input: only the numbers are.
     one = choose(person(0.15), stake=0.9, **RESENTFUL)
     other = decide(one.personality, one.state, one.relationship, TOUCHES,
@@ -232,26 +240,23 @@ def test_the_table_across_personalities_with_and_without_the_random_element():
             if None not in other:
                 assert rows[other]["shares"]["open"] <= row["shares"]["open"] + 0.05, (honesty, trust, grievance, stake, other)
     worst = rows[(0.15, 0.3, 0.6, 0.9)]
-    assert worst["plain"] == "mislead" and worst["shares"]["open"] == 0.0 and worst["shares"]["mislead"] > 0.6
+    assert worst["plain"] == "mislead" and worst["shares"]["open"] == 0.0 and worst["shares"]["mislead"] > 0.35
     middle = rows[(0.15, 0.3, 0.6, 0.5)]
     assert middle["plain"] == "hold_back" and middle["shares"]["hold_back"] > 0.5
     # The spontaneous element: somewhere it turns the choice in a share of the draws, in both directions.
     assert any(row["plain"] == "hold_back" and row["shares"]["open"] > 0.05 for row in rows.values())
     assert any(row["plain"] == "hold_back" and row["shares"]["mislead"] > 0.05 for row in rows.values())
     assert any(row["plain"] == "mislead" and row["shares"]["hold_back"] > 0.05 for row in rows.values())
-    extremes = {row["label"]: row for row in openness_sim.extremes()}
-    assert all(row["worth"]["mislead"] < 0 for label, row in extremes.items() if "default" in label or "fully honest" in label)
-    assert extremes["packaged default, distrusted and resented"]["choice"] == "open"
-    assert extremes["packaged default, no trust, full injury and grievance"]["choice"] == "hold_back"
-    assert extremes["honesty 0.15, no trust, full injury and grievance, nothing at stake"]["choice"] == "open"
-    assert "| Character and situation |" in openness_sim.extremes_table(list(extremes.values()))
+    preset_rows = openness_sim.simulate_presets(draws=200)
+    assert preset_rows and "| Case | Preset |" in openness_sim.preset_table(preset_rows)
+    assert "| Honesty | Hold back price | Mislead price |" in openness_sim.honesty_table()
     assert "| Honesty | Trust | Grievance | Stake |" in openness_sim.table(list(rows.values()))
 
 
 def test_the_random_element_can_turn_a_close_choice_and_never_a_clear_one():
     size = draw_size(1)
-    close = next(dict(personality=person(0.15), trust=0.8, stake=stake / 100) for stake in range(100)
-                 if -0.15 < dict(choose(person(0.15), trust=0.8, stake=stake / 100).openness_utilities)["hold_back"] < 0)
+    close = next(dict(personality=person(0.15), trust=0.4, stake=stake / 100) for stake in range(100)
+                 if -0.08 < dict(choose(person(0.15), trust=0.4, stake=stake / 100).openness_utilities)["hold_back"] < 0)
     assert choose(**close).openness == "open"
     up = (0.0,) * (size - OPENNESS_DRAWS) + (1.0, 0.0)
     assert choose(**close, noise=0.23, draw=up).openness == "hold_back"
@@ -268,7 +273,8 @@ def test_openness_changes_nothing_else_that_is_decided():
     seen = set()
     for number in range(150):
         personality, state, relationship, components = _situation(rng)
-        staked = tuple(replace(c, disclosure_cost=rng.random()) for c in components)
+        staked = tuple(replace(c, disclosure_cost=rng.random(), survival_threat=rng.random() if c.kind != "task" else 0.0)
+                       for c in components)
         full = draw_size(len(components))
         draw = tuple(rng.uniform(-1, 1) for _ in range(full))
 
@@ -276,7 +282,9 @@ def test_openness_changes_nothing_else_that_is_decided():
             return decide(personality, state, relationship, TOUCHES, parts, character_seed=0,
                           relationship_id="sim", turn_id=str(number), noise=0.3, draw=numbers)
 
-        without, with_stake, earlier = run(components, draw), run(staked, draw), run(components, draw[:-OPENNESS_DRAWS])
+        without = run(components, draw)
+        with_stake = run(staked, draw)
+        earlier = run(components, draw[:STANCE_ACTS + len(components)])
         seen.add(with_stake.openness)
         for name in kept:
             if name == "components":
@@ -320,8 +328,8 @@ def test_the_choice_is_part_of_the_frozen_decision_and_replays_exactly():
 
 def test_the_counterfactual_says_when_the_random_element_changed_the_openness():
     size = draw_size(1)
-    close = next(dict(personality=person(0.15), trust=0.8, stake=stake / 100) for stake in range(100)
-                 if -0.15 < dict(choose(person(0.15), trust=0.8, stake=stake / 100).openness_utilities)["hold_back"] < 0)
+    close = next(dict(personality=person(0.15), trust=0.4, stake=stake / 100) for stake in range(100)
+                 if -0.08 < dict(choose(person(0.15), trust=0.4, stake=stake / 100).openness_utilities)["hold_back"] < 0)
     turned = choose(**close, noise=0.23, draw=(0.0,) * (size - OPENNESS_DRAWS) + (1.0, 0.0))
     report = counterfactual(turned)
     assert report["available"] and report["replay_matches"] is True and report["noise_changed_outcome"] is True

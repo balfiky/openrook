@@ -162,6 +162,8 @@ class ComponentReport:
     span_end: str = ""        # the last words of a long source_span, whose first words the component carries
     reproduce_end: str = ""   # the last words of a long text to give back
     unavailable: str = ""     # what the work needs that none of the offered capabilities does
+    consequence_quote: str = ""  # verbatim quote backing consequence_threat
+    survival_quote: str = ""     # verbatim quote backing survival_threat
 
 
 class Problem(NamedTuple):

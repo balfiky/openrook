@@ -85,7 +85,9 @@ def observe(text: str, *, recent_context: list[dict] | None = None) -> tuple[Per
     commitment = accountable and bool(re.search(r"\bi (?:will|'ll) (?:stop|respect|change)|\byou (?:do not|don't) owe me", text, re.I))
     affiliative = bool(re.search(r"\b(?:thank you|thanks|i appreciate|i enjoy|i value|good team|trust you|welcome|collaborat\w*)\b", text, re.I))
     # Specific accountable language supports uncertain repair evidence. It does
-    # not establish future reliability or choose forgiveness.
+    # not establish future reliability or choose forgiveness. The Round E
+    # disclosure/openness facts default to zero/empty here so older keyword
+    # tests keep their exact meaning.
     perception = Perception(
         target_probability=cues.target_probability,
         hostile_intent=cues.hostile_intent_probability, intensity=cues.intensity,
@@ -94,6 +96,7 @@ def observe(text: str, *, recent_context: list[dict] | None = None) -> tuple[Per
         repair_credibility=0.65 if commitment else 0.4 if accountable else 0,
         repair_relevance=0.8 if specific else 0,
         affiliation=0.6 if affiliative and not cues.abuse_kind else 0,
+        caught_concealment=0.0,
         evidence=cues.evidence + ((Evidence("cue:repair", text, 0.65),) if repair else ())
         + ((Evidence("cue:affiliation", text, 0.6),) if affiliative else ()),
     )
@@ -596,13 +599,14 @@ def keyword_reconcile(
 
 def reconcile_social_appraisal(
     text: str, detected: DetectedEmotion, base: AppraisalFrame,
-    *, recent_context: list[dict] | None = None,
+    *, recent_context: list[dict] | None = None, known_people=None,
 ) -> AppraisalFrame:
     """Former end-to-end reconciliation, for tests written against its result."""
     from core.appraisal import reconcile_social_appraisal as runtime_reconcile
 
     merged = keyword_reconcile(text, detected, base, recent_context=recent_context)
-    return keyword_ground(text, runtime_reconcile(text, detected, merged, recent_context=recent_context))
+    return keyword_ground(text, runtime_reconcile(
+        text, detected, merged, recent_context=recent_context, known_people=known_people))
 
 
 # ---------------------------------------------------------------------------
