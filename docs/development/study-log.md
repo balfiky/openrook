@@ -30,14 +30,17 @@ One table, `entries`, one row per turn:
 | `user_input`, `reply` | The message and what was delivered (empty until complete). |
 | `declined`, `self_initiated`, `noise_changed` | Filter columns, derived when the entry is written. `noise_changed` is null when no counterfactual exists. |
 | `openness` | How open the character chose to be in what it said: `open`, `hold_back` or `mislead` ([Phase 6](phase6-openness.md)). Empty for an entry written before the choice existed. |
-| `thought`, `thought_status`, `thought_reason` | The character's private thought about the moment, written before the reply (`core/thought.py`); whether there is one: `written`, `missing` (asked for and not obtained) or `not_due` (not asked for, as in research mode); and why not. Empty for an older entry. Written as soon as known, so a turn that failed later still shows them. |
+| `thought`, `thought_status`, `thought_reason` | The character's private thought about the moment before replying or acting (`core/thought.py`); whether there is one: `written`, `missing` (asked for and not obtained, or `not written` if stopped before deferred completion) or `not_due` (not asked for, as in research mode or an unchanged `nothing` wake); and why not. Empty for an older entry. |
 | `record` | The full turn record (JSON), the same content the old relationship events held: input, perception, reading, frozen decision, delivery outcome, attempts, reviews, model-call telemetry, timings, state after. |
 | `counterfactual` | See below (JSON, null for migrated entries). |
 | `source_key` | Unique key of entries moved from relationship memory; null for live entries. |
 
 An entry is written when the decision is committed, before any work runs, so a turn that fails midway
-still leaves what was decided. The thought is added as soon as it is known. The entry is completed after
-delivery.
+still leaves what was decided. In ordinary chat turns the pre-reply thought snapshot is captured at
+commit time, the entry starts as `missing` (`not written`), the reply is returned to the person first,
+and the thought attaches to the same entry right after (or before the next turn, session end, close, or
+study read); own-life moments write the thought at commit time as before. The entry is completed after
+delivery and updated with the thought once it finishes.
 
 The thought is stored here and nowhere else: not in a reply, a chat response, the debug record, the
 conversation, a memory or a prompt. The four newest columns are added to an older file when it is
@@ -56,8 +59,10 @@ experience it belongs to. A rewrite of its own description or a refused one
 (`description`), an older episode digested late or given up on (`backlog`), undigested turns handed
 to Life History (`handed_on`) and waiting episodes that were let go (`dropped`) are in the same place.
 Development at a session's end has no turn, so it is written as an entry of kind `development`
-(`StudyLog.note`) with the same content. The owner page "How it has changed" reads
-`GET /study/development`: born as, now, and the experiences behind each change.
+(`StudyLog.note`) with the same content. Own-life `pursue` and `reflect` entries also record
+`self_development` (what was read during a pursuit or what subject a reflection thought over, and
+what, if anything, changed). The owner page "How it has changed" reads `GET /study/development`:
+born as, now, and the experiences behind each change.
 
 ## The counterfactual
 

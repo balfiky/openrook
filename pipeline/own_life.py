@@ -31,6 +31,7 @@ from typing import Any, Callable
 from core import spontaneity
 from core.affect import resolve_affect
 from core.clock import clock as time
+from core.clock import identifiers as uuid
 from core.dual_process.generator import prompt_memory_context
 from core.dual_process.tool_loop import continue_plan
 from core.grants import execution_scope
@@ -312,9 +313,20 @@ class OwnLifeMixin:
     # A wake
     # ------------------------------------------------------------------
 
+    def can_reflect(self) -> bool:
+        """Whether this pipeline can carry out a reflection wake."""
+        config = self._runtime_config
+        return bool(
+            config is not None
+            and getattr(config, "data_dir", None)
+            and self._features.life_history_context
+            and self._autobiographical_learning
+        )
+
     def begin_wake(self, matters: tuple[Matter, ...] = (), people: tuple[Person, ...] = (), *,
                    taken_up: dict[str, float] | None = None) -> OwnMoment:
         """Decide what to do with this moment and write the private thought. Nothing is carried out yet."""
+        self.complete_pending_thought()
         user_id = self._bound_user_id or "self"
         self._ensure_bound_user(user_id)
         debug = DebugState(user_message="[own moment]", user_id=user_id)
@@ -337,7 +349,7 @@ class OwnLifeMixin:
                    *self.inner_matters(), *matters)
         matters = tuple({m.id: m for m in matters}.values())
         options = wake_options(whole, matters, tuple(people), state, tools=bool(self.own_tools()),
-                               taken_up=taken_up)
+                               taken_up=taken_up, reflect=self.can_reflect())
         size = draw_size(0, len(options))
         if self._draw_source is not None:
             random_element = dict(draw=self._draw_source(size), draw_source="injected")
@@ -356,8 +368,11 @@ class OwnLifeMixin:
         debug.decision_snapshots.append({"stage": "committed_before_execution", **decision.to_dict()})
         debug.proactive_trace = trace_of(decision, matters)
         self._study_begin(st, decision)
-        # A moment in which it does nothing is no activity: no thought is asked for, and no call spent.
-        self._think(st, own_activity=True, not_due="" if chosen is not None else "nothing was chosen")
+        # A moment in which it does nothing without chance changing anything stays cheap:
+        # no thought is asked for, and no call spent. When chance changed the outcome to
+        # nothing, write the private thought like for any other spontaneous choice.
+        ask_thought = chosen is not None or st.noise_changed_outcome
+        self._think(st, own_activity=True, not_due="" if ask_thought else "nothing was chosen")
         return OwnMoment(st, decision, options, matters, tuple(people))
 
     def end_wake(self, moment: OwnMoment, *, delivered: str = "", outcome: str = "") -> dict:
@@ -380,11 +395,82 @@ class OwnLifeMixin:
         self._study_complete(st, record)
         return record
 
-    def own_reflection(self) -> dict:
-        """Work through one experience no model has digested yet; rewrite the own description when due."""
+    def _reflection_subject(self, moment: OwnMoment, current_self: dict[str, Any]) -> tuple[dict[str, Any], list[str]]:
+        """Build the data-only subject payload for a bounded non-backlog reflection."""
+        chosen = moment.intention
+        wanted = matter_of(chosen) if chosen is not None else ""
+        matter = moment.matter
+        if wanted.startswith("self:interests:"):
+            from runtime.developing_self import record_id
+
+            topic = wanted[len("self:interests:"):]
+            record = (current_self.get("interests") or {}).get(topic)
+            record = record if isinstance(record, dict) else {}
+            questions = [q.strip() for q in (record.get("questions") or []) if isinstance(q, str) and q.strip()]
+            return {
+                "kind": "open_question",
+                "key": wanted,
+                "record_id": record_id("interests", topic),
+                "domain": "interests",
+                "topic": topic,
+                "questions": questions,
+                "description": str(record.get("description") or ""),
+                "evidence_refs": list(record.get("evidence_refs") or []),
+            }, []
+        if wanted.startswith("unresolved:"):
+            item_id = wanted[len("unresolved:"):]
+            item = next((u for u in self.engine.active_unresolved() if str(u.id) == item_id), None)
+            summary = (
+                str(item.description or item.id)
+                if item is not None
+                else (matter.content if matter is not None else (chosen.content if chosen is not None else item_id))
+            )
+            intensity = round(float(item.intensity), 4) if item is not None else (
+                round(float(matter.strength), 4) if matter is not None else 0.0
+            )
+            return {
+                "kind": "unresolved",
+                "key": wanted,
+                "topic": summary[:120],
+                "summary": summary,
+                "intensity": intensity,
+                "evidence_refs": list(matter.refs) if matter is not None else [],
+            }, []
+        if wanted.startswith("grievance:"):
+            person_key = wanted[len("grievance:"):]
+            if not person_key and chosen is not None:
+                person_key = contact_target(chosen)
+            person = next((p for p in moment.people if p.key == person_key), None)
+            person_name = person.name if person is not None else (
+                matter.person if matter is not None and matter.person else person_key
+            )
+            injury = round(float(person.dynamics.h), 4) if person is not None else (
+                round(float(matter.strength), 4) if matter is not None else 0.0
+            )
+            grievance = round(float(person.dynamics.r), 4) if person is not None else 0.0
+            return {
+                "kind": "grievance",
+                "key": wanted,
+                "person": person_name,
+                "person_key": person_key,
+                "topic": person_name,
+                "injury": injury,
+                "grievance": grievance,
+                "evidence_refs": list(matter.refs) if matter is not None else [],
+            }, ([person_name] if person_name else [])
+        return {
+            "kind": "open_matter",
+            "key": wanted,
+            "topic": (chosen.content if chosen is not None else wanted)[:120],
+            "summary": chosen.content if chosen is not None else "",
+            "evidence_refs": list(matter.refs) if matter is not None else [],
+        }, []
+
+    def own_reflection(self, moment: OwnMoment | None = None) -> dict:
+        """Carry out a chosen reflection: backlog digestion, due self-description, or thinking over state."""
+        self.complete_pending_thought()
         config = self._runtime_config
-        if (config is None or not getattr(config, "data_dir", None) or not self._features.life_history_context
-                or not self._autobiographical_learning):
+        if not self.can_reflect():
             return {"status": "unavailable", "reason": "no life history"}
         from runtime.developing_self import DevelopingSelf
         from runtime.life_history import LifeHistoryStore
@@ -394,38 +480,77 @@ class OwnLifeMixin:
             else SimpleNamespace(generate=lambda system, user: generate(
                 self._llm_backend, "self_development", system, user, optional=True))
         )
+        wanted = matter_of(moment.intention) if (moment is not None and moment.intention is not None) else ""
         result: dict[str, Any] = {"status": "nothing_waiting"}
         try:
             with LifeHistoryStore(config) as store:
-                held = tuple(item["occurrence_id"] for item in store.pending_development(status="waiting")
-                             if (item.get("metadata") or {}).get("held_by_session"))
-                digested = store.digest_pending_development(backend, limit=1, exclude=held)
-                if digested:
-                    any_digested = any(item.get("status") != "undigested" for item in digested)
-                    result = {"status": "digested" if any_digested else "not_digested", "backlog": digested}
-                elif store.pending_reads():
-                    # A document or letter it decided to read that no model has read yet is
-                    # undigested experience too, tried within the same bounded attempts.
-                    reads = store.retry_pending_read(backend)
-                    if reads:
-                        digested = [item for item in reads if item.get("read")]
-                        result = {"status": "digested" if digested else "not_digested", "reads": reads}
-                if not digested and self.long_term.has_pending_sessions():
-                    sessions = self.digest_pending_sessions(llm_client=backend, limit=1)
-                    if sessions:
-                        digested = [
-                            {"kind": "pending_session_digest", "summary": item.summary}
-                            for item in sessions
-                        ]
-                        result = {"status": "digested", "backlog": digested}
-                if backend is not None and DevelopingSelf.description_open(store.effective_self()):
-                    result["description"] = store.describe_self(backend)
-                    result["status"] = "digested" if result.get("status") == "digested" else "described"
+                if wanted == "self:description":
+                    subject = {"kind": "self_description", "key": "self:description"}
+                    if backend is None:
+                        result = {"status": "unavailable", "subject": subject, "reason": "no_model"}
+                    elif DevelopingSelf.description_open(store.effective_self()):
+                        desc = store.describe_self(backend)
+                        self._effective_self = store.effective_self()
+                        status = "described" if desc.get("status") in {"written", "kept"} else desc.get("status", "unavailable")
+                        result = {
+                            "status": status,
+                            "subject": subject,
+                            "changed": bool(desc.get("changed")),
+                            "description": desc,
+                        }
+                    else:
+                        result = {"status": "nothing_waiting", "subject": subject}
+                elif wanted and wanted != "experience:undigested":
+                    subject, participants = self._reflection_subject(moment, store.effective_self())
+                    result = store.reflect_on_subject(
+                        subject=subject, llm_client=backend, participants=participants
+                    )
+                    if result.get("changed"):
+                        self._effective_self = store.effective_self()
+                else:
+                    held = tuple(item["occurrence_id"] for item in store.pending_development(status="waiting")
+                                 if (item.get("metadata") or {}).get("held_by_session"))
+                    digested = store.digest_pending_development(backend, limit=1, exclude=held)
+                    if digested:
+                        any_digested = any(item.get("status") != "undigested" for item in digested)
+                        result = {"status": "digested" if any_digested else "not_digested", "backlog": digested}
+                        if any_digested:
+                            self._effective_self = store.effective_self()
+                    elif store.pending_reads():
+                        # A document or letter it decided to read that no model has read yet is
+                        # undigested experience too, tried within the same bounded attempts.
+                        reads = store.retry_pending_read(backend)
+                        if reads:
+                            digested = [item for item in reads if item.get("read")]
+                            result = {"status": "digested" if digested else "not_digested", "reads": reads}
+                            if digested:
+                                self._effective_self = store.effective_self()
+                    if not digested and self.long_term.has_pending_sessions():
+                        sessions = self.digest_pending_sessions(llm_client=backend, limit=1)
+                        if sessions:
+                            digested = [
+                                {"kind": "pending_session_digest", "summary": item.summary}
+                                for item in sessions
+                            ]
+                            result = {"status": "digested", "backlog": digested}
+                    if backend is not None and DevelopingSelf.description_open(store.effective_self()):
+                        result["description"] = store.describe_self(backend)
+                        self._effective_self = store.effective_self()
+                        result["status"] = "digested" if result.get("status") == "digested" else "described"
         except (ResearchBudgetExceeded, ResearchStudyLimit, CallCapReached):
             raise
         except Exception as error:
             log.exception("Reflection failed")
             result = {"status": "unavailable", "error": type(error).__name__}
+        if moment is not None and result.get("status") in {"reflected", "described"}:
+            moment.record["self_development"] = {
+                "subject": result.get("subject"),
+                "changed": bool(result.get("changed")),
+                **({"thought": result["thought"]} if result.get("thought") else {}),
+                **({"records_consulted": result["records_consulted"]} if "records_consulted" in result else {}),
+                **({"description": result["description"]} if "description" in result else {}),
+                **(result.get("development") or {}),
+            }
         return result
 
     def reflect_on_held(self, user_id: str) -> dict:
@@ -442,6 +567,94 @@ class OwnLifeMixin:
             raise
         except Exception as error:
             return {"status": "unavailable", "error": type(error).__name__}
+
+    def _develop_from_pursuit(self, moment: OwnMoment, results: list[Any]) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+        """Feed successful, non-refused pursuit tool outputs into grounded two-lane development."""
+        read_items = [
+            {"tool": r.tool_name, "output": str(r.output or "").strip()[:6000]}
+            for r in results
+            if r.success and not (r.metadata or {}).get("refused") and str(r.output or "").strip()
+        ]
+        read_summary = [{"tool": item["tool"], "output": item["output"][:1000]} for item in read_items]
+        if not read_items:
+            return [], {
+                "status": "nothing_read",
+                "proposals": 0,
+                "accepted_evidence": 0,
+                "changes": 0,
+                "steps": [],
+            }
+        config = self._runtime_config
+        if (self._research_mode or config is None or not getattr(config, "data_dir", None)
+                or not self._features.life_history_context or not self._autobiographical_learning):
+            return read_summary, {
+                "status": "skipped",
+                "reason": "life_history_disabled",
+                "proposals": 0,
+                "accepted_evidence": 0,
+                "changes": 0,
+                "steps": [],
+            }
+        from runtime.life_history import OWN_PURSUIT, LifeHistoryStore
+
+        chosen = moment.intention
+        subject_id = matter_of(chosen) if chosen is not None else "own_pursuit"
+        subject_text = chosen.content if chosen is not None else ""
+        payload = json.dumps(
+            {
+                "subject": subject_text,
+                "matter": subject_id,
+                "tool_outputs": read_items,
+            },
+            ensure_ascii=False,
+        )
+        occurrence_id = f"pursuit:{moment.st.turn_id}:{uuid.uuid4().hex[:8]}"
+        title = (f"Own pursuit: {subject_text}" if subject_text else "Own pursuit")[:180]
+        meta = {
+            "input_mode": OWN_PURSUIT,
+            "development_only": True,
+            "held_by_session": False,
+            "occurrence_id": occurrence_id,
+            "matter": subject_id,
+        }
+        backend = (
+            None
+            if self._llm_backend is None
+            else SimpleNamespace(generate=lambda system, user: generate(
+                self._llm_backend, "self_development", system, user, optional=True))
+        )
+        try:
+            with LifeHistoryStore(config) as store:
+                try:
+                    ingested = store.ingest_external_text(
+                        title=title,
+                        text=payload,
+                        source_type=OWN_PURSUIT,
+                        source_ref=f"own_pursuit:{subject_id}",
+                        participants=[],
+                        llm_client=backend,
+                        metadata=meta,
+                    )
+                    development = dict(ingested.get("development") or {})
+                except CallCapReached:
+                    development = store.hold_pending_development(
+                        title=title,
+                        text=payload,
+                        source_ref=f"own_pursuit:{subject_id}",
+                        participants=[],
+                        metadata=meta,
+                        source_type=OWN_PURSUIT,
+                        reason="call_cap",
+                    )
+                if development.get("changes"):
+                    self._effective_self = store.effective_self()
+        except (ResearchBudgetExceeded, ResearchStudyLimit):
+            raise
+        except Exception as error:
+            log.exception("Pursuit development failed")
+            development = {"status": "unavailable", "error": type(error).__name__,
+                           "proposals": 0, "accepted_evidence": 0, "changes": 0, "steps": []}
+        return read_summary, development
 
     def own_pursuit(self, moment: OwnMoment, *, earlier: list[dict] | None = None) -> dict:
         """Use tools for the matter this moment chose, inside its decision's own execution scope.
@@ -478,9 +691,13 @@ class OwnLifeMixin:
                                                  + st.own_budget["energy_used"], 6)
         trace = st.debug.tool_trace
         results = list(trace.executed_results) if trace is not None else []
+        read_summary, development = self._develop_from_pursuit(moment, results)
         outcome = {"status": "acted" if results else "no_action", "actions_taken": st.own_budget["taken"],
                    "steps": [{"tool": r.tool_name, "success": r.success, "output": str(r.output)[:1000],
-                              "error": r.error} for r in results]}
+                              "error": r.error} for r in results],
+                   "read": read_summary, "development": development}
+        if read_summary or development.get("status") not in (None, "nothing_read"):
+            moment.record["self_development"] = {"read": read_summary, **development}
         if st.own_budget.get("not_attempted"):
             outcome["not_attempted"] = st.own_budget["not_attempted"]
         return outcome
@@ -537,6 +754,7 @@ class OwnLifeMixin:
         :meth:`settle_own_message` with the delivery report. Only a message that
         arrived enters the conversation and counts as unanswered.
         """
+        self.complete_pending_thought()
         refused = call_cap_refusals()
         self._pending_own_message = None
         self._ensure_bound_user(user_id)
@@ -691,8 +909,10 @@ class OwnLifeMixin:
 
         try:
             if moment.action == "reflect":
-                moment.record["reflection"] = (reflect or self.own_reflection)()
-                if moment.record["reflection"].get("status") in {"digested", "described"}:
+                moment.record["reflection"] = (
+                    reflect() if reflect is not None else self.own_reflection(moment)
+                )
+                if moment.record["reflection"].get("status") in {"digested", "described", "reflected"}:
                     self.charge(moment, ENERGY_USE * chosen.effort)
             elif moment.action == "pursue" and moment.matter is not None and moment.matter.kind == PLAN:
                 carried = self.carry_plan(moment)

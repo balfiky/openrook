@@ -18,6 +18,7 @@ from fastapi.responses import StreamingResponse
 
 from core.memory.study_log import StudyLog, record_testing_entry, study_log_path
 from interface import api as api_mod
+from pipeline.pending_thought import mark_session_work_finished, mark_session_work_started
 
 router = APIRouter(prefix="/study", dependencies=[Depends(api_mod._require_owner)])
 
@@ -26,8 +27,47 @@ _SUMMARY_TEXT_CHARS = 280
 _EXPORT_PAGE = 200
 
 
+def _flush_session_thought(session) -> None:
+    """Finish an active session's pending thought while marking the session busy."""
+    if session is None or getattr(session, "_stopped", False):
+        return
+    pipeline = getattr(session, "pipeline", None)
+    if pipeline is None or not getattr(pipeline, "has_pending_thought", False):
+        return
+    complete = getattr(pipeline, "complete_pending_thought", None)
+    if not callable(complete):
+        return
+    mark_session_work_started(session)
+    try:
+        complete()
+    finally:
+        mark_session_work_finished(session)
+
+
+def _flush_pending_thoughts(session_key: str | None = None) -> None:
+    """Finish any deferred chat-turn thoughts before reading the study log."""
+    override = api_mod._pipeline_override
+    if override is not None:
+        complete = getattr(override, "complete_pending_thought", None)
+        if callable(complete):
+            complete()
+        return
+    manager = api_mod._session_manager
+    if manager is None:
+        return
+    sessions = getattr(manager, "active_sessions", None)
+    if not isinstance(sessions, dict):
+        return
+    if session_key is not None:
+        _flush_session_thought(sessions.get(session_key))
+        return
+    for session in list(sessions.values()):
+        _flush_session_thought(session)
+
+
 def _open_log() -> tuple[StudyLog, bool]:
     """The log to read, and whether this call opened it (and so must close it)."""
+    _flush_pending_thoughts()
     override = api_mod._pipeline_override
     if override is not None:
         return override.study_log, False
@@ -165,6 +205,9 @@ def study_last_turn(user_id: str = "default", chat_id: str = "default", platform
         debug, source = api_mod._override_turns.get(user_id), pipeline.study_instance
         if debug is None:
             raise HTTPException(status_code=404, detail="No such session")
+        complete = getattr(pipeline, "complete_pending_thought", None)
+        if callable(complete):
+            complete()
     else:
         manager = api_mod.get_session_manager()
         key = f"{platform or api_mod.WEB_PLATFORM}:{user_id}:{chat_id}"
@@ -173,6 +216,7 @@ def study_last_turn(user_id: str = "default", chat_id: str = "default", platform
             raise HTTPException(status_code=404, detail="No such session")
         pipeline = session.pipeline
         debug, source = session.last_debug, pipeline.study_instance
+        _flush_session_thought(session)
     decision = getattr(debug, "turn_decision", None)
     # The session's own handle on the log, so a log that fell back to memory is still read.
     entry = pipeline.study_log.for_turn(source, decision.turn_id) if decision is not None else None

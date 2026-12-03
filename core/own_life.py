@@ -54,6 +54,14 @@ SATED_HOURS = 12.0
 FOLLOW_UP_HOURS = 72.0
 # How much each waiting experience adds to the pull of reflecting: 1 - REFLECT ** count.
 REFLECT = 0.6
+# Accepted change gathered before a self-description rewrite is due (mirrors runtime.developing_self).
+DESCRIPTION_AFTER = 2.0
+# How strongly thinking over an open question, unresolved tension, or live grievance pulls
+# relative to its underlying state strength. Priced by the same decision function from state.
+REFLECT_QUESTION = 0.6
+REFLECT_GRIEVANCE = 0.4
+REFLECT_QUESTION_UNCERTAINTY = 0.4
+REFLECT_GRIEVANCE_UNCERTAINTY = 0.45
 # While the character rests, time restores this much more energy than while it is merely idle.
 REST_RECOVERY = 2.0
 
@@ -133,15 +141,30 @@ def _sociable(p: Personality) -> float:
     return 0.5 * (max(0.0, p.value("self:drives:attachment")) + max(0.0, p.value("self:traits:warm")))
 
 
+def _description_open(current_self: dict) -> bool:
+    """Whether enough accepted change has gathered for a self-description rewrite not yet tried."""
+    if not isinstance(current_self, dict):
+        return False
+    try:
+        unwritten = float(current_self.get("unwritten_change") or 0.0)
+    except (TypeError, ValueError):
+        return False
+    return unwritten >= DESCRIPTION_AFTER and current_self.get("description_tried_at") != current_self.get("revision")
+
+
 def wake_options(current_self: dict, matters: tuple[Matter, ...], people: tuple[Person, ...],
                  state: DecisionState, *, tools: bool, taken_up: dict[str, float] | None = None,
+                 reflect: bool = True,
                  ) -> tuple[SelfProposal, ...]:
     """Every option this moment holds, with the estimates the decision will price.
 
     * ``rest``: only a depleted reserve makes it an option, as in conversation;
       it is worth the square of the fatigue.
     * ``reflect``: experience that waits to be digested (:data:`BACKLOG`
-      matters). Worth more the more waits and the more curious the character.
+      matters), a self-description that is due, or something in state to think
+      over (an open question in its developing self, an unresolved item, or a
+      live injury/grievance). Offered only when ``reflect`` is true (reflection
+      can be carried out). Priced from state like the other options.
     * ``pursue``: an interest, question, goal or unfinished plan of its own, or
       what it holds against someone. It needs tools; without any, nothing can
       be pursued. A subject recently taken up is worth less (``taken_up``).
@@ -172,13 +195,85 @@ def wake_options(current_self: dict, matters: tuple[Matter, ...], people: tuple[
         add("rest", "resource:energy", f"Remaining energy: {energy:.4f}", "Conserve remaining resources.",
             (), (1 - energy) ** 2)
     everyone = Personality.from_self(current_self, "") if current_self else Personality()
-    waiting = [m for m in matters if m.kind == BACKLOG]
-    if waiting:
-        count = len(waiting)
-        add("reflect", "experience:undigested", "\n".join(m.content for m in waiting),
-            "Experience it has not yet digested.", tuple(m.id for m in waiting),
-            (1 - REFLECT ** count) * (0.4 + 0.6 * everyone.curiosity))
     by_key = {person.key: person for person in people}
+    if reflect:
+        waiting = [m for m in matters if m.kind == BACKLOG]
+        if waiting:
+            count = len(waiting)
+            add("reflect", "experience:undigested", "\n".join(m.content for m in waiting),
+                "Experience it has not yet digested.", tuple(m.id for m in waiting),
+                (1 - REFLECT ** count) * (0.4 + 0.6 * everyone.curiosity))
+        if _description_open(current_self):
+            add("reflect", "self:description", "Self-description due for revision.",
+                "Enough accepted change has gathered since the last description.", ("self:description",),
+                (1 - REFLECT) * (0.4 + 0.6 * everyone.curiosity))
+        think_over: list[tuple[float, str, str, str, tuple[str, ...], float, float]] = []
+        for topic, item in (current_self.get("interests") or {}).items() if isinstance(current_self, dict) else ():
+            if not isinstance(item, dict):
+                continue
+            questions = [q.strip() for q in (item.get("questions") or []) if isinstance(q, str) and q.strip()]
+            if not questions:
+                continue
+            try:
+                raw_weight = float(item.get("weight") or 0.0)
+                if raw_weight <= 0:
+                    continue
+                strength = unit(raw_weight)
+                if "confidence" in item:
+                    strength = min(strength, unit(float(item["confidence"] or 0.0)))
+            except (TypeError, ValueError):
+                continue
+            if not strength:
+                continue
+            key = f"self:interests:{topic}"
+            raw_val = unit(strength * REFLECT_QUESTION * (0.4 + 0.6 * everyone.curiosity))
+            eff_val = unit(raw_val * SATED ** taken_up.get(key, 0.0))
+            if eff_val:
+                refs = tuple(str(r) for r in (item.get("evidence_refs") or []))
+                think_over.append((eff_val, key, f"{topic}: " + "; ".join(questions),
+                                   "An open question in its developing self.", refs, raw_val,
+                                   REFLECT_QUESTION_UNCERTAINTY))
+        for matter in matters:
+            if matter.id.startswith("unresolved:") and matter.strength:
+                raw_val = unit(matter.strength * REFLECT_QUESTION * (0.4 + 0.6 * everyone.curiosity))
+                eff_val = unit(raw_val * SATED ** taken_up.get(matter.id, 0.0))
+                if eff_val:
+                    think_over.append((eff_val, matter.id, matter.content,
+                                       matter.reason or "Something left unresolved.", matter.refs, raw_val,
+                                       REFLECT_QUESTION_UNCERTAINTY))
+        seen_grievance: set[str] = set()
+        for person in people:
+            if person.dynamics.h <= 0 and person.dynamics.r <= 0:
+                continue
+            felt = Personality.from_self(current_self, person.name) if current_self else everyone
+            held = unit(resentment(felt, person.dynamics))
+            if not held:
+                continue
+            key = f"grievance:{person.key}"
+            seen_grievance.add(key)
+            raw_val = unit(held * REFLECT_GRIEVANCE)
+            eff_val = unit(raw_val * SATED ** taken_up.get(key, 0.0))
+            if eff_val:
+                think_over.append((eff_val, key, f"Unresolved injury or grievance with {person.name}",
+                                   "A live injury or grievance to think over.", (f"person:{person.key}",),
+                                   raw_val, REFLECT_GRIEVANCE_UNCERTAINTY))
+        for matter in matters:
+            if matter.kind == GRIEVANCE and matter.id not in seen_grievance and matter.strength:
+                person = by_key.get(matter.person)
+                felt = Personality.from_self(current_self, person.name) if (current_self and person) else everyone
+                held = unit(resentment(felt, person.dynamics)) if person else matter.strength
+                if not held:
+                    continue
+                raw_val = unit(held * REFLECT_GRIEVANCE)
+                eff_val = unit(raw_val * SATED ** taken_up.get(matter.id, 0.0))
+                if eff_val:
+                    refs = (f"person:{matter.person}", *matter.refs) if matter.person else matter.refs
+                    think_over.append((eff_val, matter.id, matter.content,
+                                       matter.reason or "A live injury or grievance to think over.", refs,
+                                       raw_val, REFLECT_GRIEVANCE_UNCERTAINTY))
+        if think_over:
+            _, key, content, reason, refs, raw_val, unc = max(think_over, key=lambda item: (item[0], item[1]))
+            add("reflect", key, content, reason, refs, raw_val, uncertainty=unc)
     if tools:
         for matter in matters:
             if matter.kind in {INTEREST, QUESTION, GOAL}:

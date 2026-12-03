@@ -234,10 +234,16 @@ its own choice.
   tendency points is `leaning`; do not read the sign as a direction of weight.
 - Grounding: a reason, an observation and a quote held to `core/perception.py::backs_claim` (whole words in a
   row, substantive, by Unicode category) against what was said to the character or read by it: the other
-  person's turns, the document, real tool output. The fast lane also takes a quote of the character's own
+  person's turns, the document, real tool output (including successful, non-refused outputs from own-life
+  pursuits, `source_type="own_pursuit"`, treated as data via `MATERIAL_IS_DATA` and held in
+  `pending_development` when no model is reachable or the hourly call cap stops digestion; failed or refused
+  tool calls conclude nothing beyond their receipts). The fast lane also takes a quote of the character's own
   delivered reply to something said to it in the same episode; the slow lane never does. Never serialized
-  state, a summary, its own description, an undelivered draft, or words of its own with nothing before them.
-  A passage counts once per record by the run of words it resolves to (`quoted_run`).
+  state, a summary, its own description, an undelivered draft, a reflection's own conclusion, or words of its
+  own with nothing before them. A passage counts once per record by the run of words it resolves to
+  (`quoted_run`). Bounded reflection (`LifeHistoryStore.reflect_on_subject`) can re-weigh existing grounded
+  records and settle or sharpen open questions on existing interests (`resolved_questions`, recorded as
+  `questions_updated` without double-counting the sitting), but can never ground changes from its own text.
 - A repeat is matched by meaning, by the digest. Digestion is shown the existing records with ids and answers
   `record` for every item: a shown id, or `new` with an unused key; anything else is rejected and recorded with
   its reason, never guessed; `new` under the exact key of a record of the same kind is that record. The
@@ -291,13 +297,25 @@ its own choice.
 
 Between conversations the character wakes at the owner's interval (`runtime/own_life.py`). A wake is one call
 of `core.willingness.decide` in scope `self`, no request components, over options from its own agenda
-(`core/own_life.py::wake_options`): nothing, rest, reflect, pursue, contact. In a wake no conversational act is
-realised and no floor is taken. The runtime decides only when it may wake and how many model calls it may spend
-(`life_enabled`, `life_wake_interval_seconds`, `life_calls_per_hour` as a hard cap checked before every request
-in `core/inference.py::call_gate`, `life_actions_per_wake`). Add no threshold, quota, timer, cooldown, trigger
-rule or opener to the life loop or to `core/proactive.py` (which only restates a made decision); having done
-something only makes it worth less, and that fades over real time. Do not retune `core/own_life.py` or
-`core/willingness.py` pricing in a change that is not about pricing.
+(`core/own_life.py::wake_options`): nothing, rest, reflect, pursue, contact. `reflect` is offered only when it
+can be carried out (`pipeline/own_life.py::can_reflect`: autobiographical learning, life-history context, and
+a data folder all enabled), for waiting undigested experience, a self-description that is due, or something in
+state to think over (open questions in its developing self, unresolved tension, or live injury/grievance),
+priced by `decide` from state with no schedule or quota; choosing it runs either backlog digestion, a due
+self-description, or one bounded reflection (`LifeHistoryStore.reflect_on_subject`) over external grounded
+records only (what a person said, a document, or what a tool returned — never its own earlier replies or
+reflections; each matched source hashed individually) that goes through grounded development and records what
+it thought about and what changed (no change is valid). Successful, non-refused tool outputs of a `pursue` wake feed
+two-lane grounded development (`source_type="own_pursuit"`, `MATERIAL_IS_DATA`), waiting in
+`pending_development` if the model is unreachable or the hourly call cap stops digestion. A wake that chooses
+`nothing` without chance changing the outcome asks for no thought and spends no call; a wake where the recorded
+draw changed the outcome to `nothing` writes its private thought like any other spontaneous wake choice. In a
+wake no conversational act is realised and no floor is taken. The runtime decides only when it may wake and how
+many model calls it may spend (`life_enabled`, `life_wake_interval_seconds`, `life_calls_per_hour` as a hard
+cap checked before every request in `core/inference.py::call_gate`, `life_actions_per_wake`). Add no threshold,
+quota, timer, cooldown, trigger rule or opener to the life loop or to `core/proactive.py` (which only restates
+a made decision); having done something only makes it worth less, and that fades over real time. Do not retune
+`core/own_life.py` or `core/willingness.py` pricing in a change that is not about pricing.
 
 - It does not wake while someone is talking to it, while the character is archived, replaced or restored, or
   without a model. A wake's selected `pursue` is the separate decision independent activity needs and opens an
@@ -332,14 +350,27 @@ something only makes it worth less, and that fades over real time. Do not retune
 
 ## Openness, thought and the study log
 
-- The private thought (`core/thought.py`) is written after the decision is committed and before anything is
-  said, from the decision's own captured self. It is stored in the study log only: never in a reply, the debug
-  record, the conversation, a memory or any prompt, the writer's and the reviewer's included. Its own allowance
-  of two calls outside the five base calls (the second only for a cut-off answer, with twice the room), its own
-  output limit (default 4096, optional `llm_thought_max_output_tokens`) and auxiliary deadline. When it cannot
-  be had the entry says `missing` and why, never a made-up thought. Research asks for none (`not_due`). Its
-  prompt describes and lists; add nothing there that says what a character thinks or how it feels about its
-  choice. Tests inject `thought_writer=`.
+- The private thought (`core/thought.py`) represents the moment right after the decision is committed and
+  before anything is said, written from the decision's own captured self and pre-reply context snapshot (it
+  never sees the reply, and its prompt stays true about that). In ordinary chat turns, the snapshot is taken
+  before generation and held on the pipeline (`pipeline/pending_thought.py::PendingThought`), the entry is
+  marked `missing` (`not written`) immediately, and the thought's model call runs after the reply (or error,
+  expression failure, or chosen silence) is returned to the person on every channel (`/chat`, `/v1/chat`,
+  `/ws`, Telegram, Console). The pending marker stays set until the result is written to the study log, so
+  readers wait for an in-flight thought rather than seeing `not written`, and active-session flushes mark the
+  session busy for idle-timeout and wake-loop checks; it completes synchronously before the next turn, session
+  end, idle digestion, own-life activity, study-log read, or close, and is marked discarded without blocking
+  the event loop on user deletion (so a mid-call discarded thought writes nothing when its call returns). If
+  the app stops in between, the entry truthfully keeps `missing` (`not written`) and nothing is invented later.
+  Own-life moments and research mode keep their existing order.
+  It is stored in the study log only: never in a reply, the debug record, the conversation, a memory or any
+  prompt, the writer's and the reviewer's included. Its own allowance of two calls outside the five base calls
+  (the second only for a cut-off answer, with twice the room, running in its own `inference_turn` so it never
+  takes from the next turn's allowance), its own output limit (default 4096, optional
+  `llm_thought_max_output_tokens`) and auxiliary deadline stay unchanged. When it cannot be had the entry says
+  `missing` and why, never a made-up thought. Research asks for none (`not_due`). Its prompt describes and
+  lists; add nothing there that says what a character thinks or how it feels about its choice. Tests inject
+  `thought_writer=`.
 - The study log (`core/memory/study_log.py`, `<data_dir>/shared/study_log.db`) holds one entry per turn and per
   activity of its own: the message, the reading, the frozen decision, a no-noise counterfactual
   (`core/study_record.py`), the thought, openness, development and delivery. The pipeline only writes it;

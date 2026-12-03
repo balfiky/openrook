@@ -298,7 +298,9 @@ class DevelopingSelf:
     def consolidate(self, experience_id: int, proposals: list, *, text: str,
                     quality: float, influence: float, person_ids: list[str] | None = None,
                     sources: list[str] | None = None, shown: list[dict] | None = None,
-                    sitting: str | None = None, replies: list[str] | None = None) -> list[dict]:
+                    sitting: str | None = None, replies: list[str] | None = None,
+                    source_sittings: dict[int, str] | None = None,
+                    allow_question_refinement: bool = False) -> list[dict]:
         """Take grounded observations into the self, at two speeds.
 
         Every item says which shown record it is about (``record``: an id, or
@@ -339,9 +341,14 @@ class DevelopingSelf:
         shown = self.shown_records(state) if shown is None else shown
         by_id = {item["id"]: (item["domain"], item["key"]) for item in shown}
         taken = set(by_id)   # ids that are already something: shown records, and what this digest creates
-        sources = [text] if sources is None else [source for source in sources if isinstance(source, str) and source.strip()]
+        raw_sources = [text] if sources is None else list(sources)
+        indexed_sources = [
+            (idx, source)
+            for idx, source in enumerate(raw_sources)
+            if isinstance(source, str) and source.strip()
+        ]
         sitting = sitting or f"experience:{experience_id}"
-        material = fingerprint(" ".join(text.casefold().split()))
+        default_material = fingerprint(" ".join(text.casefold().split()))
         changes, steps, seen = [], [], set()
         self.last_steps = steps
         for raw in proposals:
@@ -400,15 +407,38 @@ class DevelopingSelf:
             if raw.get("evidence_kind") not in OBSERVATIONS:
                 step["reason"] = "not_an_observation"
                 continue
-            run = next((quoted_run(evidence, source) for source in sources if backs_claim(evidence, source)), None)
+            matched_source: int | None = None
+            matched_material_text: str | None = None
+            run = None
+            for idx, source in indexed_sources:
+                if backs_claim(evidence, source):
+                    run = quoted_run(evidence, source)
+                    matched_source = idx
+                    matched_material_text = source
+                    break
             step["quoted"] = "what_was_said_to_it"
             if not run and domain in FAST_DOMAINS:
-                run = next((quoted_run(evidence, reply) for reply in replies or () if backs_claim(evidence, reply)), None)
+                for reply in replies or ():
+                    if backs_claim(evidence, reply):
+                        run = quoted_run(evidence, reply)
+                        matched_material_text = reply
+                        break
                 step["quoted"] = "its_own_reply"
             if not run:
                 step["reason"] = "evidence_not_in_material"
                 del step["quoted"]
                 continue
+            item_sitting = (
+                source_sittings.get(matched_source, sitting)
+                if source_sittings and matched_source is not None
+                else sitting
+            )
+            step["sitting"] = item_sitting
+            item_material = (
+                fingerprint(" ".join(matched_material_text.casefold().split()))
+                if matched_material_text is not None
+                else default_material
+            )
             if not reason:
                 step["reason"] = "no_reason"
                 continue
@@ -448,21 +478,62 @@ class DevelopingSelf:
                 "SELECT proposal_json, weight, experience_id, sitting FROM self_evidence WHERE domain = ? AND subject = ?",
                 (domain, key)).fetchall()
             earlier = [(_direction(json.loads(r[0])), r[1], r[2], r[3] or f"experience:{r[2]}") for r in rows]
-            if any(row[0] == side and row[3] == sitting for row in earlier):
+            if any(row[0] == side and row[3] == item_sitting for row in earlier):
                 # The same sitting saying it again is not a second experience.
-                step["reason"] = "sitting_already_counted"
+                if not (allow_question_refinement and domain == "interests" and existing is not None
+                        and self._has_question_changes(existing, raw)):
+                    step["reason"] = "sitting_already_counted"
+                    continue
+                before = copy.deepcopy(existing)
+                if not self._apply_question_changes(existing, raw):
+                    step["reason"] = "sitting_already_counted"
+                    continue
+                after = state[domain].get(key)
+                refs = [f"experience:{row[2]}" for row in earlier]
+                step.update(status="accepted", size=0.0, kind="questions_updated")
+                self.conn.execute("""INSERT INTO self_changes
+                    (at, experience_id, domain, subject, record_id, lane, kind, size, before_json, after_json, reason, evidence)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""", (
+                    time.time(), experience_id, domain, key, record_id(domain, key), step["lane"], "questions_updated",
+                    0.0, json.dumps(before), json.dumps(after), reason, evidence[:2000]))
+                changes.append({"domain": domain, "key": key, "before": before, "after": copy.deepcopy(after),
+                                "reason": reason, "confidence": confidence, "evidence": evidence,
+                                "lane": step["lane"], "kind": "questions_updated", "size": 0.0,
+                                "record_id": record_id(domain, key), "evidence_refs": refs})
                 continue
             # A passage counts once per record, however it is quoted, retitled or re-sent.
-            proposal = {**raw, "key": key, "reason": reason, "evidence": evidence[:2000]}
+            proposal = {
+                **raw,
+                "key": key,
+                "reason": reason,
+                "evidence": evidence[:2000],
+                "quoted": step["quoted"],
+            }
             inserted = self.conn.execute("""INSERT OR IGNORE INTO self_evidence
                 (experience_id, domain, subject, fingerprint, material_hash, proposal_json, weight, sitting)
                 VALUES (?, ?, ?, ?, ?, ?, ?, ?)""", (experience_id, domain, key, fingerprint(" ".join(run)),
-                                                  material, json.dumps(proposal), weight, sitting)).rowcount
+                                                  item_material, json.dumps(proposal), weight, item_sitting)).rowcount
             if not inserted:
+                if allow_question_refinement and domain == "interests" and existing is not None:
+                    before = copy.deepcopy(existing)
+                    if self._apply_question_changes(existing, raw):
+                        after = state[domain].get(key)
+                        refs = [f"experience:{row[2]}" for row in earlier]
+                        step.update(status="accepted", size=0.0, kind="questions_updated")
+                        self.conn.execute("""INSERT INTO self_changes
+                            (at, experience_id, domain, subject, record_id, lane, kind, size, before_json, after_json, reason, evidence)
+                            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""", (
+                            time.time(), experience_id, domain, key, record_id(domain, key), step["lane"], "questions_updated",
+                            0.0, json.dumps(before), json.dumps(after), reason, evidence[:2000]))
+                        changes.append({"domain": domain, "key": key, "before": before, "after": copy.deepcopy(after),
+                                        "reason": reason, "confidence": confidence, "evidence": evidence,
+                                        "lane": step["lane"], "kind": "questions_updated", "size": 0.0,
+                                        "record_id": record_id(domain, key), "evidence_refs": refs})
+                        continue
                 step["reason"] = "material_already_counted"
                 continue
             taken.add(record_id(domain, key))
-            same_side = [*(row for row in earlier if row[0] == side), (side, weight, experience_id, sitting)]
+            same_side = [*(row for row in earlier if row[0] == side), (side, weight, experience_id, item_sitting)]
             before = copy.deepcopy(existing)
             if domain in SLOW_DOMAINS:
                 if sum(row[1] for row in same_side) <= 1.0:
@@ -492,7 +563,7 @@ class DevelopingSelf:
                 continue
             refs = [f"experience:{row[2]}" for row in same_side]
             step.update(status="accepted", size=round(size, 6), kind=kind)
-            self._gather(state, sitting, gathered)
+            self._gather(state, item_sitting, gathered)
             self.conn.execute("""INSERT INTO self_changes
                 (at, experience_id, domain, subject, record_id, lane, kind, size, before_json, after_json, reason, evidence)
                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""", (
@@ -559,6 +630,8 @@ class DevelopingSelf:
                 if record["confidence"] <= FAST_REMOVE or (weighted and abs(record["weight"]) <= FAST_REMOVE):
                     del state[domain][key]
                     return "removed", -taken
+                if domain == "interests":
+                    DevelopingSelf._apply_question_changes(record, proposal)
                 return "weakened", -taken
             record["confidence"] = bound(confidence + FAST_REPEAT * certainty * (1 - confidence))
             if weighted:
@@ -585,11 +658,31 @@ class DevelopingSelf:
                 wordings.sort(key=lambda item: (item is not (leading if kind == "reworded" else held_now), -item["support"]))
                 del wordings[6:]
         if domain == "interests":
-            record["questions"] = list(dict.fromkeys([*record.get("questions", []),
-                *(q[:500] for q in proposal.get("questions") or [] if isinstance(q, str) and q.strip())]))[-8:]
+            changed_questions = DevelopingSelf._apply_question_changes(record, proposal)
+            if changed_questions and size == 0.0 and kind == "strengthened":
+                kind = "questions_updated"
         record["reasons"] = list(dict.fromkeys([*record.get("reasons", []), reason]))[-8:]
         record["evidence_refs"] = list(dict.fromkeys([*record.get("evidence_refs", []), ref]))[-12:]
         return kind, size
+
+    @staticmethod
+    def _has_question_changes(record: dict, proposal: dict) -> bool:
+        current = list(record.get("questions", []))
+        resolved = {q.strip() for q in (proposal.get("resolved_questions") or []) if isinstance(q, str) and q.strip()}
+        added = [q.strip()[:500] for q in (proposal.get("questions") or []) if isinstance(q, str) and q.strip()]
+        updated = list(dict.fromkeys([*(q for q in current if q.strip() not in resolved), *added]))[-8:]
+        return updated != current
+
+    @staticmethod
+    def _apply_question_changes(record: dict, proposal: dict) -> bool:
+        current = list(record.get("questions", []))
+        resolved = {q.strip() for q in (proposal.get("resolved_questions") or []) if isinstance(q, str) and q.strip()}
+        added = [q.strip()[:500] for q in (proposal.get("questions") or []) if isinstance(q, str) and q.strip()]
+        updated = list(dict.fromkeys([*(q for q in current if q.strip() not in resolved), *added]))[-8:]
+        if updated != current:
+            record["questions"] = updated
+            return True
+        return False
 
     # ------------------------------------------------------------------
     # Its own description

@@ -210,25 +210,41 @@ chosen.
 ## 3. A private thought for each turn and each own activity
 
 `core/thought.py`. Right after the decision is committed, and before anything is executed or said,
-the model is asked for a short note in the character's own voice: what it thinks, feels and wants
-about this moment. It is written from the same captured self the decision was made from (the
-decision's own copy of it) and from the frozen decision, including the openness and what it
-covers.
+the evidence snapshot is captured from the same self the decision was made from (the decision's own
+copy of it), the pre-reply conversation context, and the frozen decision, including the openness
+and what it covers. The thought is a short note in the character's own voice: what it thinks, feels
+and wants at that moment before speaking or acting.
 
-The request describes the input and lists its fields. It says that this is what the character
-chose and that the note cannot change it. It says nothing about how the character should feel
-about what it chose: it may agree, regret or resent it.
+In ordinary chat turns, the reply (or error, expression failure, or chosen silence) is returned to
+the person first (on HTTP `/chat`, `/v1/chat`, WebSocket `/ws`, Telegram, and the terminal console)
+so the thought's model call is not inside the wait time (`pipeline/pending_thought.py`). At
+decision commit the study entry records `missing` (`not written`); after the response or error is
+sent, the deferred thought runs from the pre-reply snapshot (it never sees the reply) and attaches
+to the same study entry. The pending marker stays set until the write completes, so study readers
+wait for an in-flight thought rather than seeing `not written`, and active-session flushes mark the
+session busy for idle-timeout and wake-loop checks. It also completes synchronously before the next
+turn of the same person, session end, idle digestion, own-life activity, study-log reads, or
+pipeline close, and is marked discarded without waiting on user deletion (a mid-call discarded
+thought writes nothing when its call returns). If the process stops in between, the entry
+truthfully keeps `missing` (`not written`) and nothing is invented later. Own-life moments and
+research mode keep their existing order.
+
+The request describes the input and lists its fields. It says that the note is for the moment
+before the character replies or acts, that this is what it chose, and that the note cannot change
+it. It says nothing about how the character should feel about what it chose: it may agree, regret or
+resent it.
 
 **Where it goes.** Into the study log, and nowhere else. It is not in the reply, not given to the
 reply's writer or the reviewer, not in the debug record, the conversation history, the session
 state or any memory, and no prompt reads it back.
 
 **Call budget.** Its own allowance of two calls, outside the five base calls
-(`core.inference.THOUGHT_CALLS`), so it can never take a call from the reply. Normally it is one
-call. The second is used only when the first answer stopped at the output limit, and gets twice
-the room; nothing else is repeated. It is not required work: it runs under the auxiliary deadline
-and cooldown. Its telemetry carries `thought: true` and the phase `private_thought`, and its time
-has its own entry in the turn's timings (`private_thought`), apart from the stage it runs inside.
+(`core.inference.THOUGHT_CALLS`), running in its own `inference_turn` on deferred completion so it
+never takes from the next turn's allowance. Normally it is one call. The second is used only when
+the first answer stopped at the output limit, and gets twice the room; nothing else is repeated. It
+is not required work: it runs under the auxiliary deadline and cooldown. Its telemetry carries
+`thought: true` and the phase `private_thought`, and its time has its own entry in the turn's
+timings (`private_thought`), apart from the stage it runs inside.
 
 **Output limit.** 4096 tokens by default, because a model that reasons before it answers spends
 output tokens on the reasoning. `llm_thought_max_output_tokens` in the runtime configuration

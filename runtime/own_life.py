@@ -42,6 +42,11 @@ from core.own_life import BACKLOG, ENERGY_USE, REST_RECOVERY, Matter, Person, ma
 from core.types import UnresolvedItem
 from core.willingness import DecisionState, Personality, RelationshipDynamics
 from pipeline.own_life import CAP_STOPPED
+from pipeline.pending_thought import (
+    mark_session_work_finished,
+    mark_session_work_started,
+    session_has_active_work,
+)
 from runtime.llm.lazy import LazyLLMBackend
 
 log = logging.getLogger(__name__)
@@ -565,8 +570,19 @@ class OwnLife:
             return {"skipped": "paused"}
         if self.calls_left() <= 0:
             return {"skipped": "call_cap"}
-        if any(session.has_active_work for session in manager.active_sessions.values()):
+        if any(session_has_active_work(session) for session in manager.active_sessions.values()):
             return {"skipped": "in_conversation"}   # the moment belongs to whoever is talking to it
+        for session in list(manager.active_sessions.values()):
+            if getattr(session, "_stopped", False):
+                continue
+            if not session_has_active_work(session) and getattr(session.pipeline, "has_pending_thought", False):
+                mark_session_work_started(session)
+                try:
+                    await manager._run_blocking(session.pipeline.complete_pending_thought)
+                finally:
+                    mark_session_work_finished(session)
+        if any(session_has_active_work(session) for session in manager.active_sessions.values()):
+            return {"skipped": "in_conversation"}
         now = time.time()
         refused = self._refused
         pipeline = self._life_pipeline()
@@ -595,7 +611,8 @@ class OwnLife:
                 moment.record["reflection"] = reflection
                 if reflected_session:
                     moment.record["reflected_session"] = reflected_session
-                if not reflected_rel:
+                about = matter_of(chosen)
+                if not reflected_rel and about == "experience:undigested":
                     backlog_rels = {
                         _rel_key_from_target(m.person)
                         for m in moment.matters
@@ -603,8 +620,11 @@ class OwnLife:
                     } - {""}
                     if len(backlog_rels) == 1 and all(m.person for m in moment.matters if m.kind == BACKLOG):
                         reflected_rel = next(iter(backlog_rels))
-                self.store.take_up(matter_of(chosen), rel_key=reflected_rel)
-                if moment.record["reflection"].get("status") in {"digested", "described"}:
+                if not reflected_rel and about.startswith("grievance:"):
+                    # Thinking over what it holds against one person is a record about that person.
+                    reflected_rel = _rel_key_from_target(about[len("grievance:"):])
+                self.store.take_up(about, rel_key=reflected_rel)
+                if moment.record["reflection"].get("status") in {"digested", "described", "reflected"}:
                     pipeline.charge(moment, ENERGY_USE * chosen.effort)
             elif action == "pursue" and moment.target:
                 delivered = await self._with_person(moment, calls, records, plan=True)
@@ -642,8 +662,11 @@ class OwnLife:
     async def _reflect(self, moment: Any, calls: list) -> tuple[dict, str, str]:
         manager = self.manager
         pipeline = self._life_pipeline()
-        result = await manager._run_blocking(self._in_turn, calls, pipeline.own_reflection)
-        if result.get("status") != "nothing_waiting":
+        result = await manager._run_blocking(
+            self._in_turn, calls, partial(pipeline.own_reflection, moment)
+        )
+        wanted = matter_of(moment.intention) if moment.intention is not None else ""
+        if wanted not in {"", "experience:undigested"} or result.get("status") != "nothing_waiting":
             return result, "", ""
         for matter in moment.matters:
             session = manager._sessions.get(matter.person) if matter.kind == BACKLOG and matter.person else None
@@ -692,6 +715,8 @@ class OwnLife:
         delivery: dict = {}
         sent = False
         try:
+            if getattr(target, "has_pending_thought", False):
+                await manager._run_blocking(target.complete_pending_thought)
             async with session._user_lock or asyncio.Lock():
                 response = await manager._run_blocking(self._in_turn, calls, work)
             if response is not None:

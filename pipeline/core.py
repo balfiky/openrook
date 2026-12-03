@@ -7,10 +7,12 @@ see the package docstring (``pipeline/__init__.py``) for the full
 
 from __future__ import annotations
 
+import copy
 import hashlib
 import json
 import logging
 import os
+import threading
 from core.clock import clock as time
 from core.clock import identifiers as uuid
 from dataclasses import asdict, replace
@@ -83,8 +85,9 @@ from core.memory.digestion import (
 from core.memory.relationship import NullRelationshipMemory, RelationshipMemory
 from core.memory.study_log import DEVELOPMENT, StudyLog, study_log_path
 from core.study_record import counterfactual
-from core.thought import ThoughtWriter, missing as thought_missing, not_due as thought_not_due
+from core.thought import Thought, ThoughtWriter, missing as thought_missing, not_due as thought_not_due
 from core.thought import thought_evidence, write_thought
+from pipeline.pending_thought import PendingThought
 from core.memory.semantic import (
     BRIEF_REPLIES_TAG,
     NullSemanticMemory,
@@ -362,6 +365,9 @@ class CognitivePipeline(OwnLifeMixin):
         # The private thought of each turn and own activity, for the owner's study log only.
         self._thought_writer: ThoughtWriter | None = (
             default_thought_writer(self) if thought_writer is None else thought_writer or None)
+        self._thought_lock = threading.Lock()
+        self._thought_state_lock = threading.Lock()
+        self._pending_thought: PendingThought | None = None
         # Consolidate ordinary episodes; the store bounds identity development.
         self._autobiographical_learning = bool(
             getattr(runtime_config, "autobiographical_learning", False)
@@ -583,6 +589,8 @@ class CognitivePipeline(OwnLifeMixin):
     # ------------------------------------------------------------------
 
     def process(self, user_message: str, user_id: str = "default") -> PipelineResponse:
+        if not self._research_mode:
+            self.complete_pending_thought()
         calls = []
         with inference_turn(calls, research=self._research_mode, max_calls=5,
                             request_timeout_seconds=getattr(self._runtime_config, "llm_request_timeout_seconds", None),
@@ -1450,6 +1458,8 @@ class CognitivePipeline(OwnLifeMixin):
     def process_autonomous(
         self, purpose: str, goals: list[dict[str, Any]], *, decision: dict[str, Any] | None = None,
     ) -> PipelineResponse:
+        if not self._research_mode:
+            self.complete_pending_thought()
         user_id = getattr(self, "_research_user_id", "self")
         self._ensure_bound_user(user_id)
         debug = DebugState(user_message="[self-directed activity]", user_id=user_id)
@@ -1840,6 +1850,11 @@ class CognitivePipeline(OwnLifeMixin):
 
         timings["total"] = (time.perf_counter() - st.t_total) * 1000
         debug.stage_timings_ms = timings
+        if st.pending_thought is not None:
+            st.pending_thought.turn_record = st.turn_record
+            st.pending_thought.debug = debug
+            with self._thought_state_lock:
+                self._pending_thought = st.pending_thought
 
         return PipelineResponse(response=gen_result.response, debug=debug, backend_error=st.backend_error)
 
@@ -1966,7 +1981,136 @@ class CognitivePipeline(OwnLifeMixin):
         st.debug.decision_snapshots.append({"stage": "committed_before_execution", **decision.to_dict()})
         self.relationship_memory.save_dynamics(st.user_id, commit_relationship(decision), self._turn_index)
         self._study_begin(st, decision)
-        self._think(st, own_activity=scope == "self")
+        if scope == "user" and not self._research_mode and self._thought_writer is not None:
+            self._defer_thought(st)
+        else:
+            self._think(st, own_activity=scope == "self")
+
+    @property
+    def has_pending_thought(self) -> bool:
+        with self._thought_state_lock:
+            return self._pending_thought is not None and not self._pending_thought.discarded
+
+    def pending_thought_entry(self) -> str:
+        with self._thought_state_lock:
+            pending = self._pending_thought
+            if pending is None or pending.discarded:
+                return ""
+            return pending.entry_id
+
+    def discard_pending_thought(self) -> None:
+        with self._thought_state_lock:
+            if self._pending_thought is not None:
+                self._pending_thought.discarded = True
+                self._pending_thought = None
+
+    def _defer_thought(self, st: _TurnState) -> None:
+        """Snapshot pre-reply evidence now and mark the entry missing until completion runs."""
+        evidence = copy.deepcopy(thought_evidence(
+            decision=st.turn_decision,
+            name=self.soul.name,
+            message=st.user_message,
+            recent_context=self._conversation_history,
+            own_activity=False,
+        ))
+        st.thought = thought_missing("not written")
+        st.pending_thought = PendingThought(
+            entry_id=st.study_entry,
+            turn_id=st.turn_id,
+            evidence=evidence,
+        )
+        try:
+            self.study_log.think(st.study_entry, st.thought.to_dict())
+        except Exception:
+            logging.getLogger("openrook.study_log").exception("Private thought status could not be stored")
+
+    def complete_pending_thought(self, *, entry_id: str | None = None) -> Thought | None:
+        """Write and attach the deferred private thought for the most recent chat turn.
+
+        Runs inside its own bounded ``inference_turn`` (thought allowance only,
+        never consuming the next turn's calls) while holding ``_thought_lock``
+        so concurrent callers wait for the same entry to finish cleanly. The
+        pending marker stays set until the result is written to the study log
+        (cleared in a ``finally`` inside the lock) so readers never skip the
+        wait and see an in-flight thought as ``not written``. A thought marked
+        discarded mid-call writes nothing when its call returns.
+        """
+        with self._thought_state_lock:
+            pending = self._pending_thought
+            if pending is None or pending.discarded or (entry_id is not None and pending.entry_id != entry_id):
+                return None
+        with self._thought_lock:
+            with self._thought_state_lock:
+                pending = self._pending_thought
+                if pending is None or pending.discarded or (entry_id is not None and pending.entry_id != entry_id):
+                    return None
+            started = time.perf_counter()
+            thought_calls: list[dict[str, Any]] = []
+            try:
+                try:
+                    if self._research_mode:
+                        thought = thought_not_due("research keeps its bounded calls")
+                    elif self._thought_writer is None:
+                        thought = thought_not_due("no thought writer")
+                    else:
+                        with inference_turn(
+                            thought_calls,
+                            research=False,
+                            max_calls=0,
+                            request_timeout_seconds=getattr(self._runtime_config, "llm_request_timeout_seconds", None),
+                            auxiliary_timeout_seconds=getattr(self._runtime_config, "llm_auxiliary_timeout_seconds", None),
+                            auxiliary_cooldown_seconds=getattr(self._runtime_config, "llm_auxiliary_cooldown_seconds", 30.0),
+                            thought_output_tokens=getattr(self._runtime_config, "llm_thought_max_output_tokens", None),
+                        ):
+                            thought = self._thought_writer(
+                                backend=self._llm_backend_fast,
+                                evidence=pending.evidence,
+                            )
+                except (ResearchBudgetExceeded, ResearchStudyLimit):
+                    raise
+                except Exception as error:
+                    with self._thought_state_lock:
+                        if pending.discarded:
+                            return None
+                    logging.getLogger("openrook.study_log").exception("Private thought failed")
+                    thought = thought_missing(type(error).__name__)
+                with self._thought_state_lock:
+                    if pending.discarded:
+                        return None
+                elapsed_ms = (time.perf_counter() - started) * 1000
+                try:
+                    self.study_log.think(pending.entry_id, thought.to_dict())
+                except Exception:
+                    logging.getLogger("openrook.study_log").exception("Private thought could not be stored")
+                if pending.turn_record is not None:
+                    pending.turn_record["thought"] = thought.to_dict()
+                    timings = dict(pending.turn_record.get("stage_timings_ms") or {})
+                    timings["private_thought"] = elapsed_ms
+                    pending.turn_record["stage_timings_ms"] = timings
+                    if thought_calls:
+                        pending.turn_record["llm_calls"] = [
+                            *list(pending.turn_record.get("llm_calls") or []),
+                            *thought_calls,
+                        ]
+                    with self._thought_state_lock:
+                        if pending.discarded:
+                            return None
+                    try:
+                        self.study_log.complete(pending.entry_id, pending.turn_record)
+                    except Exception:
+                        logging.getLogger("openrook.study_log").exception("Study entry thought update failed")
+                if pending.debug is not None:
+                    pending.debug.stage_timings_ms["private_thought"] = elapsed_ms
+                    if thought_calls:
+                        pending.debug.llm_calls = [
+                            *list(pending.debug.llm_calls or []),
+                            *thought_calls,
+                        ]
+                return thought
+            finally:
+                with self._thought_state_lock:
+                    if self._pending_thought is pending:
+                        self._pending_thought = None
 
     def _think(self, st: _TurnState, *, own_activity: bool, not_due: str = "") -> None:
         """The private thought of this moment, written from the frozen decision before anything is said.
@@ -2030,6 +2174,7 @@ class CognitivePipeline(OwnLifeMixin):
         except Exception:
             logging.getLogger("openrook.study_log").exception("Counterfactual failed")
             cf = {"available": False, "reason": "counterfactual failed"}
+        st.noise_changed_outcome = bool(cf.get("available") and cf.get("noise_changed_outcome"))
         try:
             st.study_entry = self.study_log.begin(
                 person=st.user_id, turn_id=st.turn_id, user_input=st.user_message,
@@ -2596,6 +2741,8 @@ class CognitivePipeline(OwnLifeMixin):
         pools held by the LLM backend and tool executor providers if they
         expose ``close()``.
         """
+        if not self._research_mode:
+            self.complete_pending_thought()
         if self._research_owner is not None:
             self._research_owner.detach(self)
         self.long_term.close()
@@ -2815,6 +2962,8 @@ class CognitivePipeline(OwnLifeMixin):
         """Digest and clear the session, reporting all memory records it saved."""
         if self._research_owner is not None and not self._research_in_transition:
             return self._research_owner.end_session(self, user_id)
+        if not self._research_mode:
+            self.complete_pending_thought()
         self._ensure_bound_user(user_id)
         result = digest_session(
             self.short_term,
@@ -2936,7 +3085,10 @@ class CognitivePipeline(OwnLifeMixin):
         second idle eviction digests only turns made since. The visible transcript and the reply ledger are put
         back, so the person who returns still finds the conversation. Research has its own episode lifecycle.
         """
-        if self._research_mode or self._research_owner is not None or not self.short_term.all():
+        if self._research_mode or self._research_owner is not None:
+            return None
+        self.complete_pending_thought()
+        if not self.short_term.all():
             return None
         history = list(self._conversation_history)
         replies = dict(self._assistant_replies)

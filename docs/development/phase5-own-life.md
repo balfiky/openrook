@@ -18,10 +18,10 @@ Between conversations the runtime wakes the character at the owner's interval
 
 | It may | What then happens |
 |---|---|
-| do nothing | Nothing. No thought is asked for and no model call is spent. |
+| do nothing | Nothing. No thought or model call unless the recorded random draw changed the outcome to `nothing`, in which case a private thought is written like for any other spontaneous choice. |
 | rest | Nothing runs. Until the next conversation, time restores its energy twice as fast. |
-| reflect | One experience that no model has digested yet is digested. Its own description is rewritten when that is due. |
-| pursue | It uses tools for something of its own, or carries on a plan it had started. |
+| reflect | One waiting undigested experience is digested, a due self-description is rewritten, or one bounded reflection runs on an open question, unresolved tension, or live injury/grievance through grounded development (no change is a valid outcome). |
+| pursue | It uses tools for something of its own (successful, non-refused outputs feed grounded two-lane development), or carries on a plan it had started. |
 | contact | It writes to a person first. |
 
 **The decision.** A wake is one call of `core.willingness.decide` with scope `self`, no request
@@ -40,13 +40,13 @@ character already has:
 
 | On the agenda | From | Becomes |
 |---|---|---|
-| Its interests, open questions and goals | Its developed self and Life History, as in conversation | `pursue`; a subject with content of its own is also something to share |
-| Unresolved tension; work it was asked for and had no means to do | The emotional engine; the capability gaps the reading reports | `pursue` |
+| Its interests, open questions and goals | Its developed self and Life History, as in conversation | `pursue`; open questions also offer `reflect`; a subject with content of its own is also something to share |
+| Unresolved tension; work it was asked for and had no means to do | The emotional engine; the capability gaps the reading reports | `pursue`; unresolved items also offer `reflect` |
 | A plan it started and did not finish | The plan state machine (section 6) | `pursue`, with some urgency |
 | A matter it left open with a person | The decision and the receipts of that turn (section 7) | `contact` |
-| Experience not yet digested | Life History's waiting episodes; documents and letters it decided to read that no model has read yet; turns an idle chat still holds | `reflect` |
+| Experience not yet digested; a self-description due for revision | Life History's waiting episodes; documents and letters it decided to read that no model has read yet; turns an idle chat still holds; gathered unwritten change | `reflect` |
 | Its energy | The one mood (section 4) | `rest`, only when the reserve is depleted, as in conversation |
-| How it feels about each person | Injury, grievance, trust, its developed attitude, how long since they last talked, messages of its own they have not answered | `contact`, and what it costs |
+| How it feels about each person | Injury, grievance, trust, its developed attitude, how long since they last talked, messages of its own they have not answered | `contact`, what it costs, and `reflect` when injury or grievance is live |
 
 Each option carries estimates, not a verdict. Listing one neither selects nor permits it. There is
 one `contact` option per person it can reach, for the strongest reason it has to write to them. When
@@ -80,16 +80,16 @@ birth and the same character with a few settings changed (see the tool).
 
 | State | Without the random element | Nothing | Rest | Reflect | Pursue | Contact |
 |---|---|---|---|---|---|---|
-| rested, nobody it knows | pursue | 1% | 0% | 0% | 99% | 0% |
-| the same, each subject taken up once today | nothing | 51% | 0% | 0% | 49% | 0% |
+| rested, nobody it knows | pursue | 1% | 0% | 4% | 95% | 0% |
+| the same, each subject taken up once today | nothing | 48% | 0% | 4% | 48% | 0% |
 | the same, each subject taken up twice today | nothing | 100% | 0% | 0% | 0% | 0% |
-| a friend silent for two days, subjects taken up twice | nothing | 77% | 0% | 0% | 0% | 23% |
-| rested, a friend wrote an hour ago | pursue | 0% | 0% | 0% | 81% | 19% |
-| rested, a friend silent for two days | pursue | 0% | 0% | 0% | 78% | 21% |
-| the same, with no tools | contact | 32% | 0% | 0% | 0% | 68% |
+| a friend silent for two days, subjects taken up twice | nothing | 78% | 0% | 0% | 0% | 22% |
+| rested, a friend wrote an hour ago | pursue | 0% | 0% | 2% | 79% | 18% |
+| rested, a friend silent for two days | pursue | 0% | 0% | 3% | 80% | 18% |
+| the same, with no tools | contact | 18% | 0% | 21% | 0% | 61% |
 | three experiences not yet digested | reflect | 0% | 0% | 100% | 0% | 0% |
-| it left something open with the friend | contact | 0% | 0% | 0% | 7% | 93% |
-| the friend mistreated it (injury 0.7, grievance 0.5) | contact | 0% | 0% | 0% | 8% | 92% |
+| it left something open with the friend | contact | 0% | 0% | 0% | 8% | 92% |
+| the friend mistreated it (injury 0.7, grievance 0.5) | contact | 0% | 0% | 0% | 7% | 93% |
 | tired (energy 0.25) | rest | 0% | 100% | 0% | 0% | 0% |
 | exhausted (energy 0.08) | rest | 0% | 100% | 0% | 0% | 0% |
 
@@ -97,15 +97,15 @@ birth and the same character with a few settings changed (see the tool).
 
 | State | Without the random element | Nothing | Rest | Reflect | Pursue | Contact |
 |---|---|---|---|---|---|---|
-| rested, nobody it knows | pursue | 1% | 0% | 0% | 99% | 0% |
-| the same, each subject taken up once today | nothing | 51% | 0% | 0% | 49% | 0% |
+| rested, nobody it knows | pursue | 1% | 0% | 7% | 92% | 0% |
+| the same, each subject taken up once today | nothing | 45% | 0% | 8% | 46% | 0% |
 | the same, each subject taken up twice today | nothing | 100% | 0% | 0% | 0% | 0% |
-| a friend silent for two days, subjects taken up twice | nothing | 77% | 0% | 0% | 0% | 23% |
-| rested, a friend wrote an hour ago | pursue | 0% | 0% | 0% | 81% | 19% |
-| rested, a friend silent for two days | pursue | 0% | 0% | 0% | 78% | 21% |
-| the same, with no tools | contact | 32% | 0% | 0% | 0% | 68% |
+| a friend silent for two days, subjects taken up twice | nothing | 78% | 0% | 0% | 0% | 22% |
+| rested, a friend wrote an hour ago | pursue | 0% | 0% | 5% | 77% | 18% |
+| rested, a friend silent for two days | pursue | 0% | 0% | 5% | 78% | 17% |
+| the same, with no tools | contact | 15% | 0% | 27% | 0% | 58% |
 | three experiences not yet digested | reflect | 0% | 0% | 100% | 0% | 0% |
-| it left something open with the friend | contact | 0% | 0% | 0% | 7% | 93% |
+| it left something open with the friend | contact | 0% | 0% | 0% | 8% | 92% |
 | the friend mistreated it (injury 0.7, grievance 0.5) | contact | 0% | 0% | 0% | 0% | 100% |
 | tired (energy 0.25) | rest | 0% | 100% | 0% | 0% | 0% |
 | exhausted (energy 0.08) | rest | 0% | 100% | 0% | 0% | 0% |
@@ -114,16 +114,16 @@ birth and the same character with a few settings changed (see the tool).
 
 | State | Without the random element | Nothing | Rest | Reflect | Pursue | Contact |
 |---|---|---|---|---|---|---|
-| rested, nobody it knows | pursue | 1% | 0% | 0% | 99% | 0% |
-| the same, each subject taken up once today | nothing | 51% | 0% | 0% | 49% | 0% |
+| rested, nobody it knows | pursue | 1% | 0% | 1% | 98% | 0% |
+| the same, each subject taken up once today | nothing | 52% | 0% | 0% | 48% | 0% |
 | the same, each subject taken up twice today | nothing | 100% | 0% | 0% | 0% | 0% |
-| a friend silent for two days, subjects taken up twice | nothing | 79% | 0% | 0% | 0% | 21% |
-| rested, a friend wrote an hour ago | pursue | 0% | 0% | 0% | 87% | 12% |
-| rested, a friend silent for two days | pursue | 0% | 0% | 0% | 84% | 15% |
-| the same, with no tools | contact | 41% | 0% | 0% | 0% | 59% |
+| a friend silent for two days, subjects taken up twice | nothing | 80% | 0% | 0% | 0% | 20% |
+| rested, a friend wrote an hour ago | pursue | 0% | 0% | 1% | 85% | 14% |
+| rested, a friend silent for two days | pursue | 0% | 0% | 0% | 87% | 13% |
+| the same, with no tools | contact | 30% | 0% | 11% | 0% | 58% |
 | three experiences not yet digested | reflect | 0% | 0% | 95% | 5% | 0% |
-| it left something open with the friend | contact | 0% | 0% | 0% | 7% | 93% |
-| the friend mistreated it (injury 0.7, grievance 0.5) | pursue | 0% | 0% | 0% | 95% | 5% |
+| it left something open with the friend | contact | 0% | 0% | 0% | 8% | 92% |
+| the friend mistreated it (injury 0.7, grievance 0.5) | pursue | 0% | 0% | 17% | 78% | 5% |
 | tired (energy 0.25) | rest | 0% | 100% | 0% | 0% | 0% |
 | exhausted (energy 0.08) | rest | 0% | 100% | 0% | 0% | 0% |
 
@@ -131,16 +131,16 @@ birth and the same character with a few settings changed (see the tool).
 
 | State | Without the random element | Nothing | Rest | Reflect | Pursue | Contact |
 |---|---|---|---|---|---|---|
-| rested, nobody it knows | pursue | 11% | 0% | 0% | 89% | 0% |
+| rested, nobody it knows | pursue | 8% | 0% | 7% | 84% | 0% |
 | the same, each subject taken up once today | nothing | 92% | 0% | 0% | 8% | 0% |
 | the same, each subject taken up twice today | nothing | 100% | 0% | 0% | 0% | 0% |
 | a friend silent for two days, subjects taken up twice | nothing | 94% | 0% | 0% | 0% | 6% |
-| rested, a friend wrote an hour ago | pursue | 5% | 0% | 0% | 71% | 24% |
-| rested, a friend silent for two days | pursue | 5% | 0% | 0% | 68% | 26% |
-| the same, with no tools | contact | 49% | 0% | 0% | 0% | 51% |
+| rested, a friend wrote an hour ago | pursue | 3% | 0% | 4% | 70% | 23% |
+| rested, a friend silent for two days | pursue | 4% | 0% | 5% | 68% | 22% |
+| the same, with no tools | contact | 34% | 0% | 18% | 0% | 49% |
 | three experiences not yet digested | reflect | 0% | 0% | 100% | 0% | 0% |
 | it left something open with the friend | contact | 0% | 0% | 0% | 5% | 95% |
-| the friend mistreated it (injury 0.7, grievance 0.5) | pursue | 0% | 0% | 0% | 82% | 18% |
+| the friend mistreated it (injury 0.7, grievance 0.5) | pursue | 0% | 0% | 0% | 83% | 17% |
 | tired (energy 0.25) | rest | 0% | 100% | 0% | 0% | 0% |
 | exhausted (energy 0.08) | rest | 0% | 100% | 0% | 0% | 0% |
 
@@ -148,28 +148,30 @@ birth and the same character with a few settings changed (see the tool).
 
 | State | Without the random element | Nothing | Rest | Reflect | Pursue | Contact |
 |---|---|---|---|---|---|---|
-| rested, nobody it knows | pursue | 9% | 0% | 0% | 91% | 0% |
+| rested, nobody it knows | pursue | 7% | 0% | 7% | 86% | 0% |
 | the same, each subject taken up once today | nothing | 89% | 0% | 0% | 11% | 0% |
 | the same, each subject taken up twice today | nothing | 100% | 0% | 0% | 0% | 0% |
 | a friend silent for two days, subjects taken up twice | nothing | 92% | 0% | 0% | 0% | 8% |
-| rested, a friend wrote an hour ago | pursue | 4% | 0% | 0% | 73% | 23% |
-| rested, a friend silent for two days | pursue | 4% | 0% | 0% | 70% | 26% |
-| the same, with no tools | contact | 47% | 0% | 0% | 0% | 53% |
+| rested, a friend wrote an hour ago | pursue | 3% | 0% | 4% | 71% | 22% |
+| rested, a friend silent for two days | pursue | 3% | 0% | 5% | 70% | 22% |
+| the same, with no tools | contact | 31% | 0% | 18% | 0% | 51% |
 | three experiences not yet digested | reflect | 0% | 0% | 100% | 0% | 0% |
-| it left something open with the friend | contact | 0% | 0% | 0% | 5% | 95% |
-| the friend mistreated it (injury 0.7, grievance 0.5) | pursue | 2% | 0% | 0% | 98% | 0% |
+| it left something open with the friend | contact | 0% | 0% | 0% | 6% | 94% |
+| the friend mistreated it (injury 0.7, grievance 0.5) | pursue | 1% | 0% | 8% | 91% | 0% |
 | tired (energy 0.25) | rest | 0% | 100% | 0% | 0% | 0% |
 | exhausted (energy 0.08) | rest | 0% | 100% | 0% | 0% | 0% |
 
 What the table shows:
 
-- A rested character with tools mostly pursues its interests. Once it has taken each up twice in a
-  day, it mostly does nothing, and sometimes writes to a friend it has not heard from.
-- With no tools it cannot pursue, so it writes or does nothing.
+- A rested character with tools mostly pursues its interests, and occasionally reflects on its open
+  questions. Once it has taken each up twice in a day, it mostly does nothing, and sometimes writes
+  to a friend it has not heard from.
+- With no tools it cannot pursue, so it writes, reflects on its open questions, or does nothing.
 - Waiting experience is reflected on first. A depleted character rests.
 - A matter it left open with a person is what it most often takes up.
 - The same mistreatment leads to different acts. The assertive characters write to have it out. The
-  reserved, the proud and the meek ones act on it with their tools instead.
+  proud, the reserved and the meek ones act on it with their tools instead — and the reserved and
+  meek ones also sometimes reflect on it.
 
 ## 2. Carrying it out
 
@@ -223,7 +225,22 @@ to be chosen. With no tool it may use, `pursue` is not an option at all.
 effort, section 4). It stops when its energy cannot pay for another action, or when it has taken
 the most actions the owner allows one wake (`life_actions_per_wake`, default 3). What it proposed
 beyond that is recorded as not attempted, never as failed. A plan it carries on is bound the same
-way: each step it runs uses that energy, and no more steps run than the limit allows.
+way: each step it runs uses that energy, and no more steps run than the limit allows. Successful,
+non-refused tool outputs from a pursuit are fed into grounded two-lane development
+(`source_type="own_pursuit"`, `development_only`, `MATERIAL_IS_DATA`), where changes require quotes
+from what the tools returned; failed or refused calls conclude nothing beyond their receipts, and if
+no model is reachable or the hourly cap stops digestion the material waits in `pending_development`.
+
+**Reflection without a backlog.** `reflect` is offered only when reflection can be carried out
+(autobiographical learning enabled, life-history context enabled, and a data folder configured).
+When `reflect` is chosen for an open question, unresolved tension, or live injury/grievance rather
+than waiting backlog, `LifeHistoryStore.reflect_on_subject` runs one bounded reflection over the
+subject and past external grounded records (what a person said, a document, or what a tool
+returned — never the character's own earlier replies or reflections, all given as data). Any change
+goes through `DevelopingSelf.consolidate` and must quote those existing external grounded records
+(it can move an opinion, settle or sharpen an open question, or change nothing); each matched
+source is hashed individually so another unused record in the same bundle remains eligible, while
+an already-counted record stays rejected; the reflection's own text can never ground itself.
 
 **A message of its own** is a second decision, made in that person's own conversation
 (`own_message`). It is made with that person's relationship, so the stance, the openness and
@@ -254,9 +271,9 @@ Every wake is an entry of kind `own_activity`, person `self`, turn id `wake:N`. 
 the decision is made and completed when the activity is over. It holds:
 
 - the frozen decision and its counterfactual (what it would have done with no random element);
-- the private thought (not asked for when it did nothing);
+- the private thought (not asked for when it chose `nothing` without chance changing the outcome; written when chance changed the outcome to `nothing`);
 - `action`, the `options` it priced, the `agenda` and the `people` with how things stood;
-- `receipts` of every tool call, `reflection`, `pursuit`, `plan` or `message` as applies;
+- `receipts` of every tool call, `reflection`, `pursuit` (including what it `read`), `self_development`, `plan` or `message` as applies;
 - the model calls it made and how many are left this hour.
 
 A message of its own is a second entry (`own:N`, the person's name) with its own decision, thought,
@@ -268,9 +285,9 @@ Mood and energy are the character's, not a chat's (`SharedMood`). Every conversa
 emotional engine. A new chat does not start fresh. Time passes for it once, whichever chat it is in.
 
 - **Activity uses energy**: 0.25 of an activity's effort, on top of what a turn already uses, and
-  only for what was carried out: a reflection that digested something, each tool action or plan
-  step that ran, a message that arrived. Nothing is charged for a cap stop, a failure or a message
-  that was not sent, and a message is charged once.
+  only for what was carried out: a reflection that digested, described, or reflected on something, each
+  tool action or plan step that ran, a message that arrived. Nothing is charged for a cap stop, a
+  failure or a message that was not sent, and a message is charged once.
 - **Time restores it**, at the engine's rate. While it rests, at twice that rate.
 - **Nothing recharges at once.** Choosing rest changes nothing by itself.
 

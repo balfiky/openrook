@@ -10,6 +10,7 @@ from dataclasses import dataclass, field
 
 import httpx
 
+from pipeline.pending_thought import schedule_session_thought
 from runtime.debug.explain import explain_turn
 from runtime.debug.mental_state import (
     bar as _bar,
@@ -278,6 +279,7 @@ class TelegramChannel:
         self, user_id: str, chat_id: int, text: str,
     ) -> None:
         typing_task = asyncio.create_task(self._typing_loop(chat_id))
+        session_key = f"telegram:{user_id}:{chat_id}"
         try:
             response = await self._manager.handle_message(
                 "telegram", user_id, str(chat_id), text,
@@ -296,6 +298,7 @@ class TelegramChannel:
                 message = "[error] Something went wrong."
             await self._client.send_message(chat_id, message)
         finally:
+            await schedule_session_thought(self._manager, session_key)
             typing_task.cancel()
             try:
                 await typing_task

@@ -472,6 +472,7 @@
   "proposition",
   "reasons",
   "reworded",
+  "strengthened",
   "style",
   "subject",
   "support",
@@ -502,6 +503,8 @@
   "observed_outcome",
   "opinions",
   "preferences",
+  "questions_updated",
+  "quoted",
   "record",
   "record_id",
   "rejected",
@@ -651,5 +654,9 @@
   "not_asked",
   "offered",
   "used"
+ ],
+ "core/character_vector.py::is_undigested_experience": [
+  "high",
+  "undigested"
  ]
 }
