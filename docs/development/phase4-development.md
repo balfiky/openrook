@@ -24,17 +24,23 @@ what the character should come to think.
 - An interest, opinion, taste, attitude or tendency that does not exist cannot be weakened; that item
   is rejected.
 
-**Slow lane:** values, traits, temperament (the four dispositions), drive baselines. A change needs
-more than 1.0 evidence weight, at most 0.6 from one sitting, so at least two separate sittings, and
-one step is at most 0.03. Temperament is authored: a digest can move a disposition the character has,
-not add a new one.
+**Slow lane:** values, traits, temperament and drive baselines. At zero resonance a change needs
+more than 1.0 evidence weight, at most 0.6 from one sitting, and one step is at most 0.03.
+[Round G1](round-g1-learning.md) uses each proposal's verified ties to raise the gate sum and the
+step cap according to resonance and open-mindedness. The gate still needs a sum above 1.0. The
+absolute cap is 0.15. Two dampers from state limit what resonance adds to a core number: a source
+that already enlarged a step on that number is felt less on it until it fades (habituation: a full
+0.15 step makes the level 1.0, and it halves every 3 days of wall time), and the resonance part of
+the gate sum and of the cap is multiplied by `1 - d / 0.30` for a step away from the authored
+birth value (`d` is the distance from birth; a step toward birth is not resisted), so resonance
+alone never carries a core number more than 0.30 from birth. A digest can move a disposition the character was born with.
 
 | | Fast lane | Slow lane |
 |---|---|---|
-| Sittings needed before anything changes | 1 | 2 (evidence weight above 1.0, at most 0.6 from one) |
-| First step | 0.25 x certainty (not created at 0.05 or below) | at most 0.03 |
-| Each further sitting for it | 0.35 x certainty x (what is left to 1.0) | at most 0.03 |
-| One sitting against it | minus 0.30 x certainty x (1 - standing) | at most minus 0.03 (also needs two) |
+| Sittings needed before anything changes | 1 | 2 at zero resonance, 1 if resonance gets it above 1.0 |
+| First step | 0.25 x certainty (not created at 0.05 or below) | cap starts at 0.03, rises up to 0.15 (less when used to the source, or 0.30 from birth) |
+| Each further sitting for it | 0.35 x certainty x (what is left to 1.0) | same cap rule |
+| One sitting against it | minus 0.30 x certainty x (1 - standing) | same gate and cap rule |
 | Removal | at 0.05 or below | never (a number stays a number) |
 | What one sitting can do to one record | one step for it and one against it | the same |
 
@@ -48,8 +54,8 @@ or read from a file. A sitting counts once for a record and once against it. Mor
 conversation (the next two-turn batch, the same person saying it again, five documents handed over in
 one chat) is the same sitting and is recorded as `sitting_already_counted`.
 
-So one sitting can create a tentative record, and it can dent an established one. It cannot
-strengthen a record past tentative, move a slow number, or remove an established record.
+One sitting can create a tentative record or dent an established one. A slow number can move in
+one sitting when the proposal's resonance helps it clear the gate.
 
 Where the sitting comes from: the pipeline names it (`session:<episode id>`, kept across a restart,
 new after the session ends). Learning intake during a chat carries that chat's sitting. Material
@@ -229,9 +235,9 @@ vocabulary.
 The birth description and boundaries are kept unchanged in the birth record. The current ones are part
 of the developing self and are what every later turn uses.
 
-- Every accepted change adds to a running total: a fast change adds its size, a slow step adds 0.25.
-  One sitting adds at most 1.0, and a removal counts what was actually taken, so no single sitting
-  can bring a rewrite about.
+- Every accepted change adds to a running total. A fast change adds its size. A slow step up to
+  0.03 adds 0.25 and larger steps count in proportion to their size. One sitting adds at most
+  1.0, and a removal counts what was actually taken.
 - When the total reaches 2.0 the character describes itself again.
 - The write uses one counted optional model call: after delivery on a turn that digests nothing, or
   at a session's end. The model is given, as data, the birth text, the current text, the developed
@@ -300,7 +306,9 @@ the reworded protocol is for the next live check.
   digest's judgement. A wrong answer moves a record by one bounded step per sitting.
 - A person who comes back in many separate conversations, with a digest that agrees each time, does
   change the character. That is development, not an attack the runtime can tell apart.
-- A slow step is still up to 0.03 per sitting, as before.
+- A slow step can move up to 0.15 per experience. With no resonance its cap is 0.03. The same source
+  cannot enlarge the same number again and again (habituation), and resonance alone cannot carry a
+  number more than 0.30 from how it was authored (elasticity).
 - The old life-history path (`theme_signatures`, `consolidate_themes`, `_detect_drive_gaps`,
   `revise_beliefs_against_evidence`, unquoted `beliefs` and `future_behavior` ingest writes, and the
   daily question quota) has been removed from the normal app (kept isolated in

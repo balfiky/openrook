@@ -38,7 +38,7 @@ questions and weights for later agenda selection.
 ## Development
 
 > **Changed in Phase 4** ([development that fits the goal](phase4-development.md)). The evidence
-> rule below (more than 1.0 evidence mass from two experiences, at most 0.03 a step) now applies to
+> rule below now applies to
 > the slow lane only: values, traits, dispositions and drive baselines. Opinions, interests, tastes,
 > attitudes and style form from one grounded experience. A repeat is matched by the id the digest
 > answers with, not by reusing wording, so the "tentative candidates" paragraph no longer applies.
@@ -65,12 +65,18 @@ candidate's stable topic, proposition or question lets distinct encounters
 corroborate one interpretation despite variation in the source wording. They
 remain hypotheses and never enter generation as established personality.
 
-Each intake supplies at most 0.6 evidence mass per facet. Consolidation needs more
-than 1.0 from at least two distinct experiences. Duplicate material and duplicate
+Each intake supplies at most 0.6 evidence mass per facet. Slow consolidation
+without resonance needs more than 1.0 from at least two distinct experiences and
+moves at most 0.03 at a time. [Round G1](round-g1-learning.md) adds resonance
+from verified ties and open-mindedness to the slow gate and raises the cap up to
+0.15 in ordinary mode; a source that already enlarged a step on that number is felt
+less on it until it fades (habituation, half-life 3 days of wall time), and what
+resonance adds shrinks to nothing as the number moves 0.30 away from its authored
+value (a step back toward it is not resisted). Duplicate material and duplicate
 quotes cannot become independent evidence through changed titles or occurrence
 IDs. Occurrence deduplication prevents reapplying an episode. These are evidence
-requirements, not behavioral targets. Confidence scales accumulation and speed;
-numeric changes are bounded to 0.03 per experience and stay in valid ranges.
+requirements for the evidence. Confidence scales accumulation and speed, and
+numeric changes stay in valid ranges.
 Learning moves drive baselines and current values; metabolism cannot restore a
 developer's fixed personality baseline.
 

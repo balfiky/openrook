@@ -150,15 +150,16 @@ def _decide_and_read(pipeline: Any, user_id: str, offer: dict[str, Any], config:
                                         **({"skill_id": skill_id} if skill_id else {})},
                               "relationship": which}
     result: dict[str, Any] = {"offer_id": offer["id"], **summary}
-    with LifeHistoryStore(config) as store:
+    reach = pipeline._learning_context(include_relationship=known)
+    with LifeHistoryStore(config, reach=reach) as store:
         if not chosen.granted:
             store.record_offer_decision(offer["id"], {**summary, "decided": "declined", "at": time.time()})
             debug.delivery_outcome = "declined"
             result["decided"] = "declined"
         else:
-            backend = SimpleNamespace(generate=lambda system, user: generate(
+            backend = SimpleNamespace(backend=pipeline._llm_backend, generate=lambda system, user: generate(
                 pipeline._llm_backend, "document_reading", system, user, optional=True))
-            read = store.read_offer(offer["id"], llm_client=backend)
+            read = store.read_offer(offer["id"], llm_client=backend, source_person=reach.source_person)
             development = read.get("development") or {}
             store.record_offer_decision(offer["id"], {**summary, "decided": "read", "at": time.time(), "read": read["read"],
                                                       "status": read["status"],

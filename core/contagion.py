@@ -17,6 +17,11 @@ class _LLMBackend(Protocol):
     def generate(self, system_prompt: str, user_message: str) -> str: ...
 
 
+def tone_coupling(calm: float, trust: float) -> float:
+    """How strongly a live speaker's tone pulls the character's mood per unit of intensity."""
+    return (1 - calm) * trust
+
+
 def neutral_tone() -> DetectedEmotion:
     """Unknown tone: mid arousal and valence, no intensity, no confidence in a reading."""
     return DetectedEmotion(arousal=0.5, valence=0.5, certainty=0.5, intensity=0.0)

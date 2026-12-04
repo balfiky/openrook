@@ -821,6 +821,15 @@ def _clear_own_life_store(cfg, target: _WipeTarget) -> dict[str, int]:
     return LifeStore(own_life_path(cfg.data_dir)).forget_person(target.rel_key)
 
 
+def _clear_learning_reach_store(cfg, target: _WipeTarget) -> dict[str, int]:
+    from runtime.life_history import LifeHistoryStore, life_history_db_path
+
+    if not os.path.exists(life_history_db_path(cfg)) or cfg.research_mode:
+        return {"ties_removed": 0, "cycles_removed": 0}
+    with LifeHistoryStore(cfg) as store:
+        return store.scrub_learning_person(target.rel_key)
+
+
 def _clear_plans_store(cfg, target: _WipeTarget) -> int:
     """Remove this person's stored plans from the character's agenda."""
     from runtime.own_life import LifeStore, own_life_path
@@ -880,6 +889,7 @@ def _clear_user_dir_store(_cfg, target: _WipeTarget) -> bool:
 # under the per-user lock, reports failures without swallowing them, and lets
 # a repeated wipe finish what failed.
 _WIPE_STORES: tuple[tuple[str, Callable[[Any, _WipeTarget], Any]], ...] = (
+    ("learning_reach", _clear_learning_reach_store),
     ("study_log", _clear_study_log_store),
     ("pending_development", _clear_pending_development_store),
     ("own_life", _clear_own_life_store),

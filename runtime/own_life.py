@@ -38,7 +38,10 @@ from core.clock import clock as time
 from core.clock import identifiers as uuid
 from core.emotional_engine import EmotionalEngine
 from core.inference import CallCapReached, call_gate, inference_turn
-from core.own_life import BACKLOG, ENERGY_USE, REST_RECOVERY, Matter, Person, matter_of, sated, settle
+from core.own_life import (
+    BACKLOG, ENERGY_USE, REST_RECOVERY, Matter, Person, latest_by_relationship, matter_of, sated, settle,
+    settled_dynamics,
+)
 from core.types import TaskPlan, TaskStatus, TaskStep, ToolObservation, ToolResult, UnresolvedItem
 from core.willingness import DecisionState, Personality, RelationshipDynamics
 from pipeline.own_life import CAP_STOPPED
@@ -745,6 +748,16 @@ class SharedMood:
             except Exception:
                 log.exception("Shared mood could not be saved")
 
+    def feel_reading(self, tone: dict, resonance: float) -> dict:
+        """Let time pass on the shared clock, then feel and save what was read."""
+        from runtime.learning_reach import move_mood
+
+        with self._lock:
+            self.advance(talking=False)
+            mood = move_mood(self.engine, tone, resonance)
+            self.save()
+            return mood
+
 
 class OwnLife:
     """The life loop of one character. See the module text."""
@@ -937,11 +950,7 @@ class OwnLife:
                 self.remember(session_key, session.rel_key, session.pipeline)
         records.update({record["key"]: record for record in self.store.people()})
         # One person can have several chats; the one last used is where they are reached.
-        latest: dict[str, dict] = {}
-        for record in records.values():
-            known = latest.get(record["rel_key"])
-            if known is None or record.get("last_exchange_at", 0) >= known.get("last_exchange_at", 0):
-                latest[record["rel_key"]] = record
+        latest = latest_by_relationship(list(records.values()))
         # When an owner Telegram chat is configured, the owner can be reached from day one
         # without having chatted first. Whether it ever writes is still decided as before.
         owner_chat_id = str(getattr(self.config, "owner_chat_id", "") or "").strip()
@@ -960,16 +969,10 @@ class OwnLife:
                     "matters": [],
                 }
         state = DecisionState()
-        try:
-            neutral = Personality.from_soul(self._life_pipeline().soul)   # how fast it lets go is its own
-        except Exception:
-            neutral = Personality()
+        neutral = self._relationship_personality()
         people, matters = [], []
         for record in latest.values():
-            try:
-                dynamics = settle(RelationshipDynamics.from_dict(record.get("dynamics")), neutral, state, now)
-            except (ValueError, TypeError):
-                dynamics = RelationshipDynamics()
+            dynamics = settled_dynamics(record, neutral, state, now)
             people.append(Person(record["key"], record["user_id"], dynamics, float(record.get("trust", 0.5)),
                                  absence=max(0.0, now - float(record.get("last_exchange_at") or now)),
                                  unanswered=int(record.get("unanswered") or 0),
@@ -980,6 +983,20 @@ class OwnLife:
                 except (TypeError, ValueError):
                     continue
         return tuple(people), tuple(matters), latest
+
+    def _relationship_personality(self) -> Personality:
+        """The developed personality used to settle relationship state at a wake."""
+        from config.loader import get_config
+        from runtime.life_history import LifeHistoryStore, life_history_db_path
+
+        try:
+            if os.path.exists(life_history_db_path(self.config)):
+                with LifeHistoryStore(self.config, read_only=True) as history:
+                    state = history.effective_self()
+                return Personality.from_self(state)
+            return Personality.from_soul(get_config().soul)
+        except Exception:
+            return Personality()
 
     def waiting_experience(self, records: dict[str, dict]) -> tuple[Matter, ...]:
         """Experience no model has digested yet: episodes Life History holds, and turns idle conversations hold."""

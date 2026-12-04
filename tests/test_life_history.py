@@ -67,6 +67,7 @@ def _drive_digest_payload(delta: float) -> str:
         "confidence": 0.8
       }}],
       "self_trait_changes": [],
+      "self_updates": [],
       "future_behavior": []
     }}
     """
@@ -337,6 +338,7 @@ def test_llm_digest_output_is_not_supplemented_by_heuristic_drives(tmp_path):
             "confidence": 0.8
           }],
           "drive_changes": [],
+          "self_updates": [],
           "self_trait_changes": [],
           "future_behavior": []
         }

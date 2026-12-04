@@ -114,7 +114,7 @@ from core.character_vector import (
     format_character_vector_prompt,
 )
 from core.pipeline_features import PipelineFeatures
-from core.contagion import neutral_tone
+from core.contagion import neutral_tone, tone_coupling
 from core.profiles.base import ProfileStore
 from core.profiles.person import PersonProfileManager
 from core.profiles.self_model import SelfProfileManager, SELF_ENTITY_ID
@@ -971,7 +971,7 @@ class CognitivePipeline(OwnLifeMixin):
             debug.detected_emotion = detected
             # Personality-dependent coupling, in proportion to how strongly the
             # speaker expresses the tone: a flat message transmits nothing.
-            susceptibility = (1 - st.developing_self["traits"].get("calm", 0.0)) * person.trust
+            susceptibility = tone_coupling(st.developing_self["traits"].get("calm", 0.0), person.trust)
             self.engine.apply_contagion(detected.arousal, detected.valence, susceptibility * detected.intensity)
         appraisal = appraise_with_life_history(
             base_appraisal,
@@ -2203,7 +2203,7 @@ class CognitivePipeline(OwnLifeMixin):
         operands = dict(component.requested_arguments)
         request = learning_request(url=operands.get("url", ""), message=st.user_message,
                                    asked_in=component.source_span)
-        with granted_learning(request, sitting=self._sitting()["sitting"]):
+        with granted_learning(request, sitting=self._sitting()["sitting"], reach=self._learning_context()):
             receipt = self._component_executor(component, st.user_id, self._llm_backend_fast)
         if receipt is None:
             receipt = ToolResult(LEARNING, False, "", metadata={"execution_started": False},
@@ -3117,7 +3117,7 @@ class CognitivePipeline(OwnLifeMixin):
                 optional_backend = (
                     None
                     if self._llm_backend is None
-                    else SimpleNamespace(generate=lambda system, user: generate(
+                    else SimpleNamespace(backend=self._llm_backend, generate=lambda system, user: generate(
                         self._llm_backend, "session_digestion", system, user, optional=True))
                 )
                 self.digest_pending_sessions(llm_client=optional_backend, limit=1)
@@ -4772,7 +4772,7 @@ class CognitivePipeline(OwnLifeMixin):
                     ep["episode_id"]
                     for ep in self.long_term.list_pending_sessions(status="waiting", queue_order=True)
                 ]
-                with LifeHistoryStore(self._runtime_config) as store:
+                with LifeHistoryStore(self._runtime_config, reach=self._learning_context()) as store:
                     for ep_id in digested_ids:
                         store.clear_pending_session_digest(ep_id)
                     for ep_id, prev in before.items():
@@ -4790,6 +4790,13 @@ class CognitivePipeline(OwnLifeMixin):
                             )
                         elif before_order and ep_id == before_order[0] and after_order != before_order:
                             store.defer_pending_session_digest(ep_id)
+                    if digested_ids and remaining_calls():
+                        # The summary retry can also study the saved transcript if no
+                        # grounded checkpoint had covered it before the session ended.
+                        store.digest_pending_development(
+                            client, limit=len(digested_ids), only={f"autobiography:{ep_id}" for ep_id in digested_ids})
+            except (ResearchBudgetExceeded, ResearchStudyLimit, CallCapReached):
+                raise
             except Exception as exc:
                 log.warning("Could not sync pending session mirror: %s", exc)
         return [res for _, res in digested]
@@ -4878,7 +4885,7 @@ class CognitivePipeline(OwnLifeMixin):
                                     request_timeout_seconds=getattr(self._runtime_config, "llm_request_timeout_seconds", None),
                                     auxiliary_timeout_seconds=getattr(self._runtime_config, "llm_auxiliary_timeout_seconds", None),
                                     auxiliary_cooldown_seconds=getattr(self._runtime_config, "llm_auxiliary_cooldown_seconds", 30.0)):
-                    backend = SimpleNamespace(generate=lambda system, user: generate(
+                    backend = SimpleNamespace(backend=self._llm_backend, generate=lambda system, user: generate(
                         self._llm_backend, "self_development", system, user, optional=True))
                     development = self._maybe_ingest_autobiography(result, user_id, backend)
                     if development is not None:
@@ -4973,38 +4980,34 @@ class CognitivePipeline(OwnLifeMixin):
         if self._development_checkpointed:
             return None
         summary = (result.summary or "").strip()
-        if not summary or not self._is_session_salient(result):
+        if not (result.pending and not self._research_mode) and (not summary or not self._is_session_salient(result)):
             return None
         from runtime.life_history import LifeHistoryStore
-        agent_name = self.soul.name
         arc = result.emotional_arc_label or "a conversation"
-        with LifeHistoryStore(self._runtime_config) as store:
-            return store.ingest_external_text(
-                title=f"Lived experience with {user_id}: {arc}"[:180],
-                text=json.dumps({"session_summary": summary,
-                    "dialogue": [
-                        {"role": m["role"], "content": m["content"]}
-                        for m in self._conversation_history[-40:]
-                        if not m.get("not_chosen")
-                    ],
-                    "observed_state": self.engine.snapshot(),
-                    "summary_is_interpretation": True,
-                    "assistant_dialogue_is_expression_not_independent_self_evidence": True}, ensure_ascii=False),
-                source_type="conversation_learning_text",
-                source_ref=f"session:{user_id}",
-                participants=[agent_name, user_id],
-                llm_client=backend,
-                metadata={
-                    "input_mode": "autobiographical",
-                    "development_only": True,
-                    "occurrence_id": f"autobiography:{self._episode_id}",
-                    **self._sitting(),
-                    "arc": arc,
-                    "peak_intensity": round(result.peak_intensity, 3),
-                    "trust_delta": round(result.trust_delta, 3),
-                    "topics": result.topics[:8],
-                },
-            ).get("development")
+        reach = self._learning_context()
+        dialogue = [{"role": m["role"], "content": m["content"]}
+                    for m in self._conversation_history[-40:] if not m.get("not_chosen")]
+        material = {
+            "title": f"Lived experience with {user_id}: {arc}"[:180],
+            "text": json.dumps({"session_summary": summary, "dialogue": dialogue,
+                "observed_state": self.engine.snapshot(), "summary_is_interpretation": True,
+                "assistant_dialogue_is_expression_not_independent_self_evidence": True}, ensure_ascii=False),
+            "source_type": "conversation_learning_text",
+            "source_ref": f"session:{user_id}",
+            "participants": [self.soul.name, user_id],
+            "metadata": {"input_mode": "autobiographical", "development_only": True,
+                "occurrence_id": f"autobiography:{self._episode_id}", **self._sitting(),
+                "arc": arc, "peak_intensity": round(result.peak_intensity, 3),
+                "trust_delta": round(result.trust_delta, 3), "topics": result.topics[:8]},
+        }
+        with LifeHistoryStore(self._runtime_config, reach=reach) as store:
+            if result.pending:
+                if not any(item["role"] == "user" for item in dialogue):
+                    return None
+                if reach and reach.source_person:
+                    material["metadata"]["source_person"] = reach.source_person
+                return store.hold_pending_development(**material, reason=result.pending_reason)
+            return store.ingest_external_text(**material, llm_client=backend).get("development")
 
     def _record_live_development(self, st: _TurnState) -> None:
         """Consolidate small, disjoint episodes after delivery, within its budget.
@@ -5040,7 +5043,7 @@ class CognitivePipeline(OwnLifeMixin):
                                      **({"handed_on": handed_on} if handed_on else {})}
         if st.gen_result.deliberate_silence or not remaining_calls():
             return
-        backend = SimpleNamespace(generate=lambda system, user: generate(
+        backend = SimpleNamespace(backend=self._llm_backend, generate=lambda system, user: generate(
             self._llm_backend, "self_development", system, user, optional=True))
         started = time.perf_counter()
         try:
@@ -5073,7 +5076,7 @@ class CognitivePipeline(OwnLifeMixin):
         from runtime.life_history import LifeHistoryStore
         material = self._episode_material(self._development_history)
         self._development_new = 0
-        with LifeHistoryStore(self._runtime_config) as store:
+        with LifeHistoryStore(self._runtime_config, reach=self._learning_context()) as store:
             result = store.ingest_external_text(
                 title=f"Interaction episode with {user_id}"[:180],
                 text=json.dumps(material, ensure_ascii=False),
@@ -5167,7 +5170,7 @@ class CognitivePipeline(OwnLifeMixin):
         """One older episode that waited for a model, if any does."""
         from runtime.life_history import LifeHistoryStore
         current = f"autobiography:{self._development_episode_id}"
-        with LifeHistoryStore(self._runtime_config) as store:
+        with LifeHistoryStore(self._runtime_config, reach=self._learning_context()) as store:
             waiting = [item for item in store.pending_development(status="waiting")
                        if item["occurrence_id"] != current]
             reads = store.pending_reads() if not waiting else []

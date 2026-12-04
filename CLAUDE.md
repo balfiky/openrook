@@ -285,13 +285,20 @@ it speaks of its own principles are its own choice.
   or below), each further sitting closes part of what is left to full confidence (`FAST_REPEAT`), a sitting
   against it takes `FAST_COUNTER` reduced by the record's `standing` (its strength and the sittings behind it;
   an authored record counts as `AUTHORED_SITTINGS`), and a record weakened to `FAST_REMOVE` is removed. Slow
-  lane (values, traits, dispositions including `self_preservation`, drive baselines): more than 1.0 evidence mass, so at least two sittings,
-  at most `SLOW_STEP` a step; a digest cannot add a disposition. Keep it continuous: no counter other than
-  counting separate sittings.
+  lane (values, traits, dispositions including `self_preservation`, drive baselines) usually needs more
+  than 1.0 evidence weight from two separate sittings and moves at most 0.03. In ordinary mode a
+  proposal's verified ties can add to that gate and raise its cap according to resonance and
+  open-mindedness, bounded at 0.15 per step; two dampers from state limit what resonance adds to a
+  core number: a source (a record's id or a person) that has enlarged a step on that number is felt
+  less on it until it fades (habituation, half-life `HABITUATION_HALF_LIFE_SECONDS` = 3 days of wall
+  time), and what resonance adds is scaled by `1 - displacement / PULL_RANGE` (`PULL_RANGE = 0.30`)
+  for a step away from the authored birth value, so resonance alone never carries a core number
+  more than 0.30 from birth and a step back toward birth is not resisted. A digest cannot add a disposition. See
+  [Round G1](docs/development/round-g1-learning.md) for the formulas and numbers.
 - A sitting is one conversation from start to end (the pipeline names it; learning intake in a chat carries the
   chat's) or one document. It counts once for a record and once against it; more of the same sitting is
-  `sitting_already_counted`. One sitting can create a tentative record and dent an established one; it cannot
-  strengthen past tentative, move a slow number, remove an authored record or bring a self-description about.
+  `sitting_already_counted`. One sitting can create a tentative record, dent an established one and, with
+  enough resonance, move a slow number. One sitting contributes at most `SITTING_SHARE` to a self-description.
   `delta` means one thing: positive supports the named record as it stands, negative counts against it,
   whichever way the record points; for a number it raises or lowers. Which way a new taste, attitude or
   tendency points is `leaning`; do not read the sign as a direction of weight.
@@ -363,6 +370,13 @@ it speaks of its own principles are its own choice.
 - Every item a digest proposed, with its lane, sitting, record, outcome and reason, is in the turn's study
   record (`self_development.steps`); development at a session's end is a study entry of kind `development`
   (`GET /study/development`, owner only, backs "How it has changed").
+- A normal digest can cite a displayed record with a quote from the material and a canonical person with
+  a quote from a displayed episode. History is bounded JSON data selected by relationship state and
+  recency. Each proposal uses its own verified ties. Reading documents or pursuit output can also move the
+  shared mood using the largest proposal resonance. Conversation digestion and reflection keep the mood
+  they found. The owner can read every cycle, including rejected proposals and before and after mood.
+  Memory wipe removes that person's ties and cycles that name them. Research mode uses its original
+  prompts, steps and records.
 
 ## Its own life
 

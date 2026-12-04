@@ -4,6 +4,14 @@ For the owner to paste into `CHANGELOG.md` under "Unreleased". `CHANGELOG.md` an
 were not edited in this checkout because they carry uncommitted work elsewhere. The plan is
 [goal-fix-plan.md](goal-fix-plan.md); the points it serves are in [goal-audit.md](goal-audit.md).
 
+## Follow-up plan, Task G1
+
+- Ordinary learning verifies quoted ties to held records and past episodes. Their resonance and
+  the character's open-mindedness can move a core number in one encounter, up to 0.15.
+- Documents and pursuit results can move the shared mood. The owner can read each cycle, and a
+  person's wipe clears their ties and cycles. [Round G1](round-g1-learning.md) gives the offline
+  measurements and the research-mode boundary.
+
 ## Follow-up plan, Task F2: carrying a plan (`willingness-1.10`)
 
 - **Plan offers from the reading and `willingness-1.10` pricing (F.3).** Extended the non-research

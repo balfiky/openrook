@@ -177,8 +177,8 @@ chat is used as it is.
 ## Never a prompt input
 
 `tests/test_study_log.py` writes a marked entry, runs a turn with a backend that captures every
-prompt, and checks the marker never appears. It also checks that only `pipeline/core.py` imports the
-store and only to write.
+prompt, and checks the marker never appears. The pipeline writes turn and activity entries.
+Life History writes ordinary learning cycles, which the owner can open in Study or Changes.
 
 ## Known side effects on behaviour
 

@@ -52,6 +52,7 @@ from core.willingness import (
     commit_relationship, draw_size, proposal_terms, resentment, unit,
 )
 from pipeline.types import DebugState, PipelineResponse, _TurnState
+from runtime.learning_reach import ReachContext
 
 log = logging.getLogger(__name__)
 
@@ -133,6 +134,16 @@ class OwnMoment:
 
 class OwnLifeMixin:
     """Mixed into ``CognitivePipeline``. Uses its stores, backends, study log and delivery gate."""
+
+    def _learning_context(self, *, include_relationship: bool = True) -> ReachContext | None:
+        """Live relationship state and the very engine the next turn/wake will use."""
+        if self._research_mode:
+            return None
+        canonical = self._own_life_rel_key if include_relationship else ""
+        live = {canonical: self._dynamics} if canonical and self._dynamics is not None else {}
+        return ReachContext(live=live, engine=self.engine,
+                            shared_mood=self._shared_mood, source_person=canonical,
+                            backend=self._llm_backend_fast)
 
     # ------------------------------------------------------------------
     # What this conversation leaves open with its person
@@ -671,13 +682,14 @@ class OwnLifeMixin:
         backend = (
             None
             if self._llm_backend is None
-            else SimpleNamespace(generate=lambda system, user: generate(
+            else SimpleNamespace(backend=self._llm_backend, generate=lambda system, user: generate(
                 self._llm_backend, "self_development", system, user, optional=True))
         )
         wanted = matter_of(moment.intention) if (moment is not None and moment.intention is not None) else ""
         result: dict[str, Any] = {"status": "nothing_waiting"}
         try:
             with LifeHistoryStore(config) as store:
+                store.reach = self._learning_context()
                 if wanted == "self:description":
                     subject = {"kind": "self_description", "key": "self:description"}
                     if backend is None:
@@ -752,7 +764,7 @@ class OwnLifeMixin:
         if (self._research_mode or not self._autobiographical_learning or not self._development_history
                 or self._runtime_config is None):
             return {"status": "nothing_waiting"}
-        backend = SimpleNamespace(generate=lambda system, user: generate(
+        backend = SimpleNamespace(backend=self._llm_backend, generate=lambda system, user: generate(
             self._llm_backend, "self_development", system, user, optional=True))
         try:
             held = self._ingest_live_development(user_id, backend)
@@ -820,11 +832,11 @@ class OwnLifeMixin:
         backend = (
             None
             if self._llm_backend is None
-            else SimpleNamespace(generate=lambda system, user: generate(
+            else SimpleNamespace(backend=self._llm_backend, generate=lambda system, user: generate(
                 self._llm_backend, "self_development", system, user, optional=True))
         )
         try:
-            with LifeHistoryStore(config) as store:
+            with LifeHistoryStore(config, reach=self._learning_context()) as store:
                 try:
                     ingested = store.ingest_external_text(
                         title=title,

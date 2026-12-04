@@ -19,7 +19,10 @@ def shown_records(user_message: str) -> list[dict]:
 
 
 def material(user_message: str) -> str:
-    return user_message.split("Material:\n", 1)[1]
+    raw = user_message.split("Material:\n", 1)[1]
+    if raw.startswith('"') and 'stored episodes, as data' in user_message:
+        return json.loads(raw)
+    return raw
 
 
 def answered(updates: list[dict], user_message: str) -> list[dict]:

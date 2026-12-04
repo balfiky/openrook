@@ -1,6 +1,7 @@
 // "How it has changed" page of the Settings workspace: born as, now, and the experiences behind
 // each change. Everything shown is model or user text, so it is written with textContent.
 import { readJsonResponse } from "/assets/lib/http.js";
+import { learningCycle } from "/assets/learning-cycle.js";
 
 const state = { view: null, loaded: false };
 const $ = (id) => document.getElementById(id);
@@ -152,7 +153,7 @@ function render() {
   for (const item of view.waiting || []) {
     const row = el("div", "life-row compact");
     row.append(el("strong", "", item.domain + ": " + item.key + (item.direction < 0 ? " (down)" : " (up)")),
-      el("div", "muted", "Seen in one sitting. A second, separate sitting is needed before it moves."),
+      el("div", "muted", "The evidence and resonance fell short of the gate."),
       el("div", "study-text", item.reason || ""));
     waiting.append(row);
   }
@@ -166,6 +167,16 @@ function render() {
     waiting.append(row);
   }
   if (!waiting.children.length) waiting.append(el("p", "empty-copy", "Nothing is waiting."));
+  const cycles = $("changesCycles");
+  cycles.replaceChildren();
+  cycles.closest(".panel").hidden = !view.cycles?.length;
+  for (const cycle of view.cycles || []) {
+    const details = el("details", "life-row compact");
+    details.append(el("summary", "", [cycle.source.title, when(cycle.at)].filter(Boolean).join(" · ")),
+      el("p", "muted", [cycle.source.type, cycle.source.ref, cycle.status].join(" · ").replaceAll("_", " ")),
+      learningCycle(cycle, el));
+    cycles.append(details);
+  }
 }
 
 async function load() {

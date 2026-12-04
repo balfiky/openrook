@@ -473,7 +473,7 @@ class _CapturingBackend(VaryingMockLLMBackend):
         return super().generate(system_prompt, user_message)
 
 
-WRITER_SITES = {"pipeline/core.py", "interface/routes_study.py", "interface/v1.py"}
+WRITER_SITES = {"pipeline/core.py", "runtime/life_history.py", "interface/routes_study.py", "interface/v1.py"}
 
 
 class TestNeverAPromptInput:
@@ -516,7 +516,7 @@ class TestNeverAPromptInput:
                     continue
                 if re.search(r"study_log|StudyLog|study_record|counterfactual", path.read_text(encoding="utf-8")):
                     named.append(relative)
-        assert sorted(named) == ["core/memory/relationship.py", "pipeline/core.py"]
+        assert sorted(named) == ["core/memory/relationship.py", "pipeline/core.py", "runtime/life_history.py"]
         source = (ROOT / "pipeline/core.py").read_text(encoding="utf-8")
         assert re.findall(r"study_log\.(?!begin\b|think\b|complete\b|note\b|migrate_relationship_records\b|close\b)\w+", source) == []
 
@@ -912,7 +912,8 @@ class TestOwnActivityAndFlags:
             for text in ("a", "b", "c"):
                 client.post("/chat", json={"message": text, "user_id": "u", "chat_id": "c"})
             body = client.get("/study/export", params={"declined": "false"}).json()
-            assert len(body["entries"]) == 3 and body["filters"] == []
+            assert sorted(entry["kind"] for entry in body["entries"]) == ["chat_turn"] * 3 + ["learning_cycle"]
+            assert body["filters"] == []
 
 
 class TestChatSeesNothingInside:

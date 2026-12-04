@@ -1229,6 +1229,11 @@ def test_every_development_step_of_a_turn_is_in_the_owners_study_log(tmp_path, s
             "domain": "interests", "key": "lichens", "record": "new", "matched": None, "lane": "fast",
             "side": "for", "status": "accepted", "kind": "created", "size": lanes.FAST_FIRST,
             "quoted": "what_was_said_to_it", "given": by_record[("interests", "lichens")]["given"],
+            "evidence": "Stone 0 on the north wall carries a lichen 3 centimetres wide.",
+            "evidence_kind": "interaction", "confidence": 1.0, "delta": 1.0,
+            "proposal_reason": by_record[("interests", "lichens")]["proposal_reason"],
+            "reach": {"resonance": 0.0, "openness": 0.5875, "terms": [], "ties": [],
+                      "gate_sum": None, "cap": None},
             "experience_id": logged["experience_id"], "sitting": logged["steps"][0]["sitting"]}
         assert {"delta", "evidence", "record", "questions"} <= set(by_record[("interests", "lichens")]["given"])
         assert logged["steps"][0]["sitting"].startswith("session:")
@@ -1419,7 +1424,10 @@ def test_the_changed_page_is_part_of_settings_in_plain_html_and_js(served):
         assert script.status_code == 200 and "/study/development" in script.text
     source = (ROOT / "interface/static/changes.js").read_text(encoding="utf-8")
     assert "innerHTML" not in source and "Born as" in source and "import {" in source
-    assert source.count("import ") == 1          # only the shared fetch helper: no framework
+    assert [line for line in source.splitlines() if line.startswith("import ")] == [
+        'import { readJsonResponse } from "/assets/lib/http.js";',
+        'import { learningCycle } from "/assets/learning-cycle.js";',
+    ]
     study = (ROOT / "interface/static/study.js").read_text(encoding="utf-8")
     assert "How it developed" in study and 'entry.kind === "development"' in study
 

@@ -603,7 +603,10 @@ Opinions, interests, tastes, attitudes and style are the fast lane: one sitting
 creates a tentative record, further sittings strengthen it, and a sitting against
 it takes less the better established the record is (an authored record starts
 well established). Values, traits, dispositions and drive baselines are the slow
-lane: at least two separate sittings and at most 0.03 a step. A sitting is one
+lane. At zero resonance a change needs at least two separate sittings and moves up
+to 0.03. In ordinary mode each proposal's verified ties can add to its gate and
+raise its cap, scaled by open-mindedness and bounded at 0.15. See
+[Round G1](development/round-g1-learning.md). A sitting is one
 conversation or one document and counts once for a record and once against it.
 A quote must be whole words in a row from what was said to the character or read
 by it, or, for the fast lane, from its own delivered reply to that; never from

@@ -23,6 +23,7 @@ from urllib.parse import urlparse
 from openrook_tools.builtin.web_provider import RequestsWebProvider
 from runtime.config import RuntimeConfig
 from runtime.life_history import LifeHistoryStore
+from runtime.learning_reach import ReachContext
 from runtime.llm.backend import create_llm_backend
 
 
@@ -118,6 +119,7 @@ class LearningIntakeResult:
 # while it carries that grant out. Outside such a scope there is none.
 _granted: ContextVar[LearningRequest | None] = ContextVar("granted_learning_request", default=None)
 _sitting: ContextVar[str] = ContextVar("granted_learning_sitting", default="")
+_reach: ContextVar[ReachContext | None] = ContextVar("granted_learning_reach", default=None)
 
 
 def learning_request(*, url: str = "", message: str = "", asked_in: str = "") -> LearningRequest:
@@ -156,7 +158,7 @@ def _material(message: str, asked_in: str) -> str:
 
 
 @contextmanager
-def granted_learning(request: LearningRequest | None, *, sitting: str = "") -> Iterator[None]:
+def granted_learning(request: LearningRequest | None, *, sitting: str = "", reach: ReachContext | None = None) -> Iterator[None]:
     """Carry out a granted learning task: within this scope ``request`` is the turn's learning request.
 
     ``sitting`` names the conversation the request was made in. What is taken in during one
@@ -164,9 +166,11 @@ def granted_learning(request: LearningRequest | None, *, sitting: str = "") -> I
     """
     token = _granted.set(request)
     sitting_token = _sitting.set(sitting)
+    reach_token = _reach.set(reach)
     try:
         yield
     finally:
+        _reach.reset(reach_token)
         _sitting.reset(sitting_token)
         _granted.reset(token)
 
@@ -234,14 +238,22 @@ def ingest_learning_from_message(
             intake_metadata["development_only"] = True
         if _sitting.get():
             intake_metadata["sitting"] = _sitting.get()
+        reach = _reach.get() if not config.research_mode else None
+        if reach is not None and reach.source_person:
+            intake_metadata["source_person"] = reach.source_person
         with LifeHistoryStore(config) as store:
+            if reach is not None:
+                store.reach = reach
             result = store.ingest_external_text(
                 title=title,
                 text=material[:MAX_LEARNING_TEXT_CHARS],
                 source_type=source_type,
                 source_ref=source_ref,
                 participants=[actor, "OpenRook"],
-                llm_client=llm_client,
+                llm_client=(
+                    _GrantedDigestClient(llm_client, reach.backend)
+                    if llm_client is not None and reach is not None and reach.backend is not None else llm_client
+                ),
                 metadata=intake_metadata,
             )
         return _to_learning_result(
@@ -256,6 +268,20 @@ def ingest_learning_from_message(
             close()
         if owns_provider:
             provider.close()
+
+
+class _GrantedDigestClient:
+    """Expose finish facts from the turn backend behind the counted intake call."""
+
+    def __init__(self, client: Any, backend: Any) -> None:
+        self._client, self.backend = client, backend
+
+    def generate(self, system: str, user: str) -> str:
+        return self._client.generate(system, user)
+
+    @property
+    def last_response_metadata(self) -> dict | None:
+        return getattr(self._client, "last_response_metadata", None)
 
 
 def _collect_material(

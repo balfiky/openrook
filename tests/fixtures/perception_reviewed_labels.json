@@ -726,19 +726,23 @@
   "baseline",
   "before",
   "birth_baseline",
+  "cap",
   "dispositions",
   "domain",
   "drives",
   "experience",
   "experience_id",
+  "gate_sum",
   "given",
   "interaction",
   "interests",
   "key",
   "lane",
+  "malformed_proposal",
   "matched",
   "no_change",
   "observed_outcome",
+  "openness",
   "opinions",
   "preferences",
   "questions_updated",
@@ -746,10 +750,13 @@
   "record",
   "record_id",
   "rejected",
+  "resonance",
   "self_preservation",
   "sitting",
   "size",
   "style",
+  "terms",
+  "ties",
   "traits",
   "values"
  ],
@@ -790,6 +797,35 @@
   "url",
   "urls"
  ],
+ "runtime/learning_reach.py::proposal_reach": [
+  "domain",
+  "episodes",
+  "grievance",
+  "injury",
+  "key",
+  "person",
+  "record",
+  "resonance",
+  "stood",
+  "strength",
+  "term",
+  "terms",
+  "ties"
+ ],
+ "runtime/life_history.py::LifeHistoryStore._cycle_data": [
+  "changes",
+  "experience_id",
+  "history",
+  "mood",
+  "openness",
+  "people",
+  "read",
+  "relationship",
+  "sitting",
+  "steps",
+  "title",
+  "undigested"
+ ],
  "runtime/life_history.py::LifeHistoryStore._keep_pending_development": [
   "accepted_evidence",
   "attempts",
@@ -819,6 +855,11 @@
   "title",
   "undigested"
  ],
+ "runtime/life_history.py::LifeHistoryStore._record_cycle": [
+  "digested",
+  "person",
+  "reflected"
+ ],
  "runtime/life_history.py::LifeHistoryStore.hold_pending_session_digest": [
   "conversation_history",
   "episode_id",
@@ -843,6 +884,22 @@
   "recent_evolution",
   "self_trait",
   "self_traits"
+ ],
+ "runtime/life_history.py::_bounded_material": [
+  "content",
+  "dialogue",
+  "observed_outcomes",
+  "output",
+  "tool_outputs"
+ ],
+ "runtime/life_history.py::_digest_experience": [
+  "history",
+  "why"
+ ],
+ "runtime/life_history.py::_history_prompt": [
+  "episodes",
+  "person",
+  "text"
  ],
  "runtime/life_history.py::_normalize_digest": [
   "beliefs",

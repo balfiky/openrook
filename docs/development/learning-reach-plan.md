@@ -1,7 +1,6 @@
 # Plan: learning that reaches the whole character (round G)
 
-**Status: agreed by both agents (2026-12-04), waiting for the owner's go. Nothing is coded.**
-The second agent agreed on condition of six changes; all six are written in below.
+**Status: G1 coded. G2 and G3 are planned.**
 
 ## Why
 
@@ -75,6 +74,12 @@ trait and no new owner setting, behaviour from modelled state only.
     scale to that ceiling, and a larger step counts proportionally more toward the next
     self-description. 0.15 is the structural bound: one text cannot invert an authored
     temperament.
+- Two dampers from state keep a nerve hit from repeating (owner's decision, follow-up to the
+  simulation's runaway): **habituation** (a source that has enlarged a step on a core number is
+  felt less on it until it fades, half-life 3 days of wall time; a full 0.15 step makes the level
+  1.0) and **elasticity** (what resonance adds is scaled by `1 - d / 0.30`, `d` the distance from
+  the authored value, for a step away from it; a step toward it is not resisted). Neither is a
+  count, quota or schedule; resonance 0 is unchanged. See [round-g1-learning.md](round-g1-learning.md).
 - The digest reports the tone of the encounter for the character (kind and intensity, as
   the message reading does). The mood moves by `intensity * (base + scale * resonance)`
   through the existing emotional engine, so an intense text leaves a mood even when

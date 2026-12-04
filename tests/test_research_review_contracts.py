@@ -513,7 +513,7 @@ def test_research_digest_uses_schema_only_and_hashes_exact_effective_prompt(tmp_
     assert "Example output" not in prompts[0]
     assert "Positive changes, negative changes, reversals, and no change" in prompts[0]
     assert '"name":"caution","delta":0.06' not in prompts[0]
-    assert '"name":"caution","delta":0.06' in experience_digestion_prompt()
+    assert "Example output" not in experience_digestion_prompt()
     assert (
         manifest["prompt_fingerprints"]["experience_digestion"]
         == hashlib.sha256(prompts[0].encode()).hexdigest()

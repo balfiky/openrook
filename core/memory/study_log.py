@@ -197,6 +197,40 @@ def _matches_rel_key(value: Any, rel_key: str) -> bool:
     return bool(rel_key and (text == rel_key or text.startswith(rel_key + ":")))
 
 
+def redact_person_ties(value: Any, rel_key: str) -> bool:
+    """Redact a wiped person from what learning cycles recorded about them, in place.
+
+    Every ``{"kind": "person", "person": ...}`` entry that names ``rel_key`` (a
+    tie, a resonance term, a history excerpt) keeps its structure and numbers and
+    loses the person's id, the episodes shown or cited and the quotation from
+    them. Returns whether anything changed.
+    """
+    changed = False
+    if isinstance(value, dict):
+        if value.get("kind") == "person" and value.get("person") == rel_key:
+            value["person"] = REDACTED_PERSON
+            if isinstance(value.get("episodes"), list):
+                value["episodes"] = [REDACTED_PERSON for _ in value["episodes"]]
+            if "evidence" in value:
+                value["evidence"] = REDACTED_PERSON
+            changed = True
+        for item in value.values():
+            changed = redact_person_ties(item, rel_key) or changed
+    elif isinstance(value, list):
+        for item in value:
+            changed = redact_person_ties(item, rel_key) or changed
+    return changed
+
+
+def learning_cycle_names(cycle: dict, rel_key: str, relationship: str) -> bool:
+    """Does a cycle carry this person as a source, an excerpt, or a proposed tie?"""
+    return (
+        bool(relationship and cycle.get("relationship") == relationship)
+        or any(_matches_rel_key(person, rel_key) for person in cycle.get("people", []))
+        or redact_person_ties(cycle, rel_key)
+    )
+
+
 def _ref_matches_rel_key(ref: Any, rel_key: str) -> bool:
     text = str(ref or "")
     for prefix in ("person:", "grievance:", "backlog:session:"):
@@ -876,6 +910,26 @@ class StudyLog:
                         testing_updates,
                     )
                     redacted += len(testing_updates)
+                # What learning cycles recorded about the person (ties, resonance terms) in any entry.
+                tie_updates: list[tuple[str, str]] = []
+                for row in self._conn.execute(
+                        """SELECT entry_id, record FROM entries
+                           WHERE kind = 'learning_cycle' OR EXISTS (
+                               SELECT 1 FROM json_tree(CASE WHEN json_valid(entries.record) THEN entries.record ELSE '{}' END)
+                               WHERE key = 'person' AND value = ?)""", (rel_key,)).fetchall():
+                    try:
+                        rec = json.loads(row["record"])
+                    except (TypeError, ValueError):
+                        continue
+                    cycle = rec.get("learning_cycle") if isinstance(rec, dict) else None
+                    if cycle is not None and learning_cycle_names(cycle, rel_key, relationship):
+                        deleted += self._conn.execute("DELETE FROM entries WHERE entry_id = ?", (row["entry_id"],)).rowcount
+                    elif redact_person_ties(rec, rel_key):
+                        tie_updates.append((_dumps(rec), row["entry_id"]))
+                if tie_updates:
+                    self._conn.executemany("UPDATE entries SET record = ? WHERE entry_id = ?", tie_updates)
+                    already = {item[-1] for item in (*to_update, *testing_updates)}
+                    redacted += sum(1 for _, entry_id in tie_updates if entry_id not in already)
             self._conn.commit()
             return {"deleted": int(deleted), "redacted": int(redacted)}
 

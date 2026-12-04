@@ -123,6 +123,24 @@ def settle(dynamics: RelationshipDynamics, personality: Personality, state: Deci
     return settled
 
 
+def latest_by_relationship(records: list[dict]) -> dict[str, dict]:
+    """One person can have several chats; the record of the one last used stands for them, by relationship key."""
+    latest: dict[str, dict] = {}
+    for record in records:
+        known = latest.get(record["rel_key"])
+        if known is None or record.get("last_exchange_at", 0) >= known.get("last_exchange_at", 0):
+            latest[record["rel_key"]] = record
+    return latest
+
+
+def settled_dynamics(record: dict, personality: Personality, state: DecisionState, now: float) -> RelationshipDynamics:
+    """How things stand now with the person of a stored record: its dynamics, eased for the time since (:func:`settle`)."""
+    try:
+        return settle(RelationshipDynamics.from_dict(record.get("dynamics")), personality, state, now)
+    except (ValueError, TypeError):
+        return RelationshipDynamics()
+
+
 def own_matters(current_self: dict, context: dict, energy: float,
                 *, include_questions: bool = False) -> tuple[Matter, ...]:
     """The character's own subjects: its interests, opinions and goals, as its retained self has them."""

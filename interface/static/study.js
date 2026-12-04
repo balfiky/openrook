@@ -1,6 +1,7 @@
 // Study page of the Settings workspace: the owner's view of what went on inside, turn by turn.
 // Record text is user and model text, so everything is written with textContent.
 import { readJsonResponse } from "/assets/lib/http.js";
+import { learningCycle } from "/assets/learning-cycle.js";
 
 const PAGE_SIZE = 40;
 const state = { entries: [], total: 0, selected: "", loaded: false, nextCursor: null };
@@ -298,9 +299,13 @@ function renderTimeline() {
     row.type = "button";
     row.setAttribute("aria-current", String(entry.entry_id === state.selected));
     const head = el("div", "life-row-head");
-    head.append(el("strong", "", entry.kind === "own_activity" ? "Own activity" : entry.kind === "development" ? "Development" : entry.kind === "testing" ? "Testing" : "Turn " + entry.turn_id),
+    const titles = { own_activity: "Own activity", development: "Development", testing: "Testing", learning_cycle: "Learning cycle" };
+    head.append(el("strong", "", titles[entry.kind] || "Turn " + entry.turn_id),
       el("span", "", when(entry.created_at)));
-    row.append(head, el("div", "study-said", entry.user_input || (entry.kind === "testing" ? "Owner testing control" : "(no message)")));
+    row.append(head);
+    if (entry.kind !== "learning_cycle") {
+      row.append(el("div", "study-said", entry.user_input || (entry.kind === "testing" ? "Owner testing control" : "(no message)")));
+    }
     const chips = el("div", "chip-row");
     if (entry.declined) chips.append(el("span", "chip", "declined"));
     if (entry.self_initiated) chips.append(el("span", "chip", "self-initiated"));
@@ -489,6 +494,15 @@ function developmentBlock(development) {
 
 function renderDetail(entry) {
   const record = entry.record || {};
+  if (entry.kind === "learning_cycle" && record.learning_cycle) {
+    const cycle = record.learning_cycle;
+    $("studyDetail").replaceChildren(
+      el("h3", "", cycle.source.title),
+      el("p", "muted", [cycle.source.type, cycle.source.ref, cycle.status, when(entry.created_at)].join(" · ")),
+      learningCycle(cycle, el),
+    );
+    return;
+  }
   if (entry.kind === "testing") {
     const detail = $("studyDetail");
     detail.replaceChildren(

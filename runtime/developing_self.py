@@ -16,6 +16,7 @@ from typing import Any
 from config.loader import DEFAULT_SELF_PRESERVATION, SoulConfig
 from core.clock import clock as time
 from core.perception import backs_claim, quoted_run
+from runtime.learning_reach import TIE_FIELDS, combine
 
 
 NUMERIC_DOMAINS = {"traits", "dispositions", "values", "drives"}
@@ -24,7 +25,24 @@ RECORD_DOMAINS = {"opinions", "interests", "preferences", "attitudes", "style"}
 # cares about, likes and how it talks can form from one experience.
 SLOW_DOMAINS, FAST_DOMAINS = NUMERIC_DOMAINS, RECORD_DOMAINS
 NEW = "new"            # a digest's answer for something that is none of the shown records
-SLOW_STEP = 0.03       # the most a slow number moves on one experience
+SLOW_STEP = 0.03       # the most a slow number moves on one experience that touches nothing the character holds
+# One experience that hits a nerve (round G1): how much further it can reach, by its resonance and
+# the character's open-mindedness (runtime/learning_reach.py). Resonance 0 leaves the slow lane as before.
+SLOW_REACH = 0.12      # what full resonance adds to the ceiling of one step, scaled by 0.35 + 0.65 * openness
+GATE_REACH = 0.9       # what full resonance adds toward passing the wait for a second experience, by 0.5 + 0.5 * openness
+# Structural bound: one text cannot invert an authored temperament. No experience moves a core
+# number by more than this, whatever it touched and however open the character is.
+SLOW_CEILING = 0.15
+# Two dampers on what resonance adds, both from state (round G1 follow-up). Getting used to it: a
+# source (a record's id, or a person) that has already enlarged a step on a core number is felt less
+# on that number until it fades. A full 0.15 step makes the level 1.0, so the same source adds nothing
+# more to that number; the level halves every three days of wall time (0.5 after 3 days, 0.25 after 6).
+# Pull back to its authored self: what resonance adds is scaled by ``1 - displacement / PULL_RANGE``
+# for a step away from birth. Plain numbers: the first nerve hit (displacement 0) adds in full, up to
+# 0.12 above the ordinary 0.03; after 0.15 of displacement it adds half (at most 0.06); at 0.30 nothing.
+# A step back toward birth is not resisted.
+HABITUATION_HALF_LIFE_SECONDS = 3 * 24 * 3600.0
+PULL_RANGE = 0.30
 FAST_FIRST = 0.25      # confidence of a record one fully certain experience creates
 FAST_REPEAT = 0.35     # share of what is left to full confidence that one more experience closes
 FAST_COUNTER = 0.30    # confidence one fully certain experience against a record takes away
@@ -34,6 +52,7 @@ DESCRIPTION_AFTER = 2.0   # gathered change after which the character describes 
 SITTING_SHARE = 1.0       # the most one sitting adds to that gathered change
 AUTHORED_SITTINGS = 4     # an authored record stands as if this many sittings were behind it
 BOUNDARY_SHARE = 1 / 3    # share of its boundaries one self-description may change, at full gathered change
+DESCRIPTION_CHARS, BOUNDARY_CHARS, BOUNDARY_COUNT = 2000, 400, 16
 OBSERVATIONS = {"experience", "observed_outcome", "interaction"}
 LEANING_DOMAINS = {"preferences", "attitudes", "style"}   # records whose weight points one way or the other
 # The field that says what a record holds, per domain. It can be reworded by evidence.
@@ -46,7 +65,35 @@ def standing(strength: float, sittings: float) -> float:
     sittings stand behind it. An experience against the record takes this share less."""
     sittings = max(0.0, sittings)
     return bound(strength) * sittings / (sittings + 1)
-DESCRIPTION_CHARS, BOUNDARY_CHARS, BOUNDARY_COUNT = 2000, 400, 16
+
+
+def slow_gate(weight: float, resonance: float, openness: float, elasticity: float = 1.0) -> float:
+    """What a slow-lane observation brings to the wait for a second experience: its same-side
+    evidence weight, and what its resonance adds for a character this open (less the further the
+    number already is from its authored value, ``elasticity``). Passed above 1.0."""
+    return weight + GATE_REACH * resonance * (0.5 + 0.5 * openness) * elasticity
+
+
+def slow_cap(resonance: float, openness: float, elasticity: float = 1.0) -> float:
+    """The ceiling of one slow step: ``SLOW_STEP`` when nothing held was touched, up to
+    ``SLOW_CEILING`` for an open character struck on a raw nerve. ``elasticity`` scales only the
+    part above ``SLOW_STEP``."""
+    return min(SLOW_CEILING, SLOW_STEP + SLOW_REACH * resonance * (0.35 + 0.65 * openness) * elasticity)
+
+
+def pull_back(current: float, birth: float, side: int) -> tuple[float, float]:
+    """``(displacement, elasticity)`` for a step on a core number: how far it is from its authored
+    value, and how much of what resonance adds it lets through. 1 at birth, 0 at ``PULL_RANGE``; a
+    step toward birth (``side`` is +1 to raise, -1 to lower) is not resisted."""
+    displacement = abs(current - birth)
+    if side * (current - birth) < 0:
+        return displacement, 1.0
+    return displacement, max(0.0, 1.0 - displacement / PULL_RANGE)
+
+
+def slow_rate(cap: float, certainty: float, influence: float) -> float:
+    """How far one slow step may go at this certainty and influence, within its ceiling."""
+    return min(cap, 0.04 * (cap / SLOW_STEP) * certainty * (0.5 + 0.5 * bound(influence)))
 
 
 def record_id(domain: str, key: str) -> str:
@@ -67,7 +114,7 @@ def number(value: Any, default: float = 0.0) -> float:
         return default
     try:
         result = float(value)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return default
     return result if math.isfinite(result) else default
 
@@ -300,6 +347,39 @@ class DevelopingSelf:
         identifier = record_id(domain, key)
         return identifier if any(item["id"] == identifier for item in self.shown_records()) else NEW
 
+    def held(self, state: dict, domain: str, key: str) -> dict | None:
+        """How a record is held now: how strong it is and how established (:func:`standing`).
+
+        A fast record counts the separate sittings behind it as consolidation does
+        (an authored one as ``AUTHORED_SITTINGS`` more). A core number has no
+        sittings of its own: it stands like an authored record of its own value.
+        None when nothing is held under that name (a slow observation still waiting).
+        """
+        if domain in SLOW_DOMAINS:
+            if (domain == "dispositions" and key == "self_preservation" and key not in state.get(domain, {})
+                    and not self.preserve_legacy_drive_priors):
+                value = number(state.get("self_preservation"), DEFAULT_SELF_PRESERVATION)
+            elif key in state.get(domain, {}):
+                item = state[domain][key]
+                value = number(item.get("baseline") if isinstance(item, dict) else item)
+            else:
+                return None
+            return {"strength": bound(value), "standing": standing(value, AUTHORED_SITTINGS)}
+        record = state.get(domain, {}).get(key)
+        if not isinstance(record, dict):
+            return None
+        confidence = bound(number(record.get("confidence")))
+        strength = confidence if domain == "opinions" else min(abs(number(record.get("weight"))), confidence)
+        behind = 0
+        if self._has_table("self_evidence"):
+            columns = {row[1] for row in self.conn.execute("PRAGMA table_info(self_evidence)")}
+            rows = self.conn.execute("SELECT proposal_json, experience_id, "
+                                     + ("sitting" if "sitting" in columns else "NULL")
+                                     + " FROM self_evidence WHERE domain = ? AND subject = ?", (domain, key)).fetchall()
+            behind = len({row[2] or f"experience:{row[1]}" for row in rows if _direction(json.loads(row[0])) > 0})
+        behind += AUTHORED_SITTINGS if "birth" in record.get("evidence_refs", []) else 0
+        return {"strength": strength, "standing": standing(strength, behind)}
+
     def _migrate_traits(self) -> None:
         rows = self.conn.execute("""SELECT e.*, x.raw_excerpt FROM evolution_events e
             JOIN experience_events x ON x.id = e.experience_id
@@ -321,7 +401,8 @@ class DevelopingSelf:
                     sources: list[str] | None = None, shown: list[dict] | None = None,
                     sitting: str | None = None, replies: list[str] | None = None,
                     source_sittings: dict[int, str] | None = None,
-                    allow_question_refinement: bool = False) -> list[dict]:
+                    allow_question_refinement: bool = False,
+                    reach: list | None = None, openness: float | None = None) -> list[dict]:
         """Take grounded observations into the self, at two speeds.
 
         Every item says which shown record it is about (``record``: an id, or
@@ -347,18 +428,32 @@ class DevelopingSelf:
 
         Slow lane (traits, dispositions, values, drives): more than 1.0
         evidence mass, which takes at least two sittings, and at most
-        ``SLOW_STEP`` a step.
+        ``SLOW_STEP`` a step, when the experience touched nothing the character
+        holds. ``reach`` (one entry per proposal, computed by the caller from
+        live state: ``runtime/learning_reach.py``) carries each proposal's
+        resonance from its own verified ties; ``openness`` is the character's
+        open-mindedness. Resonance helps one experience pass the wait
+        (:func:`slow_gate`) and raises the ceiling of its step
+        (:func:`slow_cap`), never past ``SLOW_CEILING``. Nothing here reads
+        relationship state or asks a model. Without ``reach`` (research mode)
+        everything is as before, and so it is with resonance 0.
 
         Fast lane (opinions, interests, preferences, attitudes, style): one
         sitting creates a tentative record; each further sitting closes part
         of what is left to full confidence; a sitting against a record takes
         less the better established it is (:func:`standing`), and removes it
-        only when little is left.
+        only when little is left. Resonance does not touch it.
 
         What happened to each item is in ``last_steps``.
         """
         state = self.read()
         self._ensure_changes_table()
+        now: float | None = None   # read once, and only when a slow step in ordinary mode needs it
+        birth_soul: dict | None = None
+        if reach is not None:
+            self._ensure_reach_column()
+            self._ensure_habituation_table()
+        open_mind = bound(number(openness, 0.5))
         shown = self.shown_records(state) if shown is None else shown
         by_id = {item["id"]: (item["domain"], item["key"]) for item in shown}
         taken = set(by_id)   # ids that are already something: shown records, and what this digest creates
@@ -372,8 +467,10 @@ class DevelopingSelf:
         default_material = fingerprint(" ".join(text.casefold().split()))
         changes, steps, seen = [], [], set()
         self.last_steps = steps
-        for raw in proposals:
+        for index, raw in enumerate(proposals):
             if not isinstance(raw, dict):
+                if reach is not None:
+                    steps.append({"status": "rejected", "reason": "malformed_proposal", "sitting": sitting})
                 continue
             domain = str(raw.get("domain", ""))
             named = str(raw.get("key", "")).strip()[:160]
@@ -383,6 +480,20 @@ class DevelopingSelf:
                     # What the digest actually gave, so a rejection can be understood later.
                     "given": sorted(str(name) for name in raw)}
             steps.append(step)
+            given_reach = reach[index] if reach is not None and index < len(reach) else None
+            resonance = bound(number(given_reach.get("resonance"))) if isinstance(given_reach, dict) else 0.0
+            if reach is not None:
+                # What this proposal's own ties came to (each with its quote and whether it stood),
+                # and the open-mindedness it met. The slow lane adds its gate sum and cap below.
+                step["reach"] = {"resonance": round(resonance, 6), "openness": round(open_mind, 6),
+                                 "terms": list(given_reach.get("terms", [])) if isinstance(given_reach, dict) else [],
+                                 "ties": list(given_reach.get("ties", [])) if isinstance(given_reach, dict) else [],
+                                 "gate_sum": None,
+                                 "cap": round(slow_cap(resonance, open_mind), 6) if domain in SLOW_DOMAINS else None}
+                step.update(evidence=str(raw.get("evidence") or "")[:2000],
+                            proposal_reason=str(raw.get("reason") or "")[:900],
+                            evidence_kind=raw.get("evidence_kind"), delta=number(raw.get("delta")),
+                            confidence=bound(number(raw.get("confidence"))))
             if domain not in SLOW_DOMAINS | FAST_DOMAINS:
                 step["reason"] = "unknown_domain"
                 continue
@@ -425,7 +536,7 @@ class DevelopingSelf:
                 continue
             evidence = str(raw.get("evidence") or "").strip()
             reason = str(raw.get("reason") or "").strip()[:900]
-            if raw.get("evidence_kind") not in OBSERVATIONS:
+            if not isinstance(raw.get("evidence_kind"), str) or raw["evidence_kind"] not in OBSERVATIONS:
                 step["reason"] = "not_an_observation"
                 continue
             matched_source: int | None = None
@@ -522,19 +633,18 @@ class DevelopingSelf:
                 after = state[domain].get(key)
                 refs = [f"experience:{row[2]}" for row in earlier]
                 step.update(status="accepted", size=0.0, kind="questions_updated")
-                self.conn.execute("""INSERT INTO self_changes
-                    (at, experience_id, domain, subject, record_id, lane, kind, size, before_json, after_json, reason, evidence)
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""", (
-                    time.time(), experience_id, domain, key, record_id(domain, key), step["lane"], "questions_updated",
-                    0.0, json.dumps(before), json.dumps(after), reason, evidence[:2000]))
+                self._insert_change(experience_id, domain, key, step, "questions_updated", 0.0, before, after,
+                                    reason, evidence, reach)
                 changes.append({"domain": domain, "key": key, "before": before, "after": copy.deepcopy(after),
                                 "reason": reason, "confidence": confidence, "evidence": evidence,
                                 "lane": step["lane"], "kind": "questions_updated", "size": 0.0,
-                                "record_id": record_id(domain, key), "evidence_refs": refs})
+                                "record_id": record_id(domain, key), "evidence_refs": refs,
+                                **({"reach": copy.deepcopy(step["reach"])} if reach is not None else {})})
                 continue
             # A passage counts once per record, however it is quoted, retitled or re-sent.
             proposal = {
-                **raw,
+                # What it is tied to is kept with the cycle and the person ties, not with the evidence.
+                **({name: value for name, value in raw.items() if name not in TIE_FIELDS} if reach is not None else raw),
                 "key": key,
                 "reason": reason,
                 "evidence": evidence[:2000],
@@ -551,26 +661,56 @@ class DevelopingSelf:
                         after = state[domain].get(key)
                         refs = [f"experience:{row[2]}" for row in earlier]
                         step.update(status="accepted", size=0.0, kind="questions_updated")
-                        self.conn.execute("""INSERT INTO self_changes
-                            (at, experience_id, domain, subject, record_id, lane, kind, size, before_json, after_json, reason, evidence)
-                            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""", (
-                            time.time(), experience_id, domain, key, record_id(domain, key), step["lane"], "questions_updated",
-                            0.0, json.dumps(before), json.dumps(after), reason, evidence[:2000]))
+                        self._insert_change(experience_id, domain, key, step, "questions_updated", 0.0, before,
+                                            after, reason, evidence, reach)
                         changes.append({"domain": domain, "key": key, "before": before, "after": copy.deepcopy(after),
                                         "reason": reason, "confidence": confidence, "evidence": evidence,
                                         "lane": step["lane"], "kind": "questions_updated", "size": 0.0,
-                                        "record_id": record_id(domain, key), "evidence_refs": refs})
+                                        "record_id": record_id(domain, key), "evidence_refs": refs,
+                                        **({"reach": copy.deepcopy(step["reach"])} if reach is not None else {})})
                         continue
                 step["reason"] = "material_already_counted"
                 continue
             taken.add(record_id(domain, key))
             same_side = [*(row for row in earlier if row[0] == side), (side, weight, experience_id, item_sitting)]
             before = copy.deepcopy(existing)
+            enlarged: list[dict] = []
             if domain in SLOW_DOMAINS:
-                if sum(row[1] for row in same_side) <= 1.0:
+                # The wait for a second experience, and the ceiling of one step, follow from what this
+                # proposal's own ties touched (resonance) and how open the character is. Resonance 0:
+                # more than 1.0 same-side weight and at most SLOW_STEP, as before.
+                plain_weight = sum(row[1] for row in same_side)
+                elasticity = 1.0
+                if reach is not None:
+                    if now is None:
+                        now = time.time()
+                    # Two dampers on what resonance adds, both from state: each source's term is felt
+                    # less the more it has already enlarged a step on this number (habituation), and
+                    # the further the number is from its authored value the less resonance adds
+                    # (elasticity). Neither touches resonance 0.
+                    terms, felt = self._felt_terms(step["reach"]["terms"], domain, key, now)
+                    raw_resonance = resonance
+                    if any(item["habituation"] > 0 for item in terms):
+                        resonance = combine(felt)
+                    if birth_soul is None:
+                        birth_soul = self.birth()["soul"]
+                    current = self._core_number(state, domain, key, top_disposition)
+                    displacement, elasticity = pull_back(
+                        current, self._core_birth(birth_soul, domain, key, top_disposition), side)
+                    enlarged = terms
+                gate = slow_gate(plain_weight, resonance, open_mind, elasticity)
+                cap = slow_cap(resonance, open_mind, elasticity)
+                if reach is not None:
+                    step["reach"].update(resonance=round(resonance, 6), raw_resonance=round(raw_resonance, 6),
+                                         terms=terms, displacement=round(displacement, 6),
+                                         elasticity=round(elasticity, 6),
+                                         gate_sum=round(gate, 6), cap=round(cap, 6))
+                    if not (cap > SLOW_STEP or (gate > 1.0 and plain_weight <= 1.0)):
+                        enlarged = []
+                if gate <= 1.0:
                     step["status"] = "waiting_for_a_second_experience"
                     continue
-                rate = min(SLOW_STEP, 0.04 * certainty * (0.5 + 0.5 * bound(influence)))
+                rate = slow_rate(cap, certainty, influence)
                 delta = max(-rate, min(rate, number(raw.get("delta")) * certainty))
                 if domain == "drives":
                     drive = state[domain].setdefault(key, {"value": 0.0, "baseline": 0.0, "birth_baseline": None})
@@ -586,7 +726,9 @@ class DevelopingSelf:
                     old = number(state[domain].get(key))
                     state[domain][key] = bound(old + delta)
                     size = state[domain][key] - old
-                kind, gathered = "moved", SLOW_COUNTS_AS
+                # A larger step counts proportionally more toward the next self-description.
+                kind = "moved"
+                gathered = SLOW_COUNTS_AS * max(1.0, abs(size) / SLOW_STEP) if resonance else SLOW_COUNTS_AS
             else:
                 supporting = len({row[3] for row in earlier if row[0] > 0})
                 kind, size = self._fast_step(state, domain, key, raw, certainty, side, leaning, experience_id,
@@ -598,29 +740,144 @@ class DevelopingSelf:
                 continue
             refs = [f"experience:{row[2]}" for row in same_side]
             step.update(status="accepted", size=round(size, 6), kind=kind)
-            self._gather(state, item_sitting, gathered)
-            self.conn.execute("""INSERT INTO self_changes
-                (at, experience_id, domain, subject, record_id, lane, kind, size, before_json, after_json, reason, evidence)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""", (
-                time.time(), experience_id, domain, key, record_id(domain, key), step["lane"], kind, size,
-                json.dumps(before), json.dumps(after), reason, evidence[:2000]))
+            if enlarged:
+                # A step that resonance enlarged: every source that stirred it is felt less next time.
+                self._use_up(enlarged, domain, key, abs(size) / SLOW_CEILING, now)
+            self._gather(state, item_sitting, gathered, learning=reach is not None,
+                         larger=domain in SLOW_DOMAINS and gathered > SLOW_COUNTS_AS)
+            self._insert_change(experience_id, domain, key, step, kind, size, before, after, reason, evidence, reach)
             changes.append({"domain": domain, "key": key, "before": before, "after": copy.deepcopy(after),
                             "reason": reason, "confidence": confidence, "evidence": evidence,
                             "lane": step["lane"], "kind": kind, "size": size, "record_id": record_id(domain, key),
                             "evidence_refs": refs})
+            if reach is not None:
+                changes[-1]["reach"] = copy.deepcopy(step["reach"])
         if changes:
             state["revision"] += 1
             self._save(state)
         return changes
 
+    # ------------------------------------------------------------------
+    # Getting used to it: how much each source has already enlarged a step on each core number
+    # ------------------------------------------------------------------
+
+    def _ensure_habituation_table(self) -> None:
+        # Kept beside the self, in its database, and not in the state the writer is shown: the sources
+        # are people. Created only outside research mode.
+        self.conn.execute("""CREATE TABLE IF NOT EXISTS self_habituation (
+            source TEXT NOT NULL, number TEXT NOT NULL, level REAL NOT NULL, at REAL NOT NULL,
+            PRIMARY KEY (source, number))""")
+
     @staticmethod
-    def _gather(state: dict, sitting: str, amount: float) -> None:
+    def _tie_source(term: dict) -> str:
+        found = term.get("record") if term.get("kind") == "record" else term.get("person")
+        return found if isinstance(found, str) else ""
+
+    def _felt_terms(self, given: list, domain: str, key: str, now: float) -> tuple[list[dict], list[float]]:
+        """Copies of a proposal's resonance terms, each with the level it met and the term as felt
+        (``term * (1 - level)``), and the felt terms."""
+        terms = [dict(entry) for entry in given if isinstance(entry, dict)]
+        felt = []
+        for entry in terms:
+            origin = self._tie_source(entry)
+            entry["habituation"] = round(self._habituation(origin, domain, key, now), 6) if origin else 0.0
+            felt.append(bound(number(entry.get("term"))) * (1.0 - entry["habituation"]))
+            entry["felt"] = round(felt[-1], 6)
+        return terms, felt
+
+    def _use_up(self, terms: list[dict], domain: str, key: str, amount: float, now: float) -> None:
+        """A step that resonance enlarged: every source that stirred it is felt less next time."""
+        for entry in terms:
+            origin = self._tie_source(entry)
+            if origin and entry["felt"] > 0:
+                entry["habituation_after"] = round(self._raise_habituation(origin, domain, key, amount, now), 6)
+
+    def _habituation(self, source: str, domain: str, key: str, now: float) -> float:
+        """How used to this source the core number is: the level last stored, halved every
+        ``HABITUATION_HALF_LIFE_SECONDS`` of wall time since it was stored."""
+        if not self._has_table("self_habituation"):
+            return 0.0
+        row = self.conn.execute("SELECT level, at FROM self_habituation WHERE source = ? AND number = ?",
+                                (source, f"{domain}:{key}")).fetchone()
+        if row is None:
+            return 0.0
+        return bound(row[0] * math.pow(0.5, max(0.0, now - row[1]) / HABITUATION_HALF_LIFE_SECONDS))
+
+    def _raise_habituation(self, source: str, domain: str, key: str, amount: float, now: float) -> float:
+        level = min(1.0, self._habituation(source, domain, key, now) + max(0.0, amount))
+        self.conn.execute("INSERT OR REPLACE INTO self_habituation (source, number, level, at) VALUES (?, ?, ?, ?)",
+                          (source, f"{domain}:{key}", level, now))
+        for row in self.conn.execute("SELECT source, number, level, at FROM self_habituation").fetchall():
+            if row[2] * math.pow(0.5, max(0.0, now - row[3]) / HABITUATION_HALF_LIFE_SECONDS) < 0.001:
+                self.conn.execute("DELETE FROM self_habituation WHERE source = ? AND number = ?", (row[0], row[1]))
+        return level
+
+    def forget_habituation(self, source: str) -> int:
+        """Remove what is kept about one person (a wipe): every level for that source or its sessions."""
+        if not self._has_table("self_habituation"):
+            return 0
+        return self.conn.execute(
+            "DELETE FROM self_habituation WHERE source = ? OR substr(source, 1, ?) = ?",
+            (source, len(source) + 1, source + ":")).rowcount
+
+    @staticmethod
+    def _core_number(state: dict, domain: str, key: str, top_disposition: bool) -> float:
+        if top_disposition:
+            return number(state.get("self_preservation"), DEFAULT_SELF_PRESERVATION)
+        item = state[domain].get(key)
+        return number(item.get("baseline") if isinstance(item, dict) else item)
+
+    @staticmethod
+    def _core_birth(soul: dict, domain: str, key: str, top_disposition: bool) -> float:
+        """The number as it was authored: its birth value (a drive's ``birth_baseline``); 0 for
+        something the birth never named."""
+        if top_disposition:
+            return number(soul.get("self_preservation"), DEFAULT_SELF_PRESERVATION)
+        authored = birth_state(soul)[domain].get(key)
+        return number(authored.get("birth_baseline") if isinstance(authored, dict) else authored)
+
+    def _insert_change(self, experience_id: int, domain: str, key: str, step: dict, kind: str, size: float,
+                       before: Any, after: Any, reason: str, evidence: str, reach: list | None) -> None:
+        """One change row. With ``reach`` (outside research mode) it also carries what the
+        proposal's ties came to: resonance, its terms, the openness, the gate sum and the cap."""
+        values = (time.time(), experience_id, domain, key, record_id(domain, key), step["lane"], kind, size,
+                  json.dumps(before), json.dumps(after), reason, evidence[:2000])
+        if reach is None:
+            self.conn.execute("""INSERT INTO self_changes
+                (at, experience_id, domain, subject, record_id, lane, kind, size, before_json, after_json, reason, evidence)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""", values)
+            return
+        self.conn.execute("""INSERT INTO self_changes
+            (at, experience_id, domain, subject, record_id, lane, kind, size, before_json, after_json, reason, evidence,
+             reach_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+            (*values, json.dumps(step.get("reach") or {}, ensure_ascii=False)))
+
+    def _ensure_reach_column(self) -> None:
+        if "reach_json" not in {row[1] for row in self.conn.execute("PRAGMA table_info(self_changes)")}:
+            self.conn.execute("ALTER TABLE self_changes ADD COLUMN reach_json TEXT")
+
+    @staticmethod
+    def _gather(state: dict, sitting: str, amount: float, *, learning: bool = False, larger: bool = False) -> None:
         """Add to the change gathered since the last self-description. One sitting adds at
         most ``SITTING_SHARE``, so no single sitting brings a rewrite about."""
         held = state.get("unwritten_sitting") or {}
         added = number(held.get("added")) if held.get("id") == sitting else 0.0
+        shares = None
+        if learning:
+            # A larger step must honor this sitting's whole share even when
+            # another conversation or a wake took place between its steps.
+            shares = held.get("shares")
+            if shares is None:
+                shares = {held["id"]: [number(held.get("added")), False]} if held else {}
+            total, scaled = shares.get(sitting, (0.0, False))
+            scaled = scaled or larger
+            if scaled:
+                added = total
         share = max(0.0, min(amount, SITTING_SHARE - added))
         state["unwritten_sitting"] = {"id": sitting, "added": round(added + share, 6)}
+        if shares is not None:
+            shares[sitting] = [round(total + share, 6), scaled]
+            state["unwritten_sitting"]["shares"] = shares
         state["unwritten_change"] = round(number(state.get("unwritten_change")) + share, 6)
 
     @staticmethod
@@ -826,6 +1083,8 @@ class DevelopingSelf:
         for row in rows:
             item = {key: row[key] for key in row.keys() if not key.endswith("_json")}
             item["before"], item["after"] = json.loads(row["before_json"]), json.loads(row["after_json"])
+            if not self.preserve_legacy_drive_priors and "reach_json" in row.keys() and row["reach_json"]:
+                item["reach"] = json.loads(row["reach_json"])
             result.append(item)
         return result
 
