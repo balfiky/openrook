@@ -72,7 +72,10 @@ from verified ties and open-mindedness to the slow gate and raises the cap up to
 0.15 in ordinary mode; a source that already enlarged a step on that number is felt
 less on it until it fades (habituation, half-life 3 days of wall time), and what
 resonance adds shrinks to nothing as the number moves 0.30 away from its authored
-value (a step back toward it is not resisted). Duplicate material and duplicate
+value; since 2026-12-05 every ordinary-mode slow step, resonance 0 included, has its
+ordinary size multiplied by `exp(-d / 0.30)` when it moves the number further from
+that value (`d` is the distance from it; no hard stop, the gate is unchanged), and a
+step back toward it is not resisted. Duplicate material and duplicate
 quotes cannot become independent evidence through changed titles or occurrence
 IDs. Occurrence deduplication prevents reapplying an episode. These are evidence
 requirements for the evidence. Confidence scales accumulation and speed, and

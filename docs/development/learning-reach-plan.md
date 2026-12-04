@@ -41,6 +41,23 @@ Unchanged: the eleven goal points, the three fixed limits, the study log shows e
 research mode identical, no word lists, no quotas, no prepared text, no model names, no new
 trait and no new owner setting, behaviour from modelled state only.
 
+## The owner's decision (2026-12-05): the pull back applies to every slow step
+
+Until now the pull back toward the authored self acted only on what resonance adds, so
+ordinary slow development (resonance 0) was not pulled back: thirty separate sittings that
+each pushed `calm` the same way took it from 0.8 to 0.0. The owner decided that the pull
+back applies to every slow-lane step. A core number can still change a lot over a long time,
+but each step away from how it was authored gets harder the further it already is, and
+there is no hard stop. Built: a slow step that moves a core number further from birth
+(`d = |current - birth|`, birth from `DevelopingSelf.birth()`, for a drive its
+`birth_baseline`) has its ordinary part (the size it would take with resonance 0)
+multiplied by `exp(-d / PULL_RANGE)`; what resonance adds keeps its elasticity
+`max(0, 1 - d / PULL_RANGE)`; a step toward birth is not resisted; the gate is unchanged.
+From `calm` 0.8, thirty same-sided separate sittings end near 0.39 (was 0.0) and about a
+hundred near 0.08, at the full ordinary step of 0.03; the step's study log record shows
+`displacement` and `ordinary_pull`. Research mode is unchanged. Numbers per preset are in
+[round-g1-learning.md](round-g1-learning.md).
+
 ## What is built
 
 ### G1. One learning cycle, with state-driven strength and mood
@@ -79,7 +96,8 @@ trait and no new owner setting, behaviour from modelled state only.
   felt less on it until it fades, half-life 3 days of wall time; a full 0.15 step makes the level
   1.0) and **elasticity** (what resonance adds is scaled by `1 - d / 0.30`, `d` the distance from
   the authored value, for a step away from it; a step toward it is not resisted). Neither is a
-  count, quota or schedule; resonance 0 is unchanged. See [round-g1-learning.md](round-g1-learning.md).
+  count, quota or schedule. Since 2026-12-05 the ordinary step is pulled back as well
+  (`exp(-d / 0.30)`, see the decision above). See [round-g1-learning.md](round-g1-learning.md).
 - The digest reports the tone of the encounter for the character (kind and intensity, as
   the message reading does). The mood moves by `intensity * (base + scale * resonance)`
   through the existing emotional engine, so an intense text leaves a mood even when

@@ -294,9 +294,12 @@ it speaks of its own principles are its own choice.
   open-mindedness, bounded at 0.15 per step; two dampers from state limit what resonance adds to a
   core number: a source (a record's id or a person) that has enlarged a step on that number is felt
   less on it until it fades (habituation, half-life `HABITUATION_HALF_LIFE_SECONDS` = 3 days of wall
-  time), and what resonance adds is scaled by `1 - displacement / PULL_RANGE` (`PULL_RANGE = 0.30`)
-  for a step away from the authored birth value, so resonance alone never carries a core number
-  more than 0.30 from birth and a step back toward birth is not resisted. A digest cannot add a disposition. See
+  time), and with `d = |current - birth|` (`PULL_RANGE = 0.30`) what resonance adds is scaled by
+  `1 - d / PULL_RANGE` for a step away from the authored birth value, so resonance alone never carries
+  a core number more than 0.30 from birth. Every ordinary-mode slow step (resonance 0 included) has its
+  ordinary part multiplied by `exp(-d / PULL_RANGE)` when it moves the number further from birth
+  (no hard stop; the gate is unchanged); a step back toward birth is not resisted, and research mode has
+  no pull. A digest cannot add a disposition. See
   [Round G1](docs/development/round-g1-learning.md) for the formulas and numbers.
 - A sitting is one conversation from start to end or one document. Material taken up in chat keeps the
   chat's sitting when it is studied at a wake. Pasted study material stays out of the chat's episode digestion.

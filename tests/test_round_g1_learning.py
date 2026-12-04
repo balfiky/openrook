@@ -768,7 +768,9 @@ def test_resonance_alone_never_carries_a_number_past_the_pull_range(tmp_path, mo
             assert abs(step["size"]) <= reach["cap"] + 1e-9
 
 
-def test_resonance_zero_is_exactly_as_before_even_far_from_birth(tmp_path, moving):
+def test_resonance_zero_far_from_birth_is_pulled_back_and_research_mode_is_not(tmp_path, moving):
+    # Changed on 2026-12-05: with resonance 0 the ordinary step away from birth is now multiplied by
+    # exp(-d / PULL_RANGE) (d = 0.55 here, so 0.16 of 0.03). Research mode (no ``reach``) keeps -0.03.
     steps = {}
     for name, reach in (("none", None), ("zero", [{"resonance": 0.0}] * 2)):
         with configuration_scope(soul()), LifeHistoryStore(config(tmp_path / name)) as store:
@@ -784,8 +786,133 @@ def test_resonance_zero_is_exactly_as_before_even_far_from_birth(tmp_path, movin
             if reach is not None:
                 assert levels(store) == {}
     assert steps["none", 1] == steps["zero", 1] == ("waiting_for_a_second_experience", 0.0)
-    assert steps["none", 2] == steps["zero", 2] == ("accepted", -0.03)
-    assert steps["none"] == steps["zero"] == pytest.approx(0.17)
+    assert steps["none", 2] == ("accepted", -0.03) and steps["none"] == pytest.approx(0.17)
+    assert steps["zero", 2][0] == "accepted" and steps["zero", 2][1] == pytest.approx(-0.004796, abs=1e-6)
+    assert steps["zero"] == pytest.approx(0.195204, abs=1e-6)
+
+
+# ---------------------------------------------------------------------------
+# The pull back on every slow step (decision of 2026-12-05): ordinary development is pulled too
+# ---------------------------------------------------------------------------
+
+def sitting_steps(store, count, *, key="calm", delta=-1, first=1, reach=True):
+    """``count`` separate sittings at resonance 0, each with its own quote; returns each step."""
+    steps = []
+    for index in range(first, first + count):
+        text = f"Sitting {index} described a different correction in the tide books."
+        store.developing.consolidate(
+            index, [core(text, key=key, delta=delta, record=record_id("traits", key))], text=text, quality=1.0,
+            influence=0.5, sitting=f"sitting:{index}", reach=[{"resonance": 0.0}] if reach else None, openness=OPEN)
+        steps.append(store.developing.last_steps[0])
+    return steps
+
+
+@pytest.mark.parametrize(("calm", "pull", "size"), [
+    (0.75, 1.0, 0.03), (0.66, 0.740818, 0.022225), (0.60, 0.606531, 0.018196),
+    (0.45, 0.367879, 0.011036), (0.20, 0.159880, 0.004796)])
+def test_a_resonance_zero_step_away_from_birth_is_smaller_the_further_the_number_is(tmp_path, moving, calm, pull, size):
+    with configuration_scope(soul()), LifeHistoryStore(config(tmp_path)) as store:
+        displaced(store, calm)
+        waiting, step = sitting_steps(store, 2)
+        assert waiting["status"] == "waiting_for_a_second_experience"
+        assert waiting["reach"]["ordinary_pull"] == pytest.approx(pull, abs=1e-6)
+        reach = step["reach"]
+        assert step["status"] == "accepted" and reach["resonance"] == 0
+        assert reach["displacement"] == pytest.approx(BIRTH_CALM - calm, abs=1e-6)
+        assert reach["ordinary_pull"] == pytest.approx(pull, abs=1e-6)
+        # The gate and the cap are as before: only the size of the step changed.
+        assert reach["gate_sum"] == pytest.approx(1.2) and reach["cap"] == SLOW_STEP
+        assert step["size"] == pytest.approx(-size, abs=1e-6)
+        assert store.effective_self()["traits"]["calm"] == pytest.approx(calm - size, abs=1e-6)
+        change, = store.developing.changes()
+        assert change["reach"]["ordinary_pull"] == reach["ordinary_pull"]
+        assert change["reach"]["displacement"] == reach["displacement"]
+
+
+def test_a_resonance_zero_step_back_toward_birth_is_not_resisted(tmp_path, moving):
+    with configuration_scope(soul()), LifeHistoryStore(config(tmp_path)) as store:
+        displaced(store, 0.20)
+        _, back = sitting_steps(store, 2, delta=1)
+        assert back["reach"]["displacement"] == pytest.approx(0.55) and back["reach"]["ordinary_pull"] == 1.0
+        assert back["size"] == pytest.approx(0.03)
+        # Above birth the same holds in the other direction: lowering is toward birth, raising is away.
+        displaced(store, 0.95)
+        _, down = sitting_steps(store, 2, first=3)
+        assert down["reach"]["ordinary_pull"] == 1.0 and down["size"] == pytest.approx(-0.03)
+        displaced(store, 0.95)
+        away, = sitting_steps(store, 1, delta=1, first=5)   # the earlier sittings that raised calm already count
+        assert away["reach"]["ordinary_pull"] == pytest.approx(0.513417, abs=1e-6)
+        assert away["size"] == pytest.approx(0.015403, abs=1e-6)
+
+
+def test_thirty_same_sided_ordinary_sittings_stay_well_away_from_the_floor(tmp_path, moving):
+    with configuration_scope(soul()), LifeHistoryStore(config(tmp_path)) as store:
+        steps = sitting_steps(store, 30)
+        assert [step["status"] for step in steps[:2]] == ["waiting_for_a_second_experience", "accepted"]
+        sizes = [-step["size"] for step in steps[1:]]
+        # Authored at 0.75, 0.336 is left; before the pull each sitting took 0.03 and 0.0 was reached.
+        assert store.effective_self()["traits"]["calm"] == pytest.approx(0.336351, abs=1e-5)
+        assert sizes[0] == pytest.approx(0.03) and sizes[1] == pytest.approx(0.027145, abs=1e-6)
+        assert sizes[-1] == pytest.approx(0.007754, abs=1e-6)
+        assert all(later < earlier for earlier, later in zip(sizes, sizes[1:], strict=False))
+        # No hard stop: a hundred sittings go further, and a number still moves at a floor-adjacent value.
+        sitting_steps(store, 70, first=31)
+        assert 0.0 < store.effective_self()["traits"]["calm"] == pytest.approx(0.030044, abs=1e-5)
+
+
+def test_what_resonance_adds_keeps_its_own_elasticity_beside_the_ordinary_pull(tmp_path, moving):
+    with configuration_scope(soul()), LifeHistoryStore(config(tmp_path)) as store:
+        displaced(store, 0.66)
+        step = nerve(store, 1)
+        reach = step["reach"]
+        # Elasticity, the gate and the cap are the same as before the pull on ordinary steps.
+        assert reach["displacement"] == pytest.approx(0.09, abs=1e-6)
+        assert reach["elasticity"] == pytest.approx(0.7, abs=1e-6)
+        assert reach["gate_sum"] == pytest.approx(0.6 + 0.9 * 0.9 * (0.5 + 0.5 * OPEN) * 0.7, abs=1e-5)
+        assert reach["cap"] == pytest.approx(0.03 + 0.12 * 0.9 * (0.35 + 0.65 * OPEN) * 0.7, abs=1e-5)
+        assert reach["ordinary_pull"] == pytest.approx(0.740818, abs=1e-6)
+        # Only the ordinary part of the step is pulled: this step is the full 0.081525 of resonance
+        # at this displacement (rate of the cap at this digest's influence) less 0.1 of the pull
+        # taken off an ordinary 0.026780.
+        assert step["size"] == pytest.approx(-0.074582, abs=1e-6)
+        assert abs(step["size"]) == pytest.approx(0.081525 - 0.026780 * (1 - 0.740818), abs=1e-5)
+
+
+def test_research_mode_has_no_pull_and_keeps_the_records_of_the_head_commit(tmp_path, moving):
+    head = subprocess.run(["git", "show", "HEAD:runtime/developing_self.py"], cwd=Path(__file__).resolve().parents[1],
+                          capture_output=True, text=True)
+    if head.returncode:
+        pytest.skip("no HEAD to compare with")
+    import importlib.util
+    old_path = tmp_path / "head_developing_self.py"
+    old_path.write_text(head.stdout, encoding="utf-8")
+    spec = importlib.util.spec_from_file_location("head_developing_self", old_path)
+    old = importlib.util.module_from_spec(spec)
+    sys.modules["head_developing_self"] = old
+    try:
+        spec.loader.exec_module(old)
+        seen = {}
+        for name in ("new", "head"):
+            with configuration_scope(soul()), LifeHistoryStore(config(tmp_path / name, research_mode=True)) as store:
+                if name == "head":
+                    store.developing = old.DevelopingSelf(store._conn,
+                                                          preserve_legacy_drive_priors=store.config.research_mode)
+                displaced(store, 0.20)
+                steps = sitting_steps(store, 3, reach=False)
+                columns = [row[1] for row in store._conn.execute("PRAGMA table_info(self_changes)")]
+                tables = {row[0] for row in store._conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
+                seen[name] = (steps, store.developing.read()["traits"]["calm"], columns, "self_habituation" in tables,
+                              [(c["domain"], c["subject"], c["lane"], c["kind"], c["size"])
+                               for c in store.developing.changes()])
+    finally:
+        sys.modules.pop("head_developing_self", None)
+    assert seen["new"] == seen["head"]
+    steps, calm, columns, habituation, changes = seen["new"]
+    # Literal shapes: no pull, no ``reach`` record anywhere, the ordinary 0.03 at any displacement.
+    assert [step["status"] for step in steps] == ["waiting_for_a_second_experience", "accepted", "accepted"]
+    assert [step["size"] for step in steps] == [0.0, -0.03, -0.03] and calm == pytest.approx(0.14)
+    assert all("reach" not in step for step in steps) and "reach_json" not in columns and not habituation
+    assert len(changes) == 2
 
 
 def test_habituation_survives_restart_and_fades_while_it_is_off(tmp_path, moving):

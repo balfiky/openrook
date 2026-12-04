@@ -41,6 +41,13 @@ SLOW_CEILING = 0.15
 # for a step away from birth. Plain numbers: the first nerve hit (displacement 0) adds in full, up to
 # 0.12 above the ordinary 0.03; after 0.15 of displacement it adds half (at most 0.06); at 0.30 nothing.
 # A step back toward birth is not resisted.
+# The same pull acts on ordinary development (resonance 0): an ordinary step away from birth is
+# multiplied by ``exp(-displacement / PULL_RANGE)``, so each step gets harder the further the number
+# already is, with no hard stop. Plain numbers (``calm`` authored at 0.8, one separate sitting per
+# step, same side, full certainty; the first sitting waits for a second): with an ordinary step of the
+# full 0.03 (influence 0.5 or more) thirty sittings end near 0.39 and a hundred near 0.08 (before this,
+# 0.0 after thirty); with the step of 0.025 that the live influence rule gives a preset in
+# ``python3 -m openrook_tools.learning_sim``, thirty end near 0.43 and a hundred near 0.13.
 HABITUATION_HALF_LIFE_SECONDS = 3 * 24 * 3600.0
 PULL_RANGE = 0.30
 FAST_FIRST = 0.25      # confidence of a record one fully certain experience creates
@@ -89,6 +96,15 @@ def pull_back(current: float, birth: float, side: int) -> tuple[float, float]:
     if side * (current - birth) < 0:
         return displacement, 1.0
     return displacement, max(0.0, 1.0 - displacement / PULL_RANGE)
+
+
+def ordinary_pull(current: float, birth: float, side: int) -> float:
+    """What the ordinary step (the one resonance 0 would take) keeps of its size: ``exp(-d / PULL_RANGE)``
+    for a step that moves the number further from birth, 1 at birth and for a step toward it."""
+    displacement = abs(current - birth)
+    if side * (current - birth) < 0:
+        return 1.0
+    return math.exp(-displacement / PULL_RANGE)
 
 
 def slow_rate(cap: float, certainty: float, influence: float) -> float:
@@ -680,7 +696,7 @@ class DevelopingSelf:
                 # proposal's own ties touched (resonance) and how open the character is. Resonance 0:
                 # more than 1.0 same-side weight and at most SLOW_STEP, as before.
                 plain_weight = sum(row[1] for row in same_side)
-                elasticity = 1.0
+                elasticity = ordinary = 1.0
                 if reach is not None:
                     if now is None:
                         now = time.time()
@@ -695,15 +711,16 @@ class DevelopingSelf:
                     if birth_soul is None:
                         birth_soul = self.birth()["soul"]
                     current = self._core_number(state, domain, key, top_disposition)
-                    displacement, elasticity = pull_back(
-                        current, self._core_birth(birth_soul, domain, key, top_disposition), side)
+                    authored = self._core_birth(birth_soul, domain, key, top_disposition)
+                    displacement, elasticity = pull_back(current, authored, side)
+                    ordinary = ordinary_pull(current, authored, side)
                     enlarged = terms
                 gate = slow_gate(plain_weight, resonance, open_mind, elasticity)
                 cap = slow_cap(resonance, open_mind, elasticity)
                 if reach is not None:
                     step["reach"].update(resonance=round(resonance, 6), raw_resonance=round(raw_resonance, 6),
                                          terms=terms, displacement=round(displacement, 6),
-                                         elasticity=round(elasticity, 6),
+                                         elasticity=round(elasticity, 6), ordinary_pull=round(ordinary, 6),
                                          gate_sum=round(gate, 6), cap=round(cap, 6))
                     if not (cap > SLOW_STEP or (gate > 1.0 and plain_weight <= 1.0)):
                         enlarged = []
@@ -712,6 +729,11 @@ class DevelopingSelf:
                     continue
                 rate = slow_rate(cap, certainty, influence)
                 delta = max(-rate, min(rate, number(raw.get("delta")) * certainty))
+                if reach is not None and ordinary < 1.0:
+                    # The ordinary step (what resonance 0 would take of this digest's delta) is pulled
+                    # back; what resonance adds on top of it carries its own elasticity, already in ``cap``.
+                    plain = slow_rate(SLOW_STEP, certainty, influence)
+                    delta -= max(-plain, min(plain, number(raw.get("delta")) * certainty)) * (1.0 - ordinary)
                 if domain == "drives":
                     drive = state[domain].setdefault(key, {"value": 0.0, "baseline": 0.0, "birth_baseline": None})
                     old = drive["value"]

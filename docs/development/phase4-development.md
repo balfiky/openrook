@@ -55,7 +55,8 @@ conversation (the next two-turn batch, the same person saying it again, five doc
 one chat) is the same sitting and is recorded as `sitting_already_counted`.
 
 One sitting can create a tentative record or dent an established one. A slow number can move in
-one sitting when the proposal's resonance helps it clear the gate.
+one sitting when the proposal's resonance helps it clear the gate. A slow step away from the
+authored value is smaller the further the number already is from it (`exp(-d / 0.30)`).
 
 Where the sitting comes from: the pipeline names it (`session:<episode id>`, kept across a restart,
 new after the session ends). Learning intake during a chat carries that chat's sitting. Material
@@ -308,7 +309,10 @@ the reworded protocol is for the next live check.
   change the character. That is development, not an attack the runtime can tell apart.
 - A slow step can move up to 0.15 per experience. With no resonance its cap is 0.03. The same source
   cannot enlarge the same number again and again (habituation), and resonance alone cannot carry a
-  number more than 0.30 from how it was authored (elasticity).
+  number more than 0.30 from how it was authored (elasticity). Since 2026-12-05 the ordinary step is
+  pulled back too: it is multiplied by `exp(-d / 0.30)` when it moves a number further from how it was
+  authored, so thirty same-sided sittings no longer take `calm` from 0.8 to 0.0 (they end near 0.39);
+  there is no hard stop, and a step toward the authored value is not resisted.
 - The old life-history path (`theme_signatures`, `consolidate_themes`, `_detect_drive_gaps`,
   `revise_beliefs_against_evidence`, unquoted `beliefs` and `future_behavior` ingest writes, and the
   daily question quota) has been removed from the normal app (kept isolated in

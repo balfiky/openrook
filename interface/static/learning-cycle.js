@@ -17,7 +17,7 @@ export function learningCycle(cycle, el) {
       const reach = step.reach;
       const dimensions = [["Resonance", reach.resonance], ["Open-mindedness", reach.openness],
         ["Gate", reach.gate_sum], ["Cap", reach.cap], ["Away from birth", reach.displacement],
-        ["Elasticity", reach.elasticity]];
+        ["Elasticity", reach.elasticity], ["Ordinary pull", reach.ordinary_pull]];
       row.append(el("p", "muted", dimensions.filter(([, value]) => typeof value === "number")
         .map(([name, value]) => name + " " + decimal(value)).join(" · ")));
       for (const term of reach.terms || []) {

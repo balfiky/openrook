@@ -59,6 +59,29 @@ def _one_encounter(store: LifeHistoryStore, resonance: float, open_mind: float) 
     return f"{abs(step['size']):.3f} ({'passes' if step['status'] == 'accepted' else 'waits'})"
 
 
+ORDINARY_SITTINGS = (30, 100)
+
+
+def _ordinary_sittings(store: LifeHistoryStore) -> list[list[str]]:
+    """Separate sittings, each carrying the same plain observation (no ties, resonance 0) that lowers
+    calm, through the real digestion. Reports the state after thirty and after a hundred."""
+    influence = compute_influence_weight(
+        source_recurrence=0.0, source_consistency_with_existing_themes=0.0, recency_decay_of_prior_similar=0.0,
+        character_current_openness=store._drive_value("curiosity"), character_current_caution=store._drive_value("caution"))
+    birth = store.effective_self()["traits"]["calm"]
+    largest = 0.0
+    rows = []
+    for sitting in range(1, max(ORDINARY_SITTINGS) + 1):
+        quote = f"Sitting {sitting} described a hurried response to an irreversible loss."
+        store.developing.consolidate(sitting, [_core_observation(quote)], text=quote, quality=1.0, influence=influence,
+                                     sitting=f"sitting:{sitting}", reach=[{"resonance": 0.0}], openness=0.5)
+        largest = max(largest, abs(store.developing.last_steps[0]["size"]))
+        if sitting in ORDINARY_SITTINGS:
+            final = store.effective_self()["traits"]["calm"]
+            rows.append([str(sitting), f"{final:.3f}", f"{abs(birth - final):.3f}", f"{largest:.3f}"])
+    return rows
+
+
 class _Reading:
     def __init__(self, quote: str, tie: bool = True) -> None:
         self.quote = quote
@@ -208,7 +231,7 @@ async def _offered_run(soul: SoulConfig, root: Path, *, close: bool) -> tuple[st
 
 
 def tables() -> str:
-    encounters, repeated, moods = [], [], []
+    encounters, repeated, moods, ordinary = [], [], [], []
     with TemporaryDirectory(prefix="openrook-learning-sim-") as directory:
         for preset in presets_catalog():
             soul = SoulConfig(**preset["soul"])
@@ -225,6 +248,10 @@ def tables() -> str:
                 encounters.append([label, f"{open_mind:.4f}", *cells])
                 moods.append([label, *_mood(personality)])
 
+            with configuration_scope(OpenRookConfig(soul=soul)), \
+                    LifeHistoryStore(RuntimeConfig(data_dir=str(root / "ordinary"))) as store:
+                ordinary.extend([label, *row] for row in _ordinary_sittings(store))
+
             # Start the loop with the same strongly held interest in every preset.
             soul.interests = [*soul.interests, {"topic": INTEREST, "weight": 0.8, "why": "The prints hold details."}]
             repeated.extend(_spaced_runs(soul, label, root))
@@ -233,6 +260,7 @@ def tables() -> str:
         _table(["Preset", "Open-mindedness", *[f"{r:g}" for r in RESONANCES]], encounters),
         _table(["Preset", "Readings", "Final calm", "Change from birth", "Same readings without ties",
                 "Added by resonance", "Largest step", "Steps over 0.03", "Passed the gate"], repeated),
+        _table(["Preset", "Separate sittings", "Final calm", "Change from birth", "Largest step"], ordinary),
         _table(["Preset", "Text at 0", "Text at 1", "Live message"], moods),
     ])
 
