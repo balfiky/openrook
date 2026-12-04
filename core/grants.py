@@ -29,6 +29,21 @@ _scope: ContextVar[ExecutionScope | None] = ContextVar("component_execution_scop
 # True while the pipeline carries a person's turn through its stages. Every execution in those
 # stages belongs to a granted component, so a call that arrives there without a scope has lost it.
 _in_turn: ContextVar[bool] = ContextVar("turn_stages", default=False)
+# Verified held operands for a capability-selected plan step running under step_runner.
+_plan_step_operands: ContextVar[tuple[str, dict[str, object]] | None] = ContextVar("plan_step_operands", default=None)
+
+
+@contextmanager
+def plan_step_operands(tool_name: str, arguments: dict | None):
+    """Hold a continued plan step to the operands verified by the reading when it was accepted."""
+    if not tool_name or not arguments:
+        yield
+        return
+    token = _plan_step_operands.set((tool_name, dict(arguments)))
+    try:
+        yield
+    finally:
+        _plan_step_operands.reset(token)
 
 
 @contextmanager
@@ -62,13 +77,27 @@ def _selected_self_action(decision: TurnDecision, component_id: str) -> bool:
     )
 
 
+def _selected_plan_execution(decision: TurnDecision, component_id: str) -> bool:
+    """Whether ``component_id`` names a selected plan intention allowed to run its step tools."""
+    chosen = decision.selected_intention
+    return (
+        chosen is not None
+        and chosen.kind in ("continue_plan", "start_plan")
+        and bool(component_id)
+        and component_id == chosen.id
+        and (chosen.kind == "start_plan" or chosen.plan_accepted)
+    )
+
+
 @contextmanager
 def execution_scope(decision: TurnDecision, component_id: str = "", *,
                     purpose: str = "user", independent_tools: tuple[str, ...] = (),
                     message: str = "", earlier: tuple[str, ...] = ()):
     if purpose not in {"user", "self", "independent"}:
         raise ValueError("Unknown execution scope")
-    if purpose == "self" and decision.scope != "self" and not _selected_self_action(decision, component_id):
+    if (purpose == "self" and decision.scope != "self"
+            and not _selected_self_action(decision, component_id)
+            and not _selected_plan_execution(decision, component_id)):
         raise ValueError("A user decision cannot be relabeled as self-directed authorization")
     if purpose == "independent" and any(not name.startswith("self.") for name in independent_tools):
         raise ValueError("Independent conversational activity is scoped to cognitive self tools")
@@ -77,6 +106,16 @@ def execution_scope(decision: TurnDecision, component_id: str = "", *,
         yield
     finally:
         _scope.reset(token)
+
+
+def _plan_operand_denial(tool_name: str, arguments: dict | None) -> str:
+    locked = _plan_step_operands.get()
+    if locked is None or arguments is None:
+        return ""
+    locked_tool, locked_args = locked
+    if tool_name == locked_tool and any(arguments.get(k) != v for k, v in locked_args.items()):
+        return "An operand differs from what the person wrote for this plan step"
+    return ""
 
 
 def execution_denial(tool_name: str, *, arguments: dict | None = None, decision: TurnDecision | None = None,
@@ -133,16 +172,31 @@ def execution_denial(tool_name: str, *, arguments: dict | None = None, decision:
                 ):
                     return "Tool or operands differ from the selected own action"
                 return ""
+            if _selected_plan_execution(decision, component_id):
+                if tool_name not in chosen.plan_tools:
+                    return "Tool is outside the selected plan's steps"
+                return _plan_operand_denial(tool_name, arguments)
             return "No committed own action covers this tool call"
         if (decision.scope == "self" and not decision.components
-                and chosen is not None and component_id == chosen.id and chosen.kind == "pursue"):
-            return ""
+                and chosen is not None and component_id == chosen.id):
+            if chosen.kind == "pursue":
+                return ""
+            if chosen.kind in ("continue_plan", "start_plan"):
+                if chosen.kind == "continue_plan" and not chosen.plan_accepted:
+                    return "Plan was not accepted"
+                if tool_name not in chosen.plan_tools:
+                    return "Tool is outside the selected plan's steps"
+                return _plan_operand_denial(tool_name, arguments)
     if scope is None and _selected_self_action(decision, component_id):
         if tool_name != chosen.tool_name or (
             arguments is not None and arguments != dict(chosen.tool_arguments)
         ):
             return "Tool or operands differ from the selected own action"
         return ""
+    if scope is None and _selected_plan_execution(decision, component_id):
+        if tool_name not in chosen.plan_tools:
+            return "Tool is outside the selected plan's steps"
+        return _plan_operand_denial(tool_name, arguments)
     if not component_id and len(decision.grants) == 1:
         component_id = decision.grants[0]
     if not decision.permits(component_id):
@@ -178,4 +232,4 @@ def execution_denial(tool_name: str, *, arguments: dict | None = None, decision:
             continue
         if not written_for(component, arguments[name], message=message, earlier=earlier):
             return "An operand that is the person's to give was given a value they did not write"
-    return ""
+    return _plan_operand_denial(tool_name, arguments)

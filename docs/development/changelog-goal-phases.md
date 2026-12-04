@@ -4,6 +4,31 @@ For the owner to paste into `CHANGELOG.md` under "Unreleased". `CHANGELOG.md` an
 were not edited in this checkout because they carry uncommitted work elsewhere. The plan is
 [goal-fix-plan.md](goal-fix-plan.md); the points it serves are in [goal-audit.md](goal-audit.md).
 
+## Follow-up plan, Task F2: carrying a plan (`willingness-1.10`)
+
+- **Plan offers from the reading and `willingness-1.10` pricing (F.3).** Extended the non-research
+  reading (`core/appraisal.py`, `core/types.py::PlanOffer`) with `plan_offer` (`plan_goal`,
+  `plan_basis` in `exceeds_turn`/`depends_on_later_event`/`requested_over_time`, verbatim
+  `basis_quote`, `step_components`; unquoted offers rejected/withdrawn; unread messages create no
+  plan; older reading shapes still parse; research reading untouched). Bumped `POLICY_VERSION` to
+  `willingness-1.10` (research mode stays on `willingness-1.6`; `1.4`–`1.9` replay identically;
+  added `tests/fixtures/decisions_willingness_1_10.json`; non-plan prices unchanged). Added
+  `accept_plan`, `continue_plan`, `drop_plan`, and `start_plan` intentions, `DecisionState.unfinished_plan_load`,
+  and `plan_duty`, `plan_persistence`, `plan_drive`, and `promise_price` built solely from existing
+  settings (`loyalty`, `honesty`, `patience`, `continuity`, `competence`, `curiosity`).
+- **Agenda storage, wipe, exact permission gates, own plans, study view, and simulation (F.3).**
+  Added `PlanRecord` and the `plans` table to `runtime/own_life.py::LifeStore` (survives restarts
+  and character archive/restore; person plans keyed by canonical `"<platform>:<user>"`; `"plans"`
+  added to `interface/v1.py::_WIPE_STORES` and scrubbed from wake rows in `StudyLog`). Wired chat
+  plan offers, continuation, dropping (with execution-part openness `open`/`hold_back`, never
+  `mislead`), deferral logging, and own-plan proposals (`core/self_intent.py::propose_own_plan`
+  and optional `plan` in `propose_conversation_action`, sharing `ACTION_PROPOSAL_CALLS`,
+  `own_tool_permission`, satiation, and `_develop_from_own_results`). Enforced per-case gates across
+  `core/grants.py`, `core/task_planning.py`, `core/dual_process/tool_loop.py`, `pipeline/core.py`,
+  and `pipeline/own_life.py`, recording refusal receipts when a step is blocked. Added `GET /study/plans`,
+  the Plans panel + turn/wake links on the Study page (`admin.html`, `study.js`), and the offline
+  simulation `openrook_tools/plan_sim.py` ([Round F2](round-f2-plans.md)).
+
 ## Follow-up plan, Task F1: in-conversation own actions (`willingness-1.9`)
 
 - **Action proposals and `willingness-1.9` pricing (F.1).** Added `kind="act"` on `SelfProposal`

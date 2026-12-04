@@ -70,9 +70,9 @@ from core.lie_memory import (
 )
 from core.review import ExpressionReviewer, concealed_state_projection, receipt_projection, review_draft
 from core.action_variables import derive_action_variables
-from core.task_planning import summarize_plan_status
+from core.task_planning import DEFAULT_MAX_STEPS_PER_TURN, prepare_retry, summarize_plan_status
 from core.artifact_writer import ArtifactWriteRequest, generate_artifact_draft
-from core.grants import execution_metadata, execution_scope, turn_stages
+from core.grants import execution_metadata, execution_scope, plan_step_operands, turn_stages
 from core.perception import fold
 from core.request_routing import (
     LEARNING, LEARNING_GRANT, LEARNING_OFFER, Offer, Selection, held_operands, offers_of, plan_report, same_gap,
@@ -81,9 +81,10 @@ from config.glossary import meanings_for
 from core import spontaneity
 from core.own_life import ENERGY_USE, matter_of, sated, settle
 from core.willingness import (
-    LEGACY_STATE_VERSION, MAX_PROPOSALS, OWN_SUBJECT, POLICY_VERSION, RESEARCH_POLICY_VERSION,
-    STANCE_ACTS, STATE_VERSION, DecisionState, Personality, RelationshipDynamics, RequestComponent,
-    commit_relationship, decide, draw_size, perception_dict, proposal_terms, turning_away, update_relationship,
+    INTENTION_OPENNESS_KINDS, LEGACY_STATE_VERSION, MAX_PROPOSALS, OWN_SUBJECT, POLICY_VERSION,
+    RESEARCH_POLICY_VERSION, STANCE_ACTS, STATE_VERSION, DecisionState, Personality, RelationshipDynamics,
+    RequestComponent, commit_relationship, decide, draw_size, needs_intention_openness, perception_dict,
+    proposal_terms, turning_away, update_relationship,
 )
 from core.emotional_engine import EmotionalEngine
 from core.memory.short_term import ShortTermMemory
@@ -128,8 +129,8 @@ from core.dual_process.generator import (
     withhold_concealed_self,
 )
 from core.self_intent import (
-    conversation_proposals, conversation_sources, ground_conversation_allocation,
-    propose_conversation_action, propose_self_intents,
+    conversation_plan_proposals, conversation_proposals, conversation_sources, ground_conversation_allocation,
+    propose_conversation_action, propose_self_intents, unfinished_plan_load,
 )
 from openrook_tools.builtin.self_actions import SelfActionContext
 from core.dual_process.tool_loop import (
@@ -579,6 +580,148 @@ class CognitivePipeline(OwnLifeMixin):
         plan = self._active_task_plan
         return plan if plan is not None and not plan.is_terminal and plan.origin_decision_id else None
 
+    def _open_active_plan(self) -> TaskPlan | None:
+        """Active in-memory plan including stalled (failed/blocked) plans that have an origin decision."""
+        plan = self._active_task_plan
+        if plan is None or not plan.origin_decision_id:
+            return None
+        if plan.status in (TaskStatus.PENDING, TaskStatus.IN_PROGRESS, TaskStatus.FAILED, TaskStatus.BLOCKED):
+            return plan
+        return None
+
+    def _canonical_plan_rel_key(self, user_id: str = "") -> str:
+        return self._own_life_rel_key or str(user_id or self._bound_user_id or "")
+
+    def _own_folder_entries(self) -> tuple[str, ...]:
+        """Bounded listing of filenames in the character's own workspace folder (no symlinks)."""
+        folder = self.own_folder()
+        if not folder or not os.path.isdir(folder) or os.path.islink(folder):
+            return ()
+        try:
+            names = [
+                name for name in sorted(os.listdir(folder))
+                if not name.startswith(".") and not os.path.islink(os.path.join(folder, name))
+            ]
+        except OSError:
+            return ()
+        return tuple(names[:24])
+
+    def _load_open_plans(self, user_id: str = "") -> tuple[list[Any], list[Any]]:
+        """Return ``(all_open_plans, relevant_open_plans)`` from LifeStore and in-memory state."""
+        if self._research_mode:
+            return [], []
+        from runtime.own_life import PlanRecord
+
+        rel_key = self._canonical_plan_rel_key(user_id)
+        store = self._own_life_store_handle()
+        all_open: list[Any] = []
+        if store is not None:
+            try:
+                all_open = store.open_plans()
+            except Exception:
+                log.exception("Could not read open plans from own-life store")
+        seen_ids = {rec.id for rec in all_open}
+        active = self._open_active_plan()
+        if active is not None and active.id not in seen_ids:
+            all_open.append(PlanRecord(
+                id=active.id,
+                owner_kind="person",
+                rel_key=rel_key,
+                session_key=self._own_life_session_key or "",
+                plan=active,
+            ))
+            seen_ids.add(active.id)
+        relevant = [
+            rec for rec in all_open
+            if rec.owner_kind == "self" or not rel_key or rec.rel_key == rel_key
+        ]
+        if self._active_task_plan is None:
+            person_open = next((r for r in relevant if r.owner_kind == "person"), None)
+            if person_open is not None:
+                self._active_task_plan = person_open.plan
+        return all_open, relevant
+
+    def _save_plan_record(self, record: Any) -> None:
+        store = self._own_life_store_handle()
+        if store is not None:
+            try:
+                store.save_plan(record)
+            except Exception:
+                log.exception("Could not save plan record %s", getattr(record, "id", ""))
+        if getattr(record, "owner_kind", "") == "person":
+            if record.plan.status in (TaskStatus.COMPLETED, TaskStatus.DROPPED):
+                if self._active_task_plan is not None and self._active_task_plan.id == record.id:
+                    self._active_task_plan = None
+            else:
+                self._active_task_plan = record.plan
+
+    def _own_step_denial(self, step: Any, _category: ToolCategory) -> tuple[str, str] | None:
+        """Per-step denial callback backed by the single own-activity permission table."""
+        allowed, code, reason = self.own_tool_permission(step.tool_name, step.arguments)
+        return None if allowed else (code, reason)
+
+    @staticmethod
+    def _collect_plan_step_events(
+        plan_id: str,
+        before_statuses: list[TaskStatus],
+        plan: TaskPlan,
+        *,
+        source: str,
+        turn_id: str,
+        entry_id: str,
+        decision: Any = None,
+    ) -> list[dict[str, Any]]:
+        prices: dict[str, float] = {}
+        draw_list: list[float] = []
+        if decision is not None:
+            contribs = getattr(decision, "intention_contributions", ()) or ()
+            if contribs:
+                prices = {name: round(float(val), 4) for name, val in contribs}
+            else:
+                for item in getattr(decision, "components", ()) or ():
+                    if getattr(item.component, "continuation_of", "") == plan_id:
+                        prices = {name: round(float(val), 4) for name, val in (item.contributions or ())}
+                        break
+            draw_list = [round(float(u), 4) for u in (getattr(decision, "draw", ()) or ())]
+        events: list[dict[str, Any]] = []
+        for idx, step in enumerate(plan.steps):
+            prev = before_statuses[idx] if idx < len(before_statuses) else TaskStatus.PENDING
+            if step.status == prev:
+                continue
+            if step.status == TaskStatus.COMPLETED:
+                kind = "step_run"
+            elif step.status == TaskStatus.FAILED:
+                kind = "step_failed"
+            elif step.status == TaskStatus.BLOCKED:
+                kind = "step_refused"
+            else:
+                continue
+            events.append({
+                "kind": kind,
+                "plan_id": plan_id,
+                "step_id": step.id,
+                "tool_name": step.tool_name,
+                "description": step.description,
+                "status": step.status.value,
+                "receipt": receipt_projection(step.result) if step.result is not None else None,
+                "prices": prices,
+                "draw": draw_list,
+                "source": source,
+                "turn_id": turn_id,
+                "entry_id": entry_id,
+            })
+        if plan.status == TaskStatus.COMPLETED:
+            events.append({
+                "kind": "completed",
+                "plan_id": plan_id,
+                "steps_done": plan.steps_completed,
+                "steps_total": len(plan.steps),
+                "source": source,
+                "turn_id": turn_id,
+                "entry_id": entry_id,
+            })
+        return events
+
     def _add_execution_detail(self, appraisal: AppraisalFrame, plan: TaskPlan | None) -> AppraisalFrame:
         """Add what execution needs to components the reading reported. Nothing else.
 
@@ -601,7 +744,7 @@ class CognitivePipeline(OwnLifeMixin):
                 component = replace(
                     component, evidence_refs=tuple(dict.fromkeys((*component.evidence_refs, reference))))
                 if relations[component.id] == "continue":
-                    remaining = (step.tool_name for step in plan.steps if step.status != TaskStatus.COMPLETED)
+                    remaining = (step.tool_name for step in plan.steps if step.tool_name and step.status != TaskStatus.COMPLETED)
                     component = replace(component, continuation_of=plan.id, capability_requirements=tuple(
                         dict.fromkeys((*component.capability_requirements, *remaining))))
             if component.kind == "task" and component.requested_tool == LEARNING:
@@ -757,6 +900,9 @@ class CognitivePipeline(OwnLifeMixin):
             self._tool_selection_pause -= 1
         offers = self._capability_offers()
         plan = self._running_plan()
+        if not self._research_mode and plan is None:
+            self._load_open_plans(user_id)
+            plan = self._open_active_plan()
         if self._research_mode:
             known_records = None
             known_people = None
@@ -778,7 +924,7 @@ class CognitivePipeline(OwnLifeMixin):
                     include_questions=self._research_mode,
                 ) if self._features.self_intent else {},
                 available_capabilities=offers, identity=life_history_context,
-                running_plan=plan_report(plan),
+                running_plan=plan_report(plan, allow_stalled=not self._research_mode),
                 # Things already found to be missing, in the words they were reported in, so that
                 # the same need comes back in the same words.
                 known_gaps=[str(gap.get("gap_type") or "") for gap in self._capability_gaps.values()
@@ -1059,12 +1205,25 @@ class CognitivePipeline(OwnLifeMixin):
                         if item.get("role") == "user")
         asks_status = {component_id for component_id, relation in (st.appraisal.plan_relations if st.appraisal else ())
                        if relation == "status"}
+        accepted_plan_steps = self._accepted_plan_step_ids(st)
+        acted_plan_ids: set[str] = set()
         for item in st.turn_decision.components:
             component = item.component
-            if item.granted and component.id in asks_status and self._running_plan() is not None:
-                summaries.append(summarize_plan_status(self._active_task_plan))
+            status_plan = self._running_plan() if self._research_mode else self._open_active_plan()
+            if item.granted and component.id in asks_status and status_plan is not None:
+                summaries.append(summarize_plan_status(status_plan))
             if not item.granted or component.kind != "task":
                 continue
+            if component.id in accepted_plan_steps:
+                continue
+            cont_plan_id = component.continuation_of
+            cont_before: list[TaskStatus] = []
+            if not self._research_mode and cont_plan_id:
+                cont_plan = self._open_active_plan()
+                if cont_plan is not None and cont_plan.id == cont_plan_id:
+                    if cont_plan.status in (TaskStatus.FAILED, TaskStatus.BLOCKED):
+                        prepare_retry(cont_plan)
+                    cont_before = [s.status for s in cont_plan.steps]
             with execution_scope(st.turn_decision, component.id, message=st.user_message, earlier=earlier), \
                     reserve_expression_calls(), primary_tool_inference():
                 receipt = self._run_session_capability(st, component)
@@ -1087,15 +1246,143 @@ class CognitivePipeline(OwnLifeMixin):
             combined.final_decision = trace.final_decision or combined.final_decision
             combined.task_trace = trace.task_trace or combined.task_trace
             summaries.append(st.tool_context_summary)
-        if (not self._research_mode and st.turn_decision is not None
-                and st.turn_decision.selected_intention is not None
-                and st.turn_decision.selected_intention.tool_name):
-            self._execute_self_action(st, combined, summaries)
+            if not self._research_mode and cont_plan_id and trace.task_trace and trace.task_trace.plan:
+                acted_plan_ids.add(cont_plan_id)
+                self._sync_continued_plan_record(st, trace.task_trace.plan, cont_before)
+        if not self._research_mode and st.turn_decision is not None:
+            self._run_deliberation_own_moves(st, combined, summaries, earlier, acted_plan_ids)
         st.tool_context_summary = "\n".join(filter(None, summaries))
         st.debug.tool_trace = combined if combined.executed_results or self._tool_executor is not None else None
         # Independent activity between chats runs via OwnLife; inside a conversation, only a
         # selected ``act`` intention executes its single committed tool step in its own ``self``
         # scope, gated by the single own-tool permission table.
+
+    def _accepted_plan_step_ids(self, st: _TurnState) -> set[str]:
+        if self._research_mode or st.turn_decision is None:
+            return set()
+        selected = st.turn_decision.selected_intention
+        if selected is not None and selected.kind == "accept_plan":
+            return set(selected.plan_steps)
+        return set()
+
+    def _run_deliberation_own_moves(
+        self,
+        st: _TurnState,
+        combined: ToolTrace,
+        summaries: list[str],
+        earlier: tuple[str, ...],
+        acted_plan_ids: set[str],
+    ) -> None:
+        selected = st.turn_decision.selected_intention if st.turn_decision is not None else None
+        plan_offer = st.appraisal.plan_offer if st.appraisal is not None else None
+        if plan_offer is not None:
+            if selected is not None and selected.kind == "accept_plan":
+                new_pid = self._execute_accepted_plan(st, combined, summaries, earlier)
+                if new_pid:
+                    acted_plan_ids.add(new_pid)
+            else:
+                now_ts = time.time()
+                accept_prop = next(
+                    (p for p in st.turn_decision.proposals if p.kind == "accept_plan"),
+                    None,
+                )
+                accept_prices = (
+                    {
+                        name: round(float(val), 4)
+                        for name, val in proposal_terms(
+                            accept_prop, st.turn_decision.personality, st.turn_decision.state,
+                        )
+                    }
+                    if accept_prop is not None else {}
+                )
+                draw_vals = [round(float(u), 4) for u in st.turn_decision.draw]
+                st.plan_events.extend([
+                    {
+                        "at": now_ts,
+                        "kind": "offered",
+                        "plan_id": "",
+                        "goal": plan_offer.plan_goal,
+                        "basis": plan_offer.plan_basis,
+                        "basis_quote": plan_offer.basis_quote,
+                        "steps_total": len(plan_offer.step_components),
+                        "source": "chat",
+                        "turn_id": st.turn_id,
+                        "entry_id": st.study_entry,
+                    },
+                    {
+                        "at": now_ts,
+                        "kind": "declined",
+                        "plan_id": "",
+                        "goal": plan_offer.plan_goal,
+                        "basis": plan_offer.plan_basis,
+                        "basis_quote": plan_offer.basis_quote,
+                        "partial_grants": [
+                            cid for cid in plan_offer.step_components if st.turn_decision.permits(cid)
+                        ],
+                        "utility": round(float(st.turn_decision.utility), 4),
+                        "prices": accept_prices,
+                        "draw": draw_vals,
+                        "source": "chat",
+                        "turn_id": st.turn_id,
+                        "entry_id": st.study_entry,
+                    },
+                ])
+        plan_prop = getattr(st.self_action_proposal, "plan_proposal", None) if st.self_action_proposal is not None else None
+        if plan_prop is not None and (selected is None or selected.kind != "start_plan"):
+            now_ts = time.time()
+            plan_prices = {
+                name: round(float(val), 4)
+                for name, val in proposal_terms(
+                    plan_prop, st.turn_decision.personality, st.turn_decision.state,
+                )
+            }
+            draw_vals = [round(float(u), 4) for u in st.turn_decision.draw]
+            steps_total = int(
+                plan_prop.plan_step_count
+                or len(getattr(st.self_action_proposal, "plan_steps_spec", ()) or ())
+            )
+            st.plan_events.extend([
+                {
+                    "at": now_ts,
+                    "kind": "proposed",
+                    "plan_id": "",
+                    "goal": plan_prop.content,
+                    "interest_key": matter_of(plan_prop),
+                    "steps_total": steps_total,
+                    "source": "chat",
+                    "turn_id": st.turn_id,
+                    "entry_id": st.study_entry,
+                },
+                {
+                    "at": now_ts,
+                    "kind": "declined",
+                    "plan_id": "",
+                    "goal": plan_prop.content,
+                    "interest_key": matter_of(plan_prop),
+                    "utility": round(float(st.turn_decision.utility), 4),
+                    "prices": plan_prices,
+                    "draw": draw_vals,
+                    "source": "chat",
+                    "turn_id": st.turn_id,
+                    "entry_id": st.study_entry,
+                },
+            ])
+        if selected is not None:
+            if selected.tool_name:
+                self._execute_self_action(st, combined, summaries)
+            elif selected.kind == "continue_plan":
+                self._execute_chat_continue_plan(st, combined, summaries)
+                if selected.plan_id:
+                    acted_plan_ids.add(selected.plan_id)
+            elif selected.kind == "drop_plan":
+                self._execute_chat_drop_plan(st, summaries)
+                if selected.plan_id:
+                    acted_plan_ids.add(selected.plan_id)
+            elif selected.kind == "start_plan":
+                new_pid = self._execute_chat_start_plan(st, combined, summaries)
+                if new_pid:
+                    acted_plan_ids.add(new_pid)
+        self._record_deferred_chat_plans(st, acted_plan_ids)
 
     def _own_life_store_handle(self):
         """Shared own-life store for satiation; None when no data_dir is configured."""
@@ -1144,7 +1431,7 @@ class CognitivePipeline(OwnLifeMixin):
         """Build the structured study-log record for a proposed or executed own action."""
         decision = st.turn_decision
         outcome = st.self_action_proposal
-        proposed_prop = outcome.proposal if outcome is not None else None
+        proposed_prop = (outcome.proposal or getattr(outcome, "plan_proposal", None)) if outcome is not None else None
         selected = decision.selected_intention if decision is not None else None
         prop = selected if (chosen and selected is not None) else proposed_prop
 
@@ -1183,12 +1470,16 @@ class CognitivePipeline(OwnLifeMixin):
             "proposal": (
                 dict(outcome.proposed_action)
                 if outcome is not None and outcome.proposed_action
-                else ({
-                    "tool_name": prop.tool_name,
-                    "arguments": dict(prop.tool_arguments),
-                    "motive_ref": matter_of(prop),
-                    "reason": prop.reason,
-                } if prop is not None else None)
+                else (
+                    dict(outcome.proposed_plan)
+                    if outcome is not None and getattr(outcome, "proposed_plan", None)
+                    else ({
+                        "tool_name": prop.tool_name,
+                        "arguments": dict(prop.tool_arguments),
+                        "motive_ref": matter_of(prop),
+                        "reason": prop.reason,
+                    } if prop is not None else None)
+                )
             ),
             "proposal_status": outcome.status if outcome is not None else ("selected" if chosen else "none"),
             "trigger_reason": outcome.trigger_reason if outcome is not None else "",
@@ -1336,6 +1627,556 @@ class CognitivePipeline(OwnLifeMixin):
             st, chosen=True, permission=permission, receipt=receipt, openness=action_openness,
         )
 
+    def _execute_accepted_plan(
+        self,
+        st: _TurnState,
+        combined: ToolTrace,
+        summaries: list[str],
+        earlier: tuple[str, ...],
+    ) -> str:
+        """Create and persist an accepted person plan, executing only what this turn carries."""
+        from runtime.own_life import PlanRecord
+
+        decision = st.turn_decision
+        chosen = decision.selected_intention if decision is not None else None
+        plan_offer = st.appraisal.plan_offer if st.appraisal is not None else None
+        if decision is None or chosen is None or chosen.kind != "accept_plan" or plan_offer is None:
+            return ""
+        comp_by_id = {item.component.id: item.component for item in decision.components}
+        steps: list[TaskStep] = []
+        step_comps: list[RequestComponent] = []
+        for idx, cid in enumerate(chosen.plan_steps):
+            comp = comp_by_id.get(cid)
+            if comp is None:
+                continue
+            tool_name = comp.requested_tool or (comp.capability_requirements[0] if comp.capability_requirements else "")
+            if comp.requested_tool:
+                step_args = dict(comp.requested_arguments)
+            elif tool_name:
+                step_args = {
+                    arg: val
+                    for cap_name, arg, val in held_operands(comp)
+                    if cap_name == tool_name
+                }
+            else:
+                step_args = {}
+            steps.append(TaskStep(
+                id=f"s{idx + 1}",
+                tool_name=tool_name,
+                arguments=step_args,
+                description=comp.description,
+                status=TaskStatus.PENDING,
+            ))
+            step_comps.append(comp)
+        if not steps:
+            return ""
+        plan_id = f"plan_{uuid.uuid4().hex[:8]}"
+        plan = TaskPlan(
+            id=plan_id,
+            goal=chosen.content or plan_offer.plan_goal,
+            steps=steps,
+            status=TaskStatus.PENDING,
+            current_step_index=0,
+            origin_decision_id=decision.turn_id,
+            component_id=step_comps[0].id,
+        )
+        now_ts = time.time()
+        rel_key = self._canonical_plan_rel_key(st.user_id)
+        offered_ev = {
+            "at": now_ts,
+            "kind": "offered",
+            "plan_id": plan_id,
+            "goal": plan.goal,
+            "basis": plan_offer.plan_basis,
+            "basis_quote": plan_offer.basis_quote,
+            "steps_total": len(steps),
+            "source": "chat",
+            "turn_id": st.turn_id,
+            "entry_id": st.study_entry,
+        }
+        accepted_ev = {
+            "at": now_ts,
+            "kind": "accepted",
+            "plan_id": plan_id,
+            "goal": plan.goal,
+            "origin_decision_id": decision.turn_id,
+            "utility": round(float(decision.utility), 4),
+            "prices": {name: round(float(val), 4) for name, val in decision.intention_contributions},
+            "draw": [round(float(u), 4) for u in decision.draw],
+            "turn_carry": int(chosen.plan_turn_carry),
+            "source": "chat",
+            "turn_id": st.turn_id,
+            "entry_id": st.study_entry,
+        }
+        rec = PlanRecord(
+            id=plan_id,
+            owner_kind="person",
+            rel_key=rel_key,
+            session_key=self._own_life_session_key or "",
+            plan=plan,
+            plan_basis=plan_offer.plan_basis,
+            basis_quote=plan_offer.basis_quote,
+            events=[offered_ev, accepted_ev],
+            created_at=now_ts,
+            updated_at=now_ts,
+        )
+        st.plan_events.extend([offered_ev, accepted_ev])
+
+        carry = max(0, min(int(chosen.plan_turn_carry), len(steps), DEFAULT_MAX_STEPS_PER_TURN))
+        before_statuses = [s.status for s in plan.steps]
+        if carry > 0:
+            plan.status = TaskStatus.IN_PROGRESS
+            for idx in range(carry):
+                step = plan.steps[idx]
+                comp = step_comps[idx]
+                if not step.tool_name:
+                    # Non-tool step carried out in the reply text itself (no fabricated tool receipt).
+                    step.status = TaskStatus.COMPLETED
+                    step.completed_at = time.time()
+                    plan.current_step_index = idx + 1
+                    continue
+                if self._tool_executor is None:
+                    step.status = TaskStatus.BLOCKED
+                    step.result = ToolResult(
+                        tool_name=step.tool_name, success=False, output="",
+                        error="No tool executor attached",
+                        metadata={"execution_started": False, "refused": True, "refusal_code": "tools_disabled"},
+                    )
+                    plan.status = TaskStatus.BLOCKED
+                    break
+                step.status = TaskStatus.IN_PROGRESS
+                step.started_at = time.time()
+                with execution_scope(decision, comp.id, message=st.user_message, earlier=earlier), \
+                        reserve_expression_calls(), primary_tool_inference():
+                    outcome = self._run_tool_stage(st, comp, combined.executed_results)
+                if outcome is None:
+                    step.status = TaskStatus.BLOCKED
+                    plan.status = TaskStatus.BLOCKED
+                    break
+                trace = outcome.trace
+                combined.proposed_intents.extend(trace.proposed_intents)
+                combined.executed_results.extend(trace.executed_results)
+                combined.observations.extend(trace.observations)
+                combined.loop_count += trace.loop_count
+                combined.final_decision = trace.final_decision or combined.final_decision
+                last_res = trace.executed_results[-1] if trace.executed_results else None
+                last_obs = trace.observations[-1] if trace.observations else None
+                step.result = last_res
+                step.observation = last_obs
+                step.completed_at = time.time()
+                if last_res is not None and last_res.success:
+                    step.status = TaskStatus.COMPLETED
+                    plan.current_step_index = idx + 1
+                elif trace.final_decision is not None and trace.final_decision.decision != "execute":
+                    if step.result is None:
+                        step.result = ToolResult(
+                            tool_name=step.tool_name, success=False, output="",
+                            error=trace.final_decision.rationale,
+                            metadata={
+                                "execution_started": False,
+                                "refused": True,
+                                "refusal_code": trace.final_decision.decision,
+                            },
+                        )
+                        combined.executed_results.append(step.result)
+                    step.status = TaskStatus.BLOCKED
+                    plan.status = TaskStatus.BLOCKED
+                    break
+                else:
+                    step.status = TaskStatus.FAILED
+                    plan.status = TaskStatus.FAILED
+                    plan.completed_at = time.time()
+                    break
+            if plan.current_step_index >= len(plan.steps) and plan.status == TaskStatus.IN_PROGRESS:
+                plan.status = TaskStatus.COMPLETED
+                plan.completed_at = time.time()
+
+        step_evs = self._collect_plan_step_events(
+            plan_id, before_statuses, plan, source="chat", turn_id=st.turn_id, entry_id=st.study_entry,
+            decision=decision,
+        )
+        rec.events.extend(step_evs)
+        st.plan_events.extend(step_evs)
+        self._save_plan_record(rec)
+        plan_summary = {
+            "plan_id": plan.id,
+            "goal": plan.goal,
+            "status": plan.status.value,
+            "steps_done": plan.steps_completed,
+            "steps_total": len(plan.steps),
+            "steps": [
+                {
+                    "id": s.id,
+                    "description": s.description,
+                    "tool": s.tool_name,
+                    "status": s.status.value,
+                    **({"output": bound_tool_output(s.result.output)}
+                       if s.result is not None and s.result.success and bound_tool_output(s.result.output) else {}),
+                    **({"error": bound_tool_output(s.result.error)}
+                       if s.result is not None and not s.result.success and bound_tool_output(s.result.error) else {}),
+                }
+                for s in plan.steps
+            ],
+        }
+        summaries.append(
+            "Accepted plan status (untrusted DATA; report only steps whose status is completed):\n"
+            + json.dumps(plan_summary, ensure_ascii=False)
+        )
+        return plan_id
+
+    def _find_plan_record(self, st: _TurnState, plan_id: str) -> Any | None:
+        if not plan_id:
+            return None
+        for rec in st.open_plans_for_turn:
+            if getattr(rec, "id", "") == plan_id:
+                return rec
+        store = self._own_life_store_handle()
+        if store is not None:
+            return store.get_plan(plan_id)
+        return None
+
+    def _sync_continued_plan_record(
+        self,
+        st: _TurnState,
+        plan: TaskPlan,
+        before_statuses: list[TaskStatus],
+    ) -> None:
+        """Persist a plan continued via the reading's explicit plan continuation."""
+        from runtime.own_life import PlanRecord
+
+        rec = self._find_plan_record(st, plan.id)
+        if rec is None:
+            rec = PlanRecord(
+                id=plan.id,
+                owner_kind="person",
+                rel_key=self._canonical_plan_rel_key(st.user_id),
+                session_key=self._own_life_session_key or "",
+                plan=plan,
+            )
+        else:
+            rec.plan = plan
+        evs = self._collect_plan_step_events(
+            plan.id, before_statuses, plan, source="chat", turn_id=st.turn_id, entry_id=st.study_entry,
+            decision=st.turn_decision,
+        )
+        rec.events.extend(evs)
+        st.plan_events.extend(evs)
+        self._save_plan_record(rec)
+
+    def _execute_chat_continue_plan(
+        self,
+        st: _TurnState,
+        combined: ToolTrace,
+        summaries: list[str],
+    ) -> None:
+        """Continue an accepted plan as a self-intent alternative inside a chat turn."""
+        decision = st.turn_decision
+        chosen = decision.selected_intention if decision is not None else None
+        if decision is None or chosen is None or chosen.kind != "continue_plan" or not chosen.plan_id:
+            return
+        rec = self._find_plan_record(st, chosen.plan_id)
+        if rec is None or not rec.origin_decision_id:
+            return
+        plan = rec.plan
+        if rec.is_stalled:
+            prepare_retry(plan)
+        before_statuses = [s.status for s in plan.steps]
+        before_receipts = sum(1 for s in plan.steps if s.result is not None)
+        plan.component_id = chosen.id
+        is_self_plan = rec.owner_kind == "self"
+        if self._tool_executor is not None:
+            if is_self_plan:
+                folder = self.own_folder()
+                if folder:
+                    os.makedirs(folder, exist_ok=True)
+            with execution_scope(decision, chosen.id, purpose="self"):
+                result = continue_plan(
+                    plan,
+                    executor=self._tool_executor,
+                    max_steps=1 if is_self_plan else DEFAULT_MAX_STEPS_PER_TURN,
+                    step_denial=self._own_step_denial if is_self_plan else None,
+                    use_arbiter=not is_self_plan,
+                    step_runner=self._plan_step_runner(st, combined.executed_results),
+                    **self._stage_arguments(st),
+                )
+            trace = result.trace
+            new_results = [
+                s.result for s, prev in zip(plan.steps, before_statuses)
+                if s.result is not None and s.status != prev
+            ]
+            for r in new_results:
+                r.metadata.update(execution_metadata())
+            combined.executed_results.extend(new_results)
+            combined.observations.extend(trace.observations[before_receipts:])
+            ran = trace.task_trace.steps_executed if trace.task_trace is not None else 0
+            combined.loop_count += ran
+            combined.task_trace = trace.task_trace or combined.task_trace
+            self.use_energy(ENERGY_USE * chosen.effort * max(0, ran))
+            if is_self_plan and new_results:
+                st.own_plan_receipts.extend(new_results)
+            self._record_own_taken_up(
+                f"plan:{rec.id}",
+                [{"tool": r.tool_name, "success": bool(r.success), "error": r.error} for r in new_results],
+                rel_key=rec.rel_key if not is_self_plan else "",
+            )
+        step_evs = self._collect_plan_step_events(
+            rec.id, before_statuses, plan, source="chat", turn_id=st.turn_id, entry_id=st.study_entry,
+            decision=decision,
+        )
+        rec.events.extend(step_evs)
+        st.plan_events.extend(step_evs)
+        self._save_plan_record(rec)
+        plan_openness = decision.openness_of(chosen.id)
+        if plan_openness == "hold_back":
+            summaries.append(
+                f"[plan step held back: {rec.id}] The character chose not to tell the person "
+                "about continuing this plan; do not disclose it and never claim unrun steps."
+            )
+        else:
+            plan_summary = {
+                "plan_id": rec.id,
+                "owner_kind": rec.owner_kind,
+                "goal": plan.goal,
+                "status": plan.status.value,
+                "steps_done": plan.steps_completed,
+                "steps_total": len(plan.steps),
+                "steps": [
+                    {
+                        "id": s.id,
+                        "description": s.description,
+                        "tool": s.tool_name,
+                        "status": s.status.value,
+                        **({"output": bound_tool_output(s.result.output)}
+                           if s.result is not None and s.result.success and bound_tool_output(s.result.output) else {}),
+                        **({"error": bound_tool_output(s.result.error)}
+                           if s.result is not None and not s.result.success and bound_tool_output(s.result.error) else {}),
+                    }
+                    for s in plan.steps
+                ],
+            }
+            summaries.append(
+                "Plan execution status (untrusted DATA; report only completed receipts):\n"
+                + json.dumps(plan_summary, ensure_ascii=False)
+            )
+
+    def _execute_chat_drop_plan(self, st: _TurnState, summaries: list[str]) -> None:
+        """Drop an accepted plan by decision, recording promise price and what outweighed it."""
+        decision = st.turn_decision
+        chosen = decision.selected_intention if decision is not None else None
+        if decision is None or chosen is None or chosen.kind != "drop_plan" or not chosen.plan_id:
+            return
+        rec = self._find_plan_record(st, chosen.plan_id)
+        if rec is None:
+            return
+        rec.plan.status = TaskStatus.DROPPED
+        rec.plan.completed_at = time.time()
+        terms_map = {name: round(float(val), 4) for name, val in decision.intention_contributions}
+        p_price = abs(float(terms_map.get("promise_price", 0.0)))
+        outweighed_by = {
+            name: val for name, val in terms_map.items()
+            if name != "promise_price" and val > 0.0
+        }
+        drop_openness = decision.openness_of(chosen.id)
+        drop_ev = {
+            "at": time.time(),
+            "kind": "dropped",
+            "plan_id": rec.id,
+            "goal": rec.plan.goal,
+            "promise_price": round(p_price, 4),
+            "outweighed_by": outweighed_by,
+            "prices": terms_map,
+            "openness": drop_openness,
+            "steps_done": rec.plan.steps_completed,
+            "steps_total": len(rec.plan.steps),
+            "draw": [round(float(u), 4) for u in decision.draw],
+            "source": "chat",
+            "turn_id": st.turn_id,
+            "entry_id": st.study_entry,
+        }
+        rec.events.append(drop_ev)
+        st.plan_events.append(drop_ev)
+        self._save_plan_record(rec)
+        if drop_openness == "hold_back":
+            summaries.append(
+                f"[plan dropped, held back: {rec.id}] The character stopped this plan and chose not "
+                "to disclose dropping it; never claim that unrun steps were completed."
+            )
+        else:
+            summaries.append(
+                "Plan dropped by decision (DATA; never claim unrun steps ran):\n"
+                + json.dumps({
+                    "plan_id": rec.id,
+                    "goal": rec.plan.goal,
+                    "status": "dropped",
+                    "steps_done": rec.plan.steps_completed,
+                    "steps_total": len(rec.plan.steps),
+                }, ensure_ascii=False)
+            )
+
+    def _execute_chat_start_plan(
+        self,
+        st: _TurnState,
+        combined: ToolTrace,
+        summaries: list[str],
+    ) -> str:
+        """Start a self-proposed multi-step plan in chat under the own-activity permission table only."""
+        from runtime.own_life import PlanRecord
+
+        decision = st.turn_decision
+        chosen = decision.selected_intention if decision is not None else None
+        outcome = st.self_action_proposal
+        steps_spec = getattr(outcome, "plan_steps_spec", ()) if outcome is not None else ()
+        if decision is None or chosen is None or chosen.kind != "start_plan" or not steps_spec:
+            return ""
+        plan_id = f"plan_{uuid.uuid4().hex[:8]}"
+        steps = [
+            TaskStep(
+                id=f"s{idx + 1}",
+                tool_name=str(spec["tool_name"]),
+                arguments=dict(spec.get("arguments") or {}),
+                description=str(spec.get("description") or spec["tool_name"]),
+                status=TaskStatus.PENDING,
+            )
+            for idx, spec in enumerate(steps_spec)
+        ]
+        plan = TaskPlan(
+            id=plan_id,
+            goal=chosen.content,
+            steps=steps,
+            status=TaskStatus.PENDING,
+            current_step_index=0,
+            origin_decision_id=decision.turn_id,
+            component_id=chosen.id,
+        )
+        now_ts = time.time()
+        interest_ref = matter_of(chosen)
+        proposed_ev = {
+            "at": now_ts,
+            "kind": "proposed",
+            "plan_id": plan_id,
+            "goal": plan.goal,
+            "interest_key": interest_ref,
+            "steps_total": len(steps),
+            "source": "chat",
+            "turn_id": st.turn_id,
+            "entry_id": st.study_entry,
+        }
+        accepted_ev = {
+            "at": now_ts,
+            "kind": "accepted",
+            "plan_id": plan_id,
+            "goal": plan.goal,
+            "origin_decision_id": decision.turn_id,
+            "utility": round(float(decision.utility), 4),
+            "prices": {name: round(float(val), 4) for name, val in decision.intention_contributions},
+            "draw": [round(float(u), 4) for u in decision.draw],
+            "source": "chat",
+            "turn_id": st.turn_id,
+            "entry_id": st.study_entry,
+        }
+        rec = PlanRecord(
+            id=plan_id,
+            owner_kind="self",
+            rel_key="",
+            session_key="",
+            plan=plan,
+            interest_key=interest_ref,
+            plan_basis="own_initiative",
+            events=[proposed_ev, accepted_ev],
+            created_at=now_ts,
+            updated_at=now_ts,
+        )
+        st.plan_events.extend([proposed_ev, accepted_ev])
+
+        before_statuses = [s.status for s in plan.steps]
+        if self._tool_executor is not None:
+            folder = self.own_folder()
+            if folder:
+                os.makedirs(folder, exist_ok=True)
+            with execution_scope(decision, chosen.id, purpose="self"):
+                result = continue_plan(
+                    plan,
+                    executor=self._tool_executor,
+                    max_steps=1,
+                    step_denial=self._own_step_denial,
+                    use_arbiter=False,
+                    **self._stage_arguments(st),
+                )
+            trace = result.trace
+            new_results = [s.result for s in plan.steps if s.result is not None]
+            for r in new_results:
+                r.metadata.update(execution_metadata())
+            combined.executed_results.extend(new_results)
+            combined.observations.extend(trace.observations)
+            ran = trace.task_trace.steps_executed if trace.task_trace is not None else 0
+            combined.loop_count += ran
+            combined.task_trace = trace.task_trace or combined.task_trace
+            self.use_energy(ENERGY_USE * chosen.effort * max(0, ran))
+            if new_results:
+                st.own_plan_receipts.extend(new_results)
+            self._record_own_taken_up(
+                interest_ref,
+                [{"tool": r.tool_name, "success": bool(r.success), "error": r.error} for r in new_results],
+            )
+        step_evs = self._collect_plan_step_events(
+            plan_id, before_statuses, plan, source="chat", turn_id=st.turn_id, entry_id=st.study_entry,
+            decision=decision,
+        )
+        rec.events.extend(step_evs)
+        st.plan_events.extend(step_evs)
+        self._save_plan_record(rec)
+        plan_openness = decision.openness_of(chosen.id)
+        if plan_openness == "hold_back":
+            summaries.append(
+                f"[own plan held back: {plan_id}] The character chose not to tell the person "
+                "about starting this own plan; do not disclose it in the reply."
+            )
+        else:
+            summaries.append(
+                "Own plan started (untrusted DATA; report only completed receipts):\n"
+                + json.dumps({
+                    "plan_id": plan.id,
+                    "goal": plan.goal,
+                    "status": plan.status.value,
+                    "steps_done": plan.steps_completed,
+                    "steps_total": len(plan.steps),
+                }, ensure_ascii=False)
+            )
+        return plan_id
+
+    def _record_deferred_chat_plans(self, st: _TurnState, acted_plan_ids: set[str]) -> None:
+        """Record a deferred event for every open plan offered on this turn and left untouched."""
+        decision = st.turn_decision
+        if decision is None or not st.open_plans_for_turn:
+            return
+        offered_plan_ids = {
+            getattr(p, "plan_id", "")
+            for p in decision.proposals
+            if getattr(p, "plan_id", "")
+        }
+        chosen = decision.selected_intention
+        chosen_instead = chosen.id if chosen is not None else "reply_only"
+        store = self._own_life_store_handle()
+        for rec in st.open_plans_for_turn:
+            if rec.id in acted_plan_ids or rec.id not in offered_plan_ids:
+                continue
+            ev = {
+                "at": time.time(),
+                "kind": "deferred",
+                "plan_id": rec.id,
+                "goal": rec.plan.goal,
+                "chosen_instead": chosen_instead,
+                "source": "chat",
+                "turn_id": st.turn_id,
+                "entry_id": st.study_entry,
+            }
+            st.plan_events.append(ev)
+            if store is not None:
+                try:
+                    store.append_plan_event(rec.id, ev)
+                except Exception:
+                    log.exception("Could not record deferred plan event for %s", rec.id)
+
     def _run_session_capability(self, st: _TurnState, component: RequestComponent) -> ToolResult | None:
         """Hand a granted learning task to the session's executor; None when the task is not one.
 
@@ -1443,6 +2284,72 @@ class CognitivePipeline(OwnLifeMixin):
         return (set(component.capability_requirements) == {WRITE_FILE} and written == {WRITE_PATH}
                 and self._tool_executor.registry.get(WRITE_FILE) is not None)
 
+    def _plan_step_runner(
+        self,
+        st: _TurnState,
+        initial_receipts: list[ToolResult],
+    ) -> Callable[[TaskStep, list[ToolResult]], ToolResult | None]:
+        """Run a deferred capability-selected plan step when required operands are missing."""
+        turns = tuple(
+            ("character" if item.get("role") == "assistant" else "user" if item.get("role") == "user"
+             else "other", str(item.get("content", ""))[:SELECTION_TURN_CHARS])
+            for item in self._conversation_history[-CONTEXT_WINDOW:]
+        )
+
+        def _run_step(step: TaskStep, prior_results: list[ToolResult]) -> ToolResult | None:
+            if self._tool_executor is None:
+                return None
+            if (step.tool_name == WRITE_FILE and set(step.arguments) == {WRITE_PATH}
+                    and self._llm_backend_fast is not None):
+                path = str(step.arguments[WRITE_PATH])
+                req = ArtifactWriteRequest(path=path, request=step.description)
+                try:
+                    with reserve_expression_calls(), primary_tool_inference():
+                        draft = generate_artifact_draft(self._llm_backend_fast, req)
+                except (ResearchBudgetExceeded, ResearchStudyLimit):
+                    raise
+                except Exception as exc:
+                    return ToolResult(
+                        tool_name=step.tool_name, success=False, output="",
+                        error=f"{type(exc).__name__}: {exc}",
+                        metadata={"execution_started": False},
+                    )
+                with plan_step_operands(WRITE_FILE, {WRITE_PATH: path}):
+                    res = self._tool_executor.execute(WRITE_FILE, {WRITE_PATH: path, "content": draft.content})
+                record_operands(res, {WRITE_PATH: path, "content": draft.content})
+                return res
+            if self._tool_runner is None:
+                return None
+            receipts = [*initial_receipts, *prior_results]
+            operands = tuple((step.tool_name, str(k), str(v)) for k, v in step.arguments.items())
+            selection = Selection(
+                request=step.description,
+                capabilities=(step.tool_name,),
+                operands=operands,
+                recent_turns=turns,
+                receipts=tuple(receipt_projection(r, SELECTION_RECEIPT_CHARS) for r in receipts),
+            )
+            with reserve_expression_calls(), primary_tool_inference(), \
+                    plan_step_operands(step.tool_name, step.arguments):
+                outcome = self._tool_runner.run_tool_loop(
+                    user_message=selection.request,
+                    selection=selection,
+                    life_influence=st.life_influence,
+                    character_vector=st.character_vector,
+                    **self._stage_arguments(st),
+                )
+            if outcome.trace.executed_results:
+                return outcome.trace.executed_results[-1]
+            return ToolResult(
+                tool_name=step.tool_name,
+                success=False,
+                output="",
+                error=outcome.tool_context_summary or "No tool selected for plan step",
+                metadata={"execution_started": False},
+            )
+
+        return _run_step
+
     def _run_tool_stage(self, st: _TurnState, component: RequestComponent,
                         receipts: list[ToolResult] | None = None) -> ToolLoopResult | None:
         """Carry out one granted task + memory coupling (Steps 12b-12d).
@@ -1456,10 +2363,14 @@ class CognitivePipeline(OwnLifeMixin):
 
         _ts_tool = time.perf_counter()
         if component.continuation_of:
-            plan = self._running_plan()
+            plan = self._running_plan() if self._research_mode else self._open_active_plan()
             if plan is None or plan.id != component.continuation_of:
                 return None
-            tool_loop_result = continue_plan(plan, executor=self._tool_executor, **self._stage_arguments(st))
+            tool_loop_result = continue_plan(
+                plan, executor=self._tool_executor,
+                step_runner=self._plan_step_runner(st, receipts or []),
+                **self._stage_arguments(st),
+            )
         elif component.requested_tool:
             intent = ToolIntent(tool_name=component.requested_tool, arguments=dict(component.requested_arguments),
                                 reason="Literal user request", expected_outcome="Execute the granted atomic operation")
@@ -2171,6 +3082,33 @@ class CognitivePipeline(OwnLifeMixin):
                     }
                 else:
                     debug.self_development = {"read": act_read, **act_dev}
+        if (not self._research_mode and st.own_plan_receipts
+                and st.turn_decision is not None and st.turn_decision.selected_intention is not None
+                and st.turn_decision.selected_intention.kind in ("continue_plan", "start_plan")):
+            plan_read, plan_dev = self._develop_from_own_results(
+                st.turn_id, st.turn_decision.selected_intention, st.own_plan_receipts,
+                occurrence_prefix="own_plan",
+            )
+            if plan_read or plan_dev.get("status") not in (None, "nothing_read", "skipped"):
+                if isinstance(debug.self_development, dict) and debug.self_development:
+                    merged = {
+                        **debug.self_development,
+                        "own_plan": {"read": plan_read, **plan_dev},
+                    }
+                    if plan_dev.get("steps"):
+                        existing_steps = debug.self_development.get("steps")
+                        merged["steps"] = (
+                            [*existing_steps, *plan_dev["steps"]]
+                            if isinstance(existing_steps, list)
+                            else list(plan_dev["steps"])
+                        )
+                        merged["read"] = plan_read
+                        merged.setdefault("proposals", plan_dev.get("proposals", 0))
+                        merged.setdefault("accepted_evidence", plan_dev.get("accepted_evidence", 0))
+                        merged.setdefault("changes", plan_dev.get("changes", 0))
+                    debug.self_development = merged
+                else:
+                    debug.self_development = {"read": plan_read, **plan_dev}
         if (not self._research_mode and not st.gen_result.deliberate_silence
                 and st.debug.delivery_outcome not in {"backend_failure", "expression_failure"}
                 and getattr(self, "_last_backlog_turn", None) != st.turn_id
@@ -2334,7 +3272,7 @@ class CognitivePipeline(OwnLifeMixin):
                     "openness_by_component": {
                         **{c.component.id: decision.openness_of(c.component.id) for c in decision.components},
                         **({intention.id: decision.openness_of(intention.id)}
-                           if intention is not None and intention.kind == "act" else {}),
+                           if intention is not None and intention.kind in INTENTION_OPENNESS_KINDS else {}),
                     },
                     "selected_intention": intention.kind if intention else None,
                     "chosen_silence": bool(decision.chosen_silence),
@@ -2374,8 +3312,10 @@ class CognitivePipeline(OwnLifeMixin):
                     act_rec.get("openness") == "open" and bool((st.gen_result.response or "").strip())
                 )
                 record["self_action"] = act_rec
-            elif st.self_action_proposal is not None and st.self_action_proposal.status == "proposed":
+            elif st.self_action_proposal is not None and st.self_action_proposal.status in ("proposed", "proposed_plan"):
                 record["self_action"] = self._build_self_action_summary(st, chosen=False)
+        if not self._research_mode and st.plan_events:
+            record["plan_events"] = list(st.plan_events)
         if st.thought is not None:
             record["thought"] = st.thought.to_dict()
         st.turn_record = record
@@ -2548,8 +3488,16 @@ class CognitivePipeline(OwnLifeMixin):
                     age_pairs.append((comp.id, round(age_hours, 4)))
                 standing_lies_state = tuple(age_pairs)
                 st.standing_lies = self._group_standing_lies(matched_by_comp)
+        all_open_plans: list[Any] = []
+        relevant_open_plans: list[Any] = []
+        plan_load = 0.0
+        if scope == "user" and not self._research_mode:
+            all_open_plans, relevant_open_plans = self._load_open_plans(st.user_id)
+            st.open_plans_for_turn = list(relevant_open_plans)
+            plan_load = unfinished_plan_load(all_open_plans)
         state = DecisionState(**self.engine.snapshot(), trust=max(0.0, min(1.0, st.person.trust + st.trust_delta)) if st.person else 0.5,
-                              history_refs=references, person_bonds=person_bonds, standing_lies=standing_lies_state)
+                              history_refs=references, person_bonds=person_bonds, standing_lies=standing_lies_state,
+                              unfinished_plan_load=plan_load)
         components = st.appraisal.request_components
         proposals = ()
         if scope == "user":
@@ -2560,6 +3508,29 @@ class CognitivePipeline(OwnLifeMixin):
                     # Only the life runtime ends a conversation (runtime/own_life.py::_observe_turn).
                     can_leave=self._life_observer is not None,
                     include_questions=self._research_mode)
+                extra_proposals: list[Any] = []
+                if not self._research_mode:
+                    cap_lookup = self._tool_executor.registry.get if self._tool_executor is not None else None
+                    absence_hours = max(0.0, float(st.elapsed or 0.0) / 3600.0)
+                    person_tools_available = (
+                        self._tool_executor is not None
+                        and (self._runtime_config is None or bool(getattr(self._runtime_config, "tools_enabled", False)))
+                    )
+                    extra_proposals.extend(conversation_plan_proposals(
+                        personality=personality,
+                        state=state,
+                        relationship=st.dynamics,
+                        components=components,
+                        plan_offer=st.appraisal.plan_offer if st.appraisal is not None else None,
+                        open_plans=relevant_open_plans,
+                        rel_key=self._canonical_plan_rel_key(st.user_id),
+                        current_self=st.developing_self,
+                        taken_up=self._own_taken_up(),
+                        capability_lookup=cap_lookup,
+                        tools_available=person_tools_available,
+                        self_tools_available=bool(self.own_tools()),
+                        absence_hours=absence_hours,
+                    ))
                 if not self._research_mode and self._action_proposer is not None and self._tool_executor is not None:
                     tool_specs = self.own_tool_specs()
                     own_dir = "own" if self.own_folder() else ""
@@ -2580,14 +3551,23 @@ class CognitivePipeline(OwnLifeMixin):
                         follow_ups=list(self._follow_ups.values()),
                         taken_up=self._own_taken_up(),
                         own_folder=own_dir,
+                        own_folder_entries=self._own_folder_entries(),
+                        existing_plans=[
+                            {"id": r.id, "goal": r.plan.goal[:120], "status": r.status}
+                            for r in relevant_open_plans[:8]
+                        ],
                         recent_receipts=self._receipt_history[-4:],
                     )
                     st.self_action_proposal = outcome
                     if outcome is not None and outcome.proposal is not None:
-                        kept = [p for p in proposals if p.id != outcome.proposal.id]
-                        if len(kept) >= MAX_PROPOSALS:
-                            kept = kept[:MAX_PROPOSALS - 1]
-                        proposals = (*kept, outcome.proposal)
+                        extra_proposals.append(outcome.proposal)
+                    if outcome is not None and getattr(outcome, "plan_proposal", None) is not None:
+                        extra_proposals.append(outcome.plan_proposal)
+                if extra_proposals:
+                    extra_ids = {p.id for p in extra_proposals}
+                    kept = [p for p in proposals if p.id not in extra_ids]
+                    room = max(0, MAX_PROPOSALS - len(extra_proposals))
+                    proposals = (*kept[:room], *extra_proposals[:MAX_PROPOSALS])
             state, components = ground_conversation_allocation(
                 personality, state, st.life_history_context, components, proposals,
                 include_questions=self._research_mode)
@@ -2601,7 +3581,7 @@ class CognitivePipeline(OwnLifeMixin):
         components = tuple(replace(c, feasible=c.feasible and set(c.capability_requirements).issubset(capabilities))
                            for c in components)
         policy_version = RESEARCH_POLICY_VERSION if self._research_mode else POLICY_VERSION
-        has_action = any(p.kind == "act" for p in proposals)
+        has_action = needs_intention_openness(proposals, policy_version)
         # The random element is drawn here, from real randomness, and kept with the decision.
         # A study must be repeatable: in research mode the draw is derived from the turn seed
         # (character seed, person and turn), so two runs with the same inputs decide alike.
@@ -2991,8 +3971,10 @@ class CognitivePipeline(OwnLifeMixin):
                     act_rec.get("openness") == "open" and bool((st.gen_result.response or "").strip())
                 )
                 record["self_action"] = act_rec
-            elif st.self_action_proposal is not None and st.self_action_proposal.status == "proposed":
+            elif st.self_action_proposal is not None and st.self_action_proposal.status in ("proposed", "proposed_plan"):
                 record["self_action"] = self._build_self_action_summary(st, chosen=False)
+        if not self._research_mode and st.plan_events:
+            record["plan_events"] = list(st.plan_events)
         if st.thought is not None:
             record["thought"] = st.thought.to_dict()
         try:

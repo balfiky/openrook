@@ -1575,7 +1575,9 @@ def test_a_minor_slip_is_removed_and_recorded_without_a_second_reading(tmp_path,
     assert ref in [e.ref for e in result.debug.turn_decision.perception.evidence]
     kept, = result.debug.turn_decision.components
     assert kept.component.kind == component["kind"] and kept.component.requested_tool == ""
-    assert not result.debug.tool_trace.executed_results
+    assert kept.component.continuation_of == ""
+    assert not [r for r in result.debug.tool_trace.executed_results
+                if (r.metadata or {}).get("execution_scope") != "self"]
 
 
 def test_one_tool_is_committed_and_whatever_else_the_component_named_is_recorded_as_ignored():
@@ -2192,7 +2194,8 @@ def test_a_tool_entry_names_the_capability_and_no_component_writes_what_does_not
     # part touches and where their one-line meanings are (about 400 characters).
     # Raised from 13,500 in Phase 6: one more name in nondefault, with what it estimates (about 150 characters).
     # Raised from 13,650 in Round E1: per-part openness facts, caught_concealment, and disclosure_links (~1,900 chars).
-    assert len(READING_SYS_PROMPT) < 15_800 and '"capability_requirements"' not in READING_SYS_PROMPT
+    # Raised from 15,800 in Round F2: plan_offer for multi-step work spanning beyond one turn (~530 chars).
+    assert len(READING_SYS_PROMPT) < 16_300 and '"capability_requirements"' not in READING_SYS_PROMPT
 
 
 # ---------------------------------------------------------------------------

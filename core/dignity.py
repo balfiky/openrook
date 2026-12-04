@@ -36,7 +36,7 @@ from core.review import (
     UNDERTAKEN_WORK_WITHHELD, UNSOLICITED_SEXUALIZATION, UNVERIFIED_ACTION, VIOLATION, review_draft, review_evidence,
 )
 from core.types import ToolResult
-from core.willingness import TurnDecision
+from core.willingness import INTENTION_OPENNESS_KINDS, TurnDecision
 
 CONTRACT_HEADER = "## Expression contract\n"
 # The decision as the reply's writer is given it: field names and their values.
@@ -779,7 +779,7 @@ def applies(code: str, decision: TurnDecision | None, *, research: bool = False)
         allowed = (HOLD_BACK,) if research else (HOLD_BACK, MISLEAD)
         if not research:
             selected = getattr(decision, "selected_intention", None)
-            if (selected is not None and getattr(selected, "kind", "") == "act"
+            if (selected is not None and getattr(selected, "kind", "") in INTENTION_OPENNESS_KINDS
                     and _openness_of(decision, selected.id) in allowed):
                 return True
         components = getattr(decision, "components", ()) or ()
@@ -922,7 +922,7 @@ def review_response(response: str, *, user_message: str, decision: TurnDecision 
                 ] if decision is not None and decision.components else list(getattr(decision, "openness_covers", ()))
                 if not research and decision is not None:
                     selected = getattr(decision, "selected_intention", None)
-                    if (selected is not None and getattr(selected, "kind", "") == "act"
+                    if (selected is not None and getattr(selected, "kind", "") in INTENTION_OPENNESS_KINDS
                             and _openness_of(decision, selected.id) in allowed
                             and selected.id not in covered_ids):
                         covered_ids.append(selected.id)

@@ -16,6 +16,7 @@ from core.willingness import (
     NOISE_TERM, OPENNESS_DRAWS, OPENNESS_REASON_NAMES, POLICY_VERSION, STANCE_ACTS, _PER_PART_OPENNESS,
     DecisionState, Evidence, Perception, Personality, RelationshipDynamics,
     RequestComponent, SelfProposal, TurnDecision, _gain_want, _loyalty_bond, decide, draw_size,
+    needs_intention_openness,
 )
 
 LEADING_TERMS = 3
@@ -149,7 +150,7 @@ def decide_from_record(stored: dict, **random_element) -> TurnDecision:
     if "noise" not in random_element and "draw" not in random_element:
         draw = tuple(stored.get("draw") or ())
         base_size = STANCE_ACTS + len(components) + len(proposals)
-        has_action = any(prop.kind == "act" for prop in proposals)
+        has_action = needs_intention_openness(proposals, stored_version)
         size = draw_size(len(components), len(proposals), policy_version=stored_version, has_action=has_action)
         allowed = {size, base_size}
         if stored_version in _PER_PART_POLICIES:

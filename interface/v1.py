@@ -821,6 +821,13 @@ def _clear_own_life_store(cfg, target: _WipeTarget) -> dict[str, int]:
     return LifeStore(own_life_path(cfg.data_dir)).forget_person(target.rel_key)
 
 
+def _clear_plans_store(cfg, target: _WipeTarget) -> int:
+    """Remove this person's stored plans from the character's agenda."""
+    from runtime.own_life import LifeStore, own_life_path
+
+    return LifeStore(own_life_path(cfg.data_dir)).forget_plans(target.rel_key)
+
+
 def _clear_lie_memory_store(_cfg, target: _WipeTarget) -> int:
     """Remove this person's private lie records from their relationship memory.
 
@@ -876,6 +883,7 @@ _WIPE_STORES: tuple[tuple[str, Callable[[Any, _WipeTarget], Any]], ...] = (
     ("study_log", _clear_study_log_store),
     ("pending_development", _clear_pending_development_store),
     ("own_life", _clear_own_life_store),
+    ("plans", _clear_plans_store),
     ("lie_memory", _clear_lie_memory_store),
     ("user_dir", _clear_user_dir_store),
 )
@@ -1106,6 +1114,7 @@ async def delete_user_data(
                 if isinstance(own_life_raw, dict)
                 else {"people": 0, "inbox": 0, "taken": 0}
             )
+            plans_removed = int(store_results.get("plans") or 0)
             lie_records_removed = int(store_results.get("lie_memory") or 0)
             user_dir_removed = bool(store_results.get("user_dir"))
 
@@ -1148,6 +1157,7 @@ async def delete_user_data(
                 "study_entries_redacted": study_entries_redacted,
                 "pending_episodes_removed": pending_episodes_removed,
                 "own_life_records_removed": own_life_removed,
+                "plans_removed": plans_removed,
                 "lie_records_removed": lie_records_removed,
                 "session_files_removed": session_files_removed,
                 "sessions_evicted": evict_keys,

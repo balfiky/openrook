@@ -438,6 +438,21 @@ def record_operands(result: ToolResult, arguments: dict[str, Any]) -> None:
         result.metadata["arguments"] = {**operands, **(noted if isinstance(noted, dict) else {})}
 
 
+def _refusal_receipt(tool_name: str, code: str, reason: str) -> ToolResult:
+    """Build a non-executed refusal receipt for a plan step blocked before execution."""
+    return ToolResult(
+        tool_name=tool_name,
+        success=False,
+        output="",
+        error=reason,
+        metadata={
+            "execution_started": False,
+            "refused": True,
+            "refusal_code": code,
+        },
+    )
+
+
 def continue_plan(
     plan: TaskPlan,
     state: ModulatorState,
@@ -448,6 +463,9 @@ def continue_plan(
     autonomy_level: str = "autonomous",
     max_steps: int | None = None,
     step_allowed: Callable[[Any], bool] | None = None,
+    step_denial: Callable[[Any, ToolCategory], tuple[str, str] | None] | None = None,
+    use_arbiter: bool = True,
+    step_runner: Callable[[Any, list[ToolResult]], ToolResult | None] | None = None,
 ) -> ToolLoopResult:
     """Carry out the next steps of a running plan.
 
@@ -456,18 +474,47 @@ def continue_plan(
     step is gated against its own risk category, so plan continuation cannot
     launder a WRITE/DESTRUCTIVE step past the autonomy arbiter. The character's
     own continuation also bounds how many steps run (``max_steps``) and holds
-    each step to what its own activity may use (``step_allowed``).
+    each step to what its own activity may use (``step_allowed`` or
+    ``step_denial``). When ``use_arbiter`` is False (a plan of its own), each
+    step is checked against ``execution_denial`` and ``step_denial`` (the
+    own-activity permission table) only.
     """
     trust = person.trust if person else 0.5
     action_vars = derive_action_variables(state, trust=trust)
-    gate = _build_step_gate(action_vars, trust, agency_decision, autonomy_level)
-    if step_allowed is not None:
-        arbiter = gate
+    frozen = getattr(agency_decision, "turn_decision", None)
+    arbiter_gate = (
+        _build_step_gate(action_vars, trust, agency_decision, autonomy_level)
+        if use_arbiter else None
+    )
 
-        def gate(step: Any, category: ToolCategory) -> bool:
-            return step_allowed(step) and arbiter(step, category)
+    def _combined_denial(step: Any, category: ToolCategory) -> ToolResult | None:
+        if step_denial is not None:
+            denied = step_denial(step, category)
+            if denied is not None:
+                return _refusal_receipt(step.tool_name, denied[0], denied[1])
+        if step_allowed is not None and not step_allowed(step):
+            return _refusal_receipt(
+                step.tool_name, "step_not_allowed", "Step refused by own-activity permission table",
+            )
+        if arbiter_gate is not None:
+            if not arbiter_gate(step, category):
+                return _refusal_receipt(
+                    step.tool_name, "arbiter_refused", "Step refused by tool authorization gate",
+                )
+            return None
+        grant_err = execution_denial(
+            step.tool_name, arguments=step.arguments, decision=frozen,
+            component_id=getattr(plan, "component_id", "") or "",
+        )
+        if grant_err:
+            return _refusal_receipt(step.tool_name, "grant_denied", grant_err)
+        return None
+
     bound = {} if max_steps is None else {"max_steps_per_turn": max(0, int(max_steps))}
-    task_trace = execute_plan(plan, executor, action_vars, engine=engine, step_gate=gate, **bound)
+    task_trace = execute_plan(
+        plan, executor, action_vars, engine=engine,
+        step_denial=_combined_denial, step_runner=step_runner, **bound,
+    )
     executed_results, observations = _collect_plan_results(plan)
     return ToolLoopResult(
         trace=ToolTrace(
@@ -523,6 +570,8 @@ def _summarize_plan_for_generator(
                     details.append(output)
                 summary = " | ".join(details) if details else "success"
                 parts.append(f"  [{step.tool_name}] OK: {summary}")
+            elif (step.result.metadata or {}).get("refused"):
+                parts.append(f"  [{step.tool_name}] REFUSED (did not run): {step.result.error}")
             else:
                 parts.append(f"  [{step.tool_name}] FAIL: {step.result.error}")
 

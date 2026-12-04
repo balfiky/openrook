@@ -320,6 +320,41 @@ def study_lies(
     return {"total": total, "people": people}
 
 
+@router.get("/plans")
+def study_plans(
+    owner_kind: str = "",
+    rel_key: str = "",
+    open_only: bool = False,
+    limit: int = Query(100, ge=1, le=500),
+) -> dict:
+    """List the character's carried plans (for people and for itself), with step receipts and turn/wake links."""
+    from runtime.own_life import LifeStore, own_life_path
+
+    _flush_pending_thoughts()
+    override = api_mod._pipeline_override
+    store = None
+    if override is not None:
+        handle = getattr(override, "_own_life_store_handle", None)
+        if callable(handle):
+            store = handle()
+    if store is None:
+        config = api_mod._load_runtime_config()
+        path = own_life_path(config.data_dir)
+        if os.path.exists(path):
+            store = LifeStore(path)
+    records = (
+        store.list_plans(
+            rel_key=rel_key or None,
+            owner_kind=owner_kind or None,
+            open_only=open_only,
+            limit=limit,
+        )
+        if store is not None else []
+    )
+    items = [rec.to_study_dict() for rec in records]
+    return {"total": len(items), "plans": items}
+
+
 @router.get("/last-turn")
 def study_last_turn(user_id: str = "default", chat_id: str = "default", platform: str = "") -> dict:
     """The study entry and full turn record of one live web session's latest turn: how evaluation tools

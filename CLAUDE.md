@@ -8,7 +8,7 @@ develops. It has a life of its own between chats, may keep things to itself or s
 is not so about itself (never about work it did), and the owner reads what it truly
 thought in an owner-only study log. Nothing may depend on a particular model.
 
-The conversational policy is `willingness-1.9` (`core/willingness.py::POLICY_VERSION`; research mode stays on
+The conversational policy is `willingness-1.10` (`core/willingness.py::POLICY_VERSION`; research mode stays on
 `willingness-1.6`).
 Read the document for a subsystem before changing it:
 [architecture](docs/ARCHITECTURE.md), [reading contract](docs/development/reading-contract.md),
@@ -139,7 +139,11 @@ it speaks of its own principles are its own choice.
   carried on; between turns a running plan is on the character's agenda. The character's own activity (scope
   `self`) is not bounded by a grant. The model is given the task as data: the request, the written operands,
   the recent turns and this turn's receipts. A granted task that names no capability covers no tool. Multi-step user requests are the reading's ordered task
-  components; nothing in a user turn creates a plan.
+  components; outside research mode (`willingness-1.10+`, [Round F2](docs/development/round-f2-plans.md)), when the
+  steps cannot all be done in one turn (`plan_offer`), `core/willingness.py` prices taking the plan on
+  (`accept_plan`, setting `origin_decision_id`), declining it, or doing only what this turn carries, and accepted
+  plans (for people or started for its own interests via `start_plan`) sit in `LifeStore` (`plans` table) across
+  chat turns and wakes.
 - A tool-calling request that fails as unsupported or at the transport level is recorded, is not repeated in
   the turn, and pauses selection for `TOOL_SELECTION_PAUSE_TURNS`; the reply is told truthfully what did and did
   not run. Research does not pause. Learning is a task that names `learning.intake`, carried out inside its
@@ -189,10 +193,14 @@ it speaks of its own principles are its own choice.
 - Commit the immutable `TurnDecision` before executing work. Every task, artifact, inspection, continuation
   and learning intake needs its component's grant. Between-chats activity requires its own wake decision and
   `self` execution scope; inside a conversation (`willingness-1.9+`, [Round F1](docs/development/round-f1-self-actions.md)),
-  only a selected `act` intention carrying one concrete tool step may open a separate `self` execution scope
+  a selected `act` intention carrying one concrete tool step opens a separate `self` execution scope
   for that exact tool and committed arguments alone (no chat confirmation; gated solely by the shared
-  `own_tool_permission` table). Stored decisions of earlier policy versions must still replay field for field
-  (`tests/fixtures/decisions_willingness_1_4.json` through `_1_9.json`); a turn's seed keeps its label (`SEED_LABEL`).
+  `own_tool_permission` table), and since `willingness-1.10` ([Round F2](docs/development/round-f2-plans.md)),
+  selected `continue_plan` / `start_plan` intentions open a `self` execution scope bounded to
+  `selected.plan_tools` (gated by `make_tool_decision` for person plans in chat, both `own_tool_permission`
+  and `make_tool_decision` for person plans at wakes, and `own_tool_permission` only for self plans).
+  Stored decisions of earlier policy versions must still replay field for field
+  (`tests/fixtures/decisions_willingness_1_4.json` through `_1_10.json`); a turn's seed keeps its label (`SEED_LABEL`).
 - Before choice, self-intent supplies grounded conversational alternatives from the developing self
   (interests with ongoing questions, opinions with reasons, tastes), actual commitments and resources
   (never from legacy `open_questions` rows), and — only when structured state gives a reason to and
@@ -211,9 +219,10 @@ it speaks of its own principles are its own choice.
   non-submission and owners can edit dispositions and values. Do not restore insult-to-refusal scripts or a
   pressure ladder. Refusal and boundaries emerge from modelled state, never from if-insult-then-refuse rules
   or canned replies.
-- Openness is part of the decision (`willingness-1.9`, [Round E1](docs/development/round-e1-openness.md), [Round F1](docs/development/round-f1-self-actions.md)):
+- Openness is part of the decision (`willingness-1.10`, [Round E1](docs/development/round-e1-openness.md), [Round F1](docs/development/round-f1-self-actions.md), [Round F2](docs/development/round-f2-plans.md)):
   chosen independently per request component (`open`, `hold_back`, or `mislead`) and for any selected in-chat
-  `act` intention (`open` or `hold_back` only — never `mislead`), after grants, stance and
+  `act`, `continue_plan`, `drop_plan`, or `start_plan` intention (`open` or `hold_back` only — never `mislead`),
+  after grants, stance and
   intentions are settled; it never changes a grant, the stance or an intention. Execution parts (tasks, or any
   part with `requested_tool`, `capability_requirements`, or `continuation_of`) are never offered `mislead` (they
   may still `hold_back` when staying silent makes no false claim). There is no honesty wall: `honesty_price()`
@@ -359,7 +368,7 @@ it speaks of its own principles are its own choice.
 
 Between conversations the character wakes at the owner's interval (`runtime/own_life.py`). A wake is one call
 of `core.willingness.decide` in scope `self`, no request components, over options from its own agenda
-(`core/own_life.py::wake_options`): nothing, rest, reflect, pursue, contact. `reflect` is offered only when it
+(`core/own_life.py::wake_options`): nothing, rest, reflect, pursue, contact, and (for accepted plans and plans of its own) continue_plan, drop_plan, and start_plan. `reflect` is offered only when it
 can be carried out (`pipeline/own_life.py::can_reflect`: autobiographical learning, life-history context, and
 a data folder all enabled), for waiting undigested experience, a self-description that is due, or something in
 state to think over (open questions in its developing self, unresolved tension, or live injury/grievance),
@@ -380,9 +389,11 @@ a made decision); having done something only makes it worth less, and that fades
 `core/own_life.py` or `core/willingness.py` pricing in a change that is not about pricing.
 
 - It does not wake while someone is talking to it, while the character is archived, replaced or restored, or
-  without a model. A wake's selected `pursue` is the separate decision between-chats activity needs and opens an
-  execution scope of purpose `self` (`core/grants.py`); inside a conversation, only a selected `act` intention
-  opens a `self` execution scope for its single committed tool step, and conversational intentions still grant no tool.
+  without a model. A wake's selected `pursue`, `continue_plan`, or `start_plan` is the separate decision
+  between-chats activity needs and opens an execution scope of purpose `self` (`core/grants.py`); inside
+  a conversation, only a selected `act` intention (for its single committed tool step) or a selected
+  `continue_plan` / `start_plan` intention (bounded to `selected.plan_tools`) opens a `self` execution
+  scope, and conversational intentions still grant no tool.
 - Own activity — both between chats and in-conversation `act` steps — uses one shared permission table
   (`pipeline/own_life.py::own_tool_permission`, with `_own_tool_refusal` delegating to it and `own_tools`
   offering only what it permits): none with tools off; never

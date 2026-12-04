@@ -23,17 +23,21 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 import math
-from typing import Any
+from typing import Any, Callable, Iterable
 
-from core.self_intent import conversation_sources
+from core.self_intent import conversation_sources, plan_step_costs
+from core.types import TaskStatus
 from core.willingness import (
     COMPANY, LEGACY_STATE_VERSION, MAX_PROPOSALS, POLICY_VERSION, STATE_VERSION, _PER_PART_OPENNESS,
     DecisionState, Perception, Personality, RelationshipDynamics, SelfProposal,
-    TurnDecision, closeness, decide, resentment, unit, update_relationship,
+    TurnDecision, closeness, decide, plan_bond, plan_duty, resentment, unit, update_relationship,
 )
 
-# The five things a wake can come to. ``nothing`` is the decision that selects no intention.
+# The five core things a wake can come to. ``nothing`` is the decision that selects no intention.
+# Kept unchanged so earlier simulations and tables reproduce identically.
 ACTIONS = ("nothing", "rest", "reflect", "pursue", "contact")
+PLAN_ACTIONS = ("continue_plan", "drop_plan", "start_plan")
+WAKE_ACTIONS = (*ACTIONS, *PLAN_ACTIONS)
 
 # Kinds of matter on the agenda.
 INTEREST, QUESTION, GOAL, PLAN, FOLLOW_UP, BACKLOG, GRIEVANCE = (
@@ -156,6 +160,9 @@ def _description_open(current_self: dict) -> bool:
 def wake_options(current_self: dict, matters: tuple[Matter, ...], people: tuple[Person, ...],
                  state: DecisionState, *, tools: bool, taken_up: dict[str, float] | None = None,
                  reflect: bool = True,
+                 plans: Iterable[Any] = (),
+                 plan_proposals: Iterable[SelfProposal] = (),
+                 capability_lookup: Callable[[str], Any] | None = None,
                  ) -> tuple[SelfProposal, ...]:
     """Every option this moment holds, with the estimates the decision will price.
 
@@ -275,12 +282,19 @@ def wake_options(current_self: dict, matters: tuple[Matter, ...], people: tuple[
         if think_over:
             _, key, content, reason, refs, raw_val, unc = max(think_over, key=lambda item: (item[0], item[1]))
             add("reflect", key, content, reason, refs, raw_val, uncertainty=unc)
+    plan_list = tuple(plans or ())
+    managed_plan_ids = {
+        str(getattr(getattr(rec, "plan", rec), "id", "") or getattr(rec, "id", ""))
+        for rec in plan_list
+    }
     if tools:
         for matter in matters:
             if matter.kind in {INTEREST, QUESTION, GOAL}:
                 add("pursue", matter.id, matter.content, matter.reason, matter.refs, matter.strength,
                     uncertainty=0.3)
             elif matter.kind == PLAN:
+                if matter.id.startswith("plan:") and matter.id[len("plan:"):] in managed_plan_ids:
+                    continue
                 # Unfinished work it started is a commitment: its pull does not wait for a mood.
                 add("pursue", matter.id, matter.content, matter.reason, matter.refs, matter.strength,
                     urgency=0.3 * matter.strength, uncertainty=0.2)
@@ -289,6 +303,117 @@ def wake_options(current_self: dict, matters: tuple[Matter, ...], people: tuple[
                 felt = Personality.from_self(current_self, person.name) if current_self else everyone
                 add("pursue", matter.id, matter.content, matter.reason, matter.refs,
                     unit(resentment(felt, person.dynamics)) * (1 - felt.forgiveness), uncertainty=0.3)
+    # Carried plans (willingness-1.10+): continue_plan and drop_plan beside pursue/contact/reflect/rest.
+    stalled_plan_contacts: dict[str, list[tuple[float, str, str, str, tuple[str, ...], float]]] = {}
+    raw_interests = current_self.get("interests") if isinstance(current_self, dict) else {}
+    for rec in plan_list:
+        plan = getattr(rec, "plan", rec)
+        plan_id = str(getattr(plan, "id", "") or getattr(rec, "id", ""))
+        if not plan_id or not getattr(plan, "origin_decision_id", ""):
+            continue
+        status = getattr(plan, "status", None)
+        if status not in (TaskStatus.PENDING, TaskStatus.IN_PROGRESS, TaskStatus.FAILED, TaskStatus.BLOCKED):
+            continue
+        steps = getattr(plan, "steps", ()) or ()
+        remaining = [s for s in steps if s.status not in (TaskStatus.COMPLETED, TaskStatus.DROPPED)]
+        if not remaining:
+            continue
+        stalled = status in (TaskStatus.FAILED, TaskStatus.BLOCKED)
+        progress = plan.steps_completed / max(1, len(steps))
+        step_tools = tuple(dict.fromkeys(s.tool_name for s in steps if s.tool_name))
+        next_eff, next_risk, next_unc, rem_eff = plan_step_costs(plan, capability_lookup)
+        plan_ref = f"plan:{plan_id}"
+        sated_count = max(0.0, float(taken_up.get(plan_ref, 0.0)))
+        retry_cost = unit(0.25 * min(2.0, sated_count)) if stalled else 0.0
+        owner_kind = getattr(rec, "owner_kind", "person")
+        if owner_kind == "person":
+            rec_session = str(getattr(rec, "session_key", "") or "")
+            rec_rel = str(getattr(rec, "rel_key", "") or "")
+            person = by_key.get(rec_session) or by_key.get(rec_rel) or next(
+                (p for p in people if rec_rel and (p.key == rec_rel or p.key.startswith(rec_rel + ":"))),
+                None,
+            )
+            felt = Personality.from_self(current_self, person.name) if (current_self and person) else everyone
+            trust = person.trust if person is not None else 0.5
+            bond = plan_bond(trust, state.bonding, felt.affinity)
+            resent = max(0.0, resentment(felt, person.dynamics)) if person is not None else 0.0
+            absence_hours = max(0.0, (person.absence if person is not None else 0.0) / 3600.0)
+            target_key = person.key if person is not None else (rec_session or rec_rel)
+            person_ref = f"person:{target_key}" if target_key else plan_ref
+            refs = tuple(dict.fromkeys((plan_ref, person_ref)))
+            if next_eff <= energy and (tools or not step_tools):
+                cont_id = f"own:continue_plan:{plan_id}"
+                options[cont_id] = SelfProposal(
+                    cont_id, "continue_plan", (plan.goal or plan_id)[:240],
+                    "Continue accepted plan.", refs,
+                    unit(0.20 * SATED ** sated_count),
+                    effort=next_eff, character_cost=retry_cost, uncertainty=next_unc,
+                    risk=next_risk, plan_id=plan_id,
+                    plan_steps=tuple(s.id for s in remaining), plan_tools=step_tools,
+                    plan_step_count=len(steps), plan_total_effort=rem_eff,
+                    plan_progress=progress, plan_bond=bond, plan_resentment=resent,
+                    plan_for_person=True, plan_accepted=True, plan_stalled=stalled,
+                    plan_absence_hours=absence_hours,
+                )
+            drop_id = f"own:drop_plan:{plan_id}"
+            options[drop_id] = SelfProposal(
+                drop_id, "drop_plan", (plan.goal or plan_id)[:240],
+                "Drop accepted plan.", refs,
+                0.0, effort=0.0, risk=next_risk,
+                disclosure_cost=unit(0.25 + 0.55 * bond * plan_duty(felt)),
+                plan_id=plan_id,
+                plan_steps=tuple(s.id for s in remaining), plan_tools=step_tools,
+                plan_step_count=len(steps), plan_total_effort=rem_eff,
+                plan_progress=progress, plan_bond=bond, plan_resentment=resent,
+                plan_for_person=True, plan_accepted=True, plan_stalled=stalled,
+                plan_absence_hours=absence_hours,
+            )
+            if stalled and person is not None and person.reachable:
+                held = unit(resentment(felt, person.dynamics))
+                worth = unit(0.55 * bond * (0.5 + 0.5 * felt.value("honesty")))
+                stalled_plan_contacts.setdefault(person.key, []).append((
+                    worth, plan_ref, (plan.goal or plan_id)[:240],
+                    "A step in their plan stalled and could not finish.",
+                    (plan_ref,), 0.5 * held,
+                ))
+        else:
+            interest_key = str(getattr(rec, "interest_key", "") or "")
+            interest_w = 0.5
+            if interest_key.startswith("self:interests:") and isinstance(raw_interests, dict):
+                irec = raw_interests.get(interest_key[len("self:interests:"):])
+                if isinstance(irec, dict):
+                    try:
+                        interest_w = unit(abs(float(irec.get("weight", 0.5))))
+                    except (TypeError, ValueError):
+                        interest_w = 0.5
+            refs = tuple(dict.fromkeys(r for r in (plan_ref, interest_key) if r))
+            if next_eff <= energy and (tools or not step_tools):
+                cont_id = f"own:continue_plan:{plan_id}"
+                options[cont_id] = SelfProposal(
+                    cont_id, "continue_plan", (plan.goal or plan_id)[:240],
+                    "Continue own multi-step plan.", refs,
+                    unit(interest_w * SATED ** sated_count),
+                    effort=next_eff, character_cost=retry_cost, uncertainty=next_unc,
+                    risk=next_risk, plan_id=plan_id,
+                    plan_steps=tuple(s.id for s in remaining), plan_tools=step_tools,
+                    plan_step_count=len(steps), plan_total_effort=rem_eff,
+                    plan_progress=progress, plan_for_person=False, plan_accepted=True,
+                    plan_stalled=stalled,
+                )
+            drop_id = f"own:drop_plan:{plan_id}"
+            options[drop_id] = SelfProposal(
+                drop_id, "drop_plan", (plan.goal or plan_id)[:240],
+                "Drop own plan.", refs,
+                interest_w, effort=0.0, risk=next_risk,
+                plan_id=plan_id,
+                plan_steps=tuple(s.id for s in remaining), plan_tools=step_tools,
+                plan_step_count=len(steps), plan_total_effort=rem_eff,
+                plan_progress=progress, plan_for_person=False, plan_accepted=True,
+                plan_stalled=stalled,
+            )
+    for prop in plan_proposals or ():
+        if isinstance(prop, SelfProposal) and prop.effort <= energy:
+            options[prop.id] = prop
     shareable = max((m for m in matters if m.kind in {INTEREST, QUESTION, "opinion"} and m.substantive),
                     key=lambda m: m.strength * SATED ** taken_up.get(m.id, 0.0), default=None)
     for person in people:
@@ -313,6 +438,8 @@ def wake_options(current_self: dict, matters: tuple[Matter, ...], people: tuple[
         if shareable is not None:
             reasons.append((shareable.strength * (0.4 + 0.6 * _sociable(felt)) * (0.5 + 0.5 * person.trust) * ease,
                             shareable.id, shareable.content, shareable.reason, shareable.refs, 0.5 * held))
+        if person.key in stalled_plan_contacts:
+            reasons.extend(stalled_plan_contacts[person.key])
         company = (COMPANY * _sociable(felt) * (0.5 + 0.5 * state.bonding) * ease + 0.35 * felt.affinity) * missed
         reasons.append((company, f"person:{person.key}", f"Time since the last exchange with {person.name}",
                         "Their company.", (), 0.5 * held))
@@ -326,7 +453,15 @@ def wake_options(current_self: dict, matters: tuple[Matter, ...], people: tuple[
                 tuple(dict.fromkeys((f"person:{person.key}", key, *refs))), unit(value),
                 effort=EFFORT["contact"], character_cost=unit(cost), uncertainty=unit(0.3 * (1 - person.trust)))
     # A computational bound on alternatives, never a behavioural quota.
-    return tuple(sorted(options.values(), key=lambda o: (-o.character_value, o.id))[:MAX_PROPOSALS])
+    # When plans are present and total options exceed MAX_PROPOSALS, keep plan moves first
+    # so zero-character_value drop_plan options are not dropped behind low-weight items.
+    ordered = sorted(options.values(), key=lambda o: (-o.character_value, o.id))
+    if len(ordered) <= MAX_PROPOSALS or (not plan_list and not plan_proposals):
+        return tuple(ordered[:MAX_PROPOSALS])
+    plan_opts = [o for o in ordered if o.kind in PLAN_ACTIONS]
+    other_opts = [o for o in ordered if o.kind not in PLAN_ACTIONS]
+    kept = (plan_opts + other_opts)[:MAX_PROPOSALS]
+    return tuple(sorted(kept, key=lambda o: (-o.character_value, o.id)))
 
 
 def decide_wake(personality: Personality, state: DecisionState, options: tuple[SelfProposal, ...], *,
@@ -342,9 +477,9 @@ def decide_wake(personality: Personality, state: DecisionState, options: tuple[S
 
 
 def action_of(decision: TurnDecision) -> str:
-    """Which of the five things a wake's decision came to."""
+    """Which action a wake's decision came to (one of ACTIONS or PLAN_ACTIONS)."""
     chosen = decision.selected_intention
-    return chosen.kind if chosen is not None and chosen.kind in ACTIONS else "nothing"
+    return chosen.kind if chosen is not None and chosen.kind in WAKE_ACTIONS else "nothing"
 
 
 def contact_target(intention: SelfProposal) -> str:

@@ -47,7 +47,7 @@ from config.loader import get_config
 
 from core.dual_process.generator import LLMBackend
 from core.inference_errors import ResearchBudgetExceeded, ResearchStudyLimit
-from core.types import AffectState, AgencyDecision, SelfIntent, ToolCategory
+from core.types import AffectState, AgencyDecision, PlanOffer, SelfIntent, TaskStatus, ToolCategory
 from core.willingness import (
     MAX_PROPOSALS,
     OWN_SUBJECT,
@@ -57,6 +57,8 @@ from core.willingness import (
     SelfProposal,
     closeness,
     noise_bound,
+    plan_bond,
+    plan_duty,
     proposal_terms,
     resentment,
     unit,
@@ -96,6 +98,9 @@ TURNED_FROM = "relationship:held_against"   # the ground of saying nothing to a 
 HEARD_BEFORE = 0.25   # what is left of a subject's worth to raise, each time this person has heard it
 # Matches core.own_life.SATED so in-conversation actions and between-chats pursuits share satiation.
 ACTION_SATED = 0.5
+# Matches core.task_planning limits so plan offers and self-plan proposals share the same bounds.
+PLAN_MAX_STEPS = 5
+PLAN_TURN_CARRY = 3
 
 # Effort, risk and uncertainty for an action proposal, derived solely from the
 # tool registry's category and requires_network flag (core/types.py::ToolCapability).
@@ -109,13 +114,15 @@ TOOL_CATEGORY_COSTS: dict[str, tuple[float, float, float]] = {
 }
 NETWORK_ACTION_DELTA: tuple[float, float, float] = (0.05, 0.10, 0.10)
 
-# Neutral prompt for proposing at most one concrete tool step during a conversation.
-# Lists and describes data fields only; never recommends acting, never suggests what
-# a wronged character would do, and holds no examples of actions.
+# Neutral prompt for proposing at most one concrete tool step (or optionally one
+# multi-step plan of its own) during a conversation. Lists and describes data fields
+# only; never recommends acting, never suggests what a wronged character would do,
+# and holds no examples.
 ACTION_PROPOSAL_SYS_PROMPT = (
     "You inspect a character's current state and the tools its own activity is permitted "
-    "to use, and report at most one concrete tool step that could be priced as an optional "
-    "alternative for this turn, or null if none fits the state.\n"
+    "to use, and report at most one concrete tool step (and optionally one multi-step plan "
+    "for an interest) that could be priced as optional alternatives for this turn, or null "
+    "if none fits the state.\n"
     "The user message contains only structured JSON data with these fields:\n"
     "- interests: retained interests and their open questions.\n"
     "- open_questions: active open questions and unresolved items.\n"
@@ -126,20 +133,58 @@ ACTION_PROPOSAL_SYS_PROMPT = (
     "- state_motives: the live motives currently present in state, each with its ref and strength.\n"
     "- allowed_tools: tools permitted for own activity, each with name, description and arg_schema.\n"
     "- own_folder: workspace path prefix for the character's own files, when present.\n"
+    "- own_folder_entries: filenames currently inside the character's own folder, when present.\n"
+    "- existing_plans: currently unfinished plans on the agenda, when present.\n"
     "- recent_receipts: recent tool receipts from this conversation, when present.\n"
     "\n"
     "Rules:\n"
-    "- Returning null is complete and valid; proposing a step is optional and never preferred over null.\n"
-    "- You do not choose whether the character acts. The runtime prices any proposed step separately.\n"
-    "- Propose at most one tool step, using only a tool listed in allowed_tools and arguments "
+    "- Returning null is complete and valid; proposing a step or plan is optional and never preferred over null.\n"
+    "- You do not choose whether the character acts or starts a plan. The runtime prices any proposal separately.\n"
+    "- Propose at most one tool step in action, using only a tool listed in allowed_tools and arguments "
     "matching its arg_schema.\n"
-    "- Cite the motive_ref from state_motives that the step corresponds to.\n"
+    "- Optionally propose at most one multi-step plan of 2 to 5 sequential tool steps in plan for an interest "
+    "in interests, using only tools listed in allowed_tools and arguments matching their arg_schema.\n"
+    "- Cite the motive_ref from state_motives for action, and the interest_ref from interests for plan.\n"
     "- Return JSON only, matching:\n"
-    '{"action": null}\n'
+    '{"action": null, "plan": null}\n'
     "or\n"
     '{"action": {"tool_name": "<name from allowed_tools>", "arguments": {}, '
-    '"motive_ref": "<ref from state_motives>", "reason": "<one brief factual line>"}}'
+    '"motive_ref": "<ref from state_motives>", "reason": "<one brief factual line>"}, '
+    '"plan": {"interest_ref": "<self:interests:key>", "goal": "<brief goal>", '
+    '"reason": "<one brief factual line>", "steps": [{"tool_name": "<name>", "arguments": {}, '
+    '"description": "<brief step description>"}]}}'
 )
+
+_PLAN_OBJECT_SCHEMA: dict[str, Any] = {
+    "anyOf": [
+        {"type": "null"},
+        {
+            "type": "object",
+            "properties": {
+                "interest_ref": {"type": "string"},
+                "goal": {"type": "string"},
+                "reason": {"type": "string"},
+                "steps": {
+                    "type": "array",
+                    "minItems": 2,
+                    "maxItems": PLAN_MAX_STEPS,
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "tool_name": {"type": "string"},
+                            "arguments": {"type": "object"},
+                            "description": {"type": "string"},
+                        },
+                        "required": ["tool_name", "arguments", "description"],
+                        "additionalProperties": False,
+                    },
+                },
+            },
+            "required": ["interest_ref", "goal", "reason", "steps"],
+            "additionalProperties": False,
+        },
+    ]
+}
 
 ACTION_PROPOSAL_SCHEMA: dict[str, Any] = {
     "type": "object",
@@ -159,9 +204,46 @@ ACTION_PROPOSAL_SCHEMA: dict[str, Any] = {
                     "additionalProperties": False,
                 },
             ]
-        }
+        },
+        "plan": _PLAN_OBJECT_SCHEMA,
     },
     "required": ["action"],
+    "additionalProperties": False,
+}
+
+# Neutral prompt for proposing at most one multi-step plan of the character's own
+# at a wake. Lists and describes data fields only; recommends nothing and gives no examples.
+PLAN_PROPOSAL_SYS_PROMPT = (
+    "You inspect a character's retained interests, its own folder contents, and the tools "
+    "its own activity is permitted to use, and report at most one concrete multi-step plan "
+    "that could be priced as an optional alternative, or null if none fits the state.\n"
+    "The user message contains only structured JSON data with these fields:\n"
+    "- interests: retained interests, each with ref, weight, description and open questions.\n"
+    "- own_folder: workspace path prefix for the character's own files, when present.\n"
+    "- own_folder_entries: filenames currently inside the character's own folder, when present.\n"
+    "- allowed_tools: tools permitted for own activity, each with name, description and arg_schema.\n"
+    "- existing_plans: currently unfinished plans on the agenda, when present.\n"
+    "\n"
+    "Rules:\n"
+    "- Returning null is complete and valid; proposing a plan is optional and never preferred over null.\n"
+    "- You do not choose whether the character starts the plan. The runtime prices any proposed plan separately.\n"
+    "- Propose at most one plan of 2 to 5 sequential steps for one interest in interests, using only "
+    "tools listed in allowed_tools and arguments matching their arg_schema.\n"
+    "- Cite the interest_ref from interests that the plan is for.\n"
+    "- Return JSON only, matching:\n"
+    '{"plan": null}\n'
+    "or\n"
+    '{"plan": {"interest_ref": "<ref from interests>", "goal": "<brief goal>", '
+    '"reason": "<one brief factual line>", "steps": [{"tool_name": "<name from allowed_tools>", '
+    '"arguments": {}, "description": "<brief step description>"}]}}'
+)
+
+PLAN_PROPOSAL_SCHEMA: dict[str, Any] = {
+    "type": "object",
+    "properties": {
+        "plan": _PLAN_OBJECT_SCHEMA,
+    },
+    "required": ["plan"],
     "additionalProperties": False,
 }
 
@@ -428,13 +510,30 @@ class ActionMotive:
 
 @dataclass(frozen=True)
 class ActionProposalOutcome:
-    """Result of evaluating and optionally proposing a concrete tool step before decide()."""
+    """Result of evaluating and optionally proposing a concrete tool step (or own plan) before decide()."""
     proposal: SelfProposal | None
     status: str
     motive: ActionMotive | None = None
     motives: tuple[ActionMotive, ...] = ()
     state_summary: dict[str, Any] | None = None
     proposed_action: dict[str, Any] | None = None
+    skipped_reason: str = ""
+    trigger_reason: str = ""
+    plan_proposal: SelfProposal | None = None
+    proposed_plan: dict[str, Any] | None = None
+    plan_steps_spec: tuple[dict[str, Any], ...] = ()
+    plan_motive: ActionMotive | None = None
+
+
+@dataclass(frozen=True)
+class OwnPlanProposalOutcome:
+    """Result of evaluating and optionally proposing a multi-step plan of the character's own."""
+    proposal: SelfProposal | None
+    status: str
+    motive: ActionMotive | None = None
+    steps_spec: tuple[dict[str, Any], ...] = ()
+    state_summary: dict[str, Any] | None = None
+    proposed_plan: dict[str, Any] | None = None
     skipped_reason: str = ""
     trigger_reason: str = ""
 
@@ -718,6 +817,8 @@ def action_proposal_input(
     unresolved_items: Iterable[Any] = (),
     follow_ups: Iterable[dict[str, Any]] = (),
     own_folder: str = "",
+    own_folder_entries: Iterable[str] = (),
+    existing_plans: Iterable[dict[str, Any]] = (),
     recent_receipts: Iterable[Any] = (),
 ) -> dict[str, Any]:
     """Structured data payload for the action-proposal model call (no raw message wording)."""
@@ -798,7 +899,7 @@ def action_proposal_input(
         }
         for r in list(recent_receipts or ())[-4:]
     ]
-    return {
+    payload: dict[str, Any] = {
         "interests": interests_data,
         "open_questions": open_qs[:10],
         "unresolved_with_person": unresolved_person,
@@ -832,6 +933,13 @@ def action_proposal_input(
         "own_folder": own_folder,
         "recent_receipts": receipts_data,
     }
+    folder_items = [str(name)[:120] for name in (own_folder_entries or ()) if str(name).strip()][:24]
+    if folder_items:
+        payload["own_folder_entries"] = folder_items
+    plan_items = [dict(item) for item in (existing_plans or ()) if isinstance(item, dict)][:8]
+    if plan_items:
+        payload["existing_plans"] = plan_items
+    return payload
 
 
 def _parse_action_proposal_json(raw: str) -> tuple[dict[str, Any] | None, str]:
@@ -933,9 +1041,11 @@ def propose_conversation_action(
     follow_ups: Iterable[dict[str, Any]] = (),
     taken_up: dict[str, float] | None = None,
     own_folder: str = "",
+    own_folder_entries: Iterable[str] = (),
+    existing_plans: Iterable[dict[str, Any]] = (),
     recent_receipts: Iterable[Any] = (),
 ) -> ActionProposalOutcome:
-    """Optionally ask a model to propose one concrete tool step from modelled state.
+    """Optionally ask a model to propose one concrete tool step (or own plan) from modelled state.
 
     Skipped without calling the model when state gives no reason
     (:func:`should_propose_action`), when no backend is available, or when the
@@ -962,7 +1072,8 @@ def propose_conversation_action(
         state=state, relationship=relationship, appraisal=appraisal,
         components=components, motives=motives, tool_specs=tool_specs,
         unresolved_items=unresolved_items, follow_ups=follow_ups,
-        own_folder=own_folder, recent_receipts=recent_receipts,
+        own_folder=own_folder, own_folder_entries=own_folder_entries,
+        existing_plans=existing_plans, recent_receipts=recent_receipts,
     )
     if backend is None:
         return ActionProposalOutcome(
@@ -1026,19 +1137,56 @@ def propose_conversation_action(
             proposal=None, status="invalid_output", motives=motives,
             state_summary=payload, skipped_reason="missing_action", trigger_reason=trigger_or_skip,
         )
+    allowed_names = {str(spec["name"]) for spec in tool_specs if isinstance(spec, dict) and spec.get("name")}
+    plan_proposal: SelfProposal | None = None
+    plan_motive: ActionMotive | None = None
+    plan_steps_spec: tuple[dict[str, Any], ...] = ()
+    proposed_plan: dict[str, Any] | None = None
+    raw_plan = parsed.get("plan")
+    if raw_plan is not None:
+        interest_motives = own_plan_motives(current_self, taken_up=taken_up)
+        p_prop, p_motive, p_steps, _p_err = build_own_plan_proposal(
+            raw_plan, interest_motives, capability_lookup=capability_lookup,
+            allowed_tool_names=allowed_names, prefix="self",
+        )
+        if p_prop is not None:
+            plan_proposal = p_prop
+            plan_motive = p_motive
+            plan_steps_spec = p_steps
+            proposed_plan = {
+                "interest_ref": p_motive.ref if p_motive is not None else "",
+                "goal": p_prop.content,
+                "reason": p_prop.reason,
+                "steps": list(p_steps),
+            }
     raw_action = parsed["action"]
     if raw_action is None:
         return ActionProposalOutcome(
-            proposal=None, status="none", motives=motives,
-            state_summary=payload, trigger_reason=trigger_or_skip,
+            proposal=None,
+            status="proposed_plan" if plan_proposal is not None else "none",
+            motives=motives,
+            state_summary=payload,
+            trigger_reason=trigger_or_skip,
+            plan_proposal=plan_proposal,
+            proposed_plan=proposed_plan,
+            plan_steps_spec=plan_steps_spec,
+            plan_motive=plan_motive,
         )
     proposal, motive, err = build_action_proposal(
         raw_action, motives, capability_lookup=capability_lookup,
     )
     if proposal is None:
         return ActionProposalOutcome(
-            proposal=None, status="invalid_output", motives=motives,
-            state_summary=payload, skipped_reason=err, trigger_reason=trigger_or_skip,
+            proposal=None,
+            status="proposed_plan" if plan_proposal is not None else "invalid_output",
+            motives=motives,
+            state_summary=payload,
+            skipped_reason="" if plan_proposal is not None else err,
+            trigger_reason=trigger_or_skip,
+            plan_proposal=plan_proposal,
+            proposed_plan=proposed_plan,
+            plan_steps_spec=plan_steps_spec,
+            plan_motive=plan_motive,
         )
     return ActionProposalOutcome(
         proposal=proposal,
@@ -1054,7 +1202,636 @@ def propose_conversation_action(
             "reason": proposal.reason,
         },
         trigger_reason=trigger_or_skip,
+        plan_proposal=plan_proposal,
+        proposed_plan=proposed_plan,
+        plan_steps_spec=plan_steps_spec,
+        plan_motive=plan_motive,
     )
+
+
+# ---------------------------------------------------------------------------
+# Multi-step plans: agenda load, chat plan options, and own-plan proposals
+# ---------------------------------------------------------------------------
+
+
+def unfinished_plan_load(plans: Iterable[Any]) -> float:
+    """Continuous weight [0, 1] of unfinished accepted plans already on the agenda.
+
+    Grows smoothly with the remaining work across open plans so holding several
+    unfinished plans lowers starting another through state, never a cap rule.
+    """
+    total_rem = 0.0
+    for item in plans or ():
+        plan = getattr(item, "plan", item)
+        if not getattr(plan, "origin_decision_id", ""):
+            continue
+        status = getattr(plan, "status", None)
+        if status not in (TaskStatus.PENDING, TaskStatus.IN_PROGRESS, TaskStatus.FAILED, TaskStatus.BLOCKED):
+            continue
+        steps = getattr(plan, "steps", ()) or ()
+        rem = sum(
+            1 for s in steps
+            if getattr(s, "status", None) not in (TaskStatus.COMPLETED, TaskStatus.DROPPED)
+        )
+        total_rem += 0.25 * rem
+    if total_rem <= 0.0:
+        return 0.0
+    return unit(1.0 - math.exp(-0.55 * total_rem))
+
+
+def plan_step_costs(
+    plan: Any,
+    capability_lookup: Callable[[str], Any] | None = None,
+) -> tuple[float, float, float, float]:
+    """Return ``(next_effort, next_risk, next_uncertainty, remaining_total_effort)`` for a plan."""
+    steps = getattr(plan, "steps", ()) or ()
+    remaining = [
+        s for s in steps
+        if getattr(s, "status", None) not in (TaskStatus.COMPLETED, TaskStatus.DROPPED)
+    ]
+    if not remaining:
+        return 0.25, 0.05, 0.20, 0.0
+    step_costs: list[tuple[float, float, float]] = []
+    for step in remaining:
+        tool = getattr(step, "tool_name", "") or ""
+        if tool and callable(capability_lookup):
+            cap = capability_lookup(tool)
+            cat = getattr(cap, "category", None) if cap is not None else None
+            net = bool(getattr(cap, "requires_network", False)) if cap is not None else False
+            step_costs.append(tool_action_costs(cat, net))
+        else:
+            step_costs.append((0.25, 0.05, 0.20))
+    next_eff, next_risk, next_unc = step_costs[0]
+    rem_total = sum(c[0] for c in step_costs)
+    return next_eff, next_risk, next_unc, rem_total
+
+
+def own_plan_motives(
+    current_self: dict,
+    *,
+    taken_up: dict[str, float] | None = None,
+    touched_keys: set[str] | None = None,
+) -> tuple[ActionMotive, ...]:
+    """Retained positive interests that can ground a multi-step plan of its own."""
+    taken_up = taken_up or {}
+    interests = current_self.get("interests") if isinstance(current_self, dict) else None
+    if not isinstance(interests, dict):
+        return ()
+    motives: list[ActionMotive] = []
+    for key, record in interests.items():
+        if touched_keys is not None and str(key) not in touched_keys:
+            continue
+        if not isinstance(record, dict):
+            continue
+        raw_w = record.get("weight", 0)
+        if isinstance(raw_w, (int, float)) and raw_w < 0:
+            continue
+        strength = _weight(raw_w)
+        conf = record.get("confidence")
+        if conf is not None:
+            strength = min(strength, _weight(conf))
+        if strength <= 0.0:
+            continue
+        ref = f"self:interests:{key}"
+        sat = ACTION_SATED ** max(0.0, float(taken_up.get(ref, 0.0)))
+        val = unit(strength * sat)
+        if val <= 0.0:
+            continue
+        content = _distinct_text(record.get("questions") or [record.get("description") or key]) or str(key)
+        reason = _distinct_text(record.get("reasons") or []) or content
+        ev = tuple(dict.fromkeys((ref, *(str(r) for r in (record.get("evidence_refs") or ()) if r))))
+        motives.append(ActionMotive(
+            ref=ref, kind="own_interest", summary=f"{key}: {content}",
+            reason=reason, raw_value=strength, value=val, urgency=0.0, evidence_refs=ev,
+        ))
+    return tuple(sorted(motives, key=lambda m: (-m.value, m.ref)))
+
+
+def should_propose_own_plan(
+    personality: Personality,
+    state: DecisionState,
+    motives: tuple[ActionMotive, ...],
+    tool_specs: list[dict[str, Any]],
+    *,
+    competing_worth: float = 0.0,
+) -> tuple[bool, str]:
+    """Whether personality, interest strength, energy and current plan load make starting
+    an own multi-step plan reachable under willingness pricing (no schedule or quota)."""
+    if not tool_specs:
+        return False, "no_allowed_tools"
+    if not motives:
+        return False, "no_interest"
+    costs = [
+        tool_action_costs(spec.get("category"), bool(spec.get("requires_network", False)))
+        for spec in tool_specs
+    ]
+    feasible_costs = [cost for cost in costs if cost[0] <= state.energy]
+    if not feasible_costs:
+        return False, "insufficient_energy"
+    bound = noise_bound(personality.spontaneity, state.arousal)
+    baseline = max(0.0, float(competing_worth))
+    best_ref = ""
+    reachable = False
+    for motive in motives:
+        for eff, risk, unc in feasible_costs:
+            probe2 = SelfProposal(
+                id="probe:start_plan:2", kind="start_plan", content="probe", reason="probe",
+                evidence_refs=(motive.ref,), character_value=motive.value,
+                effort=eff, uncertainty=unc, risk=risk,
+                plan_step_count=2, plan_total_effort=2.0 * eff, plan_for_person=False,
+            )
+            net2 = sum(v for _, v in proposal_terms(probe2, personality, state))
+            probe3 = SelfProposal(
+                id="probe:start_plan:3", kind="start_plan", content="probe", reason="probe",
+                evidence_refs=(motive.ref,), character_value=motive.value,
+                effort=eff, uncertainty=unc, risk=risk,
+                plan_step_count=3, plan_total_effort=3.0 * eff, plan_for_person=False,
+            )
+            net3 = sum(v for _, v in proposal_terms(probe3, personality, state))
+            if max(net2, net3) + bound > max(0.0, baseline - bound):
+                reachable = True
+                best_ref = motive.ref
+                break
+        if reachable:
+            break
+    if not reachable:
+        return False, "unreachable_by_willingness"
+    return True, best_ref
+
+
+def own_plan_proposal_input(
+    *,
+    current_self: dict,
+    motives: tuple[ActionMotive, ...],
+    tool_specs: list[dict[str, Any]],
+    own_folder: str = "",
+    own_folder_entries: Iterable[str] = (),
+    existing_plans: Iterable[dict[str, Any]] = (),
+) -> dict[str, Any]:
+    """Structured data payload for proposing a multi-step plan of the character's own."""
+    raw_interests = current_self.get("interests") if isinstance(current_self, dict) else {}
+    interests_list: list[dict[str, Any]] = []
+    for motive in motives[:8]:
+        key = motive.ref[len("self:interests:"):] if motive.ref.startswith("self:interests:") else motive.ref
+        rec = raw_interests.get(key) if isinstance(raw_interests, dict) else None
+        desc = str(rec.get("description") or "")[:240] if isinstance(rec, dict) else motive.summary[:240]
+        questions = (
+            [str(q)[:200] for q in (rec.get("questions") or ())[:4] if str(q).strip()]
+            if isinstance(rec, dict) else []
+        )
+        interests_list.append({
+            "ref": motive.ref,
+            "topic": key,
+            "weight": round(float(motive.value), 3),
+            "description": desc,
+            "questions": questions,
+        })
+    return {
+        "interests": interests_list,
+        "own_folder": own_folder,
+        "own_folder_entries": [str(name)[:120] for name in (own_folder_entries or ()) if str(name).strip()][:24],
+        "allowed_tools": [
+            {
+                "name": spec["name"],
+                "description": spec.get("description", ""),
+                "arg_schema": spec.get("arg_schema", {}),
+            }
+            for spec in tool_specs
+        ],
+        "existing_plans": [dict(item) for item in (existing_plans or ()) if isinstance(item, dict)][:8],
+    }
+
+
+def build_own_plan_proposal(
+    raw_plan: dict[str, Any],
+    motives: tuple[ActionMotive, ...],
+    *,
+    capability_lookup: Callable[[str], Any] | None = None,
+    allowed_tool_names: set[str] | None = None,
+    prefix: str = "own",
+) -> tuple[SelfProposal | None, ActionMotive | None, tuple[dict[str, Any], ...], str]:
+    """Validate a model-proposed own plan and build ``SelfProposal(kind="start_plan")``."""
+    if not isinstance(raw_plan, dict) or not motives:
+        return None, None, (), "invalid_plan"
+    raw_ref = raw_plan.get("interest_ref")
+    interest_ref = raw_ref.strip() if isinstance(raw_ref, str) else ""
+    if not interest_ref:
+        return None, None, (), "missing_interest_ref"
+    motive = next((m for m in motives if m.ref == interest_ref), None)
+    if motive is None:
+        return None, None, (), "unknown_interest_ref"
+    goal = str(raw_plan.get("goal") or "").strip()[:240]
+    if not goal:
+        return None, None, (), "missing_goal"
+    reason = str(raw_plan.get("reason") or "").strip()[:240] or motive.reason
+    raw_steps = raw_plan.get("steps")
+    if not isinstance(raw_steps, list) or not (2 <= len(raw_steps) <= PLAN_MAX_STEPS):
+        return None, None, (), "invalid_step_count"
+    clean_steps: list[dict[str, Any]] = []
+    step_costs: list[tuple[float, float, float]] = []
+    for item in raw_steps:
+        if not isinstance(item, dict):
+            return None, None, (), "invalid_step"
+        tool_name = item.get("tool_name")
+        if not isinstance(tool_name, str) or not tool_name.strip():
+            return None, None, (), "missing_step_tool"
+        tool_name = tool_name.strip()
+        if allowed_tool_names is not None and tool_name not in allowed_tool_names:
+            return None, None, (), "disallowed_step_tool"
+        arguments = item.get("arguments")
+        if arguments is None:
+            arguments = {}
+        if not isinstance(arguments, dict):
+            return None, None, (), "invalid_step_arguments"
+        try:
+            clean_args = json.loads(json.dumps(arguments))
+        except (TypeError, ValueError):
+            return None, None, (), "non_serializable_step_arguments"
+        if not isinstance(clean_args, dict):
+            return None, None, (), "invalid_step_arguments"
+        desc = str(item.get("description") or "").strip()[:200]
+        if not desc:
+            return None, None, (), "missing_step_description"
+        cap = capability_lookup(tool_name) if callable(capability_lookup) else None
+        cat = getattr(cap, "category", None) if cap is not None else None
+        net = bool(getattr(cap, "requires_network", False)) if cap is not None else False
+        step_costs.append(tool_action_costs(cat, net))
+        clean_steps.append({
+            "tool_name": tool_name,
+            "arguments": clean_args,
+            "description": desc,
+        })
+    first_eff = step_costs[0][0]
+    max_risk = max(c[1] for c in step_costs)
+    mean_unc = sum(c[2] for c in step_costs) / len(step_costs)
+    total_eff = sum(c[0] for c in step_costs)
+    plan_tools = tuple(dict.fromkeys(s["tool_name"] for s in clean_steps))
+    identifier = f"{prefix}:start_plan:{motive.ref}"
+    evidence = tuple(dict.fromkeys((motive.ref, *motive.evidence_refs)))
+    try:
+        proposal = SelfProposal(
+            id=identifier,
+            kind="start_plan",
+            content=goal,
+            reason=reason,
+            evidence_refs=evidence,
+            character_value=motive.value,
+            effort=first_eff,
+            character_cost=0.0,
+            urgency=0.0,
+            uncertainty=unit(mean_unc),
+            instead_of=(),
+            risk=unit(max_risk),
+            disclosure_cost=unit(0.4 + 0.5 * max_risk),
+            plan_steps=tuple(s["description"][:160] for s in clean_steps),
+            plan_tools=plan_tools,
+            plan_step_count=len(clean_steps),
+            plan_total_effort=total_eff,
+            plan_for_person=False,
+            plan_accepted=False,
+        )
+    except (TypeError, ValueError):
+        return None, None, (), "invalid_proposal"
+    return proposal, motive, tuple(clean_steps), ""
+
+
+def propose_own_plan(
+    *,
+    backend: LLMBackend | None,
+    current_self: dict,
+    personality: Personality,
+    state: DecisionState,
+    tool_specs: list[dict[str, Any]],
+    capability_lookup: Callable[[str], Any] | None = None,
+    taken_up: dict[str, float] | None = None,
+    own_folder: str = "",
+    own_folder_entries: Iterable[str] = (),
+    existing_plans: Iterable[dict[str, Any]] = (),
+    competing_worth: float = 0.0,
+    prefix: str = "own",
+) -> OwnPlanProposalOutcome:
+    """Optionally ask a model to propose one concrete multi-step plan for an interest.
+
+    Uses the same action-proposal call allowance (``action_proposal=True``),
+    truncation checking (``response_facts`` + ``outermost_json_object``), and
+    shared satiation as ``propose_conversation_action``.
+    """
+    motives = own_plan_motives(current_self, taken_up=taken_up)
+    should_call, trigger_or_skip = should_propose_own_plan(
+        personality, state, motives, tool_specs, competing_worth=competing_worth,
+    )
+    if not should_call:
+        return OwnPlanProposalOutcome(
+            proposal=None, status="skipped", skipped_reason=trigger_or_skip,
+        )
+    payload = own_plan_proposal_input(
+        current_self=current_self, motives=motives, tool_specs=tool_specs,
+        own_folder=own_folder, own_folder_entries=own_folder_entries,
+        existing_plans=existing_plans,
+    )
+    if backend is None:
+        return OwnPlanProposalOutcome(
+            proposal=None, status="unavailable", state_summary=payload,
+            skipped_reason="no_backend", trigger_reason=trigger_or_skip,
+        )
+    if not remaining_action_proposal_calls():
+        return OwnPlanProposalOutcome(
+            proposal=None, status="budget_exhausted", state_summary=payload,
+            skipped_reason="budget_exhausted", trigger_reason=trigger_or_skip,
+        )
+    kwargs: dict[str, Any] = {}
+    if accepts_response_schema(backend):
+        kwargs["response_schema"] = PLAN_PROPOSAL_SCHEMA
+    try:
+        raw = generate(
+            backend,
+            "plan_proposal",
+            PLAN_PROPOSAL_SYS_PROMPT,
+            json.dumps(payload, ensure_ascii=False),
+            action_proposal=True,
+            output_tokens=action_proposal_output_tokens(),
+            **kwargs,
+        )
+    except (ResearchBudgetExceeded, ResearchStudyLimit):
+        raise
+    except CallCapReached:
+        return OwnPlanProposalOutcome(
+            proposal=None, status="call_cap", state_summary=payload,
+            skipped_reason="call_cap", trigger_reason=trigger_or_skip,
+        )
+    except OptionalInferenceCooldown as exc:
+        return OwnPlanProposalOutcome(
+            proposal=None, status="cooldown_or_budget", state_summary=payload,
+            skipped_reason=str(exc) or "cooldown", trigger_reason=trigger_or_skip,
+        )
+    except Exception as exc:
+        return OwnPlanProposalOutcome(
+            proposal=None, status="unavailable", state_summary=payload,
+            skipped_reason=type(exc).__name__, trigger_reason=trigger_or_skip,
+        )
+    facts = response_facts(backend)
+    if facts.get("truncated"):
+        return OwnPlanProposalOutcome(
+            proposal=None, status="truncated", state_summary=payload,
+            skipped_reason="truncated", trigger_reason=trigger_or_skip,
+        )
+    parsed, problem = _parse_action_proposal_json(raw if isinstance(raw, str) else "")
+    if parsed is None:
+        if problem == CUT_OFF:
+            return OwnPlanProposalOutcome(
+                proposal=None, status="truncated", state_summary=payload,
+                skipped_reason="cut_off", trigger_reason=trigger_or_skip,
+            )
+        return OwnPlanProposalOutcome(
+            proposal=None, status="invalid_output", state_summary=payload,
+            skipped_reason=problem or "invalid_json", trigger_reason=trigger_or_skip,
+        )
+    if "plan" not in parsed:
+        return OwnPlanProposalOutcome(
+            proposal=None, status="invalid_output", state_summary=payload,
+            skipped_reason="missing_plan", trigger_reason=trigger_or_skip,
+        )
+    raw_plan = parsed["plan"]
+    if raw_plan is None:
+        return OwnPlanProposalOutcome(
+            proposal=None, status="none", state_summary=payload, trigger_reason=trigger_or_skip,
+        )
+    allowed_names = {str(spec["name"]) for spec in tool_specs if isinstance(spec, dict) and spec.get("name")}
+    proposal, motive, steps_spec, err = build_own_plan_proposal(
+        raw_plan, motives, capability_lookup=capability_lookup,
+        allowed_tool_names=allowed_names, prefix=prefix,
+    )
+    if proposal is None:
+        return OwnPlanProposalOutcome(
+            proposal=None, status="invalid_output", state_summary=payload,
+            skipped_reason=err, trigger_reason=trigger_or_skip,
+        )
+    return OwnPlanProposalOutcome(
+        proposal=proposal,
+        status="proposed",
+        motive=motive,
+        steps_spec=steps_spec,
+        state_summary=payload,
+        proposed_plan={
+            "interest_ref": motive.ref if motive is not None else "",
+            "goal": proposal.content,
+            "reason": proposal.reason,
+            "steps": list(steps_spec),
+        },
+        trigger_reason=trigger_or_skip,
+    )
+
+
+def conversation_plan_proposals(
+    *,
+    personality: Personality,
+    state: DecisionState,
+    relationship: RelationshipDynamics,
+    components: tuple,
+    plan_offer: PlanOffer | None = None,
+    open_plans: Iterable[Any] = (),
+    rel_key: str = "",
+    current_self: dict | None = None,
+    taken_up: dict[str, float] | None = None,
+    capability_lookup: Callable[[str], Any] | None = None,
+    tools_available: bool = True,
+    self_tools_available: bool | None = None,
+    absence_hours: float = 0.0,
+) -> tuple[SelfProposal, ...]:
+    """Build deterministic plan proposals (``accept_plan``, ``continue_plan``, ``drop_plan``)
+    for a conversation turn's decision."""
+    taken_up = taken_up or {}
+    self_tools_avail = tools_available if self_tools_available is None else bool(self_tools_available)
+    out: list[SelfProposal] = []
+    comp_by_id = {c.id: c for c in components}
+    bond = plan_bond(state.trust, state.bonding, personality.affinity)
+    resent = max(0.0, resentment(personality, relationship))
+    duty = plan_duty(personality)
+
+    # 1. Plan offer from the reading of this turn's message.
+    if plan_offer is not None and plan_offer.step_components:
+        step_comps = [comp_by_id[cid] for cid in plan_offer.step_components if cid in comp_by_id]
+        if step_comps and all(c.feasible for c in step_comps):
+            total_effort = sum(float(c.effort) for c in step_comps)
+            plan_tools = tuple(dict.fromkeys(
+                t for c in step_comps
+                for t in ((c.requested_tool,) if c.requested_tool else c.capability_requirements)
+                if t
+            ))
+            if plan_offer.plan_basis == "exceeds_turn":
+                turn_carry = min(len(step_comps), PLAN_TURN_CARRY)
+            elif plan_offer.plan_basis == "requested_over_time":
+                turn_carry = min(max(0, len(step_comps) - 1), PLAN_TURN_CARRY)
+            else:
+                turn_carry = 0
+            goal = plan_offer.plan_goal or "; ".join(c.description for c in step_comps)[:240]
+            out.append(SelfProposal(
+                id=f"self:accept_plan:{step_comps[0].id}",
+                kind="accept_plan",
+                content=goal[:240],
+                reason=f"Take on multi-step plan ({plan_offer.plan_basis}).",
+                evidence_refs=tuple(dict.fromkeys((*plan_offer.step_components, "plan:offer"))),
+                character_value=0.0,
+                effort=0.0,
+                risk=max((float(c.risk) for c in step_comps), default=0.0),
+                plan_steps=tuple(c.id for c in step_comps),
+                plan_tools=plan_tools,
+                plan_step_count=len(step_comps),
+                plan_total_effort=total_effort,
+                plan_bond=bond,
+                plan_resentment=resent,
+                plan_for_person=True,
+                plan_accepted=False,
+                plan_turn_carry=turn_carry,
+            ))
+
+    # 2. Unfinished accepted plans already on the agenda (for this person, or self plans).
+    cont_by_plan: dict[str, list[str]] = {}
+    referenced_plans: set[str] = set()
+    for c in components:
+        if getattr(c, "continuation_of", ""):
+            cont_by_plan.setdefault(c.continuation_of, []).append(c.id)
+            referenced_plans.add(c.continuation_of)
+        for ref in getattr(c, "evidence_refs", ()) or ():
+            if isinstance(ref, str) and ref.startswith("plan:"):
+                referenced_plans.add(ref[len("plan:"):])
+
+    raw_interests = (current_self or {}).get("interests") if isinstance(current_self, dict) else {}
+    for rec in open_plans or ():
+        plan = getattr(rec, "plan", rec)
+        plan_id = str(getattr(plan, "id", "") or getattr(rec, "id", ""))
+        if not plan_id or not getattr(plan, "origin_decision_id", ""):
+            continue
+        owner_kind = getattr(rec, "owner_kind", "person")
+        rec_rel = str(getattr(rec, "rel_key", "") or "")
+        if owner_kind == "person" and rel_key and rec_rel and rec_rel != rel_key:
+            continue
+        status = getattr(plan, "status", None)
+        if status not in (TaskStatus.PENDING, TaskStatus.IN_PROGRESS, TaskStatus.FAILED, TaskStatus.BLOCKED):
+            continue
+        stalled = status in (TaskStatus.FAILED, TaskStatus.BLOCKED)
+        steps = getattr(plan, "steps", ()) or ()
+        remaining = [s for s in steps if s.status not in (TaskStatus.COMPLETED, TaskStatus.DROPPED)]
+        if not remaining:
+            continue
+        progress = plan.steps_completed / max(1, len(steps))
+        step_tools = tuple(dict.fromkeys(s.tool_name for s in steps if s.tool_name))
+        next_eff, next_risk, next_unc, rem_eff = plan_step_costs(plan, capability_lookup)
+        plan_ref = f"plan:{plan_id}"
+        for_person = owner_kind == "person"
+        explicit_cont_ids = tuple(cont_by_plan.get(plan_id, ()))
+        sated_count = max(0.0, float(taken_up.get(plan_ref, 0.0)))
+        retry_cost = unit(0.25 * min(2.0, sated_count)) if stalled else 0.0
+
+        if for_person:
+            person_ref = f"person:{rel_key or rec_rel}" if (rel_key or rec_rel) else plan_ref
+            refs = tuple(dict.fromkeys((plan_ref, person_ref)))
+            # Only offer self-initiated continue_plan when the user didn't already reference this plan
+            # explicitly (continue or status) on this turn.
+            if plan_id not in referenced_plans and next_eff <= state.energy and (tools_available or not step_tools):
+                sated_val = unit(0.20 * ACTION_SATED ** sated_count)
+                out.append(SelfProposal(
+                    id=f"self:continue_plan:{plan_id}",
+                    kind="continue_plan",
+                    content=(plan.goal or plan_id)[:240],
+                    reason="Continue accepted plan for this person.",
+                    evidence_refs=refs,
+                    character_value=sated_val,
+                    effort=next_eff,
+                    character_cost=retry_cost,
+                    uncertainty=next_unc,
+                    risk=next_risk,
+                    disclosure_cost=unit(0.20 + 0.40 * next_risk),
+                    plan_id=plan_id,
+                    plan_steps=tuple(s.id for s in remaining),
+                    plan_tools=step_tools,
+                    plan_step_count=len(steps),
+                    plan_total_effort=rem_eff,
+                    plan_progress=progress,
+                    plan_bond=bond,
+                    plan_resentment=resent,
+                    plan_for_person=True,
+                    plan_accepted=True,
+                    plan_stalled=stalled,
+                    plan_absence_hours=max(0.0, absence_hours),
+                ))
+            out.append(SelfProposal(
+                id=f"self:drop_plan:{plan_id}",
+                kind="drop_plan",
+                content=(plan.goal or plan_id)[:240],
+                reason="Drop accepted plan.",
+                evidence_refs=refs,
+                character_value=0.0,
+                effort=0.0,
+                risk=next_risk,
+                instead_of=explicit_cont_ids,
+                disclosure_cost=unit(0.25 + 0.55 * bond * duty),
+                plan_id=plan_id,
+                plan_steps=tuple(s.id for s in remaining),
+                plan_tools=step_tools,
+                plan_step_count=len(steps),
+                plan_total_effort=rem_eff,
+                plan_progress=progress,
+                plan_bond=bond,
+                plan_resentment=resent,
+                plan_for_person=True,
+                plan_accepted=True,
+                plan_stalled=stalled,
+                plan_absence_hours=max(0.0, absence_hours),
+            ))
+        else:
+            interest_key = str(getattr(rec, "interest_key", "") or "")
+            interest_w = 0.5
+            if interest_key.startswith("self:interests:") and isinstance(raw_interests, dict):
+                irec = raw_interests.get(interest_key[len("self:interests:"):])
+                if isinstance(irec, dict):
+                    interest_w = _weight(irec.get("weight", 0.5))
+            refs = tuple(dict.fromkeys(r for r in (plan_ref, interest_key) if r))
+            if next_eff <= state.energy and (self_tools_avail or not step_tools):
+                eff_val = unit(interest_w * ACTION_SATED ** sated_count)
+                out.append(SelfProposal(
+                    id=f"self:continue_plan:{plan_id}",
+                    kind="continue_plan",
+                    content=(plan.goal or plan_id)[:240],
+                    reason="Continue own multi-step plan.",
+                    evidence_refs=refs,
+                    character_value=eff_val,
+                    effort=next_eff,
+                    character_cost=retry_cost,
+                    uncertainty=next_unc,
+                    risk=next_risk,
+                    disclosure_cost=unit(0.35 + 0.45 * next_risk),
+                    plan_id=plan_id,
+                    plan_steps=tuple(s.id for s in remaining),
+                    plan_tools=step_tools,
+                    plan_step_count=len(steps),
+                    plan_total_effort=rem_eff,
+                    plan_progress=progress,
+                    plan_for_person=False,
+                    plan_accepted=True,
+                    plan_stalled=stalled,
+                ))
+            out.append(SelfProposal(
+                id=f"self:drop_plan:{plan_id}",
+                kind="drop_plan",
+                content=(plan.goal or plan_id)[:240],
+                reason="Drop own plan.",
+                evidence_refs=refs,
+                character_value=interest_w,
+                effort=0.0,
+                risk=next_risk,
+                disclosure_cost=0.35,
+                plan_id=plan_id,
+                plan_steps=tuple(s.id for s in remaining),
+                plan_tools=step_tools,
+                plan_step_count=len(steps),
+                plan_total_effort=rem_eff,
+                plan_progress=progress,
+                plan_for_person=False,
+                plan_accepted=True,
+                plan_stalled=stalled,
+            ))
+    return tuple(out)
 
 
 # ---------------------------------------------------------------------------

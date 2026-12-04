@@ -99,7 +99,7 @@ def _packaged_soul_personality(*, self_preservation: float | None = None) -> Per
 
 
 def test_policy_version_and_fixture_replay_across_all_versions():
-    assert POLICY_VERSION == "willingness-1.9"
+    assert POLICY_VERSION == "willingness-1.10"
     assert RESEARCH_POLICY_VERSION == "willingness-1.6"
     for name, expected_version in (
         ("decisions_willingness_1_4.json", "willingness-1.4"),
@@ -107,6 +107,7 @@ def test_policy_version_and_fixture_replay_across_all_versions():
         ("decisions_willingness_1_7.json", "willingness-1.7"),
         ("decisions_willingness_1_8.json", "willingness-1.8"),
         ("decisions_willingness_1_9.json", "willingness-1.9"),
+        ("decisions_willingness_1_10.json", "willingness-1.10"),
     ):
         records = json.loads((ROOT / "tests/fixtures" / name).read_text(encoding="utf-8"))
         assert records, name
@@ -115,7 +116,7 @@ def test_policy_version_and_fixture_replay_across_all_versions():
             replayed = decide_from_record(stored)
             assert replayed.to_dict() == stored
             assert counterfactual(replayed)["replay_matches"] is True
-            if expected_version in ("willingness-1.7", "willingness-1.8", "willingness-1.9"):
+            if expected_version in ("willingness-1.7", "willingness-1.8", "willingness-1.9", "willingness-1.10"):
                 assert "self_preservation" in stored["personality"]
                 assert "openness_by_part" in stored
             else:

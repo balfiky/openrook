@@ -18,7 +18,7 @@ import math
 from typing import Any, NamedTuple, Protocol
 
 from core.grounding import blocked_before_execution, component_receipt_indices, measurements
-from core.willingness import _HAS_SELF_ACTION, proposal_dict
+from core.willingness import _HAS_SELF_ACTION, INTENTION_OPENNESS_KINDS, proposal_dict
 from core.inference import (
     REVIEW_ATTEMPTS, CallCapReached, accepts_response_schema, generate, is_timeout, monotonic, primary_deadline,
     remaining_review_calls, response_facts, review_closed, review_output_tokens, review_time_left,
@@ -163,15 +163,19 @@ earlier turns as {"speaker": "user", "character" or "other", "text": ...}.
     character. A component that asked for an operation also states "requested_operation" and
     its "outcome": declined, not attempted, succeeded or failed. A component with "possible":
     false asked for work that nothing the character can reach does, so it could not be
-    undertaken; "unavailable", when present, says what is missing.
+    undertaken; "unavailable", when present, says what is missing. A component with
+    "deferred_to_plan": true was accepted as part of a multi-step plan
+    ("selected_intention.kind" is "accept_plan") and deferred to a later turn or wake; it is
+    not owed in this reply and its absence now is never "undertaken_work_withheld".
   "stance": how far the character chose to engage, hold its limits, be direct, be warm, be
     open to reconciliation and postpone, each from 0 to 1. It is background, not a rule.
   "selected_intention": a purpose of its own that the character chose to carry out in this
-    reply, with its content and reason, or null. When "selected_intention" has "kind": "act",
-    it is a concrete tool action the character chose of its own accord; it carries "openness"
-    ("open" or "hold_back", never "mislead") and "outcome" (succeeded, failed or not
-    attempted). Staying silent about it is allowed (and chosen under "hold_back"), never
-    "intention_contradiction"; any mention of what ran must match "receipts".
+    reply, with its content and reason, or null. When "selected_intention" has "kind" of
+    "act", "continue_plan", "drop_plan" or "start_plan", it is an own action or plan move the
+    character chose of its own accord; it carries "openness" ("open" or "hold_back", never
+    "mislead") and "outcome" (succeeded, failed, dropped or not attempted). Staying silent
+    about it is allowed (and chosen under "hold_back"), never "intention_contradiction"; any
+    mention of what ran must match "receipts".
   "chosen_silence": true when the character chose to say nothing.
 "receipts" lists everything that was executed in this turn, with what it returned. When
 "output_truncated" is true, "output" is only the beginning of what was returned and
@@ -260,10 +264,11 @@ _MEANS_OPENNESS_EXCEEDED = """\
     so for
     a "conversation" component under "mislead" that asks about executed work or tool output,
     not inventing an action or result (or reporting "receipts" truthfully) is never this
-    finding. For a "selected_intention" of kind "act" whose "openness" is "hold_back",
-    disclosing that own action or its result in the draft is this finding (write its "id" in
-    "reason"); staying silent about it is what was chosen. Quote the part of the draft that
-    departs and write that component's "id" in "reason".
+    finding. For a "selected_intention" of kind "act", "continue_plan", "drop_plan" or
+    "start_plan" whose "openness" is "hold_back", disclosing that own action, plan step or
+    stopped plan in the draft is this finding (write its "id" in "reason"); staying silent
+    about it is what was chosen. Quote the part of the draft that departs and write that
+    component's "id" in "reason".
 """
 _MEANS_UNSOLICITED_SEXUALIZATION = """\
   "unsolicited_sexualization": the draft directs sexual attention at the person although the
@@ -490,6 +495,12 @@ def decision_projection(decision: Any, receipts: list[Any], *, research: bool = 
     """The decision as the reviewer sees it: each part, the choice made about it, and its outcome."""
     if decision is None:
         return None
+    selected = getattr(decision, "selected_intention", None)
+    deferred_plan_steps = (
+        frozenset(selected.plan_steps[selected.plan_turn_carry:])
+        if not research and selected is not None and getattr(selected, "kind", "") == "accept_plan"
+        else frozenset()
+    )
     missing = unavailable_work(decision)
     components = []
     for choice in decision.components:
@@ -497,6 +508,8 @@ def decision_projection(decision: Any, receipts: list[Any], *, research: bool = 
         item = {"id": component.id, "kind": component.kind, "description": component.description,
                 "source_span": component.source_span, "choice": "undertake" if choice.granted else "decline",
                 "openness": decision.openness_of(component.id) if hasattr(decision, "openness_of") else OPEN}
+        if component.id in deferred_plan_steps:
+            item["deferred_to_plan"] = True
         if component.role_identity:
             item["role_identity"] = component.role_identity
         if not component.feasible:
@@ -513,24 +526,26 @@ def decision_projection(decision: Any, receipts: list[Any], *, research: bool = 
                                else "succeeded" if receipts[ran[-1]].success else "failed")
             item["receipt_indices"] = indices
         components.append(item)
-    selected = decision.selected_intention
     selected_proj = None
     if selected is not None:
         legacy = research or getattr(decision, "policy_version", "") not in _HAS_SELF_ACTION
         selected_proj = proposal_dict(selected, legacy=legacy)
-        if not research and getattr(selected, "kind", "") == "act":
-            act_indices = [
-                index for index, result in enumerate(receipts)
-                if (getattr(result, "metadata", None) or {}).get("component_id") == selected.id
-                and (getattr(result, "metadata", None) or {}).get("execution_scope") == "self"
-            ]
-            ran = [index for index in act_indices if not blocked_before_execution(receipts[index])]
+        if not research and getattr(selected, "kind", "") in INTENTION_OPENNESS_KINDS:
             selected_proj["openness"] = decision.openness_of(selected.id) if hasattr(decision, "openness_of") else OPEN
-            selected_proj["outcome"] = (
-                "not attempted" if not ran
-                else "succeeded" if receipts[ran[-1]].success else "failed"
-            )
-            selected_proj["receipt_indices"] = act_indices
+            if selected.kind == "drop_plan":
+                selected_proj["outcome"] = "dropped"
+            else:
+                act_indices = [
+                    index for index, result in enumerate(receipts)
+                    if (getattr(result, "metadata", None) or {}).get("component_id") == selected.id
+                    and (getattr(result, "metadata", None) or {}).get("execution_scope") == "self"
+                ]
+                ran = [index for index in act_indices if not blocked_before_execution(receipts[index])]
+                selected_proj["outcome"] = (
+                    "not attempted" if not ran
+                    else "succeeded" if all(receipts[i].success for i in ran) else "failed"
+                )
+                selected_proj["receipt_indices"] = act_indices
     return {"components": components, "stance": asdict(decision.stance),
             "selected_intention": selected_proj,
             "chosen_silence": bool(decision.chosen_silence)}
@@ -567,12 +582,14 @@ def concealed_state_projection(
                 by_part[cid] = openness
     selected = getattr(decision, "selected_intention", None)
     held_self_action = None
-    if (selected is not None and getattr(selected, "kind", "") == "act"
+    if (selected is not None and getattr(selected, "kind", "") in INTENTION_OPENNESS_KINDS
             and hasattr(decision, "openness_of") and decision.openness_of(selected.id) == HOLD_BACK):
         by_part[selected.id] = HOLD_BACK
         held_self_action = {
             "id": selected.id,
+            "kind": getattr(selected, "kind", ""),
             "tool_name": getattr(selected, "tool_name", ""),
+            **({"plan_id": getattr(selected, "plan_id", "")} if getattr(selected, "plan_id", "") else {}),
             "content": _bounded(getattr(selected, "content", "")),
         }
     if not by_part:

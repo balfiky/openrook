@@ -25,7 +25,7 @@ how many calls it may spend. Its store is ``<data_dir>/shared/own_life.db``.
 from __future__ import annotations
 
 import asyncio
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from functools import partial
 import json
 import logging
@@ -39,7 +39,7 @@ from core.clock import identifiers as uuid
 from core.emotional_engine import EmotionalEngine
 from core.inference import CallCapReached, call_gate, inference_turn
 from core.own_life import BACKLOG, ENERGY_USE, REST_RECOVERY, Matter, Person, matter_of, sated, settle
-from core.types import UnresolvedItem
+from core.types import TaskPlan, TaskStatus, TaskStep, ToolObservation, ToolResult, UnresolvedItem
 from core.willingness import DecisionState, Personality, RelationshipDynamics
 from pipeline.own_life import CAP_STOPPED
 from pipeline.pending_thought import (
@@ -64,6 +64,261 @@ KNOWN_PEOPLE_LIMIT = 32
 # older than this.
 INBOX_KEEP = 50
 INBOX_KEEP_SECONDS = 30 * 24 * HOUR
+# Structural safety bound on how many unfinished plans are held/loaded onto the agenda at once.
+# Not a behavioral rule: holding unfinished plans lowers starting another through continuous
+# state (``unfinished_plan_load``).
+MAX_HELD_PLANS = 16
+OPEN_PLAN_STATUSES = (
+    TaskStatus.PENDING.value,
+    TaskStatus.IN_PROGRESS.value,
+    TaskStatus.FAILED.value,
+    TaskStatus.BLOCKED.value,
+)
+
+
+def _tool_result_to_dict(result: ToolResult | None) -> dict[str, Any] | None:
+    if result is None:
+        return None
+    return {
+        "tool_name": result.tool_name,
+        "success": bool(result.success),
+        "output": str(result.output or ""),
+        "error": result.error,
+        "metadata": dict(result.metadata or {}),
+        "latency_ms": float(result.latency_ms or 0.0),
+        "side_effect_summary": str(result.side_effect_summary or ""),
+    }
+
+
+def _tool_result_from_dict(data: dict[str, Any] | None) -> ToolResult | None:
+    if not isinstance(data, dict):
+        return None
+    return ToolResult(
+        tool_name=str(data.get("tool_name") or ""),
+        success=bool(data.get("success", False)),
+        output=str(data.get("output") or ""),
+        error=data.get("error"),
+        metadata=dict(data.get("metadata") or {}),
+        latency_ms=float(data.get("latency_ms") or 0.0),
+        side_effect_summary=str(data.get("side_effect_summary") or ""),
+    )
+
+
+def plan_to_dict(plan: TaskPlan) -> dict[str, Any]:
+    """Serialize a TaskPlan with all step states and execution receipts."""
+    return {
+        "id": plan.id,
+        "goal": plan.goal,
+        "status": plan.status.value,
+        "current_step_index": int(plan.current_step_index),
+        "created_at": float(plan.created_at),
+        "completed_at": plan.completed_at,
+        "origin_decision_id": str(plan.origin_decision_id or ""),
+        "component_id": str(plan.component_id or ""),
+        "persistence_drive": float(plan.persistence_drive),
+        "steps": [
+            {
+                "id": step.id,
+                "tool_name": step.tool_name,
+                "arguments": dict(step.arguments or {}),
+                "description": step.description,
+                "status": step.status.value,
+                "result": _tool_result_to_dict(step.result),
+                "observation": (
+                    {"summary": step.observation.summary}
+                    if step.observation is not None else None
+                ),
+                "started_at": step.started_at,
+                "completed_at": step.completed_at,
+            }
+            for step in plan.steps
+        ],
+    }
+
+
+def plan_from_dict(data: dict[str, Any]) -> TaskPlan:
+    """Rebuild a TaskPlan with its step statuses and execution receipts."""
+    steps: list[TaskStep] = []
+    for raw in data.get("steps") or ():
+        if not isinstance(raw, dict):
+            continue
+        obs_raw = raw.get("observation")
+        obs = ToolObservation(summary=str(obs_raw.get("summary") or "")) if isinstance(obs_raw, dict) else None
+        status_raw = str(raw.get("status") or TaskStatus.PENDING.value)
+        try:
+            step_status = TaskStatus(status_raw)
+        except ValueError:
+            step_status = TaskStatus.PENDING
+        steps.append(TaskStep(
+            id=str(raw.get("id") or f"s{len(steps) + 1}"),
+            tool_name=str(raw.get("tool_name") or ""),
+            arguments=dict(raw.get("arguments") or {}),
+            description=str(raw.get("description") or ""),
+            status=step_status,
+            result=_tool_result_from_dict(raw.get("result")),
+            observation=obs,
+            started_at=raw.get("started_at"),
+            completed_at=raw.get("completed_at"),
+        ))
+    plan_status_raw = str(data.get("status") or TaskStatus.PENDING.value)
+    try:
+        plan_status = TaskStatus(plan_status_raw)
+    except ValueError:
+        plan_status = TaskStatus.PENDING
+    return TaskPlan(
+        id=str(data.get("id") or ""),
+        goal=str(data.get("goal") or ""),
+        steps=steps,
+        status=plan_status,
+        current_step_index=int(data.get("current_step_index") or 0),
+        created_at=float(data.get("created_at") or time.time()),
+        completed_at=data.get("completed_at"),
+        origin_decision_id=str(data.get("origin_decision_id") or ""),
+        component_id=str(data.get("component_id") or ""),
+        persistence_drive=float(data.get("persistence_drive") or 0.5),
+    )
+
+
+@dataclass
+class PlanRecord:
+    """A persisted multi-step plan kept beside interests and person matters in ``LifeStore``."""
+
+    id: str
+    owner_kind: str  # "person" or "self"
+    rel_key: str     # canonical "<platform>:<user>" for person plans; "" for self plans
+    session_key: str
+    plan: TaskPlan
+    interest_key: str = ""
+    plan_basis: str = ""
+    basis_quote: str = ""
+    events: list[dict[str, Any]] = field(default_factory=list)
+    created_at: float = 0.0
+    updated_at: float = 0.0
+
+    def __post_init__(self) -> None:
+        if self.owner_kind not in ("person", "self"):
+            raise ValueError("Plan owner_kind must be 'person' or 'self'")
+        if self.owner_kind == "person":
+            self.rel_key = _rel_key_from_target(self.rel_key) or _rel_key_from_target(self.session_key) or str(self.rel_key or "")
+        else:
+            self.rel_key = ""
+        now = time.time()
+        if not self.created_at:
+            self.created_at = float(self.plan.created_at or now)
+        if not self.updated_at:
+            self.updated_at = self.created_at
+
+    @property
+    def status(self) -> str:
+        return self.plan.status.value
+
+    @property
+    def origin_decision_id(self) -> str:
+        return str(self.plan.origin_decision_id or "")
+
+    @property
+    def is_open(self) -> bool:
+        return bool(self.origin_decision_id) and self.plan.status in (
+            TaskStatus.PENDING, TaskStatus.IN_PROGRESS, TaskStatus.FAILED, TaskStatus.BLOCKED,
+        )
+
+    @property
+    def is_stalled(self) -> bool:
+        return self.plan.status in (TaskStatus.FAILED, TaskStatus.BLOCKED)
+
+    @property
+    def progress(self) -> float:
+        total = max(1, len(self.plan.steps))
+        return self.plan.steps_completed / total
+
+    @property
+    def remaining_steps(self) -> list[TaskStep]:
+        return [
+            s for s in self.plan.steps
+            if s.status not in (TaskStatus.COMPLETED, TaskStatus.DROPPED)
+        ]
+
+    @property
+    def step_tools(self) -> tuple[str, ...]:
+        return tuple(dict.fromkeys(s.tool_name for s in self.plan.steps if s.tool_name))
+
+    def to_storage_dict(self) -> dict[str, Any]:
+        return {
+            "plan": plan_to_dict(self.plan),
+            "plan_basis": self.plan_basis,
+            "basis_quote": self.basis_quote,
+            "events": list(self.events),
+        }
+
+    def to_study_dict(self) -> dict[str, Any]:
+        """Owner-facing summary for the Study page and Study log."""
+        steps = []
+        for step in self.plan.steps:
+            res = step.result
+            receipt = None
+            if res is not None:
+                receipt = {
+                    "tool_name": res.tool_name,
+                    "success": bool(res.success),
+                    "error": res.error,
+                    "refused": bool((res.metadata or {}).get("refused", False)),
+                    "refusal_code": (res.metadata or {}).get("refusal_code", ""),
+                    "execution_started": bool((res.metadata or {}).get("execution_started", True)),
+                    "side_effect_summary": res.side_effect_summary,
+                }
+            steps.append({
+                "id": step.id,
+                "tool_name": step.tool_name,
+                "arguments": dict(step.arguments or {}),
+                "description": step.description,
+                "status": step.status.value,
+                "receipt": receipt,
+                "started_at": step.started_at,
+                "completed_at": step.completed_at,
+            })
+        return {
+            "id": self.id,
+            "owner_kind": self.owner_kind,
+            "for_whom": self.rel_key if self.owner_kind == "person" else "self",
+            "rel_key": self.rel_key,
+            "session_key": self.session_key,
+            "goal": self.plan.goal,
+            "status": self.plan.status.value,
+            "origin_decision_id": self.origin_decision_id,
+            "interest_key": self.interest_key,
+            "plan_basis": self.plan_basis,
+            "basis_quote": self.basis_quote,
+            "steps_done": self.plan.steps_completed,
+            "steps_total": len(self.plan.steps),
+            "steps_failed": self.plan.steps_failed,
+            "current_step_index": self.plan.current_step_index,
+            "steps": steps,
+            "events": list(self.events),
+            "created_at": self.created_at,
+            "updated_at": self.updated_at,
+        }
+
+    @classmethod
+    def from_row(cls, row: sqlite3.Row) -> PlanRecord:
+        payload = json.loads(row["data"])
+        plan = plan_from_dict(payload.get("plan") or {})
+        if not plan.id:
+            plan.id = str(row["id"])
+        if not plan.origin_decision_id and row["origin_decision_id"]:
+            plan.origin_decision_id = str(row["origin_decision_id"])
+        return cls(
+            id=str(row["id"]),
+            owner_kind=str(row["owner_kind"]),
+            rel_key=str(row["rel_key"] or ""),
+            session_key=str(row["session_key"] or ""),
+            plan=plan,
+            interest_key=str(row["interest_key"] or ""),
+            plan_basis=str(payload.get("plan_basis") or ""),
+            basis_quote=str(payload.get("basis_quote") or ""),
+            events=list(payload.get("events") or []),
+            created_at=float(row["created_at"]),
+            updated_at=float(row["updated_at"]),
+        )
 
 
 class NotDelivered(Exception):
@@ -125,7 +380,15 @@ class LifeStore:
                 " message TEXT NOT NULL, created_at REAL NOT NULL, delivered_at REAL, via TEXT NOT NULL DEFAULT '');"
                 "CREATE TABLE IF NOT EXISTS calls (at REAL NOT NULL);"
                 "CREATE TABLE IF NOT EXISTS taken (matter TEXT NOT NULL, at REAL NOT NULL,"
-                " receipts TEXT NOT NULL DEFAULT '[]', rel_key TEXT NOT NULL DEFAULT '');")
+                " receipts TEXT NOT NULL DEFAULT '[]', rel_key TEXT NOT NULL DEFAULT '');"
+                "CREATE TABLE IF NOT EXISTS plans ("
+                " id TEXT PRIMARY KEY, owner_kind TEXT NOT NULL,"
+                " rel_key TEXT NOT NULL DEFAULT '', session_key TEXT NOT NULL DEFAULT '',"
+                " status TEXT NOT NULL, origin_decision_id TEXT NOT NULL DEFAULT '',"
+                " interest_key TEXT NOT NULL DEFAULT '', data TEXT NOT NULL,"
+                " created_at REAL NOT NULL, updated_at REAL NOT NULL);"
+                "CREATE INDEX IF NOT EXISTS idx_plans_rel_key ON plans(rel_key);"
+                "CREATE INDEX IF NOT EXISTS idx_plans_status ON plans(status);")
             cols = {row["name"] for row in connection.execute("PRAGMA table_info(taken)")}
             if "rel_key" not in cols:
                 try:
@@ -193,6 +456,11 @@ class LifeStore:
                     for matter in payload.get("matters") or ():
                         if isinstance(matter, dict) and matter.get("id"):
                             matter_ids.add(str(matter["id"]))
+                for prow in connection.execute(
+                    "SELECT id FROM plans WHERE owner_kind = 'person' AND (rel_key = ? OR session_key LIKE ?)",
+                    (rel_key, f"{rel_key}:%"),
+                ).fetchall():
+                    matter_ids.add(f"plan:{prow['id']}")
                 people_deleted = connection.execute(
                     "DELETE FROM people WHERE rel_key = ?", (rel_key,),
                 ).rowcount
@@ -309,6 +577,120 @@ class LifeStore:
             return []
         rows = self._run("SELECT receipts FROM taken WHERE matter = ? ORDER BY at", (matter,), fetch=True)
         return [item for row in rows for item in json.loads(row["receipts"])][-8:]
+
+    # plans ----------------------------------------------------------------
+    def save_plan(self, record: PlanRecord) -> None:
+        """Persist or update a plan record under its canonical owner key."""
+        now = time.time()
+        record.updated_at = now
+        if not record.created_at:
+            record.created_at = now
+        rel_key = (
+            _rel_key_from_target(record.rel_key) or _rel_key_from_target(record.session_key) or record.rel_key
+            if record.owner_kind == "person" else ""
+        )
+        record.rel_key = rel_key
+        self._run(
+            "INSERT INTO plans (id, owner_kind, rel_key, session_key, status, origin_decision_id,"
+            " interest_key, data, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
+            " ON CONFLICT(id) DO UPDATE SET owner_kind = excluded.owner_kind, rel_key = excluded.rel_key,"
+            " session_key = excluded.session_key, status = excluded.status,"
+            " origin_decision_id = excluded.origin_decision_id, interest_key = excluded.interest_key,"
+            " data = excluded.data, updated_at = excluded.updated_at",
+            (
+                record.id, record.owner_kind, rel_key, record.session_key,
+                record.plan.status.value, record.origin_decision_id,
+                record.interest_key, json.dumps(record.to_storage_dict(), ensure_ascii=False, default=str),
+                record.created_at, record.updated_at,
+            ),
+        )
+
+    def get_plan(self, plan_id: str) -> PlanRecord | None:
+        if not self.exists() or not plan_id:
+            return None
+        rows = self._run("SELECT * FROM plans WHERE id = ?", (plan_id,), fetch=True)
+        return PlanRecord.from_row(rows[0]) if rows else None
+
+    def list_plans(
+        self,
+        *,
+        rel_key: str | None = None,
+        owner_kind: str | None = None,
+        open_only: bool = False,
+        limit: int = 100,
+    ) -> list[PlanRecord]:
+        if not self.exists():
+            return []
+        clauses: list[str] = []
+        params: list[Any] = []
+        if owner_kind is not None:
+            clauses.append("owner_kind = ?")
+            params.append(owner_kind)
+        if rel_key is not None:
+            canonical = _rel_key_from_target(rel_key) or rel_key
+            clauses.append("rel_key = ?")
+            params.append(canonical)
+        if open_only:
+            placeholders = ",".join("?" for _ in OPEN_PLAN_STATUSES)
+            clauses.append(f"status IN ({placeholders}) AND origin_decision_id != ''")
+            params.extend(OPEN_PLAN_STATUSES)
+        where = f" WHERE {' AND '.join(clauses)}" if clauses else ""
+        params.append(max(1, int(limit)))
+        rows = self._run(
+            f"SELECT * FROM plans{where} ORDER BY updated_at DESC LIMIT ?",
+            tuple(params), fetch=True,
+        )
+        return [PlanRecord.from_row(row) for row in rows]
+
+    def open_plans(
+        self,
+        *,
+        rel_key: str | None = None,
+        owner_kind: str | None = None,
+        limit: int = MAX_HELD_PLANS,
+    ) -> list[PlanRecord]:
+        """Accepted plans that are not yet completed or dropped, bounded by MAX_HELD_PLANS."""
+        return self.list_plans(rel_key=rel_key, owner_kind=owner_kind, open_only=True, limit=min(limit, MAX_HELD_PLANS))
+
+    def append_plan_event(self, plan_id: str, event: dict[str, Any]) -> bool:
+        """Append a lifecycle event to a stored plan record."""
+        if not self.exists() or not plan_id:
+            return False
+        with self._lock:
+            connection = self._open()
+            try:
+                rows = connection.execute("SELECT * FROM plans WHERE id = ?", (plan_id,)).fetchall()
+                if not rows:
+                    return False
+                record = PlanRecord.from_row(rows[0])
+                entry = {"at": time.time(), **event}
+                record.events.append(entry)
+                record.updated_at = time.time()
+                connection.execute(
+                    "UPDATE plans SET data = ?, updated_at = ? WHERE id = ?",
+                    (json.dumps(record.to_storage_dict(), ensure_ascii=False, default=str), record.updated_at, plan_id),
+                )
+                connection.commit()
+                return True
+            finally:
+                connection.close()
+
+    def forget_plans(self, rel_key: str) -> int:
+        """Remove every plan owned by ``rel_key`` (leaves self plans and other people's plans intact)."""
+        if not self.exists() or not rel_key:
+            return 0
+        canonical = _rel_key_from_target(rel_key) or rel_key
+        with self._lock:
+            connection = self._open()
+            try:
+                cur = connection.execute(
+                    "DELETE FROM plans WHERE owner_kind = 'person' AND (rel_key = ? OR session_key LIKE ?)",
+                    (canonical, f"{canonical}:%"),
+                )
+                connection.commit()
+                return int(cur.rowcount or 0)
+            finally:
+                connection.close()
 
 
 class SharedMood:
@@ -674,12 +1056,13 @@ class OwnLife:
             await manager._run_blocking(backend.initialize)   # no model, no wake: the error says why
         people, matters, records = await manager._run_blocking(self.people, now)
         matters = (*matters, *await manager._run_blocking(self.waiting_experience, records))
+        open_plans = await manager._run_blocking(self.store.open_plans)
         taken_up = self.store.taken_up(now)
         calls: list[dict] = []
 
         def begin():
             self.mood.advance(now, talking=False)
-            return pipeline.begin_wake(matters, people, taken_up=taken_up)
+            return pipeline.begin_wake(matters, people, taken_up=taken_up, plans=open_plans)
 
         try:
             moment = await manager._run_blocking(self._in_turn, calls, begin)
@@ -709,6 +1092,25 @@ class OwnLife:
                 self.store.take_up(about, rel_key=reflected_rel)
                 if moment.record["reflection"].get("status") in {"digested", "described", "reflected"}:
                     pipeline.charge(moment, ENERGY_USE * chosen.effort)
+            elif action == "continue_plan" and chosen is not None and chosen.plan_for_person and moment.target:
+                delivered = await self._with_person(moment, calls, records, plan=True)
+            elif action == "continue_plan":
+                result = await manager._run_blocking(
+                    self._in_turn, calls, lambda: pipeline.carry_plan(moment))
+                moment.record["plan"] = result
+                self.store.take_up(f"plan:{chosen.plan_id}" if chosen else "plan", rel_key="")
+            elif action == "drop_plan":
+                result = await manager._run_blocking(
+                    self._in_turn, calls, lambda: pipeline.drop_plan_wake(moment))
+                moment.record["plan"] = result
+                if chosen is not None and chosen.plan_for_person and moment.target:
+                    delivered = await self._with_person(moment, calls, records, plan=False, plan_context=result.get("summary", ""))
+            elif action == "start_plan":
+                result = await manager._run_blocking(
+                    self._in_turn, calls, lambda: pipeline.start_own_plan_wake(moment))
+                moment.record["plan"] = result
+                if chosen is not None:
+                    self.store.take_up(matter_of(chosen), rel_key="")
             elif action == "pursue" and moment.target:
                 delivered = await self._with_person(moment, calls, records, plan=True)
             elif action == "pursue":
@@ -734,6 +1136,7 @@ class OwnLife:
                 # without it: what the wake did was cut short by the cap, not by a failure.
                 moment.record["stopped"] = "call_cap"
             self.mood.resting = action == "rest"
+            pipeline._record_deferred_plans_wake(moment)
             moment.record["llm_calls"] = list(calls)
             moment.record["calls_left_this_hour"] = self.calls_left()
             await manager._run_blocking(partial(pipeline.end_wake, moment, delivered=delivered))
@@ -761,28 +1164,32 @@ class OwnLife:
                 return held_result, session.session_key, session.rel_key
         return result, "", ""
 
-    async def _with_person(self, moment: Any, calls: list, records: dict, *, plan: bool = False) -> str:
+    async def _with_person(self, moment: Any, calls: list, records: dict, *, plan: bool = False,
+                           plan_context: str = "") -> str:
         """Carry a plan on in, or write a message into, the person's own conversation; deliver what comes of it."""
         manager, chosen, key = self.manager, moment.intention, moment.target
-        record = next((item for item in records.values() if item["key"] == key), None)
+        record = next((item for item in records.values() if item["key"] == key or item["rel_key"] == key), None)
         if record is None:
             moment.record["message"] = {"to": key, "sent": False, "reason": "unknown person"}
             return ""
-        session = await manager._get_or_create(key, record["rel_key"], record["user_id"])
+        session_key = record["key"]
+        session = await manager._get_or_create(session_key, record["rel_key"], record["user_id"])
         if session.has_active_work:
-            moment.record["message"] = {"to": key, "sent": False, "reason": "in conversation"}
+            moment.record["message"] = {"to": session_key, "sent": False, "reason": "in conversation"}
             return ""
         target = session.pipeline
 
         stopped = {}
+        plan_attempted = {"done": False}
 
         def work():
-            context, trace = "", None
+            context, trace = plan_context, None
             if plan:
                 carried = target.carry_plan(moment)
                 moment.record["plan"] = carried
                 if carried.get("status") != "carried_on":
                     return None
+                plan_attempted["done"] = True
                 context, trace = carried.get("summary", ""), moment.st.debug.tool_trace
             if self.calls_left() < MESSAGE_CALLS:
                 # Not enough calls are left this hour for the whole path: it is not started.
@@ -805,7 +1212,7 @@ class OwnLife:
             async with session._user_lock or asyncio.Lock():
                 response = await manager._run_blocking(self._in_turn, calls, work)
             if response is not None:
-                delivery = await self.deliver(key, record["rel_key"], record["user_id"], response.response)
+                delivery = await self.deliver(session_key, record["rel_key"], record["user_id"], response.response)
                 async with session._user_lock or asyncio.Lock():
                     sent = await manager._run_blocking(target.settle_own_message, delivery)
                     session.last_debug = response.debug
@@ -813,8 +1220,8 @@ class OwnLife:
                     await manager._run_blocking(session._save_hot_state)
         finally:
             session.mark_work_finished()
-        await manager._run_blocking(self.remember, key, record["rel_key"], target)
-        msg_info: dict[str, Any] = {"to": key, "sent": sent}
+        await manager._run_blocking(self.remember, session_key, record["rel_key"], target)
+        msg_info: dict[str, Any] = {"to": session_key, "sent": sent}
         if not sent and not stopped and not delivery:
             last_outcome = getattr(getattr(target, "_last_own_message_debug", None), "delivery_outcome", "")
             empty_kind = (
@@ -831,9 +1238,12 @@ class OwnLife:
             moment.record["stopped"] = stopped["reason"]
         if delivery:
             moment.record["message"]["delivery"] = delivery
+        if plan and plan_attempted["done"] and chosen is not None and chosen.plan_id:
+            self.store.take_up(f"plan:{chosen.plan_id}", rel_key=record["rel_key"])
         if not sent:
             return ""
-        self.store.take_up(matter_of(chosen), rel_key=record["rel_key"])
+        if not (plan and plan_attempted["done"] and chosen is not None and chosen.plan_id):
+            self.store.take_up(matter_of(chosen), rel_key=record["rel_key"])
         if chosen.kind == "contact":
             self._life_pipeline().charge(moment, ENERGY_USE * chosen.effort)
         return response.response

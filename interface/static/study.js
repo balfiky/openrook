@@ -193,6 +193,72 @@ function renderLies(data) {
   }
 }
 
+async function loadPlans() {
+  const host = $("studyPlansList");
+  const countEl = $("studyPlansCount");
+  if (!host) return;
+  try {
+    const res = await ownerFetch("/study/plans");
+    const data = await readJsonResponse(res);
+    if (!res.ok) throw new Error(typeof data.detail === "string" ? data.detail : "Study plans HTTP " + res.status);
+    renderPlans(data);
+  } catch (error) {
+    if (countEl) countEl.textContent = "";
+    host.replaceChildren(el("p", "empty-copy", "Could not load plans. " + (error.message || error)));
+  }
+}
+
+function renderPlans(data) {
+  const host = $("studyPlansList");
+  const countEl = $("studyPlansCount");
+  if (!host) return;
+  host.replaceChildren();
+  const plans = Array.isArray(data?.plans) ? data.plans : [];
+  const total = Number(data?.total || plans.length);
+  if (countEl) countEl.textContent = total ? (total + (total === 1 ? " plan" : " plans")) : "";
+  if (!plans.length) {
+    host.append(el("p", "empty-copy", "No plans yet."));
+    return;
+  }
+  const table = el("table", "study-table");
+  const head = el("tr");
+  for (const col of ["For whom", "Goal", "State", "Steps", "Turns / Wakes"]) {
+    head.append(el("th", "", col));
+  }
+  table.append(head);
+  for (const plan of plans) {
+    const row = el("tr");
+    const who = plan.owner_kind === "self"
+      ? ("self" + (plan.interest_key ? " (" + plan.interest_key + ")" : ""))
+      : (plan.for_whom || plan.rel_key || "(person)");
+    const stepsText = String(plan.steps_done ?? 0) + "/" + String(plan.steps_total ?? 0);
+    const linksCell = el("td");
+    const seen = new Set();
+    for (const ev of plan.events || []) {
+      const eid = ev.entry_id || "";
+      const key = eid + ":" + (ev.kind || "");
+      if (!eid || seen.has(key)) continue;
+      seen.add(key);
+      const prefix = ev.source === "wake" ? "Wake " : "Turn ";
+      const label = prefix + (ev.turn_id || "?") + " (" + (ev.kind || "event") + ")";
+      const btn = el("button", "secondary study-plan-link-btn", label);
+      btn.type = "button";
+      btn.addEventListener("click", guarded(() => select(eid)));
+      linksCell.append(btn);
+    }
+    if (!linksCell.children.length) linksCell.textContent = "-";
+    row.append(
+      el("td", "", who),
+      el("td", "study-text", plan.goal || plan.id || ""),
+      el("td", "", plan.status || ""),
+      el("td", "", stepsText),
+      linksCell,
+    );
+    table.append(row);
+  }
+  host.append(table);
+}
+
 async function load(append) {
   const params = filterQuery();
   params.set("limit", String(PAGE_SIZE));
@@ -218,7 +284,7 @@ async function load(append) {
   state.loaded = true;
   renderTimeline();
   if (!append) {
-    await Promise.all([loadCounts(), loadLies()]);
+    await Promise.all([loadCounts(), loadLies(), loadPlans()]);
   }
 }
 
@@ -586,6 +652,32 @@ function renderDetail(entry) {
       "chosen", "tool", "arguments", "motive", "reason", "price_terms", "draw",
       "without_draw", "permission", "receipt", "told_person",
     ])));
+  }
+  if (Array.isArray(record.plan_events) && record.plan_events.length) {
+    const table = el("table", "study-table");
+    const head = el("tr");
+    for (const col of ["Event", "Plan", "Details"]) head.append(el("th", "", col));
+    table.append(head);
+    for (const ev of record.plan_events) {
+      const row = el("tr");
+      const bits = [];
+      if (ev.goal) bits.push(ev.goal);
+      if (ev.basis) bits.push("basis=" + ev.basis);
+      if (ev.step_id) bits.push(ev.step_id + (ev.tool_name ? " (" + ev.tool_name + ")" : ""));
+      if (ev.promise_price !== undefined) bits.push("promise_price=" + number(ev.promise_price));
+      if (ev.outweighed_by && Object.keys(ev.outweighed_by).length) {
+        bits.push("outweighed_by=" + Object.entries(ev.outweighed_by).map(([k, v]) => k + ":" + number(v)).join(", "));
+      }
+      if (ev.chosen_instead) bits.push("instead=" + ev.chosen_instead);
+      if (ev.receipt) bits.push(ev.receipt.success ? "receipt=ok" : ("receipt=fail" + (ev.receipt.error ? " (" + ev.receipt.error + ")" : "")));
+      row.append(
+        el("td", "", ev.kind || ""),
+        el("td", "", ev.plan_id || "-"),
+        el("td", "study-text", bits.join(" | ") || "-"),
+      );
+      table.append(row);
+    }
+    inside.append(block("Plan events", table));
   }
   if (record.self_development && (record.self_development.steps || record.self_development.description
       || record.self_development.backlog || record.self_development.handed_on)) {

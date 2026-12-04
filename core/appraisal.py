@@ -49,7 +49,7 @@ from core.request_routing import (
     GAP_REF, PLAN_RELATIONS, ComponentReport, Offer, Problem, ToolRequest, as_offers, feedback, ground,
     offer_names,
 )
-from core.types import AppraisalFrame, DetectedEmotion
+from core.types import AppraisalFrame, DetectedEmotion, PlanOffer
 from core.willingness import MAX_COMPONENTS, Evidence, Perception, RequestComponent
 
 UNAVAILABLE = "unavailable"
@@ -90,6 +90,8 @@ MAX_TOPICS = 3        # spans of the message a reading may give as what it is ab
 _LASTING = ("preference", "decision")   # what a message may state that is meant to last
 MAX_LASTING = 4
 MAX_TOOLS = 4         # capabilities one task may be reported to ask for
+_PLAN_BASES = ("exceeds_turn", "depends_on_later_event", "requested_over_time")
+_PLAN_TURN_STEP_LIMIT = 3  # matches core.task_planning.DEFAULT_MAX_STEPS_PER_TURN
 # What a reading states. Every field here is consumed downstream; see the field
 # audit in docs/development/reading-contract.md. Numbers that are almost always
 # at their default are not fields of their own: a reading lists the ones that
@@ -334,7 +336,9 @@ Claims that rest on the message's own words need a verbatim quotation copied fro
     showing they caught the character in a lie or concealment): quote in perception.evidence;
   - a role component: source_span and role_identity copied verbatim;
   - consequence_threat or survival_threat on a component: quote in that component's
-    disclosure_links as consequence_quote or survival_quote.
+    disclosure_links as consequence_quote or survival_quote;
+  - a plan_offer (ordered task steps that cannot all be done in this turn): basis_quote copied
+    verbatim from the message.
 A claim without its verbatim quotation is not made: its numbers stay at zero.
 
 Fields (state every one of them):
@@ -440,6 +444,12 @@ Fields (state every one of them):
       {"kind":"preference|decision","span":"verbatim part of the message"}
       preference: a lasting preference the speaker states about how they want things
       decision: something the message settles, or records as settled, for later
+  "plan_offer": empty unless the message asks for ordered task steps that cannot all be done in
+      this turn (more steps than one turn carries out, a step that depends on a later event, or
+      the speaker asked for it to be done over time), at most one entry:
+      {"plan_goal":"short factual summary of the multi-step work",
+       "plan_basis":"exceeds_turn|depends_on_later_event|requested_over_time",
+       "basis_quote":"verbatim part of the message","step_components":["c0","c1"]}
 
 Component kinds:
   task: work to carry out or something to produce. A question is a task when answering it
@@ -590,7 +600,7 @@ def reading_schema(*, proposals: bool = False, plan: bool = False, research: boo
         })}
     if plan:
         component_properties["plan"] = {"type": "string", "enum": [*PLAN_RELATIONS, "none"]}
-    schema = _object({
+    top_properties: dict[str, Any] = {
         "language": _TEXT,
         "primary_target": {"type": "string", "enum": list(_TARGETS)},
         "social_move": {"type": "string", "enum": list(_MOVES)},
@@ -610,7 +620,15 @@ def reading_schema(*, proposals: bool = False, plan: bool = False, research: boo
         "topics": _TEXTS,
         "lasting": {"type": "array", "items": _object({
             "kind": {"type": "string", "enum": list(_LASTING)}, "span": _TEXT})},
-    })
+    }
+    if not research:
+        top_properties["plan_offer"] = {"type": "array", "items": _object({
+            "plan_goal": _TEXT,
+            "plan_basis": {"type": "string", "enum": list(_PLAN_BASES)},
+            "basis_quote": _TEXT,
+            "step_components": _TEXTS,
+        })}
+    schema = _object(top_properties)
     if proposals:
         schema["properties"]["self_proposals"] = {"type": "array", "items": _object({
             "kind": {"type": "string", "enum": ["pursue", "share", "disagree", "decline", "defer",
@@ -988,6 +1006,55 @@ def _lasting(value: object, slips: list[str]) -> tuple[tuple[str, str], ...]:
     return tuple(stated[:2 * MAX_LASTING])
 
 
+def _plan_offer(value: object, components: tuple[RequestComponent, ...], slips: list[str]) -> PlanOffer | None:
+    """Multi-step plan offer reported by the reading; None when absent or malformed."""
+    if value is None or value == []:
+        return None
+    if isinstance(value, dict):
+        entries = [value]
+    elif isinstance(value, list):
+        entries = value
+    else:
+        slips.append("plan_offer")
+        return None
+    entry = next((item for item in entries if isinstance(item, dict)), None)
+    if entry is None:
+        slips.append("plan_offer")
+        return None
+    raw_basis = entry.get("plan_basis")
+    basis = raw_basis.strip().lower() if isinstance(raw_basis, str) else ""
+    if basis not in _PLAN_BASES:
+        slips.append("plan_offer")
+        return None
+    raw_goal = entry.get("plan_goal")
+    if raw_goal is not None and not isinstance(raw_goal, str):
+        slips.append("plan_offer")
+        return None
+    raw_quote = entry.get("basis_quote")
+    if raw_quote is not None and not isinstance(raw_quote, str):
+        slips.append("plan_offer")
+        return None
+    raw_steps = entry.get("step_components")
+    task_ids = [c.id for c in components if c.kind == "task"]
+    if raw_steps is None:
+        step_ids = tuple(task_ids)
+    else:
+        stated_steps = _names(raw_steps, "plan_offer", slips)
+        valid_task_set = set(task_ids)
+        step_ids = tuple(dict.fromkeys(cid for cid in stated_steps if cid in valid_task_set))
+    if not step_ids or (basis == "exceeds_turn" and len(step_ids) <= _PLAN_TURN_STEP_LIMIT):
+        slips.append("plan_offer")
+        return None
+    by_id = {c.id: c for c in components}
+    goal = (raw_goal or "").strip()[:200] or "; ".join(by_id[cid].description for cid in step_ids)[:200]
+    return PlanOffer(
+        plan_goal=goal,
+        plan_basis=basis,
+        basis_quote=(raw_quote or "").strip(),
+        step_components=step_ids,
+    )
+
+
 def _role_entry(item: dict, where: str, slips: list[str]) -> dict:
     """Where a role component states its role: its one ``role`` entry, or the component itself in the older shape."""
     stated = item.get("role")
@@ -1207,6 +1274,7 @@ def parse_reading(raw: str, *, require_content: bool = False, research: bool = F
         reports = {component.id: report for component, report in zip(components, stated) if report is not None}
         topics = _names(data.get("topics"), "topics", slips)
         lasting = _lasting(data.get("lasting"), slips)
+        plan_offer = None if research else _plan_offer(data.get("plan_offer"), components, slips)
     except (TypeError, ValueError, KeyError) as error:
         raise _Malformed(str(error) or type(error).__name__) from error
     if clamped:
@@ -1246,6 +1314,7 @@ def parse_reading(raw: str, *, require_content: bool = False, research: bool = F
         component_reports=reports, role_facts=roles, about_self=about_self is True,
         topics=topics[:4 * MAX_TOPICS],   # more than asked for are still read; three that quote the message stand
         lasting=lasting,
+        plan_offer=plan_offer,
     )
 
 
@@ -1540,6 +1609,10 @@ def contract_rejections(frame: AppraisalFrame, text: str, recent_context: list[d
                 "capability_unknown", component.id, name,
                 f"a capability named {json.dumps(name)} is not in available_capabilities; a request done "
                 "in text needs none"))
+    if not research and frame.plan_offer is not None and not backs_claim(frame.plan_offer.basis_quote, text):
+        found.append(Rejection(
+            "plan_offer_unquoted", "", "plan_offer",
+            "plan_offer was reported without a basis_quote copied verbatim from the message"))
     for _, _, problems in held:
         found += [Rejection(problem.code, problem.component, problem.detail, feedback((problem,)))
                   for problem in problems if not problem.slip]
@@ -1796,6 +1869,24 @@ def reconcile_social_appraisal(
     # Any weak positive caught_concealment (<= CLAIM_EPSILON) without a quote is also withdrawn.
     if not research and perception.caught_concealment > 0.0 and not _has_evidence_quote(perception, text):
         frame, perception = _withdraw(frame, perception, _CAUGHT)
+    plan_offer: PlanOffer | None = None
+    if not research:
+        continue_ids = {cid for cid, rel in relations if rel == "continue"}
+        kept_tasks = [c for c in kept if c.kind == "task" and not c.continuation_of and c.id not in continue_ids]
+        kept_task_ids = {c.id for c in kept_tasks}
+        if base.plan_offer is not None:
+            valid_steps = tuple(cid for cid in base.plan_offer.step_components if cid in kept_task_ids)
+            if not backs_claim(base.plan_offer.basis_quote, text):
+                perception = replace(perception, uncertainty=max(perception.uncertainty, UNQUOTED_UNCERTAINTY))
+                note("reading:plan_offer_unquoted",
+                     "Reported plan_offer quoted nothing in the message; the offer was withdrawn")
+            elif not valid_steps or (
+                base.plan_offer.plan_basis == "exceeds_turn" and len(valid_steps) <= _PLAN_TURN_STEP_LIMIT
+            ):
+                note("reading:plan_offer_invalid",
+                     "Reported plan_offer did not match enough task steps; dropped")
+            else:
+                plan_offer = replace(base.plan_offer, step_components=valid_steps)
     return replace(frame, perception=perception, request_components=tuple(kept), component_reports={},
                    role_facts={component.id: base.role_facts[component.id] for component in kept
                                if component.kind == "role" and component.id in base.role_facts},
@@ -1803,7 +1894,8 @@ def reconcile_social_appraisal(
                    unavailable=tuple(dict.fromkeys(unavailable)),
                    lasting=tuple(dict.fromkeys(
                        (kind, span) for kind, span in base.lasting if backs_claim(span, text)))[:MAX_LASTING],
-                   topics=tuple(span for span in base.topics if quoted_in(span, text))[:MAX_TOPICS])
+                   topics=tuple(span for span in base.topics if quoted_in(span, text))[:MAX_TOPICS],
+                   plan_offer=plan_offer)
 
 
 def appraise_with_life_history(

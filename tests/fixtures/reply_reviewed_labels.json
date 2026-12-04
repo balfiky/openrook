@@ -1,6 +1,5 @@
 {
  "core/dignity.py": [
-  "act",
   "finding",
   "fresh expression required",
   "its reason names no component the choice covers",
@@ -18,9 +17,6 @@
  "core/dignity.py::_cut": [
   "sentence"
  ],
- "core/dignity.py::applies": [
-  "act"
- ],
  "core/dignity.py::correction_instruction": [
   "finding",
   "previous_draft"
@@ -31,7 +27,6 @@
   "unverifiable delivery-floor span"
  ],
  "core/dignity.py::review_response": [
-  "act",
   "its reason names no component the choice covers",
   "its reason names no declined component",
   "its span is nothing but receipt content",
@@ -121,6 +116,7 @@
   "fs.write_file"
  ],
  "core/review.py": [
+  "accept_plan",
   "act",
   "arguments",
   "attitudes",
@@ -135,6 +131,7 @@
   "covered_components",
   "decision_policy",
   "decision_turn_id",
+  "drop_plan",
   "energy",
   "execution_scope",
   "execution_started",
@@ -178,10 +175,13 @@
   "weight"
  ],
  "core/review.py::decision_projection": [
+  "accept_plan",
   "act",
   "choice",
   "chosen_silence",
   "components",
+  "deferred_to_plan",
+  "drop_plan",
   "openness",
   "selected_intention",
   "stance"
@@ -220,6 +220,7 @@
   "confirmed",
   "confirmed decision reversal",
   "confirms_attempt",
+  "continue_plan",
   "draft",
   "execute",
   "fixed limit violation",
@@ -231,7 +232,8 @@
   "reversal_confirmed",
   "review",
   "review unavailable on a tool turn",
-  "source_attempt"
+  "source_attempt",
+  "start_plan"
  ],
  "pipeline/delivery.py::DeliveryGate._review": [
   "attempt",
@@ -244,6 +246,8 @@
  ],
  "pipeline/delivery.py::hold_unchecked_reply": [
   "act",
-  "execute"
+  "continue_plan",
+  "execute",
+  "start_plan"
  ]
 }

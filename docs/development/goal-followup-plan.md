@@ -1,9 +1,11 @@
 # Follow-up plan after the eight goal phases
 
-**Status: agreed by both agents (2026-12-03), waiting for the owner's go.** The second
-agent audited the code on its own, showed its understanding of the goal, reviewed two
-drafts and gave its agreement to this one; its last notes are folded in. Nothing here is
-coded until the owner says go. Read
+**Status: all rounds (A to F) are coded, reviewed and merged (2026-12-04).** The plan was
+agreed by both agents on 2026-12-03: the second agent audited the code on its own, showed
+its understanding of the goal, reviewed two drafts and gave its agreement to this one. What
+each round changed is in [the changelog of the goal phases](changelog-goal-phases.md). The
+long live tests (a full day of its own life, and the demand and insult measurement) have
+not been run; they wait for the owner. Read
 [the briefing](goal-followup-brief.md) first: it holds the goal, the first audit's nine
 gaps and the owner's decisions this plan rests on.
 

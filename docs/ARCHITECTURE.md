@@ -100,7 +100,7 @@ interventions, and provider/tool records remain distinguishable. See
   <img src="diagrams/single-turn-cognitive-flow-light.svg" alt="Five conversation stages with a separate lane for possible model calls and a separate session-end consolidation path." width="100%">
 </picture>
 
-The active conversational policy is `willingness-1.9` (research mode keeps `willingness-1.6`). The diagram above records
+The active conversational policy is `willingness-1.10` (research mode keeps `willingness-1.6`). The diagram above records
 an earlier flow; inner dialogue, defense filtering, anticipation and threshold agency
 were removed and select nothing. The current path is:
 
@@ -182,7 +182,7 @@ be relabeled as self-directed work. In the normal app that is the character's
 own life ([Phase 5](development/phase5-own-life.md)): at the owner's interval
 `runtime/own_life.py` wakes it, `core/own_life.py` turns its agenda into
 options, and the same decision function picks one of nothing, rest, reflect,
-pursue and contact (scope `self`). `pipeline/own_life.py` carries that out: its own tools inside the owner's permission
+pursue, contact, continue_plan, drop_plan, and start_plan (scope `self`). `pipeline/own_life.py` carries that out: its own tools inside the owner's permission
 level and its own folder (whose successful, non-refused outputs feed grounded two-lane
 development as `own_pursuit`, waiting in `pending_development` when no model is reachable
 or the hourly cap stops digestion), reflection on experience not yet digested, a due
@@ -225,10 +225,10 @@ carries structured opinion, interest, taste, attitude and style weights as
 appraisal. Person-specific attitude affects allocation and cooperation cost.
 Choice inputs retain the exact self snapshot. Display affect and strategy
 labels describe the result; they do not choose tools or response instructions.
-Since `willingness-1.5` (revised in `willingness-1.7` / `willingness-1.8` / `willingness-1.9`, [Round E1](development/round-e1-openness.md), [Round F1](development/round-f1-self-actions.md))
+Since `willingness-1.5` (revised in `willingness-1.7` / `willingness-1.8` / `willingness-1.9` / `willingness-1.10`, [Round E1](development/round-e1-openness.md), [Round F1](development/round-f1-self-actions.md), [Round F2](development/round-f2-plans.md))
 the decision also chooses how open the character is per request component (`open`,
-`hold_back`, or `mislead`) and for any selected in-conversation `act` intention (`open` or
-`hold_back` only — never `mislead`). Honesty is a steep, finite additive price (`honesty_price`,
+`hold_back`, or `mislead`) and for any selected in-conversation `act`, `continue_plan`,
+`drop_plan`, or `start_plan` intention (`open` or `hold_back` only — never `mislead`). Honesty is a steep, finite additive price (`honesty_price`,
 with no wall), weighed against six named reasons (`fear_of_consequences`, `self_image`,
 `kindness`, `gain`, `loyalty`, `survival`), distrust stake, resentment, closeness,
 per-part `claim_checkability`, per-person `RelationshipDynamics.scrutiny` (`STATE_VERSION = 3`,

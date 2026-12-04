@@ -124,7 +124,7 @@ def chosen(matters=(), people=(), *, energy=1.0, tools=True, taken_up=None, me=M
 
 def test_a_wake_is_one_decision_of_the_same_function_in_scope_self():
     decision, options = chosen(people=(FRIEND,))
-    assert decision.policy_version == POLICY_VERSION == "willingness-1.9"
+    assert decision.policy_version == POLICY_VERSION == "willingness-1.10"
     assert decision.scope == "self" and decision.components == () and decision.proposals == options
     assert {option.kind for option in options} == {"pursue", "reflect", "contact"}
     assert action_of(decision) == "pursue" and decision.selected_intention.id == "own:pursue:self:interests:tides"
@@ -672,7 +672,7 @@ def test_a_plan_is_carried_on_between_turns_by_its_own_choice(tmp_path):
         pipeline._effective_self = {**pipeline._effective_self, "interests": {}, "opinions": {}}
         pipeline._birth_self = pipeline._effective_self
         moment, response = pipeline.own_moment("ann")
-        assert moment.action == "pursue" and moment.intention.id == "own:pursue:plan:p1"
+        assert moment.action == "continue_plan" and moment.intention.id == "own:continue_plan:p1"
         assert moment.decision.scope == "self" and not moment.decision.components
         assert ran == ["n0", "n1", "n2"]                              # the next steps, a few per moment
         assert pipeline._active_task_plan.current_step_index == 3

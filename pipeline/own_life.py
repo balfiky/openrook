@@ -42,12 +42,14 @@ from core.own_life import (
     decide_wake, describe, faded, matter_of, own_matters, wake_options,
 )
 from core.proactive import trace_of
+from core.self_intent import propose_own_plan, unfinished_plan_load
 from core.strategy import agency_summary
-from core.types import AppraisalFrame, InnerDialogueTrace, PipelineContext, TaskStatus, ToolCategory
+from core.task_planning import prepare_retry
+from core.types import AppraisalFrame, InnerDialogueTrace, PipelineContext, TaskPlan, TaskStatus, TaskStep, ToolCategory
 from core.willingness import (
     LEGACY_STATE_VERSION, POLICY_VERSION, RESEARCH_POLICY_VERSION, STATE_VERSION,
     DecisionState, Personality, RelationshipDynamics, RequestComponent, SelfProposal, TurnDecision,
-    commit_relationship, draw_size, resentment, unit,
+    commit_relationship, draw_size, proposal_terms, resentment, unit,
 )
 from pipeline.types import DebugState, PipelineResponse, _TurnState
 
@@ -91,6 +93,8 @@ class OwnMoment:
     matters: tuple[Matter, ...]
     people: tuple[Person, ...]
     record: dict[str, Any] = field(default_factory=dict)
+    plans: tuple[Any, ...] = ()
+    plan_proposal_outcome: Any = None
 
     @property
     def action(self) -> str:
@@ -110,12 +114,19 @@ class OwnMoment:
 
     @property
     def target(self) -> str:
-        """Whom a contact is for, or whose plan a pursuit carries on."""
+        """Whom a contact is for, or whose plan a continuation/drop/pursuit concerns."""
         chosen = self.intention
         if chosen is None:
             return ""
         if chosen.kind == "contact":
             return contact_target(chosen)
+        if chosen.kind in ("continue_plan", "drop_plan") and chosen.plan_for_person:
+            person_ref = contact_target(chosen)
+            if person_ref:
+                return person_ref
+            for rec in self.plans:
+                if getattr(rec, "id", "") == chosen.plan_id:
+                    return str(getattr(rec, "session_key", "") or getattr(rec, "rel_key", "") or "")
         matter = self.matter
         return matter.person if matter is not None and matter.kind == PLAN else ""
 
@@ -207,11 +218,17 @@ class OwnLifeMixin:
         chosen = decision.selected_intention
         if chosen is not None and chosen.kind == "defer" and chosen_delivery:
             left += [components[cid].component for cid in chosen.instead_of if cid in components]
+        deferred_plan_steps = (
+            frozenset(chosen.plan_steps[chosen.plan_turn_carry:])
+            if not self._research_mode and chosen is not None and chosen.kind == "accept_plan"
+            else frozenset()
+        )
         trace = st.debug.tool_trace
         ran = {str(receipt.metadata.get("component_id") or "") for receipt in (trace.executed_results if trace else ())}
         left += [item.component for item in decision.components
                  if item.granted and item.component.kind == "task" and item.component.capability_requirements
-                 and item.component.id not in ran and not item.component.continuation_of]
+                 and item.component.id not in ran and not item.component.continuation_of
+                 and item.component.id not in deferred_plan_steps]
         for component in left:
             identifier = f"follow_up:{self._bound_user_id}:{decision.turn_id}:{component.id}"
             self._follow_ups[identifier] = {
@@ -386,7 +403,8 @@ class OwnLifeMixin:
         )
 
     def begin_wake(self, matters: tuple[Matter, ...] = (), people: tuple[Person, ...] = (), *,
-                   taken_up: dict[str, float] | None = None) -> OwnMoment:
+                   taken_up: dict[str, float] | None = None,
+                   plans: tuple[Any, ...] | list[Any] | None = None) -> OwnMoment:
         """Decide what to do with this moment and write the private thought. Nothing is carried out yet."""
         self.complete_pending_thought()
         self.complete_pending_lie_capture()
@@ -408,13 +426,58 @@ class OwnLifeMixin:
         self._turn_index += 1
         st.turn_id = f"wake:{self._turn_index}"
         whole = self._effective_self or st.developing_self
-        state = DecisionState(**self.engine.snapshot(), trust=0.5)
+        open_plans: tuple[Any, ...] = ()
+        if not self._research_mode:
+            if plans is not None:
+                open_plans = tuple(plans)
+            else:
+                all_open, _ = self._load_open_plans(user_id)
+                open_plans = tuple(all_open)
+        plan_load = unfinished_plan_load(open_plans) if not self._research_mode else 0.0
+        state = DecisionState(**self.engine.snapshot(), trust=0.5, unfinished_plan_load=plan_load)
         matters = (*own_matters(st.developing_self, st.life_history_context, state.energy,
                                 include_questions=self._research_mode),
                    *self.inner_matters(), *matters)
         matters = tuple({m.id: m for m in matters}.values())
-        options = wake_options(whole, matters, tuple(people), state, tools=bool(self.own_tools()),
-                               taken_up=taken_up, reflect=self.can_reflect())
+        cap_lookup = self._tool_executor.registry.get if self._tool_executor is not None else None
+        base_options = wake_options(
+            whole, matters, tuple(people), state, tools=bool(self.own_tools()),
+            taken_up=taken_up, reflect=self.can_reflect(),
+            plans=open_plans, capability_lookup=cap_lookup,
+        )
+        personality = Personality.from_self(st.developing_self, "")
+        plan_outcome = None
+        options = base_options
+        if (not self._research_mode and self._tool_executor is not None and self.own_tools()
+                and self._action_proposer is not None and self._llm_backend_fast is not None):
+            competing_worth = max(
+                (sum(v for _, v in proposal_terms(opt, personality, state)) for opt in base_options),
+                default=0.0,
+            )
+            plan_outcome = propose_own_plan(
+                backend=self._llm_backend_fast,
+                current_self=st.developing_self,
+                personality=personality,
+                state=state,
+                tool_specs=self.own_tool_specs(),
+                capability_lookup=cap_lookup,
+                taken_up=taken_up,
+                own_folder=OWN_FOLDER if self.own_folder() else "",
+                own_folder_entries=self._own_folder_entries(),
+                existing_plans=[
+                    {"id": r.id, "goal": r.plan.goal[:120], "status": r.status}
+                    for r in open_plans[:8]
+                ],
+                competing_worth=competing_worth,
+                prefix="own",
+            )
+            if plan_outcome.proposal is not None:
+                options = wake_options(
+                    whole, matters, tuple(people), state, tools=bool(self.own_tools()),
+                    taken_up=taken_up, reflect=self.can_reflect(),
+                    plans=open_plans, plan_proposals=(plan_outcome.proposal,),
+                    capability_lookup=cap_lookup,
+                )
         policy_version = RESEARCH_POLICY_VERSION if self._research_mode else POLICY_VERSION
         size = draw_size(0, len(options), policy_version=policy_version)
         if self._draw_source is not None:
@@ -423,7 +486,7 @@ class OwnLifeMixin:
             random_element = {}
         else:
             random_element = dict(draw=spontaneity.fresh_draw(size), draw_source=spontaneity.SOURCE)
-        decision = decide_wake(Personality.from_self(st.developing_self, ""), state, options,
+        decision = decide_wake(personality, state, options,
                                character_seed=self.soul.character_seed, turn_id=st.turn_id,
                                soul_version=self.soul.schema_version,
                                policy_version=policy_version, **random_element)
@@ -440,20 +503,83 @@ class OwnLifeMixin:
         # nothing, write the private thought like for any other spontaneous choice.
         ask_thought = chosen is not None or st.noise_changed_outcome
         self._think(st, own_activity=True, not_due="" if ask_thought else "nothing was chosen")
-        return OwnMoment(st, decision, options, matters, tuple(people))
+        return OwnMoment(
+            st, decision, options, matters, tuple(people),
+            plans=open_plans, plan_proposal_outcome=plan_outcome,
+        )
 
     def end_wake(self, moment: OwnMoment, *, delivered: str = "", outcome: str = "") -> dict:
         """Complete the study entry. Energy was charged as the activity was carried out (:meth:`charge`)."""
         st = moment.st
         moment.record.setdefault("energy_used", 0.0)
+        plan_out = moment.plan_proposal_outcome
+        if not self._research_mode and plan_out is not None:
+            plan_prop = getattr(plan_out, "proposal", None)
+            if plan_prop is not None and moment.action != "start_plan":
+                now_ts = time.time()
+                plan_prices = {
+                    name: round(float(val), 4)
+                    for name, val in proposal_terms(
+                        plan_prop, moment.decision.personality, moment.decision.state,
+                    )
+                }
+                draw_vals = [round(float(u), 4) for u in moment.decision.draw]
+                steps_total = int(
+                    getattr(plan_prop, "plan_step_count", 0)
+                    or len(getattr(plan_out, "steps_spec", ()) or ())
+                )
+                st.plan_events.extend([
+                    {
+                        "at": now_ts,
+                        "kind": "proposed",
+                        "plan_id": "",
+                        "goal": plan_prop.content,
+                        "interest_key": matter_of(plan_prop),
+                        "steps_total": steps_total,
+                        "source": "wake",
+                        "turn_id": st.turn_id,
+                        "entry_id": st.study_entry,
+                    },
+                    {
+                        "at": now_ts,
+                        "kind": "declined",
+                        "plan_id": "",
+                        "goal": plan_prop.content,
+                        "interest_key": matter_of(plan_prop),
+                        "utility": round(float(moment.decision.utility), 4),
+                        "prices": plan_prices,
+                        "draw": draw_vals,
+                        "source": "wake",
+                        "turn_id": st.turn_id,
+                        "entry_id": st.study_entry,
+                    },
+                ])
+            if getattr(plan_out, "proposed_plan", None) or getattr(plan_out, "skipped_reason", ""):
+                moment.record.setdefault("plan_proposal", {
+                    "status": getattr(plan_out, "status", ""),
+                    "skipped_reason": getattr(plan_out, "skipped_reason", ""),
+                    "proposed_plan": getattr(plan_out, "proposed_plan", None),
+                })
         st.debug.modulator_snapshot = self.engine.snapshot()
         st.debug.delivery_outcome = outcome or f"own_{moment.action}"
         record = self._own_activity_record(st, delivered, st.debug.delivery_outcome)
+        plans_summary = [
+            {
+                "id": getattr(rec, "id", ""),
+                "owner_kind": getattr(rec, "owner_kind", ""),
+                "rel_key": getattr(rec, "rel_key", ""),
+                "session_key": getattr(rec, "session_key", ""),
+                "goal": getattr(getattr(rec, "plan", rec), "goal", "")[:160],
+                "status": getattr(rec, "status", ""),
+            }
+            for rec in (moment.plans or ())
+        ]
         record.update({"action": moment.action, "options": describe(moment.options),
                        "agenda": [asdict(m) for m in moment.matters],
                        "people": [{"key": p.key, "name": p.name, "injury": p.dynamics.h, "grievance": p.dynamics.r,
                                    "trust": p.trust, "absence_seconds": round(p.absence),
                                    "unanswered": p.unanswered, "reachable": p.reachable} for p in moment.people],
+                       **({"plans": plans_summary} if plans_summary else {}),
                        **moment.record})
         trace = st.debug.tool_trace
         if trace is not None:
@@ -780,12 +906,42 @@ class OwnLifeMixin:
             outcome["not_attempted"] = st.own_budget["not_attempted"]
         return outcome
 
-    def carry_plan(self, moment: OwnMoment) -> dict:
-        """Carry the running plan on because the character chose to, under that decision's scope."""
-        plan = self._running_plan()
+    def _resolve_wake_plan(self, moment: OwnMoment, plan_record: Any | None = None) -> tuple[Any | None, TaskPlan | None]:
+        """Resolve the persisted PlanRecord (if any) and TaskPlan for a wake plan action."""
+        if plan_record is not None:
+            return plan_record, plan_record.plan
         chosen = moment.intention
-        if plan is None or chosen is None or self._tool_executor is None:
+        plan_id = getattr(chosen, "plan_id", "") if chosen is not None else ""
+        if plan_id:
+            for rec in moment.plans:
+                if getattr(rec, "id", "") == plan_id:
+                    return rec, rec.plan
+            store = self._own_life_store_handle()
+            if store is not None:
+                found = store.get_plan(plan_id)
+                if found is not None:
+                    return found, found.plan
+        plan = self._open_active_plan() if not self._research_mode else self._running_plan()
+        return None, plan
+
+    def carry_plan(self, moment: OwnMoment, *, plan_record: Any | None = None) -> dict:
+        """Carry a chosen accepted plan on during a wake under the exact gate for its owner kind.
+
+        * Person plan at wake: covered by ``origin_decision_id`` and ``chosen.plan_tools``,
+          gated by BOTH the own-activity permission table (``own_tool_permission``) AND
+          the operator arbiter (``make_tool_decision``).
+        * Self plan at wake: gated by ``chosen.plan_tools`` and the own-activity permission
+          table (``own_tool_permission``) only; results feed two-lane development.
+        """
+        rec, plan = self._resolve_wake_plan(moment, plan_record=plan_record)
+        chosen = moment.intention
+        if plan is None or not plan.origin_decision_id or chosen is None or self._tool_executor is None:
             return {"status": "unavailable", "reason": "no running plan"}
+        if plan.status in (TaskStatus.FAILED, TaskStatus.BLOCKED):
+            prepare_retry(plan)
+        is_self_plan = (rec is not None and rec.owner_kind == "self") or (
+            chosen.kind == "continue_plan" and not chosen.plan_for_person
+        )
         person = self.person_profiles.get_or_create(self._bound_user_id or moment.st.user_id)
         # Each step it carries out uses energy, within the owner's limit on actions per wake.
         per_step = ENERGY_USE * chosen.effort
@@ -794,12 +950,22 @@ class OwnLifeMixin:
             steps = min(steps, int(self.engine.state.energy // per_step))
         if steps <= 0:
             return {"status": "not_carried_on", "reason": "its energy is spent or no action is allowed"}
+        if is_self_plan:
+            folder = self.own_folder()
+            if folder:
+                os.makedirs(folder, exist_ok=True)
+        before_statuses = [s.status for s in plan.steps]
+        plan.component_id = chosen.id
         with execution_scope(moment.decision, chosen.id, purpose="self"):
-            result = continue_plan(plan, state=self.engine.state, person=person,
-                                   executor=self._tool_executor, engine=self.engine,
-                                   agency_decision=moment.st.agency_decision, autonomy_level=self._autonomy_level,
-                                   max_steps=steps,
-                                   step_allowed=lambda step: self._own_tool_refusal(step.tool_name, step.arguments) is None)
+            result = continue_plan(
+                plan, state=self.engine.state, person=person,
+                executor=self._tool_executor, engine=self.engine,
+                agency_decision=moment.st.agency_decision, autonomy_level=self._autonomy_level,
+                max_steps=steps,
+                step_denial=self._own_step_denial,
+                use_arbiter=not is_self_plan,
+                step_runner=self._plan_step_runner(moment.st, []),
+            )
         ran = result.trace.task_trace.steps_executed if result.trace.task_trace is not None else 0
         self.charge(moment, per_step * ran)
         moment.st.debug.tool_trace = result.trace
@@ -808,9 +974,231 @@ class OwnLifeMixin:
         task = result.trace.task_trace
         if task is not None and task.plan is not None:
             moment.st.debug.task_trace = task
-            self._active_task_plan = None if task.plan.is_terminal else task.plan
-        return {"status": "carried_on", "plan": plan.id, "outcome": task.plan_outcome if task else "",
-                "summary": result.tool_context_summary}
+            if not is_self_plan:
+                self._active_task_plan = (
+                    None if task.plan.status in (TaskStatus.COMPLETED, TaskStatus.DROPPED) else task.plan
+                )
+        new_results = [
+            s.result for s, prev in zip(plan.steps, before_statuses)
+            if s.result is not None and s.status != prev
+        ]
+        step_evs = self._collect_plan_step_events(
+            plan.id, before_statuses, plan, source="wake",
+            turn_id=moment.st.turn_id, entry_id=moment.st.study_entry,
+            decision=moment.decision,
+        )
+        if rec is not None:
+            rec.plan = plan
+            rec.events.extend(step_evs)
+            self._save_plan_record(rec)
+        moment.st.plan_events.extend(step_evs)
+        development: dict[str, Any] | None = None
+        if is_self_plan and new_results:
+            read_summary, development = self._develop_from_pursuit(moment, new_results)
+            if read_summary or development.get("status") not in (None, "nothing_read"):
+                moment.record["self_development"] = {"read": read_summary, **development}
+        out = {
+            "status": "carried_on", "plan": plan.id, "owner_kind": "self" if is_self_plan else "person",
+            "outcome": task.plan_outcome if task else "", "summary": result.tool_context_summary,
+            "steps_executed": ran,
+        }
+        if development is not None:
+            out["development"] = development
+        return out
+
+    def drop_plan_wake(self, moment: OwnMoment, *, plan_record: Any | None = None) -> dict:
+        """Drop an accepted plan during a wake, recording promise price and what outweighed it."""
+        rec, plan = self._resolve_wake_plan(moment, plan_record=plan_record)
+        chosen = moment.intention
+        if plan is None or chosen is None:
+            return {"status": "unavailable", "reason": "no matching plan"}
+        plan.status = TaskStatus.DROPPED
+        plan.completed_at = time.time()
+        terms_map = {name: round(float(val), 4) for name, val in moment.decision.intention_contributions}
+        p_price = abs(float(terms_map.get("promise_price", 0.0)))
+        outweighed_by = {
+            name: val for name, val in terms_map.items()
+            if name != "promise_price" and val > 0.0
+        }
+        drop_ev = {
+            "at": time.time(),
+            "kind": "dropped",
+            "plan_id": plan.id,
+            "goal": plan.goal,
+            "promise_price": round(p_price, 4),
+            "outweighed_by": outweighed_by,
+            "prices": terms_map,
+            "steps_done": plan.steps_completed,
+            "steps_total": len(plan.steps),
+            "draw": [round(float(u), 4) for u in moment.decision.draw],
+            "source": "wake",
+            "turn_id": moment.st.turn_id,
+            "entry_id": moment.st.study_entry,
+        }
+        if rec is not None:
+            rec.plan = plan
+            rec.events.append(drop_ev)
+            self._save_plan_record(rec)
+        elif self._active_task_plan is not None and self._active_task_plan.id == plan.id:
+            self._active_task_plan = None
+        moment.st.plan_events.append(drop_ev)
+        return {
+            "status": "dropped",
+            "plan": plan.id,
+            "owner_kind": rec.owner_kind if rec is not None else ("person" if chosen.plan_for_person else "self"),
+            "promise_price": round(p_price, 4),
+            "outweighed_by": outweighed_by,
+            "summary": json.dumps({
+                "plan_id": plan.id, "goal": plan.goal, "status": "dropped",
+                "steps_done": plan.steps_completed, "steps_total": len(plan.steps),
+            }, ensure_ascii=False),
+        }
+
+    def start_own_plan_wake(self, moment: OwnMoment) -> dict:
+        """Create and begin a self-proposed multi-step plan at a wake under own_tool_permission only."""
+        from runtime.own_life import PlanRecord
+
+        chosen = moment.intention
+        outcome = moment.plan_proposal_outcome
+        steps_spec = getattr(outcome, "steps_spec", ()) if outcome is not None else ()
+        if chosen is None or chosen.kind != "start_plan" or not steps_spec or self._tool_executor is None:
+            return {"status": "unavailable", "reason": "no proposed plan steps"}
+        plan_id = f"plan_{uuid.uuid4().hex[:8]}"
+        steps = [
+            TaskStep(
+                id=f"s{idx + 1}",
+                tool_name=str(spec["tool_name"]),
+                arguments=dict(spec.get("arguments") or {}),
+                description=str(spec.get("description") or spec["tool_name"]),
+                status=TaskStatus.PENDING,
+            )
+            for idx, spec in enumerate(steps_spec)
+        ]
+        plan = TaskPlan(
+            id=plan_id,
+            goal=chosen.content,
+            steps=steps,
+            status=TaskStatus.PENDING,
+            current_step_index=0,
+            origin_decision_id=moment.decision.turn_id,
+            component_id=chosen.id,
+        )
+        now_ts = time.time()
+        interest_ref = matter_of(chosen)
+        proposed_ev = {
+            "at": now_ts,
+            "kind": "proposed",
+            "plan_id": plan_id,
+            "goal": plan.goal,
+            "interest_key": interest_ref,
+            "steps_total": len(steps),
+            "source": "wake",
+            "turn_id": moment.st.turn_id,
+            "entry_id": moment.st.study_entry,
+        }
+        accepted_ev = {
+            "at": now_ts,
+            "kind": "accepted",
+            "plan_id": plan_id,
+            "goal": plan.goal,
+            "origin_decision_id": moment.decision.turn_id,
+            "utility": round(float(moment.decision.utility), 4),
+            "prices": {name: round(float(val), 4) for name, val in moment.decision.intention_contributions},
+            "draw": [round(float(u), 4) for u in moment.decision.draw],
+            "source": "wake",
+            "turn_id": moment.st.turn_id,
+            "entry_id": moment.st.study_entry,
+        }
+        rec = PlanRecord(
+            id=plan_id,
+            owner_kind="self",
+            rel_key="",
+            session_key="",
+            plan=plan,
+            interest_key=interest_ref,
+            plan_basis="own_initiative",
+            events=[proposed_ev, accepted_ev],
+            created_at=now_ts,
+            updated_at=now_ts,
+        )
+        moment.st.plan_events.extend([proposed_ev, accepted_ev])
+
+        folder = self.own_folder()
+        if folder:
+            os.makedirs(folder, exist_ok=True)
+        before_statuses = [s.status for s in plan.steps]
+        per_step = ENERGY_USE * chosen.effort
+        max_steps = min(1, self._own_action_limit())
+        ran = 0
+        new_results: list[Any] = []
+        task_outcome = ""
+        if max_steps > 0:
+            person = self.person_profiles.get_or_create(self._bound_user_id or moment.st.user_id)
+            with execution_scope(moment.decision, chosen.id, purpose="self"):
+                result = continue_plan(
+                    plan, state=self.engine.state, person=person,
+                    executor=self._tool_executor, engine=self.engine,
+                    agency_decision=moment.st.agency_decision, autonomy_level=self._autonomy_level,
+                    max_steps=max_steps,
+                    step_denial=self._own_step_denial,
+                    use_arbiter=False,
+                )
+            ran = result.trace.task_trace.steps_executed if result.trace.task_trace is not None else 0
+            task_outcome = result.trace.task_trace.plan_outcome if result.trace.task_trace is not None else ""
+            self.charge(moment, per_step * ran)
+            moment.st.debug.tool_trace = result.trace
+            new_results = [s.result for s in plan.steps if s.result is not None]
+        step_evs = self._collect_plan_step_events(
+            plan_id, before_statuses, plan, source="wake",
+            turn_id=moment.st.turn_id, entry_id=moment.st.study_entry,
+            decision=moment.decision,
+        )
+        rec.events.extend(step_evs)
+        moment.st.plan_events.extend(step_evs)
+        self._save_plan_record(rec)
+        development: dict[str, Any] | None = None
+        if new_results:
+            read_summary, development = self._develop_from_pursuit(moment, new_results)
+            if read_summary or development.get("status") not in (None, "nothing_read"):
+                moment.record["self_development"] = {"read": read_summary, **development}
+        out = {
+            "status": "started", "plan": plan_id, "owner_kind": "self",
+            "interest_key": interest_ref, "outcome": task_outcome,
+            "steps_executed": ran, "steps_total": len(plan.steps),
+        }
+        if development is not None:
+            out["development"] = development
+        return out
+
+    def _record_deferred_plans_wake(self, moment: OwnMoment) -> None:
+        """Record a deferred event for every open plan on this wake's agenda that was not acted on."""
+        chosen = moment.intention
+        acted_id = (
+            getattr(chosen, "plan_id", "")
+            if chosen is not None and chosen.kind in ("continue_plan", "drop_plan")
+            else ""
+        )
+        chosen_instead = chosen.id if chosen is not None else "nothing"
+        store = self._own_life_store_handle()
+        for rec in moment.plans or ():
+            if rec.id == acted_id:
+                continue
+            ev = {
+                "at": time.time(),
+                "kind": "deferred",
+                "plan_id": rec.id,
+                "goal": rec.plan.goal,
+                "chosen_instead": chosen_instead,
+                "source": "wake",
+                "turn_id": moment.st.turn_id,
+                "entry_id": moment.st.study_entry,
+            }
+            moment.st.plan_events.append(ev)
+            if store is not None:
+                try:
+                    store.append_plan_event(rec.id, ev)
+                except Exception:
+                    log.exception("Could not record deferred wake plan event for %s", rec.id)
 
     # ------------------------------------------------------------------
     # A message of its own
@@ -1015,6 +1403,18 @@ class OwnLifeMixin:
                 )
                 if moment.record["reflection"].get("status") in {"digested", "described", "reflected"}:
                     self.charge(moment, ENERGY_USE * chosen.effort)
+            elif moment.action == "continue_plan":
+                carried = self.carry_plan(moment)
+                moment.record["plan"] = carried
+                if carried.get("status") == "carried_on" and chosen is not None and chosen.plan_for_person and user_id != "self":
+                    response = write(tool_context=carried.get("summary", ""), tool_trace=moment.st.debug.tool_trace)
+            elif moment.action == "drop_plan":
+                dropped = self.drop_plan_wake(moment)
+                moment.record["plan"] = dropped
+                if dropped.get("status") == "dropped" and chosen is not None and chosen.plan_for_person and user_id != "self":
+                    response = write(tool_context=dropped.get("summary", ""))
+            elif moment.action == "start_plan":
+                moment.record["plan"] = self.start_own_plan_wake(moment)
             elif moment.action == "pursue" and moment.matter is not None and moment.matter.kind == PLAN:
                 carried = self.carry_plan(moment)
                 moment.record["plan"] = carried
@@ -1041,6 +1441,8 @@ class OwnLifeMixin:
         except CallCapReached:
             moment.record["stopped"] = "call_cap"
         finally:
+            if not self._research_mode:
+                self._record_deferred_plans_wake(moment)
             self.end_wake(moment, delivered=response.response if response else "")
         if response is not None:
             response.debug.proactive_trace = moment.st.debug.proactive_trace

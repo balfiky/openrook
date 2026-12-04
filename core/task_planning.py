@@ -25,6 +25,7 @@ from core.types import (
     TaskTrace,
     ToolCategory,
     ToolObservation,
+    ToolResult,
 )
 from core.tool_appraisal import appraise_tool_result
 from openrook_tools.executor import ToolExecutor
@@ -52,11 +53,27 @@ def summarize_plan_status(plan: TaskPlan) -> str:
             TaskStatus.FAILED: "[FAIL]",
             TaskStatus.IN_PROGRESS: "[....]",
             TaskStatus.BLOCKED: "[BLOCK]",
+            TaskStatus.DROPPED: "[DROP]",
             TaskStatus.PENDING: "[    ]",
         }.get(step.status, "[    ]")
         parts.append(f"  {marker} {step.description}")
 
     return "\n".join(parts)
+
+
+def prepare_retry(plan: TaskPlan) -> bool:
+    """Reset the stalled step of a failed or blocked plan back to PENDING on a retry decision."""
+    if plan.status not in (TaskStatus.FAILED, TaskStatus.BLOCKED):
+        return False
+    if not (0 <= plan.current_step_index < len(plan.steps)):
+        return False
+    step = plan.steps[plan.current_step_index]
+    if step.status not in (TaskStatus.FAILED, TaskStatus.BLOCKED):
+        return False
+    step.status = TaskStatus.PENDING
+    plan.status = TaskStatus.PENDING
+    plan.completed_at = None
+    return True
 
 
 # ---------------------------------------------------------------------------
@@ -70,6 +87,8 @@ def execute_plan(
     engine: Any = None,
     max_steps_per_turn: int = DEFAULT_MAX_STEPS_PER_TURN,
     step_gate: Callable[[TaskStep, ToolCategory], bool] | None = None,
+    step_denial: Callable[[TaskStep, ToolCategory], ToolResult | None] | None = None,
+    step_runner: Callable[[TaskStep, list[ToolResult]], ToolResult | None] | None = None,
 ) -> TaskTrace:
     """Execute pending steps of a plan sequentially.
 
@@ -102,25 +121,62 @@ def execute_plan(
             plan.current_step_index += 1
             continue
 
+        if not step.tool_name:
+            # Reply-only step carried out in the reply itself; no tool runs and no receipt is fabricated.
+            step.status = TaskStatus.COMPLETED
+            step.completed_at = time.time()
+            trace.steps_executed += 1
+            trace.steps_succeeded += 1
+            steps_this_turn += 1
+            plan.current_step_index += 1
+            continue
+
         # Per-step authorization: gate each step against its own category so a
         # benign leading step cannot launder a risky trailing step past the
-        # autonomy arbiter.
-        if step_gate is not None:
-            step_cap = executor.registry.get(step.tool_name)
+        # autonomy arbiter. ``step_denial`` records why a refused step did not run.
+        step_cap = executor.registry.get(step.tool_name)
+        if step_denial is not None or step_gate is not None:
             step_category = (
                 step_cap.category if step_cap else ToolCategory.EXTERNAL_ACTION
             )
-            if not step_gate(step, step_category):
+            if step_denial is not None:
+                refusal_receipt = step_denial(step, step_category)
+                if refusal_receipt is not None:
+                    step.result = refusal_receipt
+                    step.completed_at = time.time()
+                    step.status = TaskStatus.BLOCKED
+                    plan.status = TaskStatus.BLOCKED
+                    trace.plan_outcome = TaskStatus.BLOCKED.value
+                    return trace
+            elif step_gate is not None and not step_gate(step, step_category):
                 step.status = TaskStatus.BLOCKED
                 plan.status = TaskStatus.BLOCKED
-                trace.plan_outcome = "blocked"
+                trace.plan_outcome = TaskStatus.BLOCKED.value
                 return trace
 
         # Execute step
         step.status = TaskStatus.IN_PROGRESS
         step.started_at = time.time()
 
-        result = executor.execute(step.tool_name, step.arguments)
+        schema = (step_cap.arg_schema or {}) if step_cap else {}
+        raw_req = schema.get("required")
+        if isinstance(raw_req, (list, tuple)):
+            required = tuple(raw_req)
+        else:
+            required = tuple(
+                k for k, v in schema.items()
+                if isinstance(v, dict) and v.get("required")
+            )
+        needs_selection = any(
+            req not in step.arguments or step.arguments.get(req) in (None, "")
+            for req in required
+        )
+        result: ToolResult | None = None
+        if needs_selection and step_runner is not None:
+            prior_results = [s.result for s in plan.steps if s.result is not None]
+            result = step_runner(step, prior_results)
+        if result is None:
+            result = executor.execute(step.tool_name, step.arguments)
         step.result = result
         step.completed_at = time.time()
 

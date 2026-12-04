@@ -329,6 +329,26 @@ class DetectedEmotion:
 # Appraisal
 # ---------------------------------------------------------------------------
 
+@dataclass(frozen=True)
+class PlanOffer:
+    """Multi-step work reported by the reading that cannot all be completed in one turn."""
+    plan_goal: str
+    plan_basis: str
+    basis_quote: str = ""
+    step_components: tuple[str, ...] = ()
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "step_components", tuple(str(cid) for cid in self.step_components if str(cid)))
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "plan_goal": self.plan_goal,
+            "plan_basis": self.plan_basis,
+            "basis_quote": self.basis_quote,
+            "step_components": list(self.step_components),
+        }
+
+
 @dataclass
 class AppraisalFrame:
     """Turn-level social appraisal inferred from the user's message.
@@ -382,6 +402,7 @@ class AppraisalFrame:
     lasting: tuple[tuple[str, str], ...] = ()
     about_self: bool = False                            # asks about the character's own past and development
     topics: tuple[str, ...] = ()                        # up to three spans of the message naming its subject
+    plan_offer: PlanOffer | None = None                 # multi-step work reported as exceeding one turn (non-research)
 
     def __post_init__(self) -> None:
         for field_name in (
@@ -395,7 +416,7 @@ class AppraisalFrame:
             setattr(self, field_name, max(0.0, min(1.0, value)))
 
     def to_dict(self, *, legacy: bool = False) -> dict[str, Any]:
-        return {
+        data: dict[str, Any] = {
             "speaker_role": self.speaker_role,
             "primary_target": self.primary_target,
             "social_move": self.social_move,
@@ -421,6 +442,9 @@ class AppraisalFrame:
             "about_self": self.about_self,
             "topics": list(self.topics),
         }
+        if not legacy and self.plan_offer is not None:
+            data["plan_offer"] = self.plan_offer.to_dict()
+        return data
 
 
 # ---------------------------------------------------------------------------
@@ -806,6 +830,7 @@ class TaskStatus(str, Enum):
     COMPLETED = "completed"
     FAILED = "failed"
     BLOCKED = "blocked"
+    DROPPED = "dropped"
 
 
 @dataclass
@@ -856,7 +881,7 @@ class TaskPlan:
 
     @property
     def is_terminal(self) -> bool:
-        return self.status in (TaskStatus.COMPLETED, TaskStatus.FAILED, TaskStatus.BLOCKED)
+        return self.status in (TaskStatus.COMPLETED, TaskStatus.FAILED, TaskStatus.BLOCKED, TaskStatus.DROPPED)
 
 
 @dataclass

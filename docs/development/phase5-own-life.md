@@ -181,8 +181,11 @@ All of it is in `pipeline/own_life.py`.
 activity needs. Its selected intention is what it may carry out, in an execution scope of purpose
 `self` (`core/grants.py`). Between chats, only a `pursue` intention of a decision of scope `self` with no request
 components opens that scope; inside a conversation (`willingness-1.9+`, [Round F1](round-f1-self-actions.md)),
-only a selected `act` intention carrying one concrete tool step opens a separate `self` scope for that
-exact tool and arguments alone. Conversational intentions still grant no tool, and a
+a selected `act` intention carrying one concrete tool step opens a separate `self` scope for that
+exact tool and arguments alone; and since `willingness-1.10` ([Round F2](round-f2-plans.md)),
+accepted plans sit on the same agenda (`plans` table in `own_life.db`), with `continue_plan`,
+`drop_plan`, and `start_plan` beside `nothing`, `rest`, `reflect`, `pursue`, and `contact` at
+wakes and as self-intent alternatives in chat. Conversational intentions still grant no tool, and a
 `contact` is a message, never a tool.
 
 **Its own tools.** Between chats the model proposes calls (`config/prompts/autonomous_intent.md`); inside a
@@ -413,20 +416,23 @@ writing to them cost more, and is itself something to act on.
 
 ## 6. Plans
 
-A plan is unfinished multi-step work that a committed decision started. Since sub-phase 1c nothing
-in a person's turn creates one, and a person can still ask a running plan to go on.
+A plan is unfinished multi-step work that a committed decision started (`origin_decision_id`). Since
+`willingness-1.10` ([Round F2](round-f2-plans.md)), a person's multi-step request that cannot all be
+carried out in one turn (`plan_offer`) becomes an accepted plan when `decide()` selects `accept_plan`,
+and the character can also give itself multi-step plans for its own interests (`start_plan`), proposed
+from state as data and driven by personality (`curiosity`, `patience`, `continuity`, `competence`)
+with no schedule or quota.
 
-Now the character can carry a plan on by its own choice. A running plan is on its agenda as a
-`pursue` option, priced and picked with its other intentions. If it picks it, the plan's next steps
-run under that decision's own scope, each step still gated by the owner's permission level. Then it
-tells the person, in a message of its own (section 2) that has the receipts. A plan with no
-originating decision is not on the agenda.
+Accepted plans sit in `LifeStore` (`plans` table in `own_life.db`), survive restarts and character
+archives, and are removed for a person by "Wipe memory" (`"plans"` in `_WIPE_STORES`). Both in chat
+(as self-intent alternatives alongside reading `continue`/`status`) and at wakes (`wake_options`),
+the character decides whether to carry a plan on (`continue_plan`), put it off, or drop it
+(`drop_plan`, paying `promise_price`). Between chats, person plans are gated by both
+`own_tool_permission` and `make_tool_decision`; self plans run under `own_tool_permission` only and
+feed two-lane grounded development. A plan with no originating decision is never on the agenda.
 
 Its own pursuits go on across wakes in the same way: each wake on a matter is given the receipts of
 the earlier ones.
-
-**What is not there.** Nothing turns a person's new multi-step request into a plan. Such a request
-still runs as separately granted components within the turn. See "Not done" below.
 
 ## 7. Matters left open with a person
 
@@ -486,9 +492,6 @@ field for field, with its own label (`tests/fixtures/decisions_willingness_1_4.j
 
 ## Not done
 
-- **A person's multi-step request does not become a plan.** The character can carry on a plan that
-  exists, by its own choice, and its own pursuits span wakes. But nothing creates a plan from a new
-  request: that needs the reading to report steps, which is a change to the reading contract.
 - **A matter left open is settled only by the character getting back to it**, or by fading. A later
   turn in which the person gets what was put off does not settle it.
 - **No live run.** The day-long run on the owner's backend is the owner's to start.

@@ -23,7 +23,7 @@ from core.character_vector import (
 )
 from core.memory.prompt_limits import MEMORY_PROMPT_LIMIT, RELATIONSHIP_DETAIL_LIMIT
 from core.types import LongTermEntry, PipelineContext, RelationshipContext, SemanticMemoryEntry
-from core.willingness import _HAS_SELF_ACTION, proposal_dict
+from core.willingness import _HAS_SELF_ACTION, INTENTION_OPENNESS_KINDS, proposal_dict
 from core.dignity import (
     CONTRACT_HEADER,
     CONTROLS_HEADER,
@@ -475,6 +475,8 @@ def build_system_prompt(ctx: PipelineContext) -> str:
         continuous_state = d.state.to_dict()
         continuous_state.pop("person_bonds", None)
         continuous_state.pop("standing_lies", None)
+        if research:
+            continuous_state.pop("unfinished_plan_load", None)
         concealed_subjects = (
             {} if research else _concealed_subjects_by_component(d, withheld_records)
         )
@@ -487,7 +489,7 @@ def build_system_prompt(ctx: PipelineContext) -> str:
                 d.selected_intention,
                 legacy=research or d.policy_version not in _HAS_SELF_ACTION,
             )
-            if not research and d.selected_intention.kind == "act":
+            if not research and d.selected_intention.kind in INTENTION_OPENNESS_KINDS:
                 selected_proj["openness"] = d.openness_of(d.selected_intention.id)
         expression = {
             "policy_version": d.policy_version, "turn_id": d.turn_id, "seed": d.seed,
@@ -1114,7 +1116,7 @@ class ResponseGenerator:
                 sel,
                 legacy=research or ctx.turn_decision.policy_version not in _HAS_SELF_ACTION,
             )
-            if not research and sel.kind == "act":
+            if not research and sel.kind in INTENTION_OPENNESS_KINDS:
                 sel_cur["openness"] = ctx.turn_decision.openness_of(sel.id)
             current["selected_intention"] = sel_cur
         # The reading's report of the message's language travels with the

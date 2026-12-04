@@ -39,7 +39,8 @@ def hold_unchecked_reply(decision: Any, tool_trace: Any = None) -> bool:
     if decision is not None:
         selected = getattr(decision, "selected_intention", None)
         if selected is not None and (
-            getattr(selected, "kind", "") == "act" or bool(getattr(selected, "tool_name", ""))
+            getattr(selected, "kind", "") in ("act", "continue_plan", "start_plan")
+            or bool(getattr(selected, "tool_name", ""))
         ):
             return True
         for choice in getattr(decision, "components", ()) or ():

@@ -217,9 +217,14 @@ def _option_targets_rel_key(option_id: Any, rel_key: str, person_matter_ids: set
     if text.startswith("own:contact:"):
         target, _, _ = text[len("own:contact:"):].partition("|")
         return _matches_rel_key(target, rel_key)
-    if text.startswith("own:pursue:"):
-        matter = text[len("own:pursue:"):]
-        return _ref_matches_rel_key(matter, rel_key) or matter in person_matter_ids
+    for prefix in ("own:pursue:", "own:continue_plan:", "own:drop_plan:"):
+        if text.startswith(prefix):
+            matter = text[len(prefix):]
+            return (
+                _ref_matches_rel_key(matter, rel_key)
+                or matter in person_matter_ids
+                or f"plan:{matter}" in person_matter_ids
+            )
     return False
 
 
@@ -352,6 +357,44 @@ def _scrub_wake_row(
                 if item.get("kind") == "backlog" and item.get("content"):
                     backlog_contents.add(str(item["content"]))
 
+    redacted_plan_ids: dict[str, str] = {}
+
+    def _register_plan_id(pid: str) -> str:
+        if pid in redacted_plan_ids:
+            return redacted_plan_ids[pid]
+        n = len(redacted_plan_ids) + 1
+        placeholder = REDACTED_PERSON if n == 1 else f"{REDACTED_PERSON}:{n}"
+        redacted_plan_ids[pid] = placeholder
+        person_matter_ids.add(pid)
+        person_matter_ids.add(f"plan:{pid}")
+        matter_id_map[pid] = placeholder
+        matter_id_map[f"plan:{pid}"] = f"plan:{placeholder}"
+        return placeholder
+
+    plan_records = record.get("plans")
+    if isinstance(plan_records, list):
+        for item in plan_records:
+            if not isinstance(item, dict):
+                continue
+            if _matches_rel_key(item.get("rel_key"), rel_key) or _matches_rel_key(item.get("session_key"), rel_key):
+                if item.get("session_key"):
+                    session_keys.add(str(item["session_key"]))
+                pid = str(item.get("id") or "")
+                if pid:
+                    _register_plan_id(pid)
+
+    plan_events = record.get("plan_events")
+    if isinstance(plan_events, list):
+        for ev in plan_events:
+            if not isinstance(ev, dict):
+                continue
+            if _matches_rel_key(ev.get("rel_key"), rel_key):
+                if ev.get("rel_key"):
+                    session_keys.add(str(ev["rel_key"]))
+                ev_pid = str(ev.get("plan_id") or "")
+                if ev_pid:
+                    _register_plan_id(ev_pid)
+
     def _collect_from_proposal(prop: Any) -> None:
         if not isinstance(prop, dict):
             return
@@ -375,6 +418,9 @@ def _scrub_wake_row(
                     if text.startswith(prefix):
                         session_keys.add(text[len(prefix):])
                         break
+                plan_id = str(prop.get("plan_id") or "")
+                if plan_id:
+                    _register_plan_id(plan_id)
 
     decision = record.get("decision")
     if isinstance(decision, dict):
@@ -419,11 +465,12 @@ def _scrub_wake_row(
             target, sep, rest = option_id[len("own:contact:"):].partition("|")
             if _matches_rel_key(target, rel_key) or target in session_keys:
                 return f"own:contact:{REDACTED_PERSON}{sep}{_rewrite_ref(rest) if rest else rest}"
-        if option_id.startswith("own:pursue:"):
-            matter = option_id[len("own:pursue:"):]
-            rewritten = _rewrite_ref(matter)
-            if rewritten != matter:
-                return f"own:pursue:{rewritten}"
+        for prefix in ("own:pursue:", "own:continue_plan:", "own:drop_plan:"):
+            if option_id.startswith(prefix):
+                matter = option_id[len(prefix):]
+                rewritten = _rewrite_ref(matter)
+                if rewritten != matter:
+                    return f"{prefix}{rewritten}"
         return option_id
 
     if isinstance(people, list):
@@ -446,6 +493,42 @@ def _scrub_wake_row(
                 if isinstance(item.get("refs"), list):
                     item["refs"] = [_rewrite_ref(str(r)) for r in item["refs"]]
 
+    if isinstance(plan_records, list):
+        for item in plan_records:
+            if not isinstance(item, dict):
+                continue
+            pid = str(item.get("id") or "")
+            if (
+                _matches_rel_key(item.get("rel_key"), rel_key)
+                or _matches_rel_key(item.get("session_key"), rel_key)
+                or pid in person_matter_ids
+            ):
+                if pid:
+                    item["id"] = _rewrite_ref(pid)
+                item["rel_key"] = REDACTED_PERSON
+                if item.get("session_key"):
+                    item["session_key"] = REDACTED_PERSON
+                item["goal"] = REDACTED_PERSON
+
+    if isinstance(plan_events, list):
+        for ev in plan_events:
+            if not isinstance(ev, dict):
+                continue
+            ev_pid = str(ev.get("plan_id") or "")
+            if (
+                (ev_pid and (ev_pid in person_matter_ids or f"plan:{ev_pid}" in person_matter_ids))
+                or _matches_rel_key(ev.get("rel_key"), rel_key)
+            ):
+                if ev_pid:
+                    ev["plan_id"] = _rewrite_ref(ev_pid)
+                for field in ("goal", "basis_quote", "description"):
+                    if ev.get(field):
+                        ev[field] = REDACTED_PERSON
+                if ev.get("chosen_instead"):
+                    ev["chosen_instead"] = _rewrite_option_id(str(ev["chosen_instead"]))
+                if ev.get("rel_key"):
+                    ev["rel_key"] = REDACTED_PERSON
+
     if isinstance(record.get("options"), list):
         for opt in record["options"]:
             if isinstance(opt, dict) and opt.get("id"):
@@ -458,10 +541,14 @@ def _scrub_wake_row(
         new_pid = _rewrite_option_id(pid)
         old_refs = [str(r) for r in (prop.get("evidence_refs") or ())]
         new_refs = [_rewrite_ref(r) for r in old_refs]
-        if new_pid != pid:
+        raw_plan_id = str(prop.get("plan_id") or "")
+        new_plan_id = _rewrite_ref(raw_plan_id) if raw_plan_id else ""
+        if new_pid != pid or new_plan_id != raw_plan_id:
             prop["id"] = new_pid
             prop["content"] = REDACTED_PERSON
             prop["evidence_refs"] = new_refs
+            if raw_plan_id:
+                prop["plan_id"] = new_plan_id
             return True
         if new_refs != old_refs:
             prop["evidence_refs"] = new_refs
@@ -517,7 +604,7 @@ def _scrub_wake_row(
 
     def _scrub_text_tokens(text: str) -> str:
         updated = text
-        tokens = set(session_keys)
+        tokens = set(session_keys) | set(redacted_plan_ids.keys())
         if rel_key:
             tokens.add(rel_key)
         if backlog_contents:

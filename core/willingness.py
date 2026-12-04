@@ -37,21 +37,34 @@ import math
 import random
 from typing import Any
 
-POLICY_VERSION = "willingness-1.9"
+POLICY_VERSION = "willingness-1.10"
 # Research mode stays on the policy in force before round E (single-turn openness,
 # earlier openness prices, v2 relationship state without scrutiny).
 RESEARCH_POLICY_VERSION = "willingness-1.6"
 # Policies whose records keep the draw and the fields of own intentions, those that chose
 # openness, those that price openness per component without an honesty wall, those that
-# price standing lies, and those whose intentions may carry a concrete tool step.
+# price standing lies, those whose intentions may carry a concrete tool step, and those
+# that carry multi-step plans (taking on, continuing, dropping, and starting plans).
 # A record is written, and run again, as its own policy wrote it.
-_KEEPS_DRAW = ("willingness-1.4", "willingness-1.5", "willingness-1.6", "willingness-1.7", "willingness-1.8", POLICY_VERSION)
-_CHOSE_OPENNESS = ("willingness-1.5", "willingness-1.6", "willingness-1.7", "willingness-1.8", POLICY_VERSION)
-_PER_PART_OPENNESS = ("willingness-1.7", "willingness-1.8", POLICY_VERSION)
-_HAS_SELF_PRESERVATION = ("willingness-1.7", "willingness-1.8", POLICY_VERSION)
-_HAS_STANDING_LIES = ("willingness-1.8", POLICY_VERSION)
-_HAS_SELF_ACTION = (POLICY_VERSION,)
+_KEEPS_DRAW = (
+    "willingness-1.4", "willingness-1.5", "willingness-1.6",
+    "willingness-1.7", "willingness-1.8", "willingness-1.9", POLICY_VERSION,
+)
+_CHOSE_OPENNESS = (
+    "willingness-1.5", "willingness-1.6", "willingness-1.7",
+    "willingness-1.8", "willingness-1.9", POLICY_VERSION,
+)
+_PER_PART_OPENNESS = ("willingness-1.7", "willingness-1.8", "willingness-1.9", POLICY_VERSION)
+_HAS_SELF_PRESERVATION = ("willingness-1.7", "willingness-1.8", "willingness-1.9", POLICY_VERSION)
+_HAS_STANDING_LIES = ("willingness-1.8", "willingness-1.9", POLICY_VERSION)
+_HAS_SELF_ACTION = ("willingness-1.9", POLICY_VERSION)
+_HAS_PLANS = (POLICY_VERSION,)
 _V19_PROPOSAL_FIELDS = ("tool_name", "tool_arguments", "risk", "disclosure_cost")
+_V110_PROPOSAL_FIELDS = (
+    "plan_id", "plan_steps", "plan_tools", "plan_step_count", "plan_total_effort",
+    "plan_progress", "plan_bond", "plan_resentment", "plan_for_person",
+    "plan_accepted", "plan_stalled", "plan_absence_hours", "plan_turn_carry",
+)
 # The label a turn's seed is derived from. It is not the policy version: a seeded decision
 # keeps the numbers it drew before openness was added, so earlier tables can be reproduced.
 SEED_LABEL = "willingness-1.4"
@@ -91,8 +104,13 @@ OWN_SUBJECT = ("pursue", "share", "redirect")
 # Every kind of intention. ``reflect`` and ``contact`` exist only in a wake of the character's
 # own life; ``withhold`` (say nothing to this person now), ``leave`` (end this conversation)
 # and ``act`` (one concrete tool step of its own, willingness-1.9+) exist in a person's turn.
+# ``accept_plan``, ``continue_plan``, ``drop_plan`` and ``start_plan`` (willingness-1.10+)
+# carry multi-step plans across turns and wakes.
+PLAN_INTENTIONS = ("accept_plan", "continue_plan", "drop_plan", "start_plan")
+INTENTION_OPENNESS_KINDS = ("act", "continue_plan", "drop_plan", "start_plan")
+_ACT_ONLY_KINDS = ("act",)
 INTENTIONS = ("pursue", "share", "disagree", "decline", "defer", "redirect", "close", "rest",
-              "reflect", "contact", "withhold", "leave", "act")
+              "reflect", "contact", "withhold", "leave", "act", *PLAN_INTENTIONS)
 # Intentions that say nothing: no conversational act is realised or rewarded.
 UNSPOKEN = ("rest", "withhold")
 # What turning away from a person costs, whatever is felt: a fixed part, a part by patience,
@@ -366,8 +384,9 @@ class SelfProposal:
     When ``kind == "act"`` (``willingness-1.9+``), the proposal carries one
     concrete tool step (``tool_name`` and ``tool_arguments``) and its registry
     ``risk``; selecting it covers that step alone in its own ``self`` scope,
-    gated by the single own-tool permission table. No other intention grants
-    a tool.
+    gated by the single own-tool permission table. When ``kind`` is one of
+    ``PLAN_INTENTIONS`` (``willingness-1.10+``), ``plan_*`` fields carry the
+    plan's structure, progress, relationship terms and allowed step tools.
     """
     id: str
     kind: str
@@ -384,6 +403,19 @@ class SelfProposal:
     tool_arguments: tuple[tuple[str, Any], ...] = ()
     risk: float = 0.0
     disclosure_cost: float = 0.0
+    plan_id: str = ""
+    plan_steps: tuple[str, ...] = ()
+    plan_tools: tuple[str, ...] = ()
+    plan_step_count: int = 0
+    plan_total_effort: float = 0.0
+    plan_progress: float = 0.0
+    plan_bond: float = 0.0
+    plan_resentment: float = 0.0
+    plan_for_person: bool = False
+    plan_accepted: bool = False
+    plan_stalled: bool = False
+    plan_absence_hours: float = 0.0
+    plan_turn_carry: int = 0
 
     def __post_init__(self):
         if self.kind not in INTENTIONS:
@@ -404,13 +436,33 @@ class SelfProposal:
             raise ValueError("Only an action intention may carry a tool step")
         if self.kind == "act" and not self.tool_name.strip():
             raise ValueError("An action intention needs a tool name")
-        for name in ("evidence_refs", "instead_of"):
+        for name in ("evidence_refs", "instead_of", "plan_steps", "plan_tools"):
             object.__setattr__(self, name, tuple(getattr(self, name)))
             if any(not isinstance(v, str) or not v for v in getattr(self, name)):
                 raise ValueError("Intention references must be nonempty strings")
         if not self.evidence_refs:
             raise ValueError("An intention must have retained grounds")
-        for name in ("character_value", "effort", "character_cost", "urgency", "uncertainty", "risk", "disclosure_cost"):
+        if not isinstance(self.plan_id, str):
+            raise ValueError("Plan id must be a string")
+        if self.kind not in PLAN_INTENTIONS:
+            if (self.plan_id or self.plan_steps or self.plan_tools or self.plan_step_count
+                    or self.plan_total_effort or self.plan_progress or self.plan_bond
+                    or self.plan_resentment or self.plan_for_person or self.plan_accepted
+                    or self.plan_stalled or self.plan_absence_hours or self.plan_turn_carry):
+                raise ValueError("Only plan intentions may carry plan fields")
+        if isinstance(self.plan_step_count, bool) or self.plan_step_count < 0:
+            raise ValueError("Invalid intention plan_step_count")
+        if isinstance(self.plan_turn_carry, bool) or self.plan_turn_carry < 0:
+            raise ValueError("Invalid intention plan_turn_carry")
+        for name in ("plan_total_effort", "plan_resentment"):
+            value = getattr(self, name)
+            if isinstance(value, bool) or not math.isfinite(value) or not 0 <= value <= 10:
+                raise ValueError(f"Invalid intention {name}")
+        if (isinstance(self.plan_absence_hours, bool)
+                or not math.isfinite(self.plan_absence_hours) or self.plan_absence_hours < 0):
+            raise ValueError("Invalid intention plan_absence_hours")
+        for name in ("character_value", "effort", "character_cost", "urgency", "uncertainty",
+                     "risk", "disclosure_cost", "plan_progress", "plan_bond"):
             value = getattr(self, name)
             if isinstance(value, bool) or not math.isfinite(value) or not 0 <= value <= 1:
                 raise ValueError(f"Invalid intention {name}")
@@ -420,7 +472,7 @@ def proposal_dict(proposal: SelfProposal, *, legacy: bool = False) -> dict[str, 
     """Serialize a proposal; ``legacy`` keeps the pre-1.9 shape (for research and replay)."""
     data = asdict(proposal)
     if legacy:
-        for key in _V19_PROPOSAL_FIELDS:
+        for key in (*_V19_PROPOSAL_FIELDS, *_V110_PROPOSAL_FIELDS):
             data.pop(key, None)
     return data
 
@@ -597,6 +649,18 @@ def noise_bound(spontaneity: float, arousal: float) -> float:
     return NOISE_SPAN * unit(spontaneity) * (0.5 + unit(arousal))
 
 
+def needs_intention_openness(
+    proposals: tuple[SelfProposal, ...] | list[SelfProposal],
+    policy_version: str = POLICY_VERSION,
+) -> bool:
+    """Whether ``proposals`` includes an intention that carries its own openness draw."""
+    if policy_version in _HAS_PLANS:
+        return any(prop.kind in INTENTION_OPENNESS_KINDS for prop in proposals)
+    if policy_version in _HAS_SELF_ACTION:
+        return any(prop.kind in _ACT_ONLY_KINDS for prop in proposals)
+    return False
+
+
 def draw_size(components: int, proposals: int = 0, *, policy_version: str = POLICY_VERSION,
               has_action: bool = False) -> int:
     """How many numbers one decision's draw holds: stance acts, components, own intentions, then openness.
@@ -646,6 +710,10 @@ class DecisionState:
     # ``(component_id, age_hours)`` for each part touching an active (unexposed)
     # lie told to this person. Never a count; omitted from to_dict() when empty.
     standing_lies: tuple[tuple[str, float], ...] = ()
+    # Continuous weight [0, 1] of unfinished plans already on the character's agenda
+    # (willingness-1.10+); makes starting or taking on another plan less attractive
+    # through state rather than a hard cap. Omitted from to_dict() when 0.
+    unfinished_plan_load: float = 0.0
 
     def __post_init__(self):
         object.__setattr__(self, "history_refs", tuple(self.history_refs))
@@ -672,6 +740,8 @@ class DecisionState:
         for name in ("commitment_refs", "opportunity_refs", "person_bonds", "standing_lies"):
             if not result[name]:
                 del result[name]
+        if not result.get("unfinished_plan_load"):
+            result.pop("unfinished_plan_load", None)
         return result
 
 
@@ -836,6 +906,15 @@ class TurnDecision:
                         item.pop(key, None)
             if isinstance(result.get("selected_intention"), dict):
                 for key in _V19_PROPOSAL_FIELDS:
+                    result["selected_intention"].pop(key, None)
+        if self.policy_version not in _HAS_PLANS:
+            result["state"].pop("unfinished_plan_load", None)
+            for item in result.get("proposals") or ():
+                if isinstance(item, dict):
+                    for key in _V110_PROPOSAL_FIELDS:
+                        item.pop(key, None)
+            if isinstance(result.get("selected_intention"), dict):
+                for key in _V110_PROPOSAL_FIELDS:
                     result["selected_intention"].pop(key, None)
         # Historical frozen decisions must round-trip byte-for-field without
         # inventing development that was absent from their recorded inputs.
@@ -1016,6 +1095,75 @@ def _component_terms(c: RequestComponent, p: Personality, s: DecisionState,
     )
 
 
+def plan_duty(p: Personality) -> float:
+    """Sense of duty built strictly from existing personality settings (no new trait):
+    loyalty (0.40), honesty (0.30), continuity drive (0.15), competence drive (0.15)."""
+    continuity = unit(max(0.0, p.value("self:drives:continuity")))
+    competence = unit(max(0.0, p.value("self:drives:competence")))
+    return unit(0.40 * p.value("loyalty") + 0.30 * p.value("honesty")
+                + 0.15 * continuity + 0.15 * competence)
+
+
+def plan_persistence(p: Personality) -> float:
+    """Persistence built strictly from existing personality settings (no new trait):
+    patience (0.40), continuity drive (0.30), competence drive (0.30)."""
+    continuity = unit(max(0.0, p.value("self:drives:continuity")))
+    competence = unit(max(0.0, p.value("self:drives:competence")))
+    return unit(0.40 * p.patience + 0.30 * continuity + 0.30 * competence)
+
+
+def plan_drive(p: Personality) -> float:
+    """Drive to initiate multi-step plans of its own from curiosity and persistence."""
+    curiosity_drive = unit(max(0.0, p.value("self:drives:curiosity")))
+    curiosity_term = 0.50 * curiosity_drive + 0.50 * p.curiosity
+    return unit(0.50 * curiosity_term + 0.50 * plan_persistence(p))
+
+
+def plan_bond(trust: float, bonding: float, affinity: float = 0.0) -> float:
+    """Bond to the person a plan is for, in [0, 1]."""
+    return unit(0.50 * (unit(trust) + unit(bonding)) + 0.30 * max(0.0, affinity))
+
+
+# Price of dropping a plan that the character already agreed to take on.
+# Built strictly from existing settings (loyalty, honesty, patience, continuity drive,
+# competence drive), the bond to the person it promised, and how far along the plan is.
+# Zero if the plan was never accepted.
+#
+# Person plan:
+#   2.00 * (0.25 + 0.75 * duty) * (0.45 + 0.55 * persistence)
+#        * (0.35 + 0.65 * bond) * (0.60 + 0.80 * progress)
+# Own plan:
+#   0.90 * (0.30 + 0.70 * persistence) * (0.50 + 0.50 * continuity)
+#        * (0.50 + 0.75 * progress)
+#
+# Plain numbers (person plan, half-done = progress 0.5):
+#   - Loyal, honest, patient character (loyalty=0.90, honesty=0.90, patience=0.85,
+#     continuity=0.80, competence=0.80 -> duty=0.87, persistence=0.82) for a close
+#     person (bond=0.85): pays 1.468 utility units to drop (0.881 at 0% done, 2.055 at 100%).
+#   - Impatient, low-loyalty character (loyalty=0.15, honesty=0.40, patience=0.20,
+#     continuity=0.25, competence=0.30 -> duty=0.2625, persistence=0.245) for a stranger
+#     (bond=0.10): pays 0.217 utility units to drop (0.130 at 0% done, 0.304 at 100%).
+def promise_price(
+    p: Personality,
+    bond: float,
+    progress: float,
+    *,
+    accepted: bool = True,
+    for_person: bool = True,
+) -> float:
+    """What dropping an accepted plan costs in utility units. Zero if never accepted."""
+    if not accepted:
+        return 0.0
+    prog = unit(progress)
+    pers = plan_persistence(p)
+    if not for_person:
+        continuity = unit(max(0.0, p.value("self:drives:continuity")))
+        return 0.90 * (0.30 + 0.70 * pers) * (0.50 + 0.50 * continuity) * (0.50 + 0.75 * prog)
+    duty = plan_duty(p)
+    b = unit(bond)
+    return 2.00 * (0.25 + 0.75 * duty) * (0.45 + 0.55 * pers) * (0.35 + 0.65 * b) * (0.60 + 0.80 * prog)
+
+
 def proposal_terms(proposal: SelfProposal, personality: Personality, state: DecisionState) -> tuple[tuple[str, float], ...]:
     """Same resource price as user work, without social-service benefits.
 
@@ -1023,7 +1171,102 @@ def proposal_terms(proposal: SelfProposal, personality: Personality, state: Deci
     Its forgone alternative is accounted for by joint optimization. An action
     proposal also pays the risk carried by its tool kind, scaled by the
     character's caution drive (``self:drives:caution``) rather than autonomy.
+    Plan proposals (``willingness-1.10+``) price plan commitment, continuation,
+    dropping against :func:`promise_price`, and self-plan initiative without
+    changing the price of any non-plan option.
     """
+    if proposal.kind == "accept_plan":
+        extra_steps = max(0, proposal.plan_step_count - 1)
+        tot_eff = max(0.0, proposal.plan_total_effort)
+        pers = plan_persistence(personality)
+        duty = plan_duty(personality)
+        terms: tuple[tuple[str, float], ...] = (
+            ("plan_follow_through", 0.22 * (0.5 * duty + 0.5 * pers) * min(1.0, extra_steps / 4.0)),
+            ("plan_length", -0.18 * extra_steps * (0.55 + 0.65 * (1.0 - personality.patience))),
+            ("plan_effort", -0.22 * tot_eff * (0.45 + 0.75 * (1.0 - personality.patience)) / (state.energy + 0.25)),
+            ("unfinished_plans", -0.85 * state.unfinished_plan_load),
+        )
+        if proposal.character_cost > 0.0:
+            terms += (("character_cost", -proposal.character_cost),)
+        return terms
+    if proposal.kind == "continue_plan":
+        caution = unit(max(0.0, personality.value("self:drives:caution")))
+        pers = plan_persistence(personality)
+        prog = unit(proposal.plan_progress)
+        if proposal.plan_for_person:
+            duty = plan_duty(personality)
+            b = unit(proposal.plan_bond)
+            resent = max(0.0, proposal.plan_resentment)
+            fresh = 0.55 + 0.45 * math.exp(-max(0.0, proposal.plan_absence_hours) / 72.0)
+            pull = (1.65 * (0.30 + 0.50 * duty + 0.20 * pers) * (0.35 + 0.65 * b)
+                    * (0.75 + 0.50 * prog) * fresh)
+            return (
+                ("plan_pull", pull),
+                ("character_benefit", 1.3 * proposal.character_value + proposal.urgency),
+                ("character_cost", -proposal.character_cost),
+                ("effort", -proposal.effort * (0.35 + 1.0 - personality.patience) / (state.energy + 0.15)),
+                ("uncertainty", -proposal.uncertainty * (1.0 - 0.5 * state.certainty)
+                 * (0.3 + 0.6 * personality.value("honesty"))),
+                ("interaction_cost", -resent * (0.45 + proposal.effort) * (0.70 + 0.60 * state.arousal)),
+                ("risk", -proposal.risk * (0.2 + 0.8 * caution)),
+            )
+        pull = 0.65 * pers * (0.60 + 0.80 * prog) * (0.35 + 0.65 * proposal.character_value)
+        return (
+            ("plan_pull", pull),
+            ("character_benefit", 1.3 * proposal.character_value + proposal.urgency),
+            ("character_cost", -proposal.character_cost),
+            ("effort", -proposal.effort * (0.35 + 1.0 - personality.patience) / (state.energy + 0.15)),
+            ("uncertainty", -proposal.uncertainty * (1.0 - 0.5 * state.certainty)
+             * (0.3 + 0.6 * personality.value("honesty"))),
+            ("risk", -proposal.risk * (0.2 + 0.8 * caution)),
+        )
+    if proposal.kind == "drop_plan":
+        p_price = promise_price(
+            personality, proposal.plan_bond, proposal.plan_progress,
+            accepted=proposal.plan_accepted, for_person=proposal.plan_for_person,
+        )
+        resent = max(0.0, proposal.plan_resentment) if proposal.plan_for_person else 0.0
+        absence_relief = (
+            0.48 * (1.0 - math.exp(-max(0.0, proposal.plan_absence_hours) / 120.0))
+            * (0.35 + 0.65 * min(1.0, max(0.0, proposal.plan_total_effort)))
+            if proposal.plan_for_person else 0.0
+        )
+        stalled_relief = (
+            (0.35 + 0.35 * (1.0 - plan_persistence(personality))) if proposal.plan_stalled else 0.0
+        )
+        caution = unit(max(0.0, personality.value("self:drives:caution")))
+        risk_relief = 0.40 * proposal.risk * (0.2 + 0.8 * caution)
+        load_relief = 0.25 * state.unfinished_plan_load * min(1.0, max(0.0, proposal.plan_total_effort))
+        waning_interest = (
+            0.55 * max(0.0, 0.5 - proposal.character_value) if not proposal.plan_for_person else 0.0
+        )
+        return (
+            ("promise_price", -p_price),
+            ("resentment_relief", 0.75 * resent),
+            ("absence_relief", absence_relief),
+            ("stalled_relief", stalled_relief),
+            ("risk_relief", risk_relief),
+            ("load_relief", load_relief),
+            ("waning_interest", waning_interest),
+            ("character_cost", -proposal.character_cost),
+        )
+    if proposal.kind == "start_plan":
+        drive = plan_drive(personality)
+        k = max(2, proposal.plan_step_count)
+        tot_eff = max(proposal.effort, proposal.plan_total_effort)
+        caution = unit(max(0.0, personality.value("self:drives:caution")))
+        initiative = 2.00 * proposal.character_value * (0.10 + 1.90 * drive)
+        overhead = -(0.62 + 0.10 * k + 0.24 * tot_eff) * (0.70 + 0.45 * (1.0 - personality.patience))
+        return (
+            ("plan_initiative", initiative),
+            ("plan_overhead", overhead),
+            ("character_cost", -proposal.character_cost),
+            ("effort", -proposal.effort * (0.35 + 1.0 - personality.patience) / (state.energy + 0.15)),
+            ("uncertainty", -proposal.uncertainty * (1.0 - 0.5 * state.certainty)
+             * (0.3 + 0.6 * personality.value("honesty"))),
+            ("risk", -proposal.risk * (0.2 + 0.8 * caution)),
+            ("unfinished_plans", -0.85 * state.unfinished_plan_load),
+        )
     terms = (
         ("character_benefit", 1.3 * proposal.character_value + proposal.urgency),
         ("character_cost", -proposal.character_cost),
@@ -1391,10 +1634,11 @@ def _action_part_openness(
     noise: float,
     silent: bool,
 ) -> PartOpenness:
-    """Per-part openness choice for a selected in-conversation own action (open or hold_back only)."""
+    """Per-part openness choice for a selected in-conversation action or plan move (open or hold_back only)."""
     action_comp = RequestComponent(
         selected.id, selected.content, kind="task",
         requested_tool=selected.tool_name,
+        capability_requirements=selected.plan_tools if not selected.tool_name else (),
         disclosure_cost=selected.disclosure_cost,
     )
     action_perception = replace(perception, personal_significance=1.0)
@@ -1467,6 +1711,11 @@ def decide(
         raise ValueError("Too many or duplicate conversational proposals")
     if any(not set(p.instead_of).issubset({c.id for c in components}) for p in proposals):
         raise ValueError("An alternative must reference current request components")
+    comp_ids = {c.id for c in components}
+    for prop in proposals:
+        if prop.kind == "accept_plan":
+            if not prop.plan_steps or not set(prop.plan_steps).issubset(comp_ids):
+                raise ValueError("An accept_plan proposal must reference current request components")
     p, s, r = personality, state, relationship
     # A moment of the character's own: nobody is being spoken to.
     wake = scope == "self" and not components
@@ -1488,7 +1737,7 @@ def decide(
         effective_version = policy_version
     seed = turn_seed(character_seed, relationship_id, turn_id)
     base_size = STANCE_ACTS + len(components) + len(proposals)
-    has_action = any(prop.kind == "act" for prop in proposals)
+    has_action = needs_intention_openness(proposals, effective_version)
     size = draw_size(len(components), len(proposals), policy_version=effective_version, has_action=has_action)
     per_part = with_openness and effective_version in _PER_PART_OPENNESS
     if draw is None:
@@ -1530,6 +1779,13 @@ def decide(
     floor = -(FLOOR_PRICE * reluctance * (1 - perception.affiliation ** 2 + closing) + ASKED_PRICE * kindness * asked)
     allocations = []
     own_terms = {p.id: proposal_terms(p, personality, state) for p in proposals}
+    # Leading steps that this turn can carry out on its own remain grantable without
+    # taking the plan on; only trailing steps beyond what this turn carries require accept_plan.
+    plan_deferred_all = frozenset(
+        cid
+        for prop in proposals if prop.kind == "accept_plan"
+        for cid in prop.plan_steps[max(1, prop.plan_turn_carry):]
+    )
     for grants, intention in itertools.product(itertools.product((False, True), repeat=len(components)), (None, *proposals)):
         if any(g and not c.feasible for g, c in zip(grants, components)):
             continue
@@ -1537,9 +1793,20 @@ def decide(
             continue
         if intention and intention.kind in UNSPOKEN and any(grants):
             continue
-        effort = sum(c.effort for g, c in zip(grants, components) if g)
+        deferred_for_intention: frozenset[str] = frozenset()
+        if intention and intention.kind == "accept_plan":
+            granted_ids = {c.id for g, c in zip(grants, components) if g}
+            if not set(intention.plan_steps).issubset(granted_ids):
+                continue
+            deferred_for_intention = frozenset(intention.plan_steps[intention.plan_turn_carry:])
+        elif plan_deferred_all and any(g and c.id in plan_deferred_all for g, c in zip(grants, components)):
+            continue
+        effort = sum(
+            c.effort for g, c in zip(grants, components)
+            if g and c.id not in deferred_for_intention
+        )
         effort += intention.effort if intention else 0.0
-        if intention and intention.kind != "rest" and effort > s.energy:
+        if intention and intention.kind not in ("rest", "drop_plan") and effort > s.energy:
             continue  # No simultaneous pursuit when the allocation consumes available attention.
         urgency = sum(c.user_urgency for g, c in zip(grants, components) if g)
         benefit = sum(c.user_value for g, c in zip(grants, components) if g)
@@ -1639,8 +1906,9 @@ def decide(
                 ),
                 draw=part_draw,
             ))
+        openness_kinds = INTENTION_OPENNESS_KINDS if effective_version in _HAS_PLANS else ("act",)
         if (effective_version in _HAS_SELF_ACTION and selected is not None
-                and selected.kind == "act" and not wake):
+                and selected.kind in openness_kinds and not wake):
             part_list.append(_action_part_openness(
                 selected, p, s, r, perception, open_tail, len(components), noise, silent,
             ))

@@ -506,6 +506,7 @@ the older paragraphs (value effects, apologies, tone) are as they were, and the 
 | `topics` | The relationship topic under which memory is looked up and filed |
 | `lasting` | The preference and decision records memory keeps for the turn (`core/memory/semantic.py::derive_semantic_entries`) |
 | `self_proposals` (only when requested): all seven fields | `core/self_intent.py::conversation_proposals` |
+| `plan_offer` (`willingness-1.10`, non-research): `[{plan_goal, plan_basis, basis_quote, step_components}]` | `core/self_intent.py::conversation_plan_proposals`, `core/willingness.py::decide` (`accept_plan`), and `pipeline/core.py::_execute_accepted_plan`; `basis_quote` must quote the message verbatim (`backs_claim`), otherwise rejected/withdrawn (`reading:plan_offer_unquoted`). Empty list unless a multi-step offer applies; ignored in research mode |
 
 **No longer asked for**
 

@@ -49,8 +49,10 @@
   "execute"
  ],
  "core/grants.py::execution_denial": [
+  "continue_plan",
   "independent",
-  "self."
+  "self.",
+  "start_plan"
  ],
  "core/grants.py::execution_scope": [
   "independent",
@@ -131,6 +133,11 @@
   "active",
   "plan:"
  ],
+ "core/self_intent.py::conversation_plan_proposals": [
+  "person",
+  "plan:",
+  "self:interests:"
+ ],
  "core/self_intent.py::conversation_proposals": [
   "goals",
   "interests",
@@ -164,9 +171,14 @@
  "core/self_intent.py::propose_conversation_action": [
   "action",
   "anyOf",
+  "goal",
+  "interest_ref",
+  "maxItems",
+  "minItems",
   "motive_kind",
   "motive_ref",
   "null",
+  "steps",
   "tool_name"
  ],
  "core/study_record.py::_openness_parts": [
@@ -254,11 +266,13 @@
  ],
  "core/task_planning.py": [
   "[BLOCK]",
+  "[DROP]",
   "[FAIL]",
   "[done]"
  ],
  "core/task_planning.py::summarize_plan_status": [
   "[BLOCK]",
+  "[DROP]",
   "[FAIL]",
   "[done]"
  ],
@@ -355,11 +369,14 @@
   "mislead"
  ],
  "core/willingness.py::decide": [
+  "accept_plan",
   "act",
   "assertiveness",
   "bluntness",
   "calm",
+  "continue_plan",
   "curiosity",
+  "drop_plan",
   "forgiveness",
   "hold_back",
   "listener_room",
@@ -367,10 +384,18 @@
   "open",
   "patience",
   "pride",
+  "start_plan",
   "taking_the_floor",
   "willingness-1.7",
   "willingness-1.8",
+  "willingness-1.9",
   "withhold"
+ ],
+ "core/willingness.py::needs_intention_openness": [
+  "act",
+  "continue_plan",
+  "drop_plan",
+  "start_plan"
  ],
  "core/willingness.py::openness_terms": [
   "checkability",
@@ -391,7 +416,26 @@
   "survival"
  ],
  "core/willingness.py::proposal_terms": [
-  "character_benefit"
+  "absence_relief",
+  "accept_plan",
+  "character_benefit",
+  "continue_plan",
+  "drop_plan",
+  "interaction_cost",
+  "load_relief",
+  "plan_effort",
+  "plan_follow_through",
+  "plan_initiative",
+  "plan_length",
+  "plan_overhead",
+  "plan_pull",
+  "promise_price",
+  "resentment_relief",
+  "risk_relief",
+  "stalled_relief",
+  "start_plan",
+  "unfinished_plans",
+  "waning_interest"
  ],
  "openrook_tools/executor.py::ToolExecutor.execute": [
   "fs.",
@@ -430,6 +474,9 @@
   "success",
   "tool_name"
  ],
+ "pipeline/core.py::CognitivePipeline._accepted_plan_step_ids": [
+  "accept_plan"
+ ],
  "pipeline/core.py::CognitivePipeline._build_context": [
   "autonomy_level",
   "decision",
@@ -440,10 +487,24 @@
  "pipeline/core.py::CognitivePipeline._classify_event_via_rules": [
   "model"
  ],
+ "pipeline/core.py::CognitivePipeline._collect_plan_step_events": [
+  "completed",
+  "draw",
+  "entry_id",
+  "plan_id",
+  "prices",
+  "receipt",
+  "step_id",
+  "steps_done",
+  "steps_total",
+  "tool_name",
+  "turn_id"
+ ],
  "pipeline/core.py::CognitivePipeline._commit_turn_decision": [
   "act",
   "committed_before_execution",
   "decision",
+  "goal",
   "input",
   "stage"
  ],
@@ -476,6 +537,16 @@
   "active",
   "priority",
   "status"
+ ],
+ "pipeline/core.py::CognitivePipeline._record_deferred_chat_plans": [
+  "at",
+  "chat",
+  "chosen_instead",
+  "deferred",
+  "entry_id",
+  "goal",
+  "plan_id",
+  "turn_id"
  ],
  "pipeline/core.py::CognitivePipeline._record_live_development": [
   "backend_failure",
@@ -530,6 +601,7 @@
   "path",
   "priority",
   "proposed",
+  "proposed_plan",
   "question:",
   "rationale",
   "reading",
@@ -546,21 +618,49 @@
   "tool_selection",
   "undertaken"
  ],
+ "pipeline/core.py::CognitivePipeline._run_deliberation_own_moves": [
+  "accept_plan",
+  "at",
+  "basis",
+  "chat",
+  "continue_plan",
+  "declined",
+  "draw",
+  "drop_plan",
+  "entry_id",
+  "goal",
+  "interest_key",
+  "offered",
+  "partial_grants",
+  "plan_id",
+  "prices",
+  "proposed",
+  "start_plan",
+  "steps_total",
+  "turn_id",
+  "utility"
+ ],
  "pipeline/core.py::CognitivePipeline._run_tool_stage": [
   "execute"
+ ],
+ "pipeline/core.py::CognitivePipeline._save_plan_record": [
+  "person"
  ],
  "pipeline/core.py::CognitivePipeline._stage_post_process": [
   "act",
   "backend_failure",
   "content",
+  "continue_plan",
   "delivered",
   "delivered_uncertain",
   "expression_failure",
   "nothing_read",
+  "own_plan",
   "read",
   "response_delivered",
   "self_action",
-  "skipped"
+  "skipped",
+  "start_plan"
  ],
  "pipeline/core.py::CognitivePipeline._study_begin": [
   "available",
@@ -581,6 +681,7 @@
   "topic"
  ],
  "pipeline/own_life.py::OwnLifeMixin._note_open_matters": [
+  "accept_plan",
   "component",
   "created_at",
   "delivered",

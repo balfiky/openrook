@@ -281,12 +281,15 @@ turn matches the user's text against wording. All of that code is deleted from t
     A granted continuation carries the plan on and covers the plan's own tools; a granted
     status question gives the writer how the plan stands. Neither replaces another component.
 
-    **Plans are not created in a user turn.** A multi-step request runs as separately granted
-    components within the turn, each with the receipts of the ones before it, and `continue` /
-    `status` apply to a plan that is already running. Between turns a running plan is on the
-    character's agenda: it may carry it on by its own choice, priced and picked with its other
-    intentions, and then tells the person ([its own life](phase5-own-life.md), section 6).
-    Nothing yet turns a new request into a plan.
+    **Multi-step plan offers (`willingness-1.10`, [Round F2](round-f2-plans.md)).** Outside
+    research mode, when ordered task components cannot all be carried out in this turn
+    (`exceeds_turn`, `depends_on_later_event`, or `requested_over_time`, quoted verbatim in
+    `plan_offer.basis_quote`), the reading reports `plan_offer` and `core/willingness.py` prices
+    taking on the plan (`accept_plan`) alongside declining or doing only what this turn carries.
+    An accepted plan carries `origin_decision_id = decision.turn_id`, is persisted in
+    `runtime/own_life.py::LifeStore` (`plans` table), and sits on the character's agenda for both
+    later chat turns (`continue_plan`/`drop_plan` or reading `continue`/`status`) and wakes. An
+    unread message creates no plan. In research mode no plan offer is read or created.
 
     **What is checked when a restored plan is carried on**, and what is not:
     - The plan must have been started by a committed decision (`origin_decision_id`), the rule
@@ -417,10 +420,12 @@ remove it when the file is free:
 
 ## What changed in behaviour, stated plainly
 
-- **Multi-step requests are the reading's ordered task components.** Each is granted on its
-  own and carried out in order in the same turn. The plan state machine is kept (`TaskPlan`,
-  `execute_plan`, `continue_plan`, `summarize_plan_status`), but **nothing in a user turn
-  creates a plan**: the only creator was the regex step templates. See point 13.
+- **Multi-step requests are the reading's ordered task components.** When all steps fit one
+  turn they run as separately granted components in order. Outside research mode
+  (`willingness-1.10`, [Round F2](round-f2-plans.md)), when the reading reports `plan_offer`
+  (steps exceeding a turn, depending on a later event, or requested over time), `decide()`
+  prices taking on a persisted `TaskPlan` (`accept_plan`, setting `origin_decision_id`),
+  declining, or doing only what this turn carries. See point 13.
 - **Capability gaps come from the reading** (point 6). They used to be recognised by English
   patterns for a handful of subjects.
 - **A file to generate needs its path written.** The runtime no longer infers a file name from

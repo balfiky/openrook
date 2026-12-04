@@ -52,6 +52,7 @@ import json
 from typing import Any, Iterable, NamedTuple
 
 from core.perception import backs_claim, locate, passage, tokens, written
+from core.types import TaskStatus
 from core.willingness import RequestComponent
 
 # The session's own capability: taking in material as formative learning. It is
@@ -284,9 +285,13 @@ def offer_names(offers: Iterable[Offer] | None) -> frozenset[str] | None:
     return None if offers is None else frozenset(offer.name for offer in offers)
 
 
-def plan_report(plan: Any) -> dict[str, Any] | None:
+def plan_report(plan: Any, *, allow_stalled: bool = False) -> dict[str, Any] | None:
     """A running plan as the reader is told of it: its goal, how far it is and its next step."""
-    if plan is None or getattr(plan, "is_terminal", True):
+    if plan is None:
+        return None
+    status = getattr(plan, "status", None)
+    stalled = allow_stalled and status in (TaskStatus.FAILED, TaskStatus.BLOCKED)
+    if getattr(plan, "is_terminal", True) and not stalled:
         return None
     steps = list(getattr(plan, "steps", ()) or ())
     index = getattr(plan, "current_step_index", 0)
@@ -294,6 +299,8 @@ def plan_report(plan: Any) -> dict[str, Any] | None:
                               "steps_done": getattr(plan, "steps_completed", 0), "steps_total": len(steps)}
     if 0 <= index < len(steps):
         report["next_step"] = str(getattr(steps[index], "description", "") or steps[index].tool_name)[:160]
+    if stalled:
+        report["plan_status"] = getattr(status, "value", str(status or ""))
     return report
 
 

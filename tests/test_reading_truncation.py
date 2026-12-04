@@ -51,7 +51,7 @@ WHOLE = reading(
                 "affiliation": 0.0, "nondefault": [{"name": "blame", "value": 0.4}], "evidence": [DEMAND]},
     tone={"arousal": 0.6, "valence": 0.4, "intensity": 0.5},
     event_type="user_message", reply_length="unspecified", about_self=False, topics=['the report {draft "B"}'],
-    lasting=[])
+    lasting=[], plan_offer=[])
 COMPACT = json.dumps(WHOLE, ensure_ascii=False, separators=(",", ":"))
 INDENTED = json.dumps(WHOLE, ensure_ascii=False, indent=2)
 
@@ -503,7 +503,7 @@ def test_an_ordinary_turn_records_one_attempt_and_a_scripted_reader_none():
 
 TOP_LEVEL = ["language", "primary_target", "social_move", "inferred_intent", "agent_goal_comparison", "reason",
              "perception", "request_components", "tone", "event_type", "reply_length", "about_self", "topics",
-             "lasting"]
+             "lasting", "plan_offer"]
 PERCEPTION = ["target_probability", "hostile_intent", "intensity", "expectation_violation",
               "personal_significance", "uncertainty", "affiliation", "nondefault", "evidence"]
 COMPONENT = ["description", "kind", "source_span", "user_value", "effort", "uncertainty", "autonomy_cost",
@@ -565,6 +565,8 @@ def test_the_reading_asks_only_for_what_is_consumed():
     assert list(component["role"]["items"]["properties"]) == ["role_identity", "standing", "whose_say"]
     assert list(component["ends"]["items"]["properties"]) == ["ends_of", "last_words"]
     assert list(component["disclosure_links"]["items"]["properties"]) == ["link_kind", "link_value"]
+    assert list(properties["plan_offer"]["items"]["properties"]) == [
+        "plan_goal", "plan_basis", "basis_quote", "step_components"]
     assert component["unavailable"] == {"type": "array", "items": {"type": "string"}}
     # No component has to write a placeholder: every one of these is a list.
     assert all(component[name]["type"] == "array" for name in ("role", "tool", "ends", "unavailable", "disclosure_links"))
@@ -597,8 +599,8 @@ def test_a_typical_two_part_reading_is_short_and_reads_back_exactly():
         "كلمتي هي القانون", "you do what I say"))
     # A role and a task without a tool request. Each states sixteen keys; what only some
     # components say (a role's facts, a tool, a long text's end, what is unavailable, disclosure links)
-    # is an empty list on the others.
-    assert len(json.dumps(english, separators=(",", ":"))) < 1450
+    # is an empty list on the others; top-level plan_offer is empty here (+16 chars).
+    assert len(json.dumps(english, separators=(",", ":"))) < 1470
     assert all(len(item) == 16 for item in english["request_components"])
     frame = parse_reading(COMPACT, require_content=True)
     demand, work = frame.request_components

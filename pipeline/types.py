@@ -264,6 +264,10 @@ class _TurnState:
     self_action_proposal: Any = None
     self_action_record: dict[str, Any] | None = None
     self_action_receipt: Any = None
+    # Multi-step plans offered on this turn and lifecycle events recorded in the Study log.
+    open_plans_for_turn: list[Any] = field(default_factory=list)
+    plan_events: list[dict[str, Any]] = field(default_factory=list)
+    own_plan_receipts: list[Any] = field(default_factory=list)
     elapsed: float = 0.0
     trust_delta: float = 0.0
     short_replies: bool = False
