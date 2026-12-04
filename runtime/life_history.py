@@ -457,6 +457,13 @@ class LifeHistoryStore:
         return [{"id": row["id"], "at": row["at"], **json.loads(row["record_json"])}
                 for row in self._conn.execute("SELECT * FROM learning_cycles ORDER BY id DESC LIMIT 200")]
 
+    def learning_cycle(self, cycle_id: int) -> dict | None:
+        """Return the recorded G1 cycle for a wake's study entry."""
+        if not self.developing._has_table("learning_cycles"):
+            return None
+        row = self._conn.execute("SELECT * FROM learning_cycles WHERE id = ?", (cycle_id,)).fetchone()
+        return {"id": row["id"], "at": row["at"], **json.loads(row["record_json"])} if row else None
+
     def _finish_cycle(self, cycle_id: int) -> dict | None:
         """Apply any reading mood after the experience commits, then publish the cycle."""
         # Serialize publication with the Life History part of a person wipe.
@@ -651,6 +658,7 @@ class LifeHistoryStore:
         participants: list[str] | None = None,
         llm_client: LLMBackend | None = None,
         metadata: dict[str, Any] | None = None,
+        record_undigested: bool = True,
     ) -> dict[str, Any]:
         """Digest externally collected material while preserving its source ref.
 
@@ -670,12 +678,17 @@ class LifeHistoryStore:
             source_ref=source_ref,
             participants=participants or [],
             llm_client=llm_client,
+            record_undigested=record_undigested,
             metadata={
                 "input_mode": "external_text",
                 "char_count": len(text),
                 **(metadata or {}),
             },
         )
+
+    def experience_for_occurrence(self, occurrence_id: str) -> dict | None:
+        row = self._conn.execute("SELECT id FROM experience_events WHERE occurrence_id = ?", (occurrence_id,)).fetchone()
+        return self.get_experience(row["id"]) if row else None
 
     def record_social_boundary(self, user_id: str, summary: str, pressure: int) -> int:
         """Record an observed runtime boundary without inventing learned beliefs."""
@@ -1342,7 +1355,7 @@ class LifeHistoryStore:
                                      sitting=sitting or "", relationship=relationship,
                                      people=_canonical_people([*participants, source_person]), read=prepared_text,
                                      history=history_people, state=interpreted_self)
-        if undigested and metadata.get("development_only"):
+        if undigested and metadata.get("development_only") and (research or record_undigested):
             # An episode or shared text waits, whole, for a model that can read it.
             result = self._keep_pending_development(
                 title=title, text=text, source_type=source_type, source_ref=source_ref,
@@ -1351,8 +1364,7 @@ class LifeHistoryStore:
                 self._unfinished_cycle(cycle, result["development"])
             return result
         if undigested and not record_undigested:
-            # An offered skill, letter, or document already keeps its waiting text and attempts
-            # on its offer record; a failed or downgraded read writes no experience row.
+            # An offer with its own copy of the waiting text needs no second copy here.
             development = {
                 "status": "undigested",
                 "reason": str(digest.get("undigested_reason") or "no_digest"),

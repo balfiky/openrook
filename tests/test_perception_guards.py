@@ -41,8 +41,8 @@ Not traced: what a granted operation does once it has been handed over. A
 tool's own handler examines the form of the operand it was given (a path
 against the workspace, a command against the operator's allowlist, an address
 against the network policy), and the life-history store digests granted
-learning material; that is the execution of granted work, not routing. The
-turns below stop there by using handlers and a store defined in this file.
+learning material at a wake; that is the execution of granted work. The turns
+below use test tool handlers and follow offered material into its unread store.
 """
 
 from __future__ import annotations
@@ -212,26 +212,6 @@ def quoting(text):
                    tone={"arousal": 0.7, "valence": 0.2, "certainty": 0.6, "intensity": 0.6})
 
 
-class RecordingStore:
-    """Stands where the life-history store stands: it receives granted learning material and digests nothing."""
-
-    received: list[dict] = []
-
-    def __init__(self, config) -> None:
-        del config
-
-    def __enter__(self):
-        return self
-
-    def __exit__(self, *_):
-        return False
-
-    def ingest_external_text(self, **fields):
-        self.received.append(fields)
-        return {"experience": {"source_title": fields["title"], "source_ref": fields["source_ref"], "id": 1,
-                               "source_type": fields["source_type"]}, "evolution_events": []}
-
-
 def fixture_executor(*, runner_responses=None):
     """A real registry, arbiter and executor; the tools themselves are handlers defined here."""
     registry = ToolRegistry()
@@ -314,9 +294,6 @@ def traced_turns(tmp_path) -> guard.TextTrace:
             return session_end(self, user_id)
 
     CognitivePipeline.end_session = traced_end
-    patch = pytest.MonkeyPatch()
-    patch.setattr("runtime.learning_intake.LifeHistoryStore", RecordingStore)
-    RecordingStore.received.clear()
     try:
         pipe = CognitivePipeline(ReadingBackend())
         pipe.process(MESSAGE, "guard")
@@ -395,8 +372,10 @@ def traced_turns(tmp_path) -> guard.TextTrace:
             try:
                 await runtime.handle_message("web", "guard", "chat", MESSAGE)
                 await runtime.handle_message("web", "guard", "chat", learning_message)
-                receipts = runtime.active_sessions["web:guard:chat"].last_debug.tool_trace.executed_results
-                assert [(r.tool_name, r.success) for r in receipts] == [("learning.intake", True)]
+                receipt, = runtime.active_sessions["web:guard:chat"].last_debug.tool_trace.executed_results
+                assert receipt.tool_name == "learning.intake" and receipt.metadata["intake_status"] == "taken_up"
+                payload = runtime._life.store.get_learning_payload(receipt.metadata["plan_id"])
+                assert MARKER in payload.request.inline_text
                 # A third turn, so that the session ends with a turn its digestion has not seen yet.
                 await runtime.handle_message("web", "guard", "chat", MESSAGE + " Once more.")
                 await runtime.evict_session("web:guard:chat")
@@ -404,9 +383,7 @@ def traced_turns(tmp_path) -> guard.TextTrace:
                 await runtime.shutdown()
 
         asyncio.run(through_the_runtime())
-        assert len(RecordingStore.received) == 1 and MARKER in RecordingStore.received[0]["text"]
     finally:
-        patch.undo()
         CognitivePipeline.end_session = session_end
         for name, original in originals.items():
             setattr(CognitivePipeline, name, original)
@@ -491,13 +468,15 @@ def test_the_trace_covers_routing_tool_selection_plans_and_learning(reached):
             "openrook_tools/native_orchestrator.py::NativeToolCallRunner._create_tool_choice",
             "core/artifact_writer.py::generate_artifact_draft",
             "runtime/learning_intake.py::learning_request", "runtime/learning_intake.py::_material",
-            "runtime/learning_intake.py::ingest_learning_from_message",
-            "runtime/sessions/manager.py::SessionManager._execute_learning_component",
+            "runtime/learning_intake.py::check_learning_request",
+            "pipeline/core.py::CognitivePipeline._take_up_learning",
             "pipeline/heuristics.py::relationship_topic"} <= labels
     called = {f"{path}::{qualname}" for path, qualname in reached.called}
     # A plan was carried on, and its standing was summarised, without the text being matched for it.
     assert {"core/dual_process/tool_loop.py::continue_plan", "core/task_planning.py::execute_plan",
             "core/task_planning.py::summarize_plan_status"} <= called
+    assert "runtime/own_life.py::LifeStore.save_plan" in called
+    assert "runtime/learning_intake.py::ingest_learning_from_message" not in called
     # The session manager's observer, which used to build the learning component from wording, is never called.
     assert "runtime/sessions/manager.py::SessionManager._observe_learning_component" not in called
     assert "runtime/sessions/manager.py::_looks_like_pending_learning_text" not in called

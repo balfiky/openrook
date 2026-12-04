@@ -171,6 +171,11 @@ def _uses_legacy_frame(debug, *, research_mode: bool = False) -> bool:
     return bool(research_mode or getattr(debug, "_research_mode", False) or getattr(debug, "research_mode", False))
 
 
+def is_taken_up(result) -> bool:
+    """A learning receipt that says the material was accepted for a later wake, still unread."""
+    return result.tool_name == "learning.intake" and result.metadata.get("intake_status") == "taken_up"
+
+
 def _debug_to_dict(debug, *, research_mode: bool = False) -> dict:
     """Convert a DebugState to a JSON-serializable dict.
 
@@ -374,7 +379,8 @@ def _debug_to_dict(debug, *, research_mode: bool = False) -> dict:
             "executed_results": [
                 {
                     "tool_name": r.tool_name,
-                    "success": r.success,
+                    "success": None if is_taken_up(r) else r.success,
+                    **({"outcome": "taken_up"} if is_taken_up(r) else {}),
                     "error": r.error,
                     "latency_ms": r.latency_ms,
                     "side_effect_summary": r.side_effect_summary,
@@ -525,7 +531,7 @@ def _build_tool_summary(debug) -> dict | None:
         "tool_used": len(executed) > 0,
         "tools_executed": len(executed),
         "last_tool_name": last.tool_name if last else None,
-        "last_tool_success": last.success if last else None,
+        "last_tool_success": None if last is None or is_taken_up(last) else last.success,
         "decision": tt.final_decision.decision if tt.final_decision else None,
         "loop_count": tt.loop_count,
     }

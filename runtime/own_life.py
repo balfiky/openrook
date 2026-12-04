@@ -25,6 +25,7 @@ how many calls it may spend. Its store is ``<data_dir>/shared/own_life.db``.
 from __future__ import annotations
 
 import asyncio
+from contextlib import closing
 from dataclasses import dataclass, field
 from functools import partial
 import json
@@ -50,6 +51,7 @@ from pipeline.pending_thought import (
     mark_session_work_started,
     session_has_active_work,
 )
+from runtime.learning_intake import LearningPayload, LearningRequest
 from runtime.llm.lazy import LazyLLMBackend
 
 log = logging.getLogger(__name__)
@@ -71,6 +73,7 @@ INBOX_KEEP_SECONDS = 30 * 24 * HOUR
 # Not a behavioral rule: holding unfinished plans lowers starting another through continuous
 # state (``unfinished_plan_load``).
 MAX_HELD_PLANS = 16
+LEARNING_PLAN_BASIS = "offered_learning"
 OPEN_PLAN_STATUSES = (
     TaskStatus.PENDING.value,
     TaskStatus.IN_PROGRESS.value,
@@ -218,6 +221,10 @@ class PlanRecord:
     @property
     def origin_decision_id(self) -> str:
         return str(self.plan.origin_decision_id or "")
+
+    @property
+    def is_learning(self) -> bool:
+        return self.plan_basis == LEARNING_PLAN_BASIS
 
     @property
     def is_open(self) -> bool:
@@ -373,6 +380,7 @@ class LifeStore:
         os.makedirs(os.path.dirname(self.path), exist_ok=True)
         connection = sqlite3.connect(self.path, timeout=5.0)
         connection.row_factory = sqlite3.Row
+        connection.execute("PRAGMA foreign_keys=ON")
         if not self._ready:
             connection.executescript(
                 "PRAGMA journal_mode=WAL;"
@@ -460,8 +468,8 @@ class LifeStore:
                         if isinstance(matter, dict) and matter.get("id"):
                             matter_ids.add(str(matter["id"]))
                 for prow in connection.execute(
-                    "SELECT id FROM plans WHERE owner_kind = 'person' AND (rel_key = ? OR session_key LIKE ?)",
-                    (rel_key, f"{rel_key}:%"),
+                    "SELECT id FROM plans WHERE owner_kind = 'person' AND (rel_key = ? OR instr(session_key, ?) = 1)",
+                    (rel_key, f"{rel_key}:"),
                 ).fetchall():
                     matter_ids.add(f"plan:{prow['id']}")
                 people_deleted = connection.execute(
@@ -582,8 +590,8 @@ class LifeStore:
         return [item for row in rows for item in json.loads(row["receipts"])][-8:]
 
     # plans ----------------------------------------------------------------
-    def save_plan(self, record: PlanRecord) -> None:
-        """Persist or update a plan record under its canonical owner key."""
+    def save_plan(self, record: PlanRecord, *, learning: LearningPayload | None = None) -> None:
+        """Persist the plan and any unread payload together, releasing it when the plan closes."""
         now = time.time()
         record.updated_at = now
         if not record.created_at:
@@ -593,20 +601,45 @@ class LifeStore:
             if record.owner_kind == "person" else ""
         )
         record.rel_key = rel_key
-        self._run(
+        sql = (
             "INSERT INTO plans (id, owner_kind, rel_key, session_key, status, origin_decision_id,"
             " interest_key, data, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
             " ON CONFLICT(id) DO UPDATE SET owner_kind = excluded.owner_kind, rel_key = excluded.rel_key,"
             " session_key = excluded.session_key, status = excluded.status,"
             " origin_decision_id = excluded.origin_decision_id, interest_key = excluded.interest_key,"
-            " data = excluded.data, updated_at = excluded.updated_at",
-            (
-                record.id, record.owner_kind, rel_key, record.session_key,
-                record.plan.status.value, record.origin_decision_id,
-                record.interest_key, json.dumps(record.to_storage_dict(), ensure_ascii=False, default=str),
-                record.created_at, record.updated_at,
-            ),
+            " data = excluded.data, updated_at = excluded.updated_at"
         )
+        values = (record.id, record.owner_kind, rel_key, record.session_key,
+                  record.status, record.origin_decision_id, record.interest_key,
+                  json.dumps(record.to_storage_dict(), ensure_ascii=False, default=str),
+                  record.created_at, record.updated_at)
+        with self._lock, closing(self._open()) as connection, connection:
+            connection.execute(sql, values)
+            if learning is not None:
+                connection.execute(
+                    "CREATE TABLE IF NOT EXISTS learning_payloads ("
+                    " plan_id TEXT PRIMARY KEY REFERENCES plans(id) ON DELETE CASCADE,"
+                    " urls TEXT NOT NULL, inline_text TEXT NOT NULL, actor TEXT NOT NULL, sitting TEXT NOT NULL)"
+                )
+                connection.execute(
+                    "INSERT INTO learning_payloads (plan_id, urls, inline_text, actor, sitting) VALUES (?, ?, ?, ?, ?)",
+                    (record.id, json.dumps(learning.request.urls, ensure_ascii=False), learning.request.inline_text,
+                     learning.actor, learning.sitting),
+                )
+            elif record.is_learning and not record.is_open:
+                connection.execute("DELETE FROM learning_payloads WHERE plan_id = ?", (record.id,))
+
+    def get_learning_payload(self, plan_id: str) -> LearningPayload | None:
+        if not self.exists() or not plan_id:
+            return None
+        with self._lock, closing(self._open()) as connection:
+            if not connection.execute("SELECT 1 FROM sqlite_master WHERE name = 'learning_payloads'").fetchone():
+                return None
+            row = connection.execute("SELECT * FROM learning_payloads WHERE plan_id = ?", (plan_id,)).fetchone()
+        if row is None:
+            return None
+        request = LearningRequest(tuple(json.loads(row["urls"])), row["inline_text"])
+        return LearningPayload(request, row["actor"], row["sitting"])
 
     def get_plan(self, plan_id: str) -> PlanRecord | None:
         if not self.exists() or not plan_id:
@@ -687,8 +720,8 @@ class LifeStore:
             connection = self._open()
             try:
                 cur = connection.execute(
-                    "DELETE FROM plans WHERE owner_kind = 'person' AND (rel_key = ? OR session_key LIKE ?)",
-                    (canonical, f"{canonical}:%"),
+                    "DELETE FROM plans WHERE owner_kind = 'person' AND (rel_key = ? OR instr(session_key, ?) = 1)",
+                    (canonical, f"{canonical}:"),
                 )
                 connection.commit()
                 return int(cur.rowcount or 0)
@@ -1109,6 +1142,19 @@ class OwnLife:
                 self.store.take_up(about, rel_key=reflected_rel)
                 if moment.record["reflection"].get("status") in {"digested", "described", "reflected"}:
                     pipeline.charge(moment, ENERGY_USE * chosen.effort)
+            elif moment.learning_plan is not None:
+                rec = moment.learning_plan
+                # A study needs the person's material and relationship, but no
+                # delivery channel or conversation. Serialize it with their turns.
+                async with manager._get_or_create_user_lock(rec.rel_key):
+                    current = self.store.get_plan(rec.id)
+                    if current is not None and current.is_open:
+                        carry = pipeline.carry_plan if action == "continue_plan" else pipeline.drop_plan_wake
+                        result = await manager._run_blocking(
+                            self._in_turn, calls, partial(carry, moment, plan_record=current))
+                        moment.record["plan"] = result
+                        if result.get("status") == "carried_on":
+                            self.store.take_up(f"plan:{rec.id}", rel_key=rec.rel_key)
             elif action == "continue_plan" and chosen is not None and chosen.plan_for_person and moment.target:
                 delivered = await self._with_person(moment, calls, records, plan=True)
             elif action == "continue_plan":

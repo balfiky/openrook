@@ -137,15 +137,18 @@
   "execution_started",
   "grievance",
   "injury",
+  "intake_status",
   "interests",
   "openness",
   "opinions",
+  "plan_id",
   "policy",
   "preferences",
   "said",
   "selected_intention",
   "speaker",
   "stance",
+  "taken_up",
   "text",
   "trust",
   "truth",
@@ -184,7 +187,8 @@
   "drop_plan",
   "openness",
   "selected_intention",
-  "stance"
+  "stance",
+  "taken_up"
  ],
  "core/review.py::parse_review": [
   "why"
@@ -197,7 +201,10 @@
   "decision_turn_id",
   "execution_scope",
   "execution_started",
-  "policy"
+  "intake_status",
+  "plan_id",
+  "policy",
+  "taken_up"
  ],
  "core/review.py::review_evidence": [
   "speaker",

@@ -831,6 +831,7 @@ class TaskStatus(str, Enum):
     FAILED = "failed"
     BLOCKED = "blocked"
     DROPPED = "dropped"
+    UNREADABLE = "unreadable"
 
 
 @dataclass
@@ -881,7 +882,8 @@ class TaskPlan:
 
     @property
     def is_terminal(self) -> bool:
-        return self.status in (TaskStatus.COMPLETED, TaskStatus.FAILED, TaskStatus.BLOCKED, TaskStatus.DROPPED)
+        return self.status in (TaskStatus.COMPLETED, TaskStatus.FAILED, TaskStatus.BLOCKED,
+                               TaskStatus.DROPPED, TaskStatus.UNREADABLE)
 
 
 @dataclass

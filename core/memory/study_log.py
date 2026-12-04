@@ -913,7 +913,7 @@ class StudyLog:
                 # What learning cycles recorded about the person (ties, resonance terms) in any entry.
                 tie_updates: list[tuple[str, str]] = []
                 for row in self._conn.execute(
-                        """SELECT entry_id, record FROM entries
+                        """SELECT entry_id, kind, record FROM entries
                            WHERE kind = 'learning_cycle' OR EXISTS (
                                SELECT 1 FROM json_tree(CASE WHEN json_valid(entries.record) THEN entries.record ELSE '{}' END)
                                WHERE key = 'person' AND value = ?)""", (rel_key,)).fetchall():
@@ -923,7 +923,11 @@ class StudyLog:
                         continue
                     cycle = rec.get("learning_cycle") if isinstance(rec, dict) else None
                     if cycle is not None and learning_cycle_names(cycle, rel_key, relationship):
-                        deleted += self._conn.execute("DELETE FROM entries WHERE entry_id = ?", (row["entry_id"],)).rowcount
+                        if row["kind"] == OWN_ACTIVITY:
+                            del rec["learning_cycle"]
+                            tie_updates.append((_dumps(rec), row["entry_id"]))
+                        else:
+                            deleted += self._conn.execute("DELETE FROM entries WHERE entry_id = ?", (row["entry_id"],)).rowcount
                     elif redact_person_ties(rec, rel_key):
                         tie_updates.append((_dumps(rec), row["entry_id"]))
                 if tie_updates:

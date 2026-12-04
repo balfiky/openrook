@@ -99,7 +99,7 @@ def _packaged_soul_personality(*, self_preservation: float | None = None) -> Per
 
 
 def test_policy_version_and_fixture_replay_across_all_versions():
-    assert POLICY_VERSION == "willingness-1.10"
+    assert POLICY_VERSION == "willingness-1.11"
     assert RESEARCH_POLICY_VERSION == "willingness-1.6"
     for name, expected_version in (
         ("decisions_willingness_1_4.json", "willingness-1.4"),

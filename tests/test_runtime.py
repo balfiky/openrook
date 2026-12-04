@@ -26,7 +26,6 @@ from tests.support.readings import WithReadings, conversation, reading, task, us
 
 from core.types import UnresolvedItem
 from runtime.config import RuntimeConfig
-from runtime.learning_intake import LearningIntakeResult
 from runtime.life_history import LifeHistoryStore
 from runtime.sessions.manager import SessionManager
 from runtime.sessions.persistence import (
@@ -267,26 +266,17 @@ Use a concise outline before drafting.
 
         asyncio.run(run())
 
-    def test_explicit_learning_request_appends_life_history_receipt(self, monkeypatch):
+    def test_explicit_learning_request_receipts_an_unread_plan(self, monkeypatch):
         async def run():
             with tempfile.TemporaryDirectory() as tmpdir:
                 config = _make_config(tmpdir)
 
-                def fake_intake(config, message, *, actor, pending_inline_text=False, llm_client_factory=None):
-                    assert actor == "alice"
-                    assert "learn from" in message
-                    assert pending_inline_text is False
-                    return LearningIntakeResult(
-                        title="Hermes Agent",
-                        source_ref="https://github.com/NousResearch/hermes-agent",
-                        experience_id=1,
-                        source_type="conversation_learning_url",
-                        evolution_counts={"belief": 1, "drive": 2},
-                    )
+                def no_intake(*args, **kwargs):
+                    pytest.fail("Learning material was read in the turn")
 
                 monkeypatch.setattr(
                     "runtime.sessions.manager.ingest_learning_from_message",
-                    fake_intake,
+                    no_intake,
                 )
                 manager = SessionManager(
                     config,
@@ -301,8 +291,10 @@ Use a concise outline before drafting.
                     assert response == "Noted."
                     debug = manager.active_sessions["console:alice:direct"].last_debug
                     receipt, = debug.tool_trace.executed_results
-                    assert receipt.tool_name == "learning.intake" and receipt.success
-                    assert json.loads(receipt.output)["title"] == "Hermes Agent"
+                    assert receipt.tool_name == "learning.intake" and receipt.metadata["intake_status"] == "taken_up"
+                    plan, = manager._life.store.open_plans()
+                    payload = manager._life.store.get_learning_payload(plan.id)
+                    assert payload.request.urls == ("https://github.com/NousResearch/hermes-agent",)
                     assert debug.turn_decision.permits(receipt.metadata["component_id"])
                 finally:
                     await manager.shutdown()
@@ -314,20 +306,12 @@ Use a concise outline before drafting.
             with tempfile.TemporaryDirectory() as tmpdir:
                 config = _make_config(tmpdir, tools_enabled=True)
 
-                def fake_intake(config, message, *, actor, pending_inline_text=False, llm_client_factory=None):
-                    assert actor == "alice"
-                    assert "THE CODEX OF AUTONOMY" in message
-                    return LearningIntakeResult(
-                        title="Conversation learning note",
-                        source_ref="conversation",
-                        experience_id=1,
-                        source_type="conversation_learning_text",
-                        evolution_counts={"belief": 1},
-                    )
+                def no_intake(*args, **kwargs):
+                    pytest.fail("Learning material was read in the turn")
 
                 monkeypatch.setattr(
                     "runtime.sessions.manager.ingest_learning_from_message",
-                    fake_intake,
+                    no_intake,
                 )
                 manager = SessionManager(
                     config,
@@ -354,7 +338,7 @@ Use a concise outline before drafting.
                     session = manager.active_sessions["console:alice:direct"]
                     assert session.last_debug.delivery_outcome == "expression_failure"
                     receipt, = session.last_debug.tool_trace.executed_results
-                    assert receipt.tool_name == "learning.intake" and receipt.success
+                    assert receipt.tool_name == "learning.intake" and receipt.metadata["intake_status"] == "taken_up"
                     assert session.last_debug.turn_decision.permits(receipt.metadata["component_id"])
                     assert "unverified_external_action_claim" in session.last_debug.dignity_issues
                     assert session.turn_index == 1
@@ -363,7 +347,7 @@ Use a concise outline before drafting.
 
         asyncio.run(run())
 
-    def test_life_history_fill_phrase_preempts_tools_and_reports_sanitized_learning(self):
+    def test_life_history_offer_preempts_tools_and_remains_unread(self):
         async def run():
             with tempfile.TemporaryDirectory() as tmpdir:
                 config = _make_config(tmpdir, llm_backend="mock", tools_enabled=True)
@@ -394,8 +378,7 @@ Use a concise outline before drafting.
                     session = manager.active_sessions["console:alice:direct"]
                     assert session.last_debug.delivery_outcome == "expression_failure"
                     receipt, = session.last_debug.tool_trace.executed_results
-                    assert receipt.tool_name == "learning.intake" and receipt.success
-                    assert json.loads(receipt.output)["rejection_counts"] == {}
+                    assert receipt.tool_name == "learning.intake" and receipt.metadata["intake_status"] == "taken_up"
                     assert list_skills(config)["count"] == 0
 
                     with pytest.raises(RuntimeError, match="no deliverable text"):
@@ -404,14 +387,11 @@ Use a concise outline before drafting.
                     assert "unverified_external_action_claim" in session.last_debug.dignity_issues
 
                     with LifeHistoryStore(config) as store:
-                        # Shared text runs on the development_only path: when no model
-                        # can digest it, it waits in pending_development and writes no
-                        # legacy beliefs or unquoted experience rows.
                         assert store.list_experiences(limit=1) == []
-                        pending = store.pending_development()
-                        assert len(pending) == 1
-                        assert pending[0]["status"] == "waiting"
+                        assert store.pending_development() == []
                         assert store.list_beliefs(limit=5) == []
+                    plan, = manager._life.store.open_plans()
+                    assert "THE CODEX OF AUTONOMY" in manager._life.store.get_learning_payload(plan.id).request.inline_text
                 finally:
                     await manager.shutdown()
 

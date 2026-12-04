@@ -683,6 +683,7 @@ function renderDetail(entry) {
         bits.push("outweighed_by=" + Object.entries(ev.outweighed_by).map(([k, v]) => k + ":" + number(v)).join(", "));
       }
       if (ev.chosen_instead) bits.push("instead=" + ev.chosen_instead);
+      if (ev.reason) bits.push(ev.reason);
       if (ev.receipt) bits.push(ev.receipt.success ? "receipt=ok" : ("receipt=fail" + (ev.receipt.error ? " (" + ev.receipt.error + ")" : "")));
       row.append(
         el("td", "", ev.kind || ""),
@@ -692,6 +693,9 @@ function renderDetail(entry) {
       table.append(row);
     }
     inside.append(block("Plan events", table));
+  }
+  if (record.learning_cycle) {
+    inside.append(block("Learning cycle", learningCycle(record.learning_cycle, el)));
   }
   if (record.self_development && (record.self_development.steps || record.self_development.description
       || record.self_development.backlog || record.self_development.handed_on)) {

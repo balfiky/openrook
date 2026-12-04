@@ -72,7 +72,7 @@ from core.review import ExpressionReviewer, concealed_state_projection, receipt_
 from core.action_variables import derive_action_variables
 from core.task_planning import DEFAULT_MAX_STEPS_PER_TURN, prepare_retry, summarize_plan_status
 from core.artifact_writer import ArtifactWriteRequest, generate_artifact_draft
-from core.grants import execution_metadata, execution_scope, plan_step_operands, turn_stages
+from core.grants import execution_denial, execution_metadata, execution_scope, plan_step_operands, turn_stages
 from core.perception import fold
 from core.request_routing import (
     LEARNING, LEARNING_GRANT, LEARNING_OFFER, Offer, Selection, held_operands, offers_of, plan_report, same_gap,
@@ -636,13 +636,17 @@ class CognitivePipeline(OwnLifeMixin):
             if rec.owner_kind == "self" or not rel_key or rec.rel_key == rel_key
         ]
         if self._active_task_plan is None:
-            person_open = next((r for r in relevant if r.owner_kind == "person"), None)
+            person_open = next((r for r in relevant if r.owner_kind == "person" and not r.is_learning), None)
             if person_open is not None:
                 self._active_task_plan = person_open.plan
         return all_open, relevant
 
     def _save_plan_record(self, record: Any) -> None:
         store = self._own_life_store_handle()
+        if record.is_learning:
+            if store is not None:
+                store.save_plan(record)
+            return
         if store is not None:
             try:
                 store.save_plan(record)
@@ -1179,8 +1183,8 @@ class CognitivePipeline(OwnLifeMixin):
 
         Each granted task is carried out as the reading reported it and the
         decision committed it: a committed operation runs directly, a
-        continuation carries the running plan on, learning goes to the
-        session's executor, and a task that names a capability without all of
+        continuation carries the running plan on, learning material is taken up
+        for a wake, and a task that names a capability without all of
         its operands goes to model tool selection, which is offered the
         capabilities that task names and no other. A task that names no
         capability is work done in the reply: nothing is executed for it, no
@@ -1228,11 +1232,7 @@ class CognitivePipeline(OwnLifeMixin):
                     reserve_expression_calls(), primary_tool_inference():
                 receipt = self._run_session_capability(st, component)
                 if receipt is not None:
-                    receipt.metadata.update(execution_metadata())
-                    combined.executed_results.append(receipt)
-                    combined.observations.append(ToolObservation(summary=receipt.output or receipt.error or ""))
-                    combined.loop_count += 1
-                    summaries.append(f"[{receipt.tool_name}] success={receipt.success}; {receipt.output or receipt.error}")
+                    self._append_learning_receipt(receipt, combined, summaries)
                     continue
                 outcome = (self._run_tool_stage(st, component, combined.executed_results)
                            if self._tool_executor is not None else None)
@@ -1645,10 +1645,19 @@ class CognitivePipeline(OwnLifeMixin):
         comp_by_id = {item.component.id: item.component for item in decision.components}
         steps: list[TaskStep] = []
         step_comps: list[RequestComponent] = []
+        carry = 0
         for idx, cid in enumerate(chosen.plan_steps):
             comp = comp_by_id.get(cid)
             if comp is None:
                 continue
+            # A learning grant takes its own place on the wake agenda, including
+            # when it was granted as part of a larger offer.
+            if comp.requested_tool == LEARNING or comp.capability_requirements == (LEARNING,):
+                with execution_scope(decision, comp.id, message=st.user_message, earlier=earlier):
+                    receipt = self._run_session_capability(st, comp)
+                    if receipt is not None:
+                        self._append_learning_receipt(receipt, combined, summaries)
+                        continue
             tool_name = comp.requested_tool or (comp.capability_requirements[0] if comp.capability_requirements else "")
             if comp.requested_tool:
                 step_args = dict(comp.requested_arguments)
@@ -1668,6 +1677,8 @@ class CognitivePipeline(OwnLifeMixin):
                 status=TaskStatus.PENDING,
             ))
             step_comps.append(comp)
+            if idx < chosen.plan_turn_carry:
+                carry += 1
         if not steps:
             return ""
         plan_id = f"plan_{uuid.uuid4().hex[:8]}"
@@ -1722,7 +1733,7 @@ class CognitivePipeline(OwnLifeMixin):
         )
         st.plan_events.extend([offered_ev, accepted_ev])
 
-        carry = max(0, min(int(chosen.plan_turn_carry), len(steps), DEFAULT_MAX_STEPS_PER_TURN))
+        carry = min(carry, DEFAULT_MAX_STEPS_PER_TURN)
         before_statuses = [s.status for s in plan.steps]
         if carry > 0:
             plan.status = TaskStatus.IN_PROGRESS
@@ -1875,7 +1886,7 @@ class CognitivePipeline(OwnLifeMixin):
         if decision is None or chosen is None or chosen.kind != "continue_plan" or not chosen.plan_id:
             return
         rec = self._find_plan_record(st, chosen.plan_id)
-        if rec is None or not rec.origin_decision_id:
+        if rec is None or rec.is_learning or not rec.origin_decision_id:
             return
         plan = rec.plan
         if rec.is_stalled:
@@ -2178,7 +2189,7 @@ class CognitivePipeline(OwnLifeMixin):
                     log.exception("Could not record deferred plan event for %s", rec.id)
 
     def _run_session_capability(self, st: _TurnState, component: RequestComponent) -> ToolResult | None:
-        """Hand a granted learning task to the session's executor; None when the task is not one.
+        """Take up a granted learning task, or send it to the research intake.
 
         The session carries out learning intake, and only that: a task reaches
         its executor when the reading reported it as asking for the learning
@@ -2203,13 +2214,75 @@ class CognitivePipeline(OwnLifeMixin):
         operands = dict(component.requested_arguments)
         request = learning_request(url=operands.get("url", ""), message=st.user_message,
                                    asked_in=component.source_span)
-        with granted_learning(request, sitting=self._sitting()["sitting"], reach=self._learning_context()):
-            receipt = self._component_executor(component, st.user_id, self._llm_backend_fast)
+        sitting = self._sitting()["sitting"]
+        if self._research_mode:
+            with granted_learning(request, sitting=sitting, reach=self._learning_context()):
+                receipt = self._component_executor(component, st.user_id, self._llm_backend_fast)
+        else:
+            receipt = self._take_up_learning(st, component, request, sitting)
         if receipt is None:
             receipt = ToolResult(LEARNING, False, "", metadata={"execution_started": False},
                                  error="Not attempted: learning intake is not available in this session.")
         record_operands(receipt, operands)
         return receipt
+
+    def _take_up_learning(self, st: _TurnState, component: RequestComponent, request: Any, sitting: str) -> ToolResult:
+        from runtime.learning_intake import MAX_LEARNING_TEXT_CHARS, LearningIntakeError, LearningPayload, check_learning_request
+        from runtime.own_life import LEARNING_PLAN_BASIS, PlanRecord
+
+        denial = execution_denial(LEARNING, arguments=dict(component.requested_arguments))
+        if denial:
+            return ToolResult(LEARNING, False, "", error=denial, metadata={"execution_started": False})
+        try:
+            check_learning_request(request)
+        except LearningIntakeError as error:
+            return ToolResult(LEARNING, False, "", error=str(error))
+        store = self._own_life_store_handle()
+        if store is None:
+            return ToolResult(LEARNING, False, "", error="No store is available for the unread material.")
+        payload = LearningPayload(replace(request, inline_text=request.inline_text[:MAX_LEARNING_TEXT_CHARS]),
+                                  st.user_id, sitting)
+        decision = st.turn_decision
+        plan_id = f"plan_{uuid.uuid4().hex[:8]}"
+        plan = TaskPlan(
+            id=plan_id, goal=component.description[:160], origin_decision_id=decision.turn_id,
+            component_id=component.id,
+            steps=[TaskStep("s1", "web.fetch" if request.urls else "", {}, "Study offered material")],
+        )
+        common = {"at": time.time(), "plan_id": plan_id, "goal": plan.goal, "source": "chat",
+                  "turn_id": st.turn_id, "entry_id": st.study_entry}
+        events = [
+            {**common, "kind": "offered", "basis": LEARNING_PLAN_BASIS, "steps_total": 1},
+            {**common, "kind": "accepted", "origin_decision_id": decision.turn_id, "turn_carry": 0,
+             "utility": round(decision.utility, 4), "draw": [round(u, 4) for u in decision.draw],
+             "prices": dict(next(item.contributions for item in decision.components if item.component.id == component.id))},
+        ]
+        record = PlanRecord(plan_id, "person", self._canonical_plan_rel_key(st.user_id),
+                            self._own_life_session_key, plan, plan_basis=LEARNING_PLAN_BASIS, events=events)
+        try:
+            store.save_plan(record, learning=payload)
+        except Exception as error:
+            log.exception("Could not save offered learning plan")
+            return ToolResult(LEARNING, False, "", error=type(error).__name__)
+        if request.inline_text:
+            dialogue = st.user_message if st.learning_episode_input is None else st.learning_episode_input
+            st.learning_episode_input = dialogue.replace(request.inline_text, "").strip()
+        st.plan_events.extend(events)
+        return ToolResult(LEARNING, False, "", metadata={"intake_status": "taken_up", "plan_id": plan_id,
+                                                       "execution_started": False})
+
+    @staticmethod
+    def _append_learning_receipt(receipt: ToolResult, trace: ToolTrace, summaries: list[str]) -> None:
+        receipt.metadata.update(execution_metadata())
+        trace.executed_results.append(receipt)
+        if receipt.metadata.get("intake_status") == "taken_up":
+            note = "Material taken up and not yet read."
+            trace.observations.append(ToolObservation(summary=note))
+            summaries.append(f"[{receipt.tool_name}] status=taken_up; {note}")
+        else:
+            trace.observations.append(ToolObservation(summary=receipt.output or receipt.error or ""))
+            trace.loop_count += 1
+            summaries.append(f"[{receipt.tool_name}] success={receipt.success}; {receipt.output or receipt.error}")
 
     @staticmethod
     def _request_text(component: RequestComponent) -> str:
@@ -3048,7 +3121,8 @@ class CognitivePipeline(OwnLifeMixin):
         if gen_result.response and not chosen_reply:
             assistant_entry["not_chosen"] = True
         self._append_conversation_history(
-            {"role": "user", "content": user_message},
+            {"role": "user", "content": user_message,
+             **({"episode_input": st.learning_episode_input} if st.learning_episode_input is not None else {})},
             assistant_entry,
         )
 
@@ -3137,8 +3211,12 @@ class CognitivePipeline(OwnLifeMixin):
         )
 
         # ---- Semantic memory writes ----
+        # Pasted material not yet studied is not memory: the raw turn uses the chat around it,
+        # as episode digestion does.
         salience_delta = self._record_semantic_memory(
-            user_message=user_message,
+            user_message=(st.learning_episode_input
+                          if not self._research_mode and st.learning_episode_input is not None
+                          else user_message),
             assistant_response=gen_result.response if chosen_reply else "",
             user_id=user_id,
             topic=st.relationship_topic,
@@ -3979,8 +4057,11 @@ class CognitivePipeline(OwnLifeMixin):
             record["thought"] = st.thought.to_dict()
         try:
             trace = st.debug.tool_trace
-            record["tool_results"] = [{"tool": r.tool_name, "success": r.success}
-                                      for r in (trace.executed_results if trace else ())]
+            record["tool_results"] = [
+                {"tool": r.tool_name, "success": None, "outcome": "taken_up"}
+                if r.tool_name == LEARNING and r.metadata.get("intake_status") == "taken_up"
+                else {"tool": r.tool_name, "success": r.success}
+                for r in (trace.executed_results if trace else ())]
             record["llm_calls"] = call_telemetry()
             record["state_after"] = self.engine.snapshot()
         except Exception:
@@ -4634,6 +4715,10 @@ class CognitivePipeline(OwnLifeMixin):
         }
         if not_chosen_indices:
             state["history_not_chosen_indices"] = not_chosen_indices
+        learning_inputs = {str(idx): item["episode_input"] for idx, item in enumerate(exported_history)
+                           if "episode_input" in item}
+        if learning_inputs:
+            state["history_learning_inputs"] = learning_inputs
         return state
 
     def restore_session_state(self, state: dict[str, Any]) -> None:
@@ -4650,6 +4735,12 @@ class CognitivePipeline(OwnLifeMixin):
             self._restored_not_chosen_indices = ()
         else:
             self._restored_not_chosen_indices = indices
+        if not self._research_mode:
+            learning_inputs = state.get("history_learning_inputs") or {}
+            for idx, entry in enumerate(self._conversation_history):
+                projection = learning_inputs.get(str(idx))
+                if entry["role"] == "user" and isinstance(projection, str):
+                    entry["episode_input"] = projection
         if "assistant_replies" in state:
             self._assistant_replies = dict.fromkeys(
                 reply for reply in state.get("assistant_replies", [])
@@ -4809,13 +4900,14 @@ class CognitivePipeline(OwnLifeMixin):
             self.complete_pending_thought()
             self.complete_pending_lie_capture()
         self._ensure_bound_user(user_id)
+        dialogue = self._episode_history()
         result = digest_session(
             self.short_term,
             self.long_term,
             source_person=user_id,
             relationship_memory=self.relationship_memory,
             llm_client=self._llm_backend,
-            conversation_history=self._conversation_history,
+            conversation_history=dialogue,
             spikes_already_stored=True,
         )
 
@@ -4824,7 +4916,7 @@ class CognitivePipeline(OwnLifeMixin):
         # so a later chat by the same person never merges with or overwrites it.
         if result.pending and self.short_term.all():
             st_snapshot = self.short_term.export_state()
-            conv_snapshot = list(self._conversation_history)
+            conv_snapshot = list(dialogue)
             tried = result.pending_reason == PENDING_UNUSABLE_ANSWER
             reason = result.pending_reason or PENDING_MODEL_UNREACHABLE
             self.long_term.save_pending_session(
@@ -4924,6 +5016,11 @@ class CognitivePipeline(OwnLifeMixin):
         self._memory_write_baseline = self._memory_write_count()
         return result
 
+    def _episode_history(self) -> list[dict[str, str]]:
+        """The conversation as evidence, leaving offered study material for its wake."""
+        return [{"role": entry["role"], "content": entry["episode_input"]} if "episode_input" in entry else entry
+                for entry in self._conversation_history]
+
     def digest_idle(self, user_id: str = "default") -> DigestedSession | None:
         """Digest what has not been digested yet when a conversation goes idle, keeping its transcript.
 
@@ -4986,7 +5083,7 @@ class CognitivePipeline(OwnLifeMixin):
         arc = result.emotional_arc_label or "a conversation"
         reach = self._learning_context()
         dialogue = [{"role": m["role"], "content": m["content"]}
-                    for m in self._conversation_history[-40:] if not m.get("not_chosen")]
+                    for m in self._episode_history()[-40:] if not m.get("not_chosen")]
         material = {
             "title": f"Lived experience with {user_id}: {arc}"[:180],
             "text": json.dumps({"session_summary": summary, "dialogue": dialogue,
@@ -5027,7 +5124,7 @@ class CognitivePipeline(OwnLifeMixin):
             return
         degraded = st.debug.delivery_outcome == "delivered_degraded"
         self._development_history.append({
-            "user": st.user_message,
+            "user": st.user_message if st.learning_episode_input is None else st.learning_episode_input,
             "expression": "" if degraded else st.gen_result.response,
             "delivery_outcome": st.debug.delivery_outcome,
             **({"reply_not_chosen": True} if degraded else {}),

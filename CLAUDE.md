@@ -8,7 +8,7 @@ develops. It has a life of its own between chats, may keep things to itself or s
 is not so about itself (never about work it did), and the owner reads what it truly
 thought in an owner-only study log. Nothing may depend on a particular model.
 
-The conversational policy is `willingness-1.10` (`core/willingness.py::POLICY_VERSION`; research mode stays on
+The conversational policy is `willingness-1.11` (`core/willingness.py::POLICY_VERSION`; research mode stays on
 `willingness-1.6`).
 Read the document for a subsystem before changing it:
 [architecture](docs/ARCHITECTURE.md), [reading contract](docs/development/reading-contract.md),
@@ -146,8 +146,11 @@ it speaks of its own principles are its own choice.
   chat turns and wakes.
 - A tool-calling request that fails as unsupported or at the transport level is recorded, is not repeated in
   the turn, and pauses selection for `TOOL_SELECTION_PAUSE_TURNS`; the reply is told truthfully what did and did
-  not run. Research does not pause. Learning is a task that names `learning.intake`, carried out inside its
-  grant; generated text is written to the path the person wrote, never one a model names; its draft is a
+  not run. Research does not pause. A grant for `learning.intake` takes up an address or enough pasted text
+  under the intake's usual checks. The [G2 plan](docs/development/round-g2-learning.md) holds one step for the
+  person and an unread payload in `LifeStore`. Its `taken_up` receipt tells the writer and reviewer that the
+  material is still unread. Research keeps its in-turn intake. Generated text is written to the path the
+  person wrote. Its draft is a
   counted call (`artifact_draft`) that takes the task's one protected call. A receipt stopped before it ran
   is `not attempted`, never `failed`. A learning receipt does not authorize unrelated filesystem, shell or
   registry claims.
@@ -295,8 +298,9 @@ it speaks of its own principles are its own choice.
   for a step away from the authored birth value, so resonance alone never carries a core number
   more than 0.30 from birth and a step back toward birth is not resisted. A digest cannot add a disposition. See
   [Round G1](docs/development/round-g1-learning.md) for the formulas and numbers.
-- A sitting is one conversation from start to end (the pipeline names it; learning intake in a chat carries the
-  chat's) or one document. It counts once for a record and once against it; more of the same sitting is
+- A sitting is one conversation from start to end or one document. Material taken up in chat keeps the
+  chat's sitting when it is studied at a wake. Pasted study material stays out of the chat's episode digestion.
+  A sitting counts once for a record and once against it; more of the same sitting is
   `sitting_already_counted`. One sitting can create a tentative record, dent an established one and, with
   enough resonance, move a slow number. One sitting contributes at most `SITTING_SHARE` to a self-description.
   `delta` means one thing: positive supports the named record as it stands, negative counts against it,
@@ -402,6 +406,10 @@ quota, timer, cooldown, trigger rule or opener to the life loop or to `core/proa
 a made decision); having done something only makes it worth less, and that fades over real time. Do not retune
 `core/own_life.py` or `core/willingness.py` pricing in a change that is not about pricing.
 
+- Accepted learning material is studied through `continue_plan` at a wake. An address passes both F2
+  person-plan gates for `web.fetch`. The intake uses the offering person and the wake's G1 reach state.
+  The wake entry shows the cycle, and a completed, dropped or unreadable plan releases its payload.
+  An unreadable source closes with its reason and zero promise price. Contact remains a separate choice.
 - It does not wake while someone is talking to it, while the character is archived, replaced or restored, or
   without a model. A wake's selected `pursue`, `continue_plan`, or `start_plan` is the separate decision
   between-chats activity needs and opens an execution scope of purpose `self` (`core/grants.py`); inside
@@ -635,7 +643,8 @@ a made decision); having done something only makes it worth less, and that fades
   person's folder, sessions, relationship memory (including private `chosen_lies` via the `lie_memory` store
   and discarding any pending lie capture), study-log entries (including wakes targeting them, while
   redacting them to `[redacted]` in other wakes without changing option counts or numbers), pending episodes,
-  and own-life records (`people`, `inbox`, and literally/key-matched `taken` rows and receipts) without undoing
+  and own-life records (`people`, `inbox`, `plans` and linked unread learning payloads, and
+  literally/key-matched `taken` rows and receipts) without undoing
   earlier digested development, and reports any partial failure (`complete: false`, `deleted: false`, HTTP 500)
   so rerunning completes it. Open-question abandon/resolve and manual metabolism decay ticks answer only on
   `/admin/testing/...`, live in Settings > Testing (read-only on Life History), and are recorded in the Study

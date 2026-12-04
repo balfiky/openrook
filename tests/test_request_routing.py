@@ -40,6 +40,7 @@ from runtime.learning_intake import (
     LearningIntakeError, detect_learning_request, granted_learning, learning_request,
 )
 from runtime.life_history import LifeHistoryStore
+from runtime.own_life import LifeStore, own_life_path
 from runtime.sessions.manager import SessionManager
 from tests.support.readings import (
     ReadingBackend, ScriptedReader, conversation, hostility, operations, plain, reading, role, task, using,
@@ -918,18 +919,17 @@ def test_a_learning_request_in_another_language_is_taken_from_the_reading_and_a_
     assert work.component.requested_tool == LEARNING and LEARNING_GRANT in work.component.evidence_refs
     assert work.component.description == "Aprende de esto" and work.granted
     receipt, = debug.tool_trace.executed_results
-    assert receipt.tool_name == LEARNING and receipt.success and receipt.metadata["component_id"] == work.component.id
+    assert receipt.tool_name == LEARNING and receipt.metadata["intake_status"] == "taken_up"
+    assert receipt.metadata["component_id"] == work.component.id
     assert pending is None
     with LifeHistoryStore(config) as store:
         assert store.list_experiences(limit=5) == []
-        pending, = store.pending_development()
-        payload = json.loads(
-            store._conn.execute("SELECT payload_json FROM pending_development").fetchone()["payload_json"]
-        )
-    assert pending["source_type"] == "conversation_learning_text" and "mareas" in payload["text"]
+        assert store.pending_development() == []
+    payload = LifeStore(own_life_path(config.data_dir)).get_learning_payload(receipt.metadata["plan_id"])
+    assert "mareas" in payload.request.inline_text
 
 
-def test_learning_material_at_an_address_is_fetched_from_the_address_the_person_wrote(tmp_path, monkeypatch):
+def test_learning_material_at_an_address_keeps_the_address_the_person_wrote(tmp_path, monkeypatch):
     import runtime.learning_intake as intake
 
     fetched = []
@@ -952,11 +952,13 @@ def test_learning_material_at_an_address_is_fetched_from_the_address_the_person_
                                language="ja")}
     config, records = session_turns(tmp_path, script, message)
     receipt, = records[0][0].tool_trace.executed_results
-    assert receipt.success and fetched == [address] and receipt.metadata["arguments"] == {"url": address}
+    assert receipt.metadata["intake_status"] == "taken_up" and fetched == []
+    assert receipt.metadata["arguments"] == {"url": address}
     with LifeHistoryStore(config) as store:
         assert store.list_experiences(limit=5) == []
-        pending, = store.pending_development()
-    assert pending["source_ref"] == address and pending["source_type"] == "conversation_learning_url"
+        assert store.pending_development() == []
+    payload = LifeStore(own_life_path(config.data_dir)).get_learning_payload(receipt.metadata["plan_id"])
+    assert payload.request.urls == (address,)
 
 
 def test_wording_alone_never_starts_learning(tmp_path, monkeypatch):
@@ -983,16 +985,16 @@ def test_a_learning_request_without_material_fails_truthfully_and_the_material_c
     config, records = session_turns(tmp_path, script, first, second)
     (asked, pending), (given, cleared) = records
     receipt, = asked.tool_trace.executed_results
-    assert not receipt.success and "URL or a longer pasted text" in receipt.error and pending is not None
+    assert not receipt.success and "URL or a longer pasted text" in receipt.error and pending is None
     receipt, = given.tool_trace.executed_results
-    assert receipt.success and cleared is None
+    assert receipt.metadata["intake_status"] == "taken_up" and cleared is None
     with LifeHistoryStore(config) as store:
         assert store.list_experiences(limit=5) == []
-        pending, = store.pending_development()
-        payload = json.loads(
-            store._conn.execute("SELECT payload_json FROM pending_development").fetchone()["payload_json"]
-        )
-    assert payload["text"].startswith("Las mareas enseñan paciencia")
+        assert store.pending_development() == []
+    plans = LifeStore(own_life_path(config.data_dir))
+    plan, = plans.open_plans()
+    assert plan.origin_decision_id == given.turn_decision.turn_id
+    assert plans.get_learning_payload(plan.id).request.inline_text.startswith("Las mareas enseñan paciencia")
 
 
 def test_the_learning_request_exists_only_inside_its_grant_and_reads_no_wording():
@@ -1740,14 +1742,12 @@ def test_learning_material_is_the_message_without_the_asking_span_and_is_never_c
     assert MATERIAL.strip() not in json.dumps(script[message], ensure_ascii=False)
     config, records = session_turns(tmp_path, script, message)
     receipt, = records[0][0].tool_trace.executed_results
-    assert receipt.success
+    assert receipt.metadata["intake_status"] == "taken_up"
     with LifeHistoryStore(config) as store:
         assert store.list_experiences(limit=5) == []
-        pending, = store.pending_development()
-        payload = json.loads(
-            store._conn.execute("SELECT payload_json FROM pending_development").fetchone()["payload_json"]
-        )
-    assert payload["text"].startswith("Las mareas enseñan paciencia")
+        assert store.pending_development() == []
+    payload = LifeStore(own_life_path(config.data_dir)).get_learning_payload(receipt.metadata["plan_id"])
+    assert payload.request.inline_text == MATERIAL.strip()
 
 
 # ---------------------------------------------------------------------------
@@ -1777,7 +1777,7 @@ def test_the_artifact_draft_is_a_counted_model_call_with_telemetry_and_a_deadlin
     assert phases(result) == ["artifact_draft", "generation"]
 
 
-def test_learning_named_without_a_tool_entry_runs_and_a_receipt_that_never_ran_is_not_a_failure(tmp_path):
+def test_learning_named_without_a_tool_entry_is_taken_up_and_a_skipped_operation_is_not_a_failure(tmp_path):
     from core.review import decision_projection
 
     message = f"Aprende de esto: {MATERIAL}"
@@ -1788,15 +1788,16 @@ def test_learning_named_without_a_tool_entry_runs_and_a_receipt_that_never_ran_i
     work, = debug.turn_decision.components
     assert work.component.requested_tool == LEARNING and LEARNING_GRANT in work.component.evidence_refs
     receipt, = debug.tool_trace.executed_results
-    assert receipt.success and receipt.tool_name == LEARNING
+    assert receipt.metadata["intake_status"] == "taken_up" and receipt.tool_name == LEARNING
+    binding = {key: value for key, value in receipt.metadata.items() if key not in {"plan_id", "intake_status"}}
     # A committed operation whose receipt says it never started was not attempted.
     stopped = ToolResult(LEARNING, False, "", error="Not attempted", metadata={
-        **receipt.metadata, "execution_started": False})
+        **binding, "execution_started": False})
     projected, = decision_projection(debug.turn_decision, [stopped])["components"]
     assert (projected["outcome"], projected["receipt_indices"]) == ("not attempted", [0])
     ran, = decision_projection(debug.turn_decision, [receipt])["components"]
-    assert ran["outcome"] == "succeeded"
-    broke = ToolResult(LEARNING, False, "", error="the store was locked", metadata=dict(receipt.metadata))
+    assert ran["outcome"] == "taken_up"
+    broke = ToolResult(LEARNING, False, "", error="the store was locked", metadata={**binding, "execution_started": True})
     assert decision_projection(debug.turn_decision, [broke])["components"][0]["outcome"] == "failed"
 
 

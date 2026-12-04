@@ -386,6 +386,7 @@
   "pride",
   "start_plan",
   "taking_the_floor",
+  "willingness-1.10",
   "willingness-1.7",
   "willingness-1.8",
   "willingness-1.9",
@@ -395,7 +396,8 @@
   "act",
   "continue_plan",
   "drop_plan",
-  "start_plan"
+  "start_plan",
+  "willingness-1.10"
  ],
  "core/willingness.py::openness_terms": [
   "checkability",
@@ -646,6 +648,26 @@
  "pipeline/core.py::CognitivePipeline._save_plan_record": [
   "person"
  ],
+ "pipeline/core.py::CognitivePipeline._take_up_learning": [
+  "accepted",
+  "at",
+  "basis",
+  "chat",
+  "draw",
+  "entry_id",
+  "execution_started",
+  "goal",
+  "intake_status",
+  "offered",
+  "origin_decision_id",
+  "plan_id",
+  "prices",
+  "steps_total",
+  "taken_up",
+  "turn_carry",
+  "turn_id",
+  "utility"
+ ],
  "pipeline/core.py::CognitivePipeline._stage_post_process": [
   "act",
   "backend_failure",
@@ -785,18 +807,6 @@
   "self_preservation",
   "spontaneity"
  ],
- "runtime/learning_intake.py::_collect_material": [
-  "Conversation learning note",
-  "conversation_learning",
-  "conversation_learning_text",
-  "conversation_learning_url",
-  "inline_text",
-  "input_mode",
-  "reader",
-  "source_count",
-  "url",
-  "urls"
- ],
  "runtime/learning_reach.py::proposal_reach": [
   "domain",
   "episodes",
@@ -915,6 +925,9 @@
   "summary",
   "title"
  ],
+ "runtime/own_life.py::LifeStore.save_plan": [
+  "person"
+ ],
  "runtime/own_life.py::OwnLife.other_known_people": [
   "dynamics",
   "life:self",
@@ -929,10 +942,18 @@
   "trust",
   "unanswered"
  ],
- "runtime/sessions/manager.py::SessionManager._execute_learning_component": [
-  "URL or a longer pasted text",
-  "learning:explicit",
-  "learning:pending"
+ "runtime/own_life.py::plan_to_dict": [
+  "completed_at",
+  "component_id",
+  "created_at",
+  "current_step_index",
+  "goal",
+  "origin_decision_id",
+  "persistence_drive",
+  "result",
+  "started_at",
+  "steps",
+  "tool_name"
  ],
  "runtime/skills.py::_context_hint_text": [
   "response_strategy",

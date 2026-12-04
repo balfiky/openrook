@@ -323,7 +323,7 @@ def backend(script):
 
 
 @pytest.mark.asyncio
-async def test_pending_learning_material_receives_a_fresh_grant_before_ingestion(tmp_path):
+async def test_learning_material_receives_a_fresh_grant_before_being_taken_up(tmp_path):
     config = _config(tmp_path)
     manager = SessionManager(config, backend_factory=backend(asks_to_learn))
     try:
@@ -333,19 +333,19 @@ async def test_pending_learning_material_receives_a_fresh_grant_before_ingestion
         receipt, = session.last_debug.tool_trace.executed_results
         assert receipt.tool_name == "learning.intake" and not receipt.success
         assert "URL or a longer pasted text" in receipt.error
-        assert session.pending_learning_intake is not None
+        assert not manager._life.store.open_plans()
         await manager.handle_message("console", "alice", "direct", PASTE)
         decision = session.last_debug.turn_decision
         receipt, = session.last_debug.tool_trace.executed_results
         assert decision.turn_id != first.turn_id
         assert decision.permits(receipt.metadata["component_id"])
         assert decision.components[0].component.requested_tool == "learning.intake"
-        assert receipt.success
+        assert receipt.metadata["intake_status"] == "taken_up" and not receipt.success
         assert session.pending_learning_intake is None
+        plan, = manager._life.store.open_plans()
+        assert manager._life.store.get_learning_payload(plan.id).request.inline_text == PASTE.strip()
         with LifeHistoryStore(config) as store:
-            pending = store.pending_development()
-            assert len(pending) == 1
-            assert pending[0]["source_type"] == "conversation_learning_text"
+            assert store.pending_development() == []
     finally:
         await manager.shutdown()
 

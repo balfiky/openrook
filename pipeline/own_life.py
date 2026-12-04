@@ -21,7 +21,7 @@ holds a threshold or supplies text for the character to say.
 
 from __future__ import annotations
 
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 import json
 import logging
 import os
@@ -29,12 +29,13 @@ from types import SimpleNamespace
 from typing import Any, Callable
 
 from core import spontaneity
+from core.action_variables import derive_action_variables
 from core.affect import resolve_affect
 from core.clock import clock as time
 from core.clock import identifiers as uuid
 from core.dual_process.generator import prompt_memory_context
-from core.dual_process.tool_loop import continue_plan
-from core.grants import execution_scope
+from core.dual_process.tool_loop import _refusal_receipt, continue_plan, plan_step_gate
+from core.grants import execution_scope, plan_step_operands
 from core.inference import CallCapReached, call_cap_refusals, call_telemetry, generate, inference_turn
 from core.inference_errors import ResearchBudgetExceeded, ResearchStudyLimit
 from core.own_life import (
@@ -42,10 +43,13 @@ from core.own_life import (
     decide_wake, describe, faded, matter_of, own_matters, wake_options,
 )
 from core.proactive import trace_of
+from core.request_routing import LEARNING
 from core.self_intent import propose_own_plan, unfinished_plan_load
 from core.strategy import agency_summary
 from core.task_planning import prepare_retry
-from core.types import AppraisalFrame, InnerDialogueTrace, PipelineContext, TaskPlan, TaskStatus, TaskStep, ToolCategory
+from core.types import (
+    AppraisalFrame, InnerDialogueTrace, PipelineContext, TaskPlan, TaskStatus, TaskStep, ToolCategory, ToolResult, ToolTrace,
+)
 from core.willingness import (
     LEGACY_STATE_VERSION, POLICY_VERSION, RESEARCH_POLICY_VERSION, STATE_VERSION,
     DecisionState, Personality, RelationshipDynamics, RequestComponent, SelfProposal, TurnDecision,
@@ -112,6 +116,13 @@ class OwnMoment:
             return None
         wanted = matter_of(chosen)
         return next((m for m in self.matters if m.id == wanted), None)
+
+    @property
+    def learning_plan(self) -> Any | None:
+        chosen = self.intention
+        if chosen is None or chosen.kind not in ("continue_plan", "drop_plan"):
+            return None
+        return next((rec for rec in self.plans if rec.id == chosen.plan_id and rec.is_learning), None)
 
     @property
     def target(self) -> str:
@@ -947,14 +958,12 @@ class OwnLifeMixin:
         """
         rec, plan = self._resolve_wake_plan(moment, plan_record=plan_record)
         chosen = moment.intention
-        if plan is None or not plan.origin_decision_id or chosen is None or self._tool_executor is None:
+        learning = rec is not None and rec.is_learning
+        if (plan is None or not plan.origin_decision_id or chosen is None
+                or (self._tool_executor is None and not learning)):
             return {"status": "unavailable", "reason": "no running plan"}
-        if plan.status in (TaskStatus.FAILED, TaskStatus.BLOCKED):
+        if not learning and plan.status in (TaskStatus.FAILED, TaskStatus.BLOCKED):
             prepare_retry(plan)
-        is_self_plan = (rec is not None and rec.owner_kind == "self") or (
-            chosen.kind == "continue_plan" and not chosen.plan_for_person
-        )
-        person = self.person_profiles.get_or_create(self._bound_user_id or moment.st.user_id)
         # Each step it carries out uses energy, within the owner's limit on actions per wake.
         per_step = ENERGY_USE * chosen.effort
         steps = self._own_action_limit()
@@ -962,6 +971,12 @@ class OwnLifeMixin:
             steps = min(steps, int(self.engine.state.energy // per_step))
         if steps <= 0:
             return {"status": "not_carried_on", "reason": "its energy is spent or no action is allowed"}
+        if learning:
+            return self._study_learning_plan(moment, rec.id, per_step)
+        is_self_plan = (rec is not None and rec.owner_kind == "self") or (
+            chosen.kind == "continue_plan" and not chosen.plan_for_person
+        )
+        person = self.person_profiles.get_or_create(self._bound_user_id or moment.st.user_id)
         if is_self_plan:
             folder = self.own_folder()
             if folder:
@@ -1017,6 +1032,114 @@ class OwnLifeMixin:
         if development is not None:
             out["development"] = development
         return out
+
+    def _study_learning_plan(self, moment: OwnMoment, plan_id: str, effort: float) -> dict:
+        """Study one plan's material under the wake's continuation and the F2 fetch gates."""
+        from runtime.learning_intake import LearningIntakeError, study_learning_payload
+        from runtime.life_history import LifeHistoryStore
+
+        store = self._own_life_store_handle()
+        chosen = moment.intention
+        if (self._research_mode or moment.decision.scope != "self" or chosen is None
+                or chosen.kind != "continue_plan" or not chosen.plan_accepted or chosen.plan_id != plan_id
+                or store is None):
+            return {"status": "unavailable", "reason": "no accepted study plan"}
+        rec = store.get_plan(plan_id)
+        payload = store.get_learning_payload(plan_id)
+        if rec is None or not rec.is_open or payload is None:
+            return {"status": "unavailable", "reason": "no unread material"}
+        plan = rec.plan
+        step, = plan.steps
+        before = [step.status]
+        reach = self._learning_context(include_relationship=False)
+        reach.source_person = rec.rel_key
+        person = next((p for p in moment.people if p.key == moment.target), None)
+        if person is not None:
+            reach.live[rec.rel_key] = person.dynamics
+        trust = person.trust if person is not None else 0.5
+        gate = plan_step_gate(
+            derive_action_variables(self.engine.state, trust=trust), trust, moment.st.agency_decision,
+            self._autonomy_level, step_denial=self._own_step_denial,
+        )
+        receipts: list[ToolResult] = []
+
+        def fetch(url: str) -> str:
+            operands = {"url": url}
+            executor = self._tool_executor
+            capability = executor.registry.get(step.tool_name) if executor is not None else None
+            category = capability.category if capability is not None else ToolCategory.EXTERNAL_ACTION
+            with plan_step_operands(step.tool_name, operands):
+                if step.tool_name and capability is None:
+                    # No executor at this wake, or the tool is not registered: blocked, not run.
+                    result = _refusal_receipt(step.tool_name, "tool_unavailable",
+                                              "The tool this step names is not available at this wake.")
+                else:
+                    result = gate(replace(step, arguments=operands), category)
+                if result is None:
+                    result = executor.execute(step.tool_name, operands)
+            # The material goes to G1 at intake length. The tool receipt keeps no copy.
+            receipts.append(replace(result, output=""))
+            if not result.success:
+                raise LearningIntakeError(result.error or "The source could not be fetched.")
+            return result.output
+
+        backend = reach.backend
+        client = SimpleNamespace(backend=backend, generate=lambda system, user: generate(
+            backend, "learning_intake", system, user, optional=True)) if backend is not None else None
+        reason = ""
+        development: dict[str, Any] = {}
+        started = time.time()
+        try:
+            with execution_scope(moment.decision, chosen.id, purpose="self"), \
+                    LifeHistoryStore(self._runtime_config, reach=reach) as history:
+                result = study_learning_payload(history, payload, source_person=rec.rel_key,
+                                                occurrence_id=f"learning:{plan_id}", fetch=fetch, llm_client=client)
+                development = result["development"]
+                if development.get("cycle_id"):
+                    moment.record["learning_cycle"] = history.learning_cycle(development["cycle_id"])
+                if development.get("changes"):
+                    self._effective_self = history.effective_self()
+        except LearningIntakeError as error:
+            reason = str(error)
+        finally:
+            if receipts:
+                moment.st.debug.tool_trace = ToolTrace(executed_results=receipts)
+
+        refusal = next((receipt for receipt in receipts if receipt.metadata.get("refused")), None)
+        if refusal is not None:
+            step.status = plan.status = TaskStatus.BLOCKED
+            step.result = refusal
+        elif reason:
+            plan.status = TaskStatus.UNREADABLE
+            step.status = TaskStatus.FAILED
+            step.result = ToolResult(step.tool_name or LEARNING, False, "", error=reason)
+        elif development["status"] == "digested":
+            step.status = plan.status = TaskStatus.COMPLETED
+            step.result = ToolResult(step.tool_name or LEARNING, True, "")
+            plan.current_step_index = len(plan.steps)
+        else:
+            step.status = plan.status = TaskStatus.PENDING
+            step.result = None
+            reason = development.get("reason", "")
+        step.started_at = started if refusal is None else None
+        step.completed_at = time.time() if step.result is not None else None
+        plan.completed_at = step.completed_at if not rec.is_open else None
+        if refusal is None or any(not receipt.metadata.get("refused") for receipt in receipts):
+            self.charge(moment, effort)
+        events = self._collect_plan_step_events(
+            plan.id, before, plan, source="wake", turn_id=moment.st.turn_id,
+            entry_id=moment.st.study_entry, decision=moment.decision,
+        )
+        if plan.status == TaskStatus.UNREADABLE:
+            events.append({"kind": "unreadable", "plan_id": plan.id, "reason": reason, "promise_price": 0.0,
+                           "source": "wake", "turn_id": moment.st.turn_id, "entry_id": moment.st.study_entry})
+        rec.events.extend(events)
+        store.save_plan(rec)
+        moment.st.plan_events.extend(events)
+        outcome = {"status": "carried_on", "plan": plan.id, "owner_kind": "person", "outcome": rec.status}
+        if reason:
+            outcome["reason"] = reason
+        return outcome
 
     def drop_plan_wake(self, moment: OwnMoment, *, plan_record: Any | None = None) -> dict:
         """Drop an accepted plan during a wake, recording promise price and what outweighed it."""
@@ -1418,12 +1541,14 @@ class OwnLifeMixin:
             elif moment.action == "continue_plan":
                 carried = self.carry_plan(moment)
                 moment.record["plan"] = carried
-                if carried.get("status") == "carried_on" and chosen is not None and chosen.plan_for_person and user_id != "self":
+                if (carried.get("status") == "carried_on" and moment.learning_plan is None
+                        and chosen is not None and chosen.plan_for_person and user_id != "self"):
                     response = write(tool_context=carried.get("summary", ""), tool_trace=moment.st.debug.tool_trace)
             elif moment.action == "drop_plan":
                 dropped = self.drop_plan_wake(moment)
                 moment.record["plan"] = dropped
-                if dropped.get("status") == "dropped" and chosen is not None and chosen.plan_for_person and user_id != "self":
+                if (dropped.get("status") == "dropped" and moment.learning_plan is None
+                        and chosen is not None and chosen.plan_for_person and user_id != "self"):
                     response = write(tool_context=dropped.get("summary", ""))
             elif moment.action == "start_plan":
                 moment.record["plan"] = self.start_own_plan_wake(moment)

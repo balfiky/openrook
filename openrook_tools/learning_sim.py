@@ -1,27 +1,38 @@
-"""Report Round G1 with local stores and scripted observations.
+"""Report learning reach and the timing of offered study with local stores.
 
-Run with python3 -m openrook_tools.learning_sim.
+Run with python3 -m openrook_tools.learning_sim for G1 or add --offered for G2.
 
 The second table runs the real functions (``LifeHistoryStore.ingest_external_text``, digestion,
 habituation, elasticity) on a clock the simulation controls, which is the one clock the developing
-self reads.
+self reads. The last table runs real turns and wakes with scripted model answers.
 """
 from __future__ import annotations
 
+import argparse
+import asyncio
 import json
+import random
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from unittest.mock import patch
 
 from config.loader import OpenRookConfig, SoulConfig, configuration_scope
 from config.presets import presets_catalog
+from core import spontaneity
+from core.appraisal import READING_SYS_PROMPT
 from core.clock import clock
 from core.contagion import tone_coupling
 from core.emotional_engine import EmotionalEngine
-from core.willingness import Personality
+from core.review import REVIEW_SYS_PROMPT
+from core.self_intent import ACTION_PROPOSAL_SYS_PROMPT, PLAN_PROPOSAL_SYS_PROMPT
+from core.study_record import decide_from_record
+from core.willingness import Personality, promise_price
 from runtime.config import RuntimeConfig
 from runtime.developing_self import SLOW_STEP, record_id
 from runtime.learning_reach import TIES_TO_RECORDS, move_mood, openness
 from runtime.life_history import OWN_PURSUIT, LifeHistoryStore, compute_influence_weight
+from runtime.sessions.manager import SessionManager
+from runtime.tools import create_tool_executor
 
 RESONANCES = (0.0, 0.25, 0.5, 0.75, 1.0)
 READINGS = 30
@@ -125,6 +136,77 @@ def _table(head: list[str], rows: list[list[str]]) -> str:
     return "\n".join("| " + " | ".join(row) + " |" for row in [head, ["---"] * len(head), *rows])
 
 
+class _OfferModel:
+    """Supply the same reading of the offer and a valid digest in each run."""
+
+    asking = "Study this tide record"
+    text = ("The first observer logged a rising tide. The second kept the original report "
+            "beside a corrected entry. The ledger records both the correction and its grounds.")
+
+    def generate(self, system: str, user: str) -> str:
+        if system.startswith(READING_SYS_PROMPT[:40]):
+            return json.dumps({"language": "en", "perception": {}, "request_components": [{
+                "kind": "task", "description": self.asking, "source_span": self.asking,
+                "user_value": 0.9, "effort": 0.12, "tool": [{"name": "learning.intake", "arguments": [], "generate": []}],
+            }]})
+        if system.startswith(REVIEW_SYS_PROMPT[:25]):
+            return json.dumps({"verdict": "pass", "findings": [], "confidence": 1, "reason": "Matches the decision."})
+        if system.startswith((ACTION_PROPOSAL_SYS_PROMPT, PLAN_PROPOSAL_SYS_PROMPT)):
+            return '{"action": null, "plan": null}'
+        if system.startswith("Interpret the supplied"):
+            return '{"summary": "The tide record keeps both reports.", "confidence": 1, "self_updates": []}'
+        return "I have a moment to consider this."
+
+
+class _SimulationSessions(SessionManager):
+    async def _run_blocking(self, fn, *args, **kwargs):
+        # Keep the offline wake on the simulation's clock and configuration scope.
+        return fn(*args, **kwargs)
+
+
+async def _offered_run(soul: SoulConfig, root: Path, *, close: bool) -> tuple[str, str, str]:
+    config = RuntimeConfig(data_dir=str(root))
+    now = START
+    rng = random.Random(20261205)
+    backend = _OfferModel()
+    with configuration_scope(OpenRookConfig(soul=soul)), patch.object(clock, "time", lambda: now), \
+            patch.object(spontaneity, "fresh_draw", lambda size: tuple(rng.uniform(-1, 1) for _ in range(size))), \
+            patch.object(spontaneity, "SOURCE", "simulation-seed"):
+        with LifeHistoryStore(config):
+            pass
+        manager = _SimulationSessions(config, backend_factory=lambda: backend,
+                                      tool_executor_factory=lambda: create_tool_executor(config))
+        try:
+            session = await manager.ensure_session("web", "offerer", "chat")
+            pipeline = session.pipeline
+            profile = pipeline.person_profiles.get_or_create("offerer")
+            profile.trust = 0.90 if close else 0.50
+            pipeline.person_profiles.save(profile)
+            with pipeline.engine.lock:
+                pipeline.engine.state.bonding = 0.80 if close else 0.50
+            await manager.handle_message("web", "offerer", "chat", backend.asking + ":\n" + backend.text)
+            life = manager._life
+            plans = life.store.open_plans()
+            if not plans:
+                return "Declined in turn", "0", "—"
+            plan, = plans
+            price = 0.0
+            for count in range(1, int(DAY // config.life_wake_interval_seconds) + 1):
+                now += config.life_wake_interval_seconds
+                await life.wake()
+                entry = life._life_pipeline().study_log.latest(kind="own_activity")
+                decision = decide_from_record(entry["record"]["decision"])
+                drop = next(option for option in decision.proposals if option.kind == "drop_plan" and option.plan_id == plan.id)
+                price = promise_price(decision.personality, drop.plan_bond, drop.plan_progress,
+                                      accepted=drop.plan_accepted, for_person=drop.plan_for_person)
+                status = life.store.get_plan(plan.id).status
+                if status in {"completed", "dropped"}:
+                    return "Studied" if status == "completed" else "Dropped", str(count), f"{price:.4f}"
+            return "Waiting after a day", str(count), f"{price:.4f}"
+        finally:
+            await manager.shutdown()
+
+
 def tables() -> str:
     encounters, repeated, moods = [], [], []
     with TemporaryDirectory(prefix="openrook-learning-sim-") as directory:
@@ -155,5 +237,20 @@ def tables() -> str:
     ])
 
 
+def offered_table() -> str:
+    rows = []
+    with TemporaryDirectory(prefix="openrook-offered-learning-") as directory:
+        for preset in presets_catalog():
+            soul = SoulConfig(**preset["soul"])
+            for close in (True, False):
+                person = "Close person" if close else "Stranger"
+                root = Path(directory) / preset["key"] / person
+                outcome = asyncio.run(_offered_run(soul, root, close=close))
+                rows.append([preset["label"], person, *outcome])
+    return _table(["Preset", "Offered by", "Outcome", "Wakes", "Promise price"], rows)
+
+
 if __name__ == "__main__":
-    print(tables())
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--offered", action="store_true", help="Show the timing and promise prices of offered study.")
+    print(offered_table() if parser.parse_args().offered else tables())

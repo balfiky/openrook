@@ -1728,7 +1728,8 @@ def conversation_plan_proposals(
             refs = tuple(dict.fromkeys((plan_ref, person_ref)))
             # Only offer self-initiated continue_plan when the user didn't already reference this plan
             # explicitly (continue or status) on this turn.
-            if plan_id not in referenced_plans and next_eff <= state.energy and (tools_available or not step_tools):
+            if (not getattr(rec, "is_learning", False) and plan_id not in referenced_plans
+                    and next_eff <= state.energy and (tools_available or not step_tools)):
                 sated_val = unit(0.20 * ACTION_SATED ** sated_count)
                 out.append(SelfProposal(
                     id=f"self:continue_plan:{plan_id}",

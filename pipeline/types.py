@@ -268,6 +268,7 @@ class _TurnState:
     open_plans_for_turn: list[Any] = field(default_factory=list)
     plan_events: list[dict[str, Any]] = field(default_factory=list)
     own_plan_receipts: list[Any] = field(default_factory=list)
+    learning_episode_input: str | None = None
     elapsed: float = 0.0
     trust_delta: float = 0.0
     short_replies: bool = False

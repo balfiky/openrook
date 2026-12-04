@@ -27,7 +27,7 @@ prompts and stored record shapes.
 
 ## 2. Pricing, promise weight, and policy `willingness-1.10` (`core/willingness.py`)
 
-`POLICY_VERSION` is bumped to `willingness-1.10`. Earlier policies (`willingness-1.4` through
+F2 introduced `willingness-1.10`. Earlier policies (`willingness-1.4` through
 `willingness-1.9` and research `willingness-1.6`) replay byte-for-field from their stored records
 and fixtures, and nothing that is not a plan changes price.
 
@@ -74,6 +74,9 @@ and fixtures, and nothing that is not a plan changes price.
   `"<platform>:<user>"` `rel_key`; self plans use `rel_key=""`. `"plans"` is registered in
   `interface/v1.py::_WIPE_STORES` (`plans_removed`), and `core/memory/study_log.py::_scrub_wake_row`
   deletes or redacts wake entries referencing a wiped person's plans.
+- [Round G2](round-g2-learning.md) uses the same agenda for a granted `learning.intake`. One accepted
+  step carries the promise and adds to unfinished-plan load. A linked row holds the unread source.
+  Wipe memory deletes the plan and payload together. G2 uses the same promise price for a chosen drop.
 - **Structural safety bounds (not behavioral rules):**
   - `MAX_PLAN_STEPS = 5` (`core/task_planning.py`, `core/self_intent.py::PLAN_MAX_STEPS`): bounds
     per-plan step list size and JSON schema `maxItems` so one plan cannot exhaust tool loops or
@@ -89,11 +92,14 @@ and fixtures, and nothing that is not a plan changes price.
 | Person plan continued by self-intent (`continue_plan`) | Later chat turn | `plan.origin_decision_id` required; `execution_scope(decision, selected.id, purpose="self")`; `execution_denial` restricts tools to `selected.plan_tools` | `make_tool_decision` (operator `autonomy_level` & per-step category) |
 | Person plan continued at wake (`continue_plan`) | Between chats (wake) | `plan.origin_decision_id` required; `execution_scope(decision, selected.id, purpose="self")`; `execution_denial` restricts tools to `selected.plan_tools` | **Both** `own_tool_permission` (single own-activity table) **and** `make_tool_decision` |
 | Self plan started (`start_plan`) or continued (`continue_plan`) | Chat turn or wake | `execution_scope(decision, selected.id, purpose="self")`; `execution_denial` restricts tools to `selected.plan_tools` | `own_tool_permission` **only** (single own-activity table; never asks chat confirmation) |
+| Accepted learning plan studied (`continue_plan`) | Wake | Same as a person plan at a wake | Both person-plan gates for `web.fetch` when there is an address |
 
 A step refused by any gate does not run (`execution_started: false`, `refused: true`,
 `refusal_code` recorded on `step.result`), sets step and plan status to `blocked`, and halts the
 plan there. A failed step stops the plan (`failed`); retrying (`prepare_retry`), dropping, or
 telling the person is a subsequent decision.
+An unreadable G2 source closes the learning plan with the reason and zero promise price. Successful
+study records the learning cycle and closes the plan. Contact is a separate wake choice.
 
 ## 4. Plans of its own (`core/self_intent.py`, `core/own_life.py`)
 

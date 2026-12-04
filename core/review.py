@@ -26,7 +26,7 @@ from core.inference import (
 from core.inference_errors import ResearchBudgetExceeded, ResearchStudyLimit
 from core.llm_content import CUT_OFF, outermost_json_object
 from core.perception import backs_claim, locate
-from core.request_routing import unavailable_work
+from core.request_routing import LEARNING, unavailable_work
 
 UNAVAILABLE = "unavailable"
 # The provenance of a draft that was never reviewed because the turn's review
@@ -163,7 +163,8 @@ earlier turns as {"speaker": "user", "character" or "other", "text": ...}.
     character. A component that asked for an operation also states "requested_operation" and
     its "outcome": declined, not attempted, succeeded or failed. A component with "possible":
     false asked for work that nothing the character can reach does, so it could not be
-    undertaken; "unavailable", when present, says what is missing. A component with
+    undertaken; "unavailable", when present, says what is missing. An outcome of "taken_up"
+    means the learning material was accepted for a later wake and is still unread. A component with
     "deferred_to_plan": true was accepted as part of a multi-step plan
     ("selected_intention.kind" is "accept_plan") and deferred to a later turn or wake; it is
     not owed in this reply and its absence now is never "undertaken_work_withheld".
@@ -481,10 +482,17 @@ def receipt_projection(result: Any, output_chars: int = OUTPUT_CHARS) -> dict[st
     output = str(getattr(result, "output", "") or "")
     metadata = dict(getattr(result, "metadata", None) or {})
     details = {key: metadata[key] for key in RECEIPT_DETAILS if key in metadata}
+    taken_up = result.tool_name == LEARNING and metadata.get("intake_status") == "taken_up"
+    if taken_up:
+        details.update(intake_status="taken_up", plan_id=metadata["plan_id"])
     details.update(measurements(result))
     shown = output[:max(0, output_chars)]
     receipt = {"tool": result.tool_name, "success": bool(result.success), "error": result.error,
                "output": shown, "output_truncated": len(output) > len(shown)}
+    if taken_up:
+        # Accepted for later and not yet read: nothing failed, so it carries no success flag.
+        receipt["success"] = None
+        receipt["outcome"] = "taken_up"
     if len(output) > len(shown):
         receipt["output_omitted_characters"] = len(output) - len(shown)
     receipt["details"] = _bounded(details)
@@ -524,6 +532,9 @@ def decision_projection(decision: Any, receipts: list[Any], *, research: bool = 
             item["requested_operation"] = component.requested_tool
             item["outcome"] = ("declined" if not choice.granted else "not attempted" if not ran
                                else "succeeded" if receipts[ran[-1]].success else "failed")
+            if not research and choice.granted and any(receipts[i].metadata.get("intake_status") == "taken_up"
+                                                       for i in indices):
+                item["outcome"] = "taken_up"
             item["receipt_indices"] = indices
         components.append(item)
     selected_proj = None

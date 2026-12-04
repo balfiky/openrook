@@ -1066,7 +1066,7 @@ def test_no_proposal_call_without_state_reason_or_when_budget_or_cooldown_gone(t
 
 
 def test_all_policy_versions_replay_and_simulation_runs():
-    assert POLICY_VERSION == "willingness-1.10"
+    assert POLICY_VERSION == "willingness-1.11"
     assert RESEARCH_POLICY_VERSION == "willingness-1.6"
     for fname, version in (
         ("decisions_willingness_1_4.json", "willingness-1.4"),

@@ -37,7 +37,7 @@ import math
 import random
 from typing import Any
 
-POLICY_VERSION = "willingness-1.10"
+POLICY_VERSION = "willingness-1.11"
 # Research mode stays on the policy in force before round E (single-turn openness,
 # earlier openness prices, v2 relationship state without scrutiny).
 RESEARCH_POLICY_VERSION = "willingness-1.6"
@@ -46,19 +46,13 @@ RESEARCH_POLICY_VERSION = "willingness-1.6"
 # price standing lies, those whose intentions may carry a concrete tool step, and those
 # that carry multi-step plans (taking on, continuing, dropping, and starting plans).
 # A record is written, and run again, as its own policy wrote it.
-_KEEPS_DRAW = (
-    "willingness-1.4", "willingness-1.5", "willingness-1.6",
-    "willingness-1.7", "willingness-1.8", "willingness-1.9", POLICY_VERSION,
-)
-_CHOSE_OPENNESS = (
-    "willingness-1.5", "willingness-1.6", "willingness-1.7",
-    "willingness-1.8", "willingness-1.9", POLICY_VERSION,
-)
-_PER_PART_OPENNESS = ("willingness-1.7", "willingness-1.8", "willingness-1.9", POLICY_VERSION)
-_HAS_SELF_PRESERVATION = ("willingness-1.7", "willingness-1.8", "willingness-1.9", POLICY_VERSION)
-_HAS_STANDING_LIES = ("willingness-1.8", "willingness-1.9", POLICY_VERSION)
-_HAS_SELF_ACTION = ("willingness-1.9", POLICY_VERSION)
-_HAS_PLANS = (POLICY_VERSION,)
+_HAS_PLANS = ("willingness-1.10", POLICY_VERSION)
+_HAS_SELF_ACTION = ("willingness-1.9", *_HAS_PLANS)
+_HAS_STANDING_LIES = ("willingness-1.8", *_HAS_SELF_ACTION)
+_PER_PART_OPENNESS = ("willingness-1.7", *_HAS_STANDING_LIES)
+_HAS_SELF_PRESERVATION = _PER_PART_OPENNESS
+_CHOSE_OPENNESS = ("willingness-1.5", "willingness-1.6", *_PER_PART_OPENNESS)
+_KEEPS_DRAW = ("willingness-1.4", *_CHOSE_OPENNESS)
 _V19_PROPOSAL_FIELDS = ("tool_name", "tool_arguments", "risk", "disclosure_cost")
 _V110_PROPOSAL_FIELDS = (
     "plan_id", "plan_steps", "plan_tools", "plan_step_count", "plan_total_effort",

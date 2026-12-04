@@ -12,6 +12,8 @@ from core.willingness import DecisionState, RequestComponent
 from openrook_tools.executor import ToolExecutor
 from openrook_tools.registry import ToolRegistry
 from pipeline import CognitivePipeline
+from runtime.config import RuntimeConfig
+from runtime.own_life import LifeStore
 from tests.policy_fakes import ExpressionBackend, frozen
 
 
@@ -117,20 +119,29 @@ def test_independent_scope_cannot_launder_a_user_task_through_self_prefix():
 
 
 @pytest.mark.keyword_reader
-def test_runtime_component_write_has_a_grant_and_receipt_before_expression():
+def test_taking_up_learning_has_a_grant_and_receipt_before_expression(tmp_path, monkeypatch):
     receipts = []
     pipe = None
-    def handler(component, user_id, backend):
-        assert pipe.study_log.latest(person=user_id)["status"] == "committed"
-        receipts.append(component.id)
-        return ToolResult("learning.intake", True, "experience_id=7")
+    save = LifeStore.save_plan
+
+    def save_after_commit(store, record, *, learning=None):
+        assert pipe.study_log.latest(person="default")["status"] == "committed"
+        receipts.append(record.plan.component_id)
+        save(store, record, learning=learning)
+
+    def no_intake(*args):
+        pytest.fail("Learning material was read in the turn")
+
+    monkeypatch.setattr(LifeStore, "save_plan", save_after_commit)
     backend = ExpressionBackend()
-    pipe = CognitivePipeline(backend, component_executor=handler)
-    result = pipe.process("Learn from this supplied material.")
+    pipe = CognitivePipeline(backend, component_executor=no_intake,
+                             runtime_config=RuntimeConfig(data_dir=str(tmp_path)))
+    result = pipe.process("Learn from this supplied material. " + "The tide lagged the moon. " * 8)
     assert receipts == list(result.debug.turn_decision.grants)
     receipt = result.debug.tool_trace.executed_results[0]
     assert receipt.metadata["component_id"] in result.debug.turn_decision.grants
-    assert any("experience_id=7" in system for system, _ in backend.calls)
+    assert receipt.metadata["intake_status"] == "taken_up"
+    assert any("Material taken up and not yet read." in system for system, _ in backend.calls)
     pipe.close()
 
 

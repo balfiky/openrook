@@ -20,7 +20,7 @@ from core.clock import clock as time
 from typing import Any, Callable, Iterator
 from urllib.parse import urlparse
 
-from openrook_tools.builtin.web_provider import RequestsWebProvider
+from openrook_tools.builtin.web_provider import RequestsWebProvider, _html_to_text
 from runtime.config import RuntimeConfig
 from runtime.life_history import LifeHistoryStore
 from runtime.learning_reach import ReachContext
@@ -40,6 +40,15 @@ class LearningIntakeError(RuntimeError):
 class LearningRequest:
     urls: tuple[str, ...]
     inline_text: str
+
+
+@dataclass(frozen=True)
+class LearningPayload:
+    """The unread material, its offering participant and the original sitting."""
+
+    request: LearningRequest
+    actor: str
+    sitting: str
 
 
 @dataclass(frozen=True)
@@ -175,7 +184,8 @@ def granted_learning(request: LearningRequest | None, *, sitting: str = "", reac
         _granted.reset(token)
 
 
-def _usable(request: LearningRequest) -> LearningRequest:
+def check_learning_request(request: LearningRequest) -> LearningRequest:
+    """Check whether the offer contains an address or enough text without reading either."""
     if not request.urls and len(request.inline_text) < MIN_LEARNING_TEXT_CHARS:
         raise LearningIntakeError(
             "I need a URL or a longer pasted text block before I can learn from it."
@@ -192,7 +202,7 @@ def detect_learning_request(message: str) -> LearningRequest | None:
     """
     del message
     request = _granted.get()
-    return None if request is None else _usable(request)
+    return None if request is None else check_learning_request(request)
 
 
 def ingest_learning_from_message(
@@ -212,7 +222,7 @@ def ingest_learning_from_message(
     """
     request = _granted.get()
     if request is not None:
-        request = _usable(request)
+        request = check_learning_request(request)
     elif pending_inline_text:
         request = LearningRequest(urls=(), inline_text=(message or "").strip())
     else:
@@ -222,11 +232,8 @@ def ingest_learning_from_message(
     owns_provider = web_provider is None
     llm_client = None
     try:
-        title, source_ref, source_type, material, metadata = _collect_material(provider, request)
-        if len(material.strip()) < MIN_LEARNING_TEXT_CHARS:
-            raise LearningIntakeError(
-                "The source did not contain enough readable text to learn from."
-            )
+        title, source_ref, source_type, material, metadata = _collect_material(request, lambda url: _read_url(provider, url))
+        material = _readable_material(material)
 
         try:
             llm_client = llm_client_factory(config)
@@ -246,7 +253,7 @@ def ingest_learning_from_message(
                 store.reach = reach
             result = store.ingest_external_text(
                 title=title,
-                text=material[:MAX_LEARNING_TEXT_CHARS],
+                text=material,
                 source_type=source_type,
                 source_ref=source_ref,
                 participants=[actor, "OpenRook"],
@@ -270,6 +277,32 @@ def ingest_learning_from_message(
             provider.close()
 
 
+def study_learning_payload(
+    store: LifeHistoryStore, payload: LearningPayload, *, source_person: str, occurrence_id: str,
+    fetch: Callable[[str], str], llm_client: Any,
+) -> dict[str, Any]:
+    """Study an accepted offer. The wake supplies the granted, permission-checked fetch."""
+    previous = store.experience_for_occurrence(occurrence_id)
+    if previous is not None:
+        return {"experience": previous, "development": previous["metadata"]["development"]}
+    title, source_ref, source_type, material, metadata = _collect_material(
+        payload.request, lambda url: _web_source(url, _html_to_text(fetch(url))),
+    )
+    return store.ingest_external_text(
+        title=title, text=_readable_material(material), source_type=source_type, source_ref=source_ref,
+        participants=[payload.actor, "OpenRook"], llm_client=llm_client,
+        metadata={**metadata, "development_only": True, "sitting": payload.sitting,
+                  "source_person": source_person, "occurrence_id": occurrence_id},
+        record_undigested=False,
+    )
+
+
+def _readable_material(material: str) -> str:
+    if len(material.strip()) < MIN_LEARNING_TEXT_CHARS:
+        raise LearningIntakeError("The source did not contain enough readable text to learn from.")
+    return material[:MAX_LEARNING_TEXT_CHARS]
+
+
 class _GrantedDigestClient:
     """Expose finish facts from the turn backend behind the counted intake call."""
 
@@ -285,11 +318,11 @@ class _GrantedDigestClient:
 
 
 def _collect_material(
-    provider: RequestsWebProvider,
     request: LearningRequest,
+    read_url: Callable[[str], dict[str, str]],
 ) -> tuple[str, str, str, str, dict[str, Any]]:
     if request.urls:
-        sources = [_read_url(provider, url) for url in request.urls]
+        sources = [read_url(url) for url in request.urls]
         if len(sources) == 1:
             source = sources[0]
             return (
@@ -338,6 +371,10 @@ def _read_url(provider: RequestsWebProvider, url: str) -> dict[str, str]:
         text = provider.extract_text(url)
     except Exception as exc:
         raise LearningIntakeError(f"Could not read {url}: {exc}") from exc
+    return _web_source(url, text)
+
+
+def _web_source(url: str, text: str) -> dict[str, str]:
     return {
         "title": _title_from_url(url),
         "url": url,

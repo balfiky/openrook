@@ -434,7 +434,7 @@ async def test_document_and_pursuit_share_live_mood_and_survive_restart(tmp_path
 
 @pytest.mark.asyncio
 async def test_granted_learning_uses_live_store_and_rejects_backend_truncation(tmp_path):
-    cfg = config(tmp_path)
+    cfg = config(tmp_path, autobiographical_learning=False)
     text = "Study this\n" + (MATERIAL + " ") * 6
 
     class IntakeModel(LearningBackend):
@@ -454,14 +454,18 @@ async def test_granted_learning_uses_live_store_and_rejects_backend_truncation(t
         with LifeHistoryStore(cfg):
             pass
         try:
-            await manager.handle_message("web", "alice", "first", text)
+            await manager.handle_message("console", "alice", "first", text)
+            plan, = manager._life.store.open_plans()
+            assert (await manager._life.wake())["action"] == "continue_plan"
             with LifeHistoryStore(cfg) as store:
                 cycle = store.learning_cycles()[0]
                 assert cycle["reason"] == "cut_off"
                 assert cycle["mood"]["before"] == cycle["mood"]["after"]
                 assert store.effective_self()["traits"]["calm"] == 0.75
+            assert manager._life.store.get_learning_payload(plan.id) is not None
             model.truncated = False
-            await manager.handle_message("web", "alice", "second", text)
+            assert (await manager._life.wake())["action"] == "continue_plan"
+            assert manager._life.store.get_learning_payload(plan.id) is None
             with LifeHistoryStore(cfg) as store:
                 cycle, = [item for item in store.learning_cycles()
                           if any(step["status"] == "accepted" for step in item["steps"])]

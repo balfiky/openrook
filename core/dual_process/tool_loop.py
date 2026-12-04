@@ -453,6 +453,40 @@ def _refusal_receipt(tool_name: str, code: str, reason: str) -> ToolResult:
     )
 
 
+def plan_step_gate(
+    action_vars: ActionVariables, trust: float, agency_decision: AgencyDecision | None, autonomy_level: str,
+    *, component_id: str = "", step_denial: Callable | None = None, step_allowed: Callable | None = None,
+    use_arbiter: bool = True,
+) -> Callable[[Any, ToolCategory], ToolResult | None]:
+    """The shared F2 permission gates for a plan step and its committed arguments."""
+    frozen = getattr(agency_decision, "turn_decision", None)
+    arbiter_gate = _build_step_gate(action_vars, trust, agency_decision, autonomy_level) if use_arbiter else None
+
+    def _combined_denial(step: Any, category: ToolCategory) -> ToolResult | None:
+        if step_denial is not None:
+            denied = step_denial(step, category)
+            if denied is not None:
+                return _refusal_receipt(step.tool_name, denied[0], denied[1])
+        if step_allowed is not None and not step_allowed(step):
+            return _refusal_receipt(
+                step.tool_name, "step_not_allowed", "Step refused by own-activity permission table",
+            )
+        if arbiter_gate is not None:
+            if not arbiter_gate(step, category):
+                return _refusal_receipt(
+                    step.tool_name, "arbiter_refused", "Step refused by tool authorization gate",
+                )
+            return None
+        grant_err = execution_denial(
+            step.tool_name, arguments=step.arguments, decision=frozen, component_id=component_id,
+        )
+        if grant_err:
+            return _refusal_receipt(step.tool_name, "grant_denied", grant_err)
+        return None
+
+    return _combined_denial
+
+
 def continue_plan(
     plan: TaskPlan,
     state: ModulatorState,
@@ -481,39 +515,15 @@ def continue_plan(
     """
     trust = person.trust if person else 0.5
     action_vars = derive_action_variables(state, trust=trust)
-    frozen = getattr(agency_decision, "turn_decision", None)
-    arbiter_gate = (
-        _build_step_gate(action_vars, trust, agency_decision, autonomy_level)
-        if use_arbiter else None
+    gate = plan_step_gate(
+        action_vars, trust, agency_decision, autonomy_level,
+        component_id=getattr(plan, "component_id", "") or "", step_denial=step_denial,
+        step_allowed=step_allowed, use_arbiter=use_arbiter,
     )
-
-    def _combined_denial(step: Any, category: ToolCategory) -> ToolResult | None:
-        if step_denial is not None:
-            denied = step_denial(step, category)
-            if denied is not None:
-                return _refusal_receipt(step.tool_name, denied[0], denied[1])
-        if step_allowed is not None and not step_allowed(step):
-            return _refusal_receipt(
-                step.tool_name, "step_not_allowed", "Step refused by own-activity permission table",
-            )
-        if arbiter_gate is not None:
-            if not arbiter_gate(step, category):
-                return _refusal_receipt(
-                    step.tool_name, "arbiter_refused", "Step refused by tool authorization gate",
-                )
-            return None
-        grant_err = execution_denial(
-            step.tool_name, arguments=step.arguments, decision=frozen,
-            component_id=getattr(plan, "component_id", "") or "",
-        )
-        if grant_err:
-            return _refusal_receipt(step.tool_name, "grant_denied", grant_err)
-        return None
-
     bound = {} if max_steps is None else {"max_steps_per_turn": max(0, int(max_steps))}
     task_trace = execute_plan(
         plan, executor, action_vars, engine=engine,
-        step_denial=_combined_denial, step_runner=step_runner, **bound,
+        step_denial=gate, step_runner=step_runner, **bound,
     )
     executed_results, observations = _collect_plan_results(plan)
     return ToolLoopResult(
