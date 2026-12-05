@@ -15,11 +15,11 @@ import interface.api as api
 from config.loader import OpenRookConfig, SoulConfig, configuration_scope
 from config.presets import identity_preset
 from core.clock import clock
-from core.memory.study_log import StudyLog, study_log_path
+from core.memory.study_log import REDACTED_PERSON, StudyLog, study_log_path
 from core.own_life import BACKLOG, EFFORT, LOOK_BACK, Matter, Person, action_of, decide_wake, faded, wake_options
-from core.study_record import decide_from_record
+from core.study_record import counterfactual, decide_from_record
 from core.willingness import (
-    RESEARCH_POLICY_VERSION, DecisionState, Personality, RelationshipDynamics, RepairEvidence, proposal_terms,
+    RESEARCH_POLICY_VERSION, STANCE_ACTS, DecisionState, Personality, RelationshipDynamics, RepairEvidence, proposal_terms,
 )
 from pipeline import CognitivePipeline
 from runtime.character_archive import archive_current, restore_archive
@@ -339,6 +339,65 @@ async def test_a_retry_after_a_failed_study_write_publishes_without_applying_twi
             assert (await manager._life.wake())["action"] == LOOK_BACK
             assert len(model.looks) == 1 and pipe.relationship_memory.look_back_state("alice") == after
             assert pending(cfg) == [] and len(study(cfg, LOOK_BACK)) == 1
+        finally:
+            await manager.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_wipe_keeps_a_wake_with_two_redacted_look_backs_replayable(cfg, tmp_path, monkeypatch):
+    other = "console:alicex"
+    with configuration_scope(authored()):
+        manager = SessionManager(cfg, backend_factory=Model)
+        cfg_path = tmp_path / "runtime_config.yaml"
+        cfg.write_yaml(str(cfg_path))
+        monkeypatch.setattr(api, "RUNTIME_CONFIG_PATH", str(cfg_path))
+        monkeypatch.setattr(api, "_session_manager", manager)
+        monkeypatch.setattr(api, "_pipeline_override", None)
+        try:
+            await remember(manager, injury=0.0, grievance=0.0)
+            await remember(manager, "alicex", injury=0.0, grievance=0.0)
+            episodes = store_episodes(cfg)
+            learn(cfg, episodes)
+            learn(cfg, episodes, lesson="A later correction named the original gaps in the entry.")
+            learn(cfg, store_episodes(cfg, other, count=1), person=other,
+                  lesson="Another document reported a missing page.")
+
+            # The two stronger options are Alice's. The last proposal's draw lets Alicex win.
+            wake_pipe(manager)._draw_source = lambda size: (
+                (0.0,) * STANCE_ACTS + (-1.0, -1.0, 1.0) + (0.0,) * (size - STANCE_ACTS - 3)
+            )
+            assert (await manager._life.wake())["action"] == LOOK_BACK
+            before, = study(cfg, "own_activity")
+            record = before["record"]
+            matters = [m for m in record["agenda"] if m["kind"] == LOOK_BACK]
+            first, _ = [m for m in matters if m["person"] == f"{PERSON}:chat"]
+            chosen, = [m for m in matters if m["person"] == f"{other}:chat"]
+            chosen_id = f"own:look_back:{chosen['id']}"
+            assert record["decision"]["selected_intention"]["id"] == chosen_id
+            assert before["counterfactual"]["without_noise"]["selected_intention"] == f"own:look_back:{first['id']}"
+
+            async with httpx.AsyncClient(transport=httpx.ASGITransport(app=api.app), base_url="http://test") as client:
+                response = await client.delete("/v1/users/console/alice", headers=owner_headers())
+                assert response.status_code == 200, response.text
+                kept, = study(cfg, "own_activity")
+                assert kept["entry_id"] == before["entry_id"]
+                scrubbed = kept["record"]
+                redacted = [m["id"] for m in scrubbed["agenda"]
+                            if m["kind"] == LOOK_BACK and m["person"] == REDACTED_PERSON]
+                assert redacted == [REDACTED_PERSON, f"{REDACTED_PERSON}:2"]
+                assert chosen in scrubbed["agenda"]
+                assert {opt["id"] for opt in scrubbed["options"]} == {
+                    f"own:look_back:{redacted[0]}", f"own:look_back:{redacted[1]}", chosen_id,
+                }
+                decision = scrubbed["decision"]
+                assert decision["selected_intention"] == record["decision"]["selected_intention"]
+                replayed = decide_from_record(decision)
+                assert replayed.to_dict() == decision
+                assert counterfactual(replayed) == kept["counterfactual"]
+
+                response = await client.delete("/v1/users/console/alice", headers=owner_headers())
+                assert response.status_code == 404, response.text
+                assert study(cfg, "own_activity") == [kept]
         finally:
             await manager.shutdown()
 

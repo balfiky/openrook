@@ -377,6 +377,22 @@ def _scrub_wake_row(
                     person_names.add(str(item["name"]))
 
     agenda = record.get("agenda")
+    # Reserve existing agenda IDs, including placeholders left by another wipe.
+    used_matter_ids = {
+        str(item["id"]) for item in agenda if isinstance(item, dict) and item.get("id")
+    } if isinstance(agenda, list) else set()
+
+    def _register_matter_id(mid: str) -> str:
+        if mid not in matter_id_map:
+            base = placeholder = _redact_matter_id(mid)
+            n = 1
+            while placeholder in used_matter_ids:
+                n += 1
+                placeholder = f"{base}:{n}"
+            matter_id_map[mid] = placeholder
+            used_matter_ids.add(placeholder)
+        return matter_id_map[mid]
+
     if isinstance(agenda, list):
         for item in agenda:
             if not isinstance(item, dict):
@@ -387,7 +403,7 @@ def _scrub_wake_row(
                 mid = str(item.get("id") or "")
                 if mid:
                     person_matter_ids.add(mid)
-                    matter_id_map[mid] = _redact_matter_id(mid)
+                    _register_matter_id(mid)
                 if item.get("kind") == "backlog" and item.get("content"):
                     backlog_contents.add(str(item["content"]))
 
@@ -442,12 +458,12 @@ def _scrub_wake_row(
                     or (user_id and (rest == f"follow_up:{user_id}" or rest.startswith(f"follow_up:{user_id}:")))
                 ):
                     person_matter_ids.add(rest)
-                    matter_id_map[rest] = _redact_matter_id(rest)
+                    _register_matter_id(rest)
         for ref in prop.get("evidence_refs") or ():
             text = str(ref or "")
             if _ref_matches_rel_key(text, rel_key):
                 person_matter_ids.add(text)
-                matter_id_map[text] = _redact_matter_id(text)
+                _register_matter_id(text)
                 for prefix in ("person:", "grievance:", "backlog:session:"):
                     if text.startswith(prefix):
                         session_keys.add(text[len(prefix):])
@@ -489,7 +505,7 @@ def _scrub_wake_row(
         if ref in matter_id_map:
             return matter_id_map[ref]
         if _ref_matches_rel_key(ref, rel_key):
-            return _redact_matter_id(ref)
+            return _register_matter_id(ref)
         if ref in session_keys or _matches_rel_key(ref, rel_key):
             return REDACTED_PERSON
         return ref
