@@ -80,9 +80,10 @@ from core.request_routing import (
 from config.glossary import meanings_for
 from core import spontaneity
 from core.own_life import ENERGY_USE, matter_of, sated, settle
+from core.policy_versions import PolicyFeature, active_policy_version, has_policy_feature
 from core.willingness import (
-    INTENTION_OPENNESS_KINDS, LEGACY_STATE_VERSION, MAX_PROPOSALS, OWN_SUBJECT, POLICY_VERSION,
-    RESEARCH_POLICY_VERSION, STANCE_ACTS, STATE_VERSION, DecisionState, Personality, RelationshipDynamics,
+    INTENTION_OPENNESS_KINDS, LEGACY_STATE_VERSION, MAX_PROPOSALS, OWN_SUBJECT,
+    STANCE_ACTS, STATE_VERSION, DecisionState, Personality, RelationshipDynamics,
     RequestComponent, commit_relationship, decide, draw_size, needs_intention_openness, perception_dict,
     proposal_terms, relationship_mood, turning_away, update_relationship,
 )
@@ -3525,6 +3526,8 @@ class CognitivePipeline(OwnLifeMixin):
     def _commit_turn_decision(self, st: _TurnState, *, scope: str = "user", seeded: bool = False) -> None:
         if st.turn_decision is not None:
             return
+        policy_version = active_policy_version(research=self._research_mode)
+        has_plans = has_policy_feature(policy_version, PolicyFeature.PLANS)
         if not st.developing_self:
             self._capture_developing_self(st)
         personality = Personality.from_self(st.developing_self, st.user_id)
@@ -3538,7 +3541,7 @@ class CognitivePipeline(OwnLifeMixin):
             )
         references = tuple(str(loop.id) for loop in (st.relationship_context.active_loops if st.relationship_context else []))
         person_bonds = (
-            () if self._research_mode
+            () if not has_policy_feature(policy_version, PolicyFeature.PER_PART_OPENNESS)
             else self._loyalty_bonds(
                 st.appraisal.request_components,
                 st.user_id,
@@ -3547,7 +3550,7 @@ class CognitivePipeline(OwnLifeMixin):
             )
         )
         standing_lies_state: tuple[tuple[str, float], ...] = ()
-        if scope == "user" and not self._research_mode:
+        if scope == "user" and has_policy_feature(policy_version, PolicyFeature.STANDING_LIES):
             active_lies = self.relationship_memory.lies_for(st.user_id, include_known=False)
             matched_by_comp = match_lies_for_turn(active_lies, st.appraisal, st.appraisal.request_components)
             if matched_by_comp:
@@ -3566,7 +3569,7 @@ class CognitivePipeline(OwnLifeMixin):
         all_open_plans: list[Any] = []
         relevant_open_plans: list[Any] = []
         plan_load = 0.0
-        if scope == "user" and not self._research_mode:
+        if scope == "user" and has_plans:
             all_open_plans, relevant_open_plans = self._load_open_plans(st.user_id)
             st.open_plans_for_turn = list(relevant_open_plans)
             plan_load = unfinished_plan_load(all_open_plans)
@@ -3584,7 +3587,7 @@ class CognitivePipeline(OwnLifeMixin):
                     can_leave=self._life_observer is not None,
                     include_questions=self._research_mode)
                 extra_proposals: list[Any] = []
-                if not self._research_mode:
+                if has_plans:
                     cap_lookup = self._tool_executor.registry.get if self._tool_executor is not None else None
                     absence_hours = max(0.0, float(st.elapsed or 0.0) / 3600.0)
                     person_tools_available = (
@@ -3606,7 +3609,8 @@ class CognitivePipeline(OwnLifeMixin):
                         self_tools_available=bool(self.own_tools()),
                         absence_hours=absence_hours,
                     ))
-                if not self._research_mode and self._action_proposer is not None and self._tool_executor is not None:
+                if (has_policy_feature(policy_version, PolicyFeature.SELF_ACTION)
+                        and self._action_proposer is not None and self._tool_executor is not None):
                     tool_specs = self.own_tool_specs()
                     own_dir = "own" if self.own_folder() else ""
                     outcome = self._action_proposer(
@@ -3655,7 +3659,6 @@ class CognitivePipeline(OwnLifeMixin):
         capabilities = {offer.name for offer in self._capability_offers()}
         components = tuple(replace(c, feasible=c.feasible and set(c.capability_requirements).issubset(capabilities))
                            for c in components)
-        policy_version = RESEARCH_POLICY_VERSION if self._research_mode else POLICY_VERSION
         has_action = needs_intention_openness(proposals, policy_version)
         # The random element is drawn here, from real randomness, and kept with the decision.
         # A study must be repeatable: in research mode the draw is derived from the turn seed

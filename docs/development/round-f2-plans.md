@@ -31,6 +31,13 @@ F2 introduced `willingness-1.10`. Earlier policies (`willingness-1.4` through
 `willingness-1.9` and research `willingness-1.6`) replay byte-for-field from their stored records
 and fixtures, and nothing that is not a plan changes price.
 
+To add a policy version, append a row to `POLICY_VERSIONS`. The last row is the live policy.
+Declare the row's features, add a `PolicyFeature` member for each new feature, and use
+`has_policy_feature` to gate the new behavior. If the draw layout changes, update the slot
+description, draw sizing, and replay validation beside the table. Keep historical rows intact and
+research pinned to `willingness-1.6` so stored decisions replay under the policy that wrote them.
+[`core/policy_versions.py`](../../core/policy_versions.py)
+
 - **New intention kinds (`PLAN_INTENTIONS`):** `accept_plan`, `continue_plan`, `drop_plan`, and
   `start_plan`. In a chat turn, `continue_plan`, `drop_plan`, and `start_plan` carry their own
   per-part execution openness choice (`open` or `hold_back` only — never `mislead`), sharing the

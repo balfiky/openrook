@@ -12,10 +12,11 @@ from __future__ import annotations
 
 from dataclasses import asdict, replace
 
+from core.policy_versions import PolicyFeature, allowed_draw_sizes, has_policy_feature
 from core.willingness import (
-    NOISE_TERM, OPENNESS_DRAWS, OPENNESS_REASON_NAMES, POLICY_VERSION, STANCE_ACTS, _PER_PART_OPENNESS,
+    NOISE_TERM, OPENNESS_REASON_NAMES, POLICY_VERSION, _PER_PART_OPENNESS,
     DecisionState, Evidence, Perception, Personality, RelationshipDynamics,
-    RequestComponent, SelfProposal, TurnDecision, _gain_want, _loyalty_bond, decide, draw_size,
+    RequestComponent, SelfProposal, TurnDecision, _gain_want, _loyalty_bond, decide,
     needs_intention_openness,
 )
 
@@ -149,20 +150,17 @@ def decide_from_record(stored: dict, **random_element) -> TurnDecision:
         random_element = {**random_element, "with_openness": False}
     if "noise" not in random_element and "draw" not in random_element:
         draw = tuple(stored.get("draw") or ())
-        base_size = STANCE_ACTS + len(components) + len(proposals)
-        has_action = needs_intention_openness(proposals, stored_version)
-        size = draw_size(len(components), len(proposals), policy_version=stored_version, has_action=has_action)
-        allowed = {size, base_size}
-        if stored_version in _PER_PART_POLICIES:
-            allowed.add(base_size + OPENNESS_DRAWS)
-            allowed.add(base_size + OPENNESS_DRAWS * max(1, len(components)))
+        allowed = allowed_draw_sizes(
+            len(components), len(proposals), policy_version=stored_version,
+            has_action=needs_intention_openness(proposals, stored_version),
+        )
         if len(draw) not in allowed:
             raise ValueError("This decision kept no draw to replay")
         random_element = {**random_element, "noise": stored["noise_bound"], "draw": draw,
                           "draw_source": stored.get("draw_source", "")}
     seen = dict(stored.get("perception") or {})
     seen["evidence"] = tuple(Evidence(**item) for item in seen.get("evidence", ()))
-    keep_version = stored_version not in _PER_PART_POLICIES
+    keep_version = not has_policy_feature(stored_version, PolicyFeature.PER_PART_OPENNESS)
     again = decide(
         Personality(**stored["personality"]), DecisionState(**stored["state"]),
         RelationshipDynamics.from_dict(stored["relationship"], keep_version=keep_version),

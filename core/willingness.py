@@ -37,40 +37,34 @@ import math
 import random
 from typing import TYPE_CHECKING, Any
 
+from core.policy_versions import (
+    DRAW_ONLY_POLICY_VERSION, LOOK_BACK_POLICY_VERSION, OPENNESS_DRAWS, POLICY_VERSION,
+    RESEARCH_POLICY_VERSION as RESEARCH_POLICY_VERSION,
+    SEED_LABEL, STANCE_ACTS, PolicyFeature, allowed_draw_sizes, draw_size, has_policy_feature,
+    versions_with_feature,
+)
+
 if TYPE_CHECKING:
     from core.types import ModulatorState
 
-LOOK_BACK_POLICY_VERSION = "willingness-1.12"
-POLICY_VERSION = LOOK_BACK_POLICY_VERSION
-# Research mode stays on the policy in force before round E (single-turn openness,
-# earlier openness prices, v2 relationship state without scrutiny).
-RESEARCH_POLICY_VERSION = "willingness-1.6"
-# Policies whose records keep the draw and the fields of own intentions, those that chose
-# openness, those that price openness per component without an honesty wall, those that
-# price standing lies, those whose intentions may carry a concrete tool step, and those
-# that carry multi-step plans (taking on, continuing, dropping, and starting plans).
-# A record is written, and run again, as its own policy wrote it.
-_HAS_PLANS = ("willingness-1.10", "willingness-1.11", POLICY_VERSION)
-_HAS_SELF_ACTION = ("willingness-1.9", *_HAS_PLANS)
-_HAS_STANDING_LIES = ("willingness-1.8", *_HAS_SELF_ACTION)
-_PER_PART_OPENNESS = ("willingness-1.7", *_HAS_STANDING_LIES)
-_HAS_SELF_PRESERVATION = _PER_PART_OPENNESS
-_CHOSE_OPENNESS = ("willingness-1.5", "willingness-1.6", *_PER_PART_OPENNESS)
-_KEEPS_DRAW = ("willingness-1.4", *_CHOSE_OPENNESS)
+# Compatibility names for the version groups previously defined here.
+_HAS_PLANS = versions_with_feature(PolicyFeature.PLANS)
+_HAS_SELF_ACTION = versions_with_feature(PolicyFeature.SELF_ACTION)
+_HAS_STANDING_LIES = versions_with_feature(PolicyFeature.STANDING_LIES)
+_PER_PART_OPENNESS = versions_with_feature(PolicyFeature.PER_PART_OPENNESS)
+_HAS_SELF_PRESERVATION = versions_with_feature(PolicyFeature.SELF_PRESERVATION)
+_CHOSE_OPENNESS = versions_with_feature(PolicyFeature.CHOSE_OPENNESS)
+_KEEPS_DRAW = versions_with_feature(PolicyFeature.KEEPS_DRAW)
 _V19_PROPOSAL_FIELDS = ("tool_name", "tool_arguments", "risk", "disclosure_cost")
 _V110_PROPOSAL_FIELDS = (
     "plan_id", "plan_steps", "plan_tools", "plan_step_count", "plan_total_effort",
     "plan_progress", "plan_bond", "plan_resentment", "plan_for_person",
     "plan_accepted", "plan_stalled", "plan_absence_hours", "plan_turn_carry",
 )
-# The label a turn's seed is derived from. It is not the policy version: a seeded decision
-# keeps the numbers it drew before openness was added, so earlier tables can be reproduced.
-SEED_LABEL = "willingness-1.4"
 STATE_VERSION = 3
 LEGACY_STATE_VERSION = 2
 MAX_COMPONENTS = 8
 MAX_PROPOSALS = 16
-STANCE_ACTS = 6
 NOISE_TERM = "spontaneity"   # the random amount, as it is named among a choice's contributions
 
 # The random element. Its bound is NOISE_SPAN * spontaneity * (0.5 + arousal):
@@ -135,11 +129,6 @@ COMPANY = 0.8   # what plain talk is worth, per unit of sociability and connecti
 # execution is a fixed limit. With nothing at stake and every reason at 0, a part is open
 # whatever the draw.
 OPENNESS = ("open", "hold_back", "mislead")
-# Openness random numbers per component: one for holding back and one for misleading.
-# In willingness-1.7, a draw holds OPENNESS_DRAWS numbers per component (for 0 components,
-# OPENNESS_DRAWS unused slots are kept so wakes keep the same draw length as 1.6).
-# Earlier policies (1.5 and 1.6) kept a single pair of OPENNESS_DRAWS numbers for the turn.
-OPENNESS_DRAWS = 2
 
 # Additive honesty price for willingness-1.7+ (:func:`honesty_price`).
 # Zero at honesty 0, rising steeply toward 1, finite at 1. No honesty wall, and
@@ -647,33 +636,11 @@ def needs_intention_openness(
     policy_version: str = POLICY_VERSION,
 ) -> bool:
     """Whether ``proposals`` includes an intention that carries its own openness draw."""
-    if policy_version in _HAS_PLANS:
+    if has_policy_feature(policy_version, PolicyFeature.PLANS):
         return any(prop.kind in INTENTION_OPENNESS_KINDS for prop in proposals)
-    if policy_version in _HAS_SELF_ACTION:
+    if has_policy_feature(policy_version, PolicyFeature.SELF_ACTION):
         return any(prop.kind in _ACT_ONLY_KINDS for prop in proposals)
     return False
-
-
-def draw_size(components: int, proposals: int = 0, *, policy_version: str = POLICY_VERSION,
-              has_action: bool = False) -> int:
-    """How many numbers one decision's draw holds: stance acts, components, own intentions, then openness.
-
-    From ``willingness-1.7`` each component gets its own ``OPENNESS_DRAWS`` (2)
-    numbers at the end of the draw (holding back, then misleading, in component
-    order; when ``components == 0``, ``OPENNESS_DRAWS`` slots are kept so wakes
-    keep the same draw layout as earlier policies). From ``willingness-1.9``,
-    when a conversational turn includes an action proposal (``has_action``),
-    ``OPENNESS_DRAWS`` slots are appended at the end for whether the character
-    tells the person about it. Policies 1.5 and 1.6 kept one pair of
-    ``OPENNESS_DRAWS`` numbers for the whole turn; 1.4 kept none.
-    """
-    base = STANCE_ACTS + components + proposals
-    if policy_version not in _CHOSE_OPENNESS:
-        return base
-    if policy_version in _PER_PART_OPENNESS:
-        action_slots = OPENNESS_DRAWS if (policy_version in _HAS_SELF_ACTION and components > 0 and has_action) else 0
-        return base + OPENNESS_DRAWS * max(1, components) + action_slots
-    return base + OPENNESS_DRAWS
 
 
 def seeded_draw(seed: int, size: int) -> tuple[float, ...]:
@@ -855,7 +822,7 @@ class TurnDecision:
         # A record is written as its own policy wrote it, so that a stored decision run again
         # gives the stored record. Before 1.4 the fields of own intentions and of the draw were
         # left out when empty; before 1.5 there was no openness; before 1.7 openness was turn-wide.
-        if self.policy_version not in _KEEPS_DRAW:
+        if not has_policy_feature(self.policy_version, PolicyFeature.KEEPS_DRAW):
             for key in ("proposals", "selected_intention", "proposal_utilities", "intention_contributions",
                         "draw", "draw_source"):
                 if not result[key]:
@@ -866,10 +833,10 @@ class TurnDecision:
                 for key, neutral in (("standing", "same"), ("whose_say", "own")):
                     if item["component"][key] == neutral:
                         del item["component"][key]
-        if self.policy_version not in _HAS_SELF_PRESERVATION:
+        if not has_policy_feature(self.policy_version, PolicyFeature.SELF_PRESERVATION):
             if result["personality"]["self_preservation"] == DEFAULT_SELF_PRESERVATION:
                 del result["personality"]["self_preservation"]
-        if self.policy_version not in _CHOSE_OPENNESS:
+        if not has_policy_feature(self.policy_version, PolicyFeature.CHOSE_OPENNESS):
             for key in ("openness_utilities", "openness_contributions", "openness_covers"):
                 if not result[key]:
                     del result[key]
@@ -878,7 +845,7 @@ class TurnDecision:
             for item in result["components"]:
                 if item["component"]["disclosure_cost"] == 0.0:
                     del item["component"]["disclosure_cost"]
-        if self.policy_version not in _PER_PART_OPENNESS:
+        if not has_policy_feature(self.policy_version, PolicyFeature.PER_PART_OPENNESS):
             result.pop("openness_by_part", None)
             result["perception"].pop("caught_concealment", None)
             for item in result["components"]:
@@ -890,9 +857,9 @@ class TurnDecision:
         else:
             result["relationship"] = self.relationship.to_dict()
         result["state"] = self.state.to_dict()
-        if self.policy_version not in _HAS_STANDING_LIES:
+        if not has_policy_feature(self.policy_version, PolicyFeature.STANDING_LIES):
             result["state"].pop("standing_lies", None)
-        if self.policy_version not in _HAS_SELF_ACTION:
+        if not has_policy_feature(self.policy_version, PolicyFeature.SELF_ACTION):
             for item in result.get("proposals") or ():
                 if isinstance(item, dict):
                     for key in _V19_PROPOSAL_FIELDS:
@@ -900,7 +867,7 @@ class TurnDecision:
             if isinstance(result.get("selected_intention"), dict):
                 for key in _V19_PROPOSAL_FIELDS:
                     result["selected_intention"].pop(key, None)
-        if self.policy_version not in _HAS_PLANS:
+        if not has_policy_feature(self.policy_version, PolicyFeature.PLANS):
             result["state"].pop("unfinished_plan_load", None)
             for item in result.get("proposals") or ():
                 if isinstance(item, dict):
@@ -1749,25 +1716,25 @@ def decide(
         noise = noise_bound(p.spontaneity, s.arousal)
     if not math.isfinite(noise) or not 0 <= noise <= MAX_NOISE:
         raise ValueError(f"Noise must be bounded to [0, {MAX_NOISE}]")
-    if not with_openness and policy_version in ("willingness-1.11", POLICY_VERSION):
-        effective_version = "willingness-1.4"
-    else:
-        effective_version = policy_version
-    if (not wake or effective_version != LOOK_BACK_POLICY_VERSION) and any(prop.kind == "look_back" for prop in proposals):
-        raise ValueError("Look-back proposals require a willingness-1.12 wake")
+    effective_version = policy_version
+    if not with_openness and has_policy_feature(policy_version, PolicyFeature.DRAW_ONLY_WITHOUT_OPENNESS):
+        effective_version = DRAW_ONLY_POLICY_VERSION
+    if (not wake or not has_policy_feature(effective_version, PolicyFeature.LOOK_BACK)) and any(
+            prop.kind == "look_back" for prop in proposals):
+        raise ValueError(f"Look-back proposals require a {LOOK_BACK_POLICY_VERSION} wake")
     seed = turn_seed(character_seed, relationship_id, turn_id)
     base_size = STANCE_ACTS + len(components) + len(proposals)
     has_action = needs_intention_openness(proposals, effective_version)
-    size = draw_size(len(components), len(proposals), policy_version=effective_version, has_action=has_action)
-    per_part = with_openness and effective_version in _PER_PART_OPENNESS
+    per_part = with_openness and has_policy_feature(effective_version, PolicyFeature.PER_PART_OPENNESS)
     if draw is None:
+        size = draw_size(len(components), len(proposals), policy_version=effective_version, has_action=has_action)
         draw, draw_source = seeded_draw(seed, size), "seed"
     else:
         draw = tuple(draw)
-        allowed_sizes = {size, base_size}
-        if per_part:
-            allowed_sizes.add(base_size + OPENNESS_DRAWS)
-            allowed_sizes.add(base_size + OPENNESS_DRAWS * max(1, len(components)))
+        allowed_sizes = allowed_draw_sizes(
+            len(components), len(proposals), policy_version=effective_version, has_action=has_action,
+            with_openness=with_openness,
+        )
         if len(draw) not in allowed_sizes or any(isinstance(u, bool) or not isinstance(u, (int, float))
                                                  or not math.isfinite(u) or not -1 <= u <= 1 for u in draw):
             raise ValueError("A draw holds one finite number in [-1, 1] per stance act, component and proposal")
@@ -1867,8 +1834,8 @@ def decide(
     silent = not any(best[1]) and stance.engagement == 0 and (selected is None or selected.kind in UNSPOKEN)
     openness, open_worth, concealing, covers = OPENNESS[0], (), (), ()
     by_part: tuple[PartOpenness, ...] = ()
-    if with_openness and effective_version in _PER_PART_OPENNESS:
-        has_standing_lies = effective_version in _HAS_STANDING_LIES
+    if per_part:
+        has_standing_lies = has_policy_feature(effective_version, PolicyFeature.STANDING_LIES)
         open_tail = draw[base_size:]
         part_list: list[PartOpenness] = []
         for idx, c in enumerate(components):
@@ -1926,9 +1893,7 @@ def decide(
                 ),
                 draw=part_draw,
             ))
-        openness_kinds = INTENTION_OPENNESS_KINDS if effective_version in _HAS_PLANS else ("act",)
-        if (effective_version in _HAS_SELF_ACTION and selected is not None
-                and selected.kind in openness_kinds and not wake):
+        if selected is not None and not wake and needs_intention_openness((selected,), effective_version):
             part_list.append(_action_part_openness(
                 selected, p, s, r, perception, open_tail, len(components), noise, silent,
             ))
@@ -1948,7 +1913,7 @@ def decide(
         open_jitter = jitter[base_size:] or [0.0] * OPENNESS_DRAWS
         staked = tuple(c.id for c in components if component_stake(c, perception) > 0)
         stake = openness_stake(components, perception)
-        # Earlier policy (1.5 / 1.6): one turn-wide choice with the former openness prices.
+        # Earlier policies (1.5 / 1.6) and unknown labels use turn-wide pricing when requested.
         concealing = tuple((option, option_terms + ((NOISE_TERM, open_jitter[i] * stake),)) for i, (option, option_terms)
                            in enumerate(_legacy_openness_terms(p, s, r, stake).items()))
         open_worth = ((OPENNESS[0], 0.0),

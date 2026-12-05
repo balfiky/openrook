@@ -22,8 +22,9 @@ from core.character_vector import (
     is_undigested_experience,
 )
 from core.memory.prompt_limits import MEMORY_PROMPT_LIMIT, RELATIONSHIP_DETAIL_LIMIT
+from core.policy_versions import PolicyFeature, has_policy_feature
 from core.types import LongTermEntry, PipelineContext, RelationshipContext, SemanticMemoryEntry
-from core.willingness import _HAS_SELF_ACTION, INTENTION_OPENNESS_KINDS, proposal_dict
+from core.willingness import INTENTION_OPENNESS_KINDS, proposal_dict
 from core.dignity import (
     CONTRACT_HEADER,
     CONTROLS_HEADER,
@@ -487,7 +488,7 @@ def build_system_prompt(ctx: PipelineContext) -> str:
         if d.selected_intention is not None:
             selected_proj = proposal_dict(
                 d.selected_intention,
-                legacy=research or d.policy_version not in _HAS_SELF_ACTION,
+                legacy=research or not has_policy_feature(d.policy_version, PolicyFeature.SELF_ACTION),
             )
             if not research and d.selected_intention.kind in INTENTION_OPENNESS_KINDS:
                 selected_proj["openness"] = d.openness_of(d.selected_intention.id)
@@ -1114,7 +1115,9 @@ class ResponseGenerator:
             sel = ctx.turn_decision.selected_intention
             sel_cur = proposal_dict(
                 sel,
-                legacy=research or ctx.turn_decision.policy_version not in _HAS_SELF_ACTION,
+                legacy=research or not has_policy_feature(
+                    ctx.turn_decision.policy_version, PolicyFeature.SELF_ACTION,
+                ),
             )
             if not research and sel.kind in INTENTION_OPENNESS_KINDS:
                 sel_cur["openness"] = ctx.turn_decision.openness_of(sel.id)

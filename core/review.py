@@ -18,7 +18,8 @@ import math
 from typing import Any, NamedTuple, Protocol
 
 from core.grounding import blocked_before_execution, component_receipt_indices, measurements
-from core.willingness import _HAS_SELF_ACTION, INTENTION_OPENNESS_KINDS, proposal_dict
+from core.policy_versions import PolicyFeature, has_policy_feature
+from core.willingness import INTENTION_OPENNESS_KINDS, proposal_dict
 from core.inference import (
     REVIEW_ATTEMPTS, CallCapReached, accepts_response_schema, generate, is_timeout, monotonic, primary_deadline,
     remaining_review_calls, response_facts, review_closed, review_output_tokens, review_time_left,
@@ -539,7 +540,9 @@ def decision_projection(decision: Any, receipts: list[Any], *, research: bool = 
         components.append(item)
     selected_proj = None
     if selected is not None:
-        legacy = research or getattr(decision, "policy_version", "") not in _HAS_SELF_ACTION
+        legacy = research or not has_policy_feature(
+            getattr(decision, "policy_version", ""), PolicyFeature.SELF_ACTION,
+        )
         selected_proj = proposal_dict(selected, legacy=legacy)
         if not research and getattr(selected, "kind", "") in INTENTION_OPENNESS_KINDS:
             selected_proj["openness"] = decision.openness_of(selected.id) if hasattr(decision, "openness_of") else OPEN

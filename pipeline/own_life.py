@@ -44,6 +44,7 @@ from core.own_life import (
     ENERGY_USE, FOLLOW_UP, GOAL, GRIEVANCE, LOOK_BACK, PLAN, QUESTION, Matter, Person, action_of, contact_target,
     decide_wake, describe, faded, matter_of, own_matters, settle, wake_options,
 )
+from core.policy_versions import PolicyFeature, active_policy_version, has_policy_feature
 from core.proactive import trace_of
 from core.request_routing import LEARNING
 from core.self_intent import propose_own_plan, unfinished_plan_load
@@ -53,7 +54,7 @@ from core.types import (
     AppraisalFrame, InnerDialogueTrace, PipelineContext, TaskPlan, TaskStatus, TaskStep, ToolCategory, ToolResult, ToolTrace,
 )
 from core.willingness import (
-    LEGACY_STATE_VERSION, POLICY_VERSION, RESEARCH_POLICY_VERSION, STATE_VERSION,
+    LEGACY_STATE_VERSION, STATE_VERSION,
     DecisionState, Personality, RelationshipDynamics, RequestComponent, SelfProposal, TurnDecision,
     commit_relationship, draw_size, proposal_terms, resentment, unit,
 )
@@ -429,7 +430,9 @@ class OwnLifeMixin:
         )
 
     def _look_back_matters(self, people: tuple[Person, ...]) -> tuple[Matter, ...]:
-        if (self._research_mode or not self.can_reflect() or not self._features.relationship_memory
+        policy_version = active_policy_version(research=self._research_mode)
+        if (not has_policy_feature(policy_version, PolicyFeature.LOOK_BACK)
+                or not self.can_reflect() or not self._features.relationship_memory
                 or self._llm_backend_fast is None):
             return ()
         from runtime.life_history import LifeHistoryStore, life_history_db_path
@@ -469,16 +472,17 @@ class OwnLifeMixin:
         self._turn_index += 1
         st.turn_id = f"wake:{self._turn_index}"
         whole = self._effective_self or st.developing_self
+        policy_version = active_policy_version(research=self._research_mode)
+        has_plans = has_policy_feature(policy_version, PolicyFeature.PLANS)
         open_plans: tuple[Any, ...] = ()
-        if not self._research_mode:
+        if has_plans:
             if plans is not None:
                 open_plans = tuple(plans)
             else:
                 all_open, _ = self._load_open_plans(user_id)
                 open_plans = tuple(all_open)
-        plan_load = unfinished_plan_load(open_plans) if not self._research_mode else 0.0
+        plan_load = unfinished_plan_load(open_plans) if has_plans else 0.0
         state = DecisionState(**self.engine.snapshot(), trust=0.5, unfinished_plan_load=plan_load)
-        policy_version = RESEARCH_POLICY_VERSION if self._research_mode else POLICY_VERSION
         matters = (*own_matters(st.developing_self, st.life_history_context, state.energy,
                                 include_questions=self._research_mode),
                    *self.inner_matters(), *matters, *self._look_back_matters(tuple(people)))
@@ -492,7 +496,7 @@ class OwnLifeMixin:
         personality = Personality.from_self(st.developing_self, "")
         plan_outcome = None
         options = base_options
-        if (not self._research_mode and self._tool_executor is not None and self.own_tools()
+        if (has_plans and self._tool_executor is not None and self.own_tools()
                 and self._action_proposer is not None and self._llm_backend_fast is not None):
             competing_worth = max(
                 (sum(v for _, v in proposal_terms(opt, personality, state)) for opt in base_options),

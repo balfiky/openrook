@@ -32,7 +32,8 @@ from typing import Any, Protocol
 
 from core.inference import generate, is_timeout, remaining_thought_calls, response_facts, thought_output_tokens
 from core.inference_errors import ResearchBudgetExceeded, ResearchStudyLimit
-from core.willingness import _HAS_SELF_ACTION, proposal_dict
+from core.policy_versions import PolicyFeature, has_policy_feature
+from core.willingness import proposal_dict
 
 PHASE = "private_thought"
 WRITTEN, MISSING, NOT_DUE = "written", "missing", "not_due"
@@ -182,7 +183,9 @@ def thought_evidence(*, decision: Any, name: str = "", message: str = "", recent
             "selected_intention": (
                 proposal_dict(
                     decision.selected_intention,
-                    legacy=getattr(decision, "policy_version", "") not in _HAS_SELF_ACTION,
+                    legacy=not has_policy_feature(
+                        getattr(decision, "policy_version", ""), PolicyFeature.SELF_ACTION,
+                    ),
                 )
                 if decision.selected_intention else None
             ),

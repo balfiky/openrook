@@ -25,11 +25,11 @@ from dataclasses import dataclass, field
 import math
 from typing import Any, Callable, Iterable
 
+from core.policy_versions import PolicyFeature, has_policy_feature
 from core.self_intent import conversation_sources, plan_step_costs
 from core.types import TaskStatus
 from core.willingness import (
-    COMPANY, LEGACY_STATE_VERSION, LOOK_BACK_POLICY_VERSION, MAX_PROPOSALS, POLICY_VERSION, STATE_VERSION,
-    _PER_PART_OPENNESS,
+    COMPANY, LEGACY_STATE_VERSION, MAX_PROPOSALS, POLICY_VERSION, STATE_VERSION,
     DecisionState, Perception, Personality, RelationshipDynamics, SelfProposal,
     TurnDecision, closeness, decide, plan_bond, plan_duty, resentment, unit, update_relationship,
 )
@@ -309,7 +309,7 @@ def wake_options(current_self: dict, matters: tuple[Matter, ...], people: tuple[
         if think_over:
             _, key, content, reason, refs, raw_val, unc = max(think_over, key=lambda item: (item[0], item[1]))
             add("reflect", key, content, reason, refs, raw_val, uncertainty=unc)
-        if policy_version == LOOK_BACK_POLICY_VERSION:
+        if has_policy_feature(policy_version, PolicyFeature.LOOK_BACK):
             for matter in matters:
                 if matter.kind != LOOK_BACK or matter.person not in by_key:
                     continue
@@ -505,7 +505,8 @@ def decide_wake(personality: Personality, state: DecisionState, options: tuple[S
                 draw: tuple[float, ...] | None = None, draw_source: str = "",
                 policy_version: str = POLICY_VERSION) -> TurnDecision:
     """The one decision of a wake: the same function, scope ``self``, no request, the options as intentions."""
-    rel_version = STATE_VERSION if policy_version in _PER_PART_OPENNESS else LEGACY_STATE_VERSION
+    rel_version = (STATE_VERSION if has_policy_feature(policy_version, PolicyFeature.PER_PART_OPENNESS)
+                   else LEGACY_STATE_VERSION)
     return decide(personality, state, RelationshipDynamics(schema_version=rel_version), Perception(), (),
                   character_seed=character_seed, relationship_id="self", turn_id=turn_id,
                   soul_version=soul_version, scope="self", proposals=options, draw=draw,

@@ -16,7 +16,7 @@ from collections.abc import Callable
 
 from fastapi import Depends, FastAPI, Header, HTTPException, status
 
-from core.willingness import _PER_PART_OPENNESS
+from core.policy_versions import PolicyFeature, has_policy_feature
 from runtime.debug.explain import explain_turn
 from runtime.debug.persona_view import build_persona_view
 from runtime.debug.relationship_view import build_relationship_view
@@ -167,7 +167,7 @@ def _uses_legacy_frame(debug, *, research_mode: bool = False) -> bool:
     if decision is not None:
         version = str(getattr(decision, "policy_version", "") or "")
         if version:
-            return version not in _PER_PART_OPENNESS
+            return not has_policy_feature(version, PolicyFeature.PER_PART_OPENNESS)
     return bool(research_mode or getattr(debug, "_research_mode", False) or getattr(debug, "research_mode", False))
 
 
