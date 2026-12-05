@@ -1184,30 +1184,6 @@ async def delete_user_data(
             user_lock.release()
 
 
-def _delete_study_entries(cfg, user_dir: str, *, rel_key: str = "", person_name: str = "") -> int:
-    """Remove the owner's study entries for this user's relationship; 0 when there is no log."""
-    target = _WipeTarget(
-        platform=rel_key.partition(":")[0] if ":" in rel_key else "",
-        user_id=person_name or (rel_key.partition(":")[2] if ":" in rel_key else ""),
-        rel_key=rel_key,
-        user_dir=user_dir,
-        relationship=os.path.relpath(os.path.abspath(user_dir), os.path.abspath(cfg.data_dir)),
-    )
-    return _clear_study_log_store(cfg, target)["deleted"]
-
-
-def _delete_pending_episodes(cfg, user_dir: str) -> int:
-    """Remove this user's conversations that still wait, whole, for a model to digest them."""
-    target = _WipeTarget(
-        platform="",
-        user_id="",
-        rel_key="",
-        user_dir=user_dir,
-        relationship=os.path.relpath(os.path.abspath(user_dir), os.path.abspath(cfg.data_dir)),
-    )
-    return _clear_pending_development_store(cfg, target)
-
-
 def _serialize_session(session_key: str, session: UserSession) -> dict[str, Any]:
     """Per-session snapshot used by the ``/v1/sessions/{key}`` endpoint.
 

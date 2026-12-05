@@ -954,16 +954,6 @@ class StudyLog:
             self._conn.commit()
             return {"deleted": int(deleted), "redacted": int(redacted)}
 
-    def delete_relationship(
-        self,
-        relationship: str,
-        *,
-        rel_key: str = "",
-        person_name: str = "",
-    ) -> int:
-        """Remove every entry of one relationship (a user's data wipe); returns how many were deleted."""
-        return self.scrub_person(relationship, rel_key=rel_key, person_name=person_name)["deleted"]
-
     # ------------------------------------------------------------------
     # Reading (owner interface and tests only)
     # ------------------------------------------------------------------

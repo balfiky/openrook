@@ -3611,20 +3611,6 @@ class LifeHistoryStore:
         drive = self.effective_self()["drives"].get(name)
         return _clamp(_safe_number(drive["value"], fallback)) if drive else fallback
 
-    def _daily_drive_drift(self, drive_name: str) -> float:
-        if not drive_name:
-            return 0.0
-        start = time.time() - 86400.0
-        row = self._conn.execute(
-            """
-            SELECT COALESCE(SUM(delta), 0.0) AS drift
-            FROM drive_changes
-            WHERE drive_name = ? AND created_at >= ?
-            """,
-            (drive_name, start),
-        ).fetchone()
-        return float(row["drift"] or 0.0)
-
     def _rollback_beliefs(self, batch_id: str) -> int:
         rows = self._conn.execute(
             """

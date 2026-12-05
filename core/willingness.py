@@ -637,11 +637,6 @@ def _unit_setting(value: Any, default: float) -> float:
     return unit(float(value))
 
 
-def _spontaneity(value: Any) -> float:
-    """The authored setting; the documented default where a character has none."""
-    return _unit_setting(value, DEFAULT_SPONTANEITY)
-
-
 def noise_bound(spontaneity: float, arousal: float) -> float:
     """How large the random element may be: the authored setting scales it and arousal raises it."""
     return NOISE_SPAN * unit(spontaneity) * (0.5 + unit(arousal))
