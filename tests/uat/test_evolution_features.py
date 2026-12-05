@@ -568,9 +568,8 @@ def _force_metabolism_elapsed(uat_server, *, days_ago: float) -> None:
         store._conn.commit()
 
 
-def test_metabolism_decay_decays_drives_and_preserves_legacy_beliefs(uat_server):
-    """Force elapsed > 1 day, verify shifted drives decay toward baseline while
-    legacy belief rows remain untouched as history."""
+def test_metabolism_leaves_ordinary_drives_and_legacy_beliefs_untouched(uat_server):
+    """Force elapsed > 1 day and verify drives and legacy beliefs stay unchanged."""
     import time as _time
 
     strong = _seed_belief(
@@ -580,6 +579,7 @@ def test_metabolism_decay_decays_drives_and_preserves_legacy_beliefs(uat_server)
         uat_server, subject="weak", statement="Already-weak claim.", confidence=0.22,
     )
     with _open_store(uat_server) as store:
+        choice_value = store.effective_self()["drives"]["curiosity"]["value"]
         store._conn.execute(
             "UPDATE drive_states SET value = ?, updated_at = ? WHERE name = ?",
             (0.90, _time.time(), "curiosity"),
@@ -591,14 +591,14 @@ def test_metabolism_decay_decays_drives_and_preserves_legacy_beliefs(uat_server)
     tick = expect_json(uat_server.post("/admin/testing/metabolism/tick"))
     assert tick["decayed"] is True
     decay_counts = tick["result"]
-    assert decay_counts["drives"] >= 1
+    assert decay_counts["drives"] == 0
     assert "beliefs" not in decay_counts
     assert "revoked_beliefs" not in decay_counts
     assert "consolidation" not in tick
 
     with _open_store(uat_server) as store:
         curiosity = next(d for d in store.list_drives() if d["name"] == "curiosity")
-        assert float(curiosity["value"]) < 0.90
+        assert curiosity["value"] == choice_value
 
     beliefs = expect_json(uat_server.get("/admin/life/beliefs"))["beliefs"]
     by_id = {int(b["id"]): b for b in beliefs}

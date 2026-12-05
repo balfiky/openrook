@@ -82,6 +82,8 @@ requirements for the evidence. Confidence scales accumulation and speed, and
 numeric changes stay in valid ranges.
 Learning moves drive baselines and current values; metabolism cannot restore a
 developer's fixed personality baseline.
+The owner decided on 2026-12-05 that ordinary drive displays and records use the developing self's levels and baselines.
+Ordinary metabolism leaves those levels alone.
 
 Counterevidence weakens an opinion before a supported rival can replace it.
 Supporting and contrary reasons remain distinguishable. Style develops weighted

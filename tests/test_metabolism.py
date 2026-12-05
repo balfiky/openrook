@@ -1,4 +1,4 @@
-"""Metabolism tests: drive decay continues while legacy beliefs and themes stay inert history (B.3)."""
+"""Ordinary metabolism tracks elapsed time and leaves drives, beliefs and themes untouched."""
 
 from __future__ import annotations
 
@@ -71,8 +71,7 @@ def test_legacy_beliefs_and_theme_rows_remain_untouched_history_across_decay(tmp
         assert store.list_open_questions() == []
 
 
-def test_thirty_days_elapsed_halves_drive_deltas(tmp_path):
-    """decay_step with elapsed_days=30 should multiply each drive delta by 0.5."""
+def test_thirty_days_elapsed_leaves_ordinary_drive_rows_untouched(tmp_path):
     config = _config(tmp_path)
     now = time.time()
     with LifeHistoryStore(config) as store:
@@ -88,8 +87,8 @@ def test_thirty_days_elapsed_halves_drive_deltas(tmp_path):
             "SELECT value FROM drive_states WHERE name = 'autonomy'"
         ).fetchone()
 
-    assert result["drives"] >= 1
-    assert float(autonomy["value"]) == pytest.approx(0.65, rel=1e-3)
+    assert result["drives"] == 0
+    assert float(autonomy["value"]) == 0.8
 
 
 def test_wall_clock_decay_skips_when_under_one_day_elapsed(tmp_path):
@@ -125,7 +124,7 @@ def test_wall_clock_decay_runs_after_one_day(tmp_path):
 
     assert outcome["decayed"] is True
     assert outcome["elapsed_days"] >= 31.0
-    assert float(autonomy["value"]) == pytest.approx(0.646, abs=0.01)
+    assert float(autonomy["value"]) == 0.8
 
 
 def test_wall_clock_decay_self_corrects_future_timestamp(tmp_path):

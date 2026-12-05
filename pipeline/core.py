@@ -975,6 +975,10 @@ class CognitivePipeline(OwnLifeMixin):
             # The message asks about the character's own past and development:
             # its identity records are part of this turn's context.
             identity = self._load_life_history_snapshot()
+            turn_drives = life_history_context.get("all_drives")
+            if not self._research_mode and turn_drives is not None and identity.get("drives") is not None:
+                # Use the drives captured for this turn even if development ran during the reading.
+                identity["drives"] = turn_drives
             life_history_context = {**life_history_context, **identity, "identity_records": identity}
             evolution = identity.get("evolution_events")
             if evolution is not None:

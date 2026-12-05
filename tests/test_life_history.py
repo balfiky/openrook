@@ -447,7 +447,7 @@ def test_genesis_storage_is_created_once(tmp_path):
     assert first_provenance == second_provenance
 
 
-def test_decay_step_halves_drive_deltas_and_leaves_legacy_beliefs_untouched(tmp_path):
+def test_decay_step_leaves_drives_and_legacy_beliefs_untouched(tmp_path):
     config = _config(tmp_path)
     now = time.time()
     with LifeHistoryStore(config) as store:
@@ -466,9 +466,9 @@ def test_decay_step_halves_drive_deltas_and_leaves_legacy_beliefs_untouched(tmp_
             "SELECT value FROM drive_states WHERE name = 'autonomy'"
         ).fetchone()
 
-    assert result == {"drives": 1}
+    assert result == {"drives": 0}
     assert belief["confidence"] == pytest.approx(0.8)
-    assert drive["value"] == pytest.approx(0.65)
+    assert drive["value"] == pytest.approx(0.8)
 
 
 def test_record_introspection_routes_through_life_history_intake(tmp_path):

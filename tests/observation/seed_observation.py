@@ -231,10 +231,7 @@ def _print_belief_state(store: LifeHistoryStore) -> None:
 
 def _print_drive_state(store: LifeHistoryStore) -> None:
     _print_section("RESULTING DRIVE STATE")
-    rows = store._conn.execute(
-        "SELECT name, value FROM drive_states ORDER BY name"
-    ).fetchall()
-    for row in rows:
+    for row in store.list_drives():
         print(f"  {row['name']:14s}  value={float(row['value']):.3f}")
 
 

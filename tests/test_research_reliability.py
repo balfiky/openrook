@@ -51,7 +51,7 @@ def test_digest_inference_does_not_lock_context_readers(tmp_path):
         store.ingest_pasted_text(title="Autonomy", text="Autonomy develops.", llm_client=Backend())
 
 
-def test_metabolism_rolls_back_clock_and_drive_state_together(tmp_path, monkeypatch):
+def test_ordinary_metabolism_rolls_back_the_clock_on_failure(tmp_path, monkeypatch):
     config = RuntimeConfig(data_dir=str(tmp_path))
     with LifeHistoryStore(config) as store:
         store._conn.execute("UPDATE drive_states SET value = 0.8 WHERE name = 'autonomy'")
@@ -67,13 +67,14 @@ def test_metabolism_rolls_back_clock_and_drive_state_together(tmp_path, monkeypa
         monkeypatch.setattr(store, "decay_step", fail)
         with pytest.raises(RuntimeError):
             store.wall_clock_decay()
+        assert store._conn.execute("SELECT last_decay_at FROM metabolism_state").fetchone()[0] == previous
         drive = next(d for d in store.list_drives() if d["name"] == "autonomy")
-        assert drive["value"] == pytest.approx(0.8)
+        assert drive["value"] == 0.5
 
         monkeypatch.setattr(store, "decay_step", original)
         store.wall_clock_decay()
         drive = next(d for d in store.list_drives() if d["name"] == "autonomy")
-        assert drive["value"] < 0.8
+        assert drive["value"] == 0.5
         assert store.wall_clock_decay()["decayed"] is False
 
 
@@ -125,8 +126,7 @@ def test_concurrent_metabolism_ticks_apply_one_interval(tmp_path, monkeypatch):
     assert sorted(results) == [False, True]
     with LifeHistoryStore(config, read_only=True) as store:
         drive = next(d for d in store.list_drives() if d["name"] == "autonomy")
-        # 30 days with 30-day drive half-life moves 0.8 halfway to baseline 0.5 -> 0.65.
-        assert drive["value"] == pytest.approx(0.65, abs=0.01)
+        assert drive["value"] == 0.5
 
 
 def test_failure_rolls_back_experience_transaction(tmp_path, monkeypatch):

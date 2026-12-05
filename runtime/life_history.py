@@ -785,21 +785,22 @@ class LifeHistoryStore:
             )
 
     def overview(self) -> dict[str, Any]:
+        drives = None if self.config.research_mode else self.list_drives()
         counts = {
             "experiences": self._count("experience_events"),
             "evolution_events": self._count("evolution_events"),
             "beliefs": self._count("beliefs"),
-            "drives": self._count("drive_states"),
+            "drives": self._count("drive_states") if drives is None else len(drives),
             "open_questions": self.count_open_questions(),
         }
         return {
             "db_path": self.db_path,
             "counts": counts,
-            "snapshot": self.evolution_snapshot(),
+            "snapshot": self.evolution_snapshot(drive_rows=drives),
             "recent_experiences": self.list_experiences(limit=20),
             "recent_evolution": self.list_evolution(limit=50),
             "beliefs": self.list_beliefs(limit=25),
-            "drives": self.list_drives(),
+            "drives": self.list_drives() if drives is None else drives,
             "open_questions": self.list_open_questions(status="open", limit=10),
         }
 
@@ -901,17 +902,29 @@ class LifeHistoryStore:
         ).fetchall()
         return [_belief_to_dict(row) for row in rows]
 
-    def list_drives(self) -> list[dict[str, Any]]:
+    def list_drives(self, *, state: dict[str, Any] | None = None) -> list[dict[str, Any]]:
         rows = self._conn.execute(
             """
             SELECT * FROM drive_states
             ORDER BY name ASC
             """
         ).fetchall()
-        effective_names = self.effective_self()["drives"]
-        return [_drive_to_dict(row) for row in rows if effective_names is None or row["name"] in effective_names]
+        drives = (self.effective_self() if state is None else state)["drives"]
+        if self.config.research_mode:
+            return [_drive_to_dict(row) for row in rows if drives is None or row["name"] in drives]
 
-    def evolution_snapshot(self) -> dict[str, Any]:
+        metadata = {row["name"]: row for row in rows}
+        return [
+            dict(
+                name=name, value=drive["value"],
+                description=metadata[name]["description"] if name in metadata else "",
+                updated_at=metadata[name]["updated_at"] if name in metadata else None,
+                baseline=drive["baseline"], birth_baseline=drive["birth_baseline"],
+            )
+            for name, drive in sorted(drives.items())
+        ]
+
+    def evolution_snapshot(self, *, drive_rows: list[dict[str, Any]] | None = None) -> dict[str, Any]:
         """Return a compact, operator-readable summary of character drift."""
         first_experience = self._conn.execute(
             """
@@ -939,7 +952,7 @@ class LifeHistoryStore:
         ).fetchall()
 
         drives = []
-        for drive in self.list_drives():
+        for drive in self.list_drives() if drive_rows is None else drive_rows:
             name = str(drive.get("name") or "")
             baseline = float(drive["baseline"])
             description = str(drive.get("description") or "")
@@ -1025,8 +1038,10 @@ class LifeHistoryStore:
                 drive_limit=drive_limit,
             )
 
+        state = self.effective_self()
+        all_drives = self.list_drives(state=state)
         changed_drives: list[dict[str, Any]] = []
-        for drive in self.list_drives():
+        for drive in all_drives:
             name = str(drive.get("name") or "")
             baseline = float(drive["baseline"])
             description = str(drive.get("description") or "")
@@ -1067,10 +1082,10 @@ class LifeHistoryStore:
             "letter_read": bool(letter),
             "beliefs": [],
             "drives": changed_drives[:drive_limit],
-            "all_drives": self.list_drives(),
+            "all_drives": all_drives,
             "recent_evolution": evolution,
             "dispositions": [],
-            "developing_self": self.effective_self(),
+            "developing_self": state,
             "questions": [],
         }
 
@@ -1111,37 +1126,16 @@ class LifeHistoryStore:
         }
 
     def decay_step(self, *, elapsed_days: float = 1.0, _commit: bool = True) -> dict[str, int]:
-        """Metabolic decay for drive deltas toward their baselines.
-
-        Stored legacy beliefs and theme_signatures rows are left untouched in
-        the database as history. Elapsed time is supplied by the caller
-        (wall_clock_decay tracks it in metabolism_state). Research mode
-        delegates to its dedicated research-only module.
-        """
+        """Apply research metabolism. Ordinary drive levels change through development."""
         if self.config.research_mode:
             from runtime.research_life_history import research_decay_step
             return research_decay_step(self, elapsed_days=elapsed_days, _commit=_commit)
-        elapsed_days = max(0.0, float(elapsed_days))
-        now = time.time()
-        decayed_drives = 0
-        for row in self._conn.execute("SELECT * FROM drive_states").fetchall():
-            name = str(row["name"])
-            baseline = float(row["baseline"] if row["baseline"] is not None else row["value"])
-            value = float(row["value"])
-            delta = value - baseline
-            if abs(delta) < 0.001:
-                continue
-            new_value = baseline + delta * pow(0.5, elapsed_days / 30.0)
-            self._write_drive_state(name, value=_clamp(new_value), updated_at=now)
-            decayed_drives += 1
         if _commit:
             self._conn.commit()
-        return {
-            "drives": decayed_drives,
-        }
+        return {"drives": 0}
 
     def wall_clock_decay(self, *, min_elapsed_days: float = 1.0) -> dict[str, Any]:
-        """Run drive decay using elapsed wall-clock time.
+        """Run the metabolism tick using elapsed wall-clock time.
 
         No-op if fewer than ``min_elapsed_days`` have passed. Updates
         ``last_decay_at`` only when decay actually runs. Research mode
@@ -2948,21 +2942,20 @@ class LifeHistoryStore:
         *,
         insert: Literal["INSERT", "INSERT OR IGNORE"] | None = None,
         **columns: Any,
-    ) -> None:
+    ) -> int:
         """Write the supplied drive columns in the caller's transaction."""
         if insert is not None:
             fields = ", ".join(("name", *columns))
             placeholders = ", ".join("?" for _ in range(len(columns) + 1))
-            self._conn.execute(
+            return self._conn.execute(
                 f"{insert} INTO drive_states ({fields}) VALUES ({placeholders})",
                 (name, *columns.values()),
-            )
-        else:
-            assignments = ", ".join(f"{column} = ?" for column in columns)
-            self._conn.execute(
-                f"UPDATE drive_states SET {assignments} WHERE name = ?",
-                (*columns.values(), name),
-            )
+            ).rowcount
+        assignments = ", ".join(f"{column} = ?" for column in columns)
+        return self._conn.execute(
+            f"UPDATE drive_states SET {assignments} WHERE name = ?",
+            (*columns.values(), name),
+        ).rowcount
 
     def _ensure_metabolism_state(self) -> None:
         """Initialize last_decay_at to now on first creation so the first
@@ -3811,14 +3804,29 @@ class LifeHistoryStore:
     ) -> dict[str, Any] | None:
         after = change["after"]
         before = change["before"] or {"value": 0.0}
+        name = change["key"]
+        delta = after["value"] - before["value"]
+        if not self.config.research_mode:
+            now = time.time()
+            columns = dict(
+                value=after["value"], baseline=after["baseline"],
+                birth_baseline=after["birth_baseline"], updated_at=now,
+            )
+            if not self._write_drive_state(name, **columns):
+                self._write_drive_state(name, insert="INSERT", **columns)
+            return self._record_drive_change(
+                experience_id, name, before["value"], after["value"], delta, change,
+                now=now, batch_id=batch_id,
+            )
+
         event = self._apply_drive_change(experience_id, {
-            "name": change["key"], "delta": after["value"] - before["value"],
+            "name": name, "delta": delta,
             "reason": change["reason"], "confidence": change["confidence"],
             "evidence": change["evidence"],
         }, batch_id=batch_id)
         # The baseline uses the original key even when the value write is skipped
         # for a tiny delta or goes to a normalized name.
-        self._write_drive_state(change["key"], baseline=after["baseline"])
+        self._write_drive_state(name, baseline=after["baseline"])
         return event
 
     def _apply_drive_change(
@@ -3841,8 +3849,6 @@ class LifeHistoryStore:
         if abs(delta) < 0.001:
             return None
         after = _clamp(before + delta)
-        reason = _trim(str(change.get("reason") or "Experience changed drive pressure."), 900)
-        confidence = _clamp(_safe_float(change.get("confidence", 0.6), 0.6))
         now = time.time()
         self._write_drive_state(name, value=after, updated_at=now)
         if self.config.research_mode:
@@ -3854,6 +3860,14 @@ class LifeHistoryStore:
                 state["revision"] += 1
                 self.developing._save(state)
                 self._write_drive_state(name, baseline=drive["baseline"])
+        return self._record_drive_change(experience_id, name, before, after, delta, change, now=now, batch_id=batch_id)
+
+    def _record_drive_change(
+        self, experience_id: int, name: str, before: float, after: float, delta: float,
+        change: dict[str, Any], *, now: float, batch_id: str,
+    ) -> dict[str, Any] | None:
+        reason = _trim(str(change.get("reason") or "Experience changed drive pressure."), 900)
+        confidence = _clamp(_safe_float(change.get("confidence", 0.6), 0.6))
         self._conn.execute(
             """
             INSERT INTO drive_changes
@@ -3863,12 +3877,19 @@ class LifeHistoryStore:
             """,
             (name, experience_id, before, after, delta, reason, confidence, now, batch_id),
         )
+        # The ledger keeps small steps without adding them to the recent evolution shown in prompts.
+        if abs(delta) < 0.001:
+            return None
+        before_text, after_text = f"{before:.3f}", f"{after:.3f}"
+        if not self.config.research_mode:
+            before_text = before_text if float(before_text) == before else str(before)
+            after_text = after_text if float(after_text) == after else str(after)
         event = self._insert_evolution_event(
             experience_id=experience_id,
             domain="drive",
             subject=name,
-            before_state=f"{before:.3f}",
-            after_state=f"{after:.3f}",
+            before_state=before_text,
+            after_state=after_text,
             reason=reason,
             confidence=confidence,
             emotional_valence=0.0,
