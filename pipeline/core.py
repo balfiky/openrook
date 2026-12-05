@@ -31,6 +31,7 @@ from core.types import (
     InnerDialogueTrace,
     LongTermEntry,
     ModulatorState,
+    PersonProfile,
     PipelineContext,
     SelfIntent,
     TaskPlan,
@@ -852,9 +853,17 @@ class CognitivePipeline(OwnLifeMixin):
         Perception, engine update, memory/profile retrieval, and derived
         affect. Returns None; nothing in a turn answers before the decision.
         """
-        debug = st.debug
-        timings = st.timings
-        user_message = st.user_message
+        person = self._advance_turn_time(st)
+        base_appraisal, plan, appraisal_started = self._read_turn_message(st)
+        self._apply_turn_reading(st, person, base_appraisal, plan)
+        st.timings["appraisal"] = (time.perf_counter() - appraisal_started) * 1000
+        self._record_turn_event(st)
+        self._retrieve_turn_context(st)
+        self._check_turn_contradictions(st)
+        self._derive_affect_and_commit_decision(st)
+        return None
+
+    def _advance_turn_time(self, st: _TurnState) -> PersonProfile:
         user_id = st.user_id
         person = self.person_profiles.get_or_create(user_id)
         st.t_total = time.perf_counter()
@@ -878,6 +887,13 @@ class CognitivePipeline(OwnLifeMixin):
         self._last_turn_time = now
         self._last_external_input_at = now
         self._last_state_update_at = now
+        return person
+
+    def _read_turn_message(self, st: _TurnState) -> tuple[AppraisalFrame, TaskPlan | None, float]:
+        debug = st.debug
+        timings = st.timings
+        user_message = st.user_message
+        user_id = st.user_id
 
         # ---- Step 2: TONE — unknown until the message has been read ----
         _ts = time.perf_counter()
@@ -899,7 +915,7 @@ class CognitivePipeline(OwnLifeMixin):
         # plain conversation with explicit uncertainty. The reading also says
         # what each task asks a capability for; nothing below recognises a
         # request, a tool or a plan follow-up by its wording.
-        _ts = time.perf_counter()
+        appraisal_started = time.perf_counter()
         st.tool_selection_paused = self._tool_selection_pause > 0
         if st.tool_selection_paused:
             self._tool_selection_pause -= 1
@@ -968,6 +984,16 @@ class CognitivePipeline(OwnLifeMixin):
         life_influence = derive_life_influence(life_history_context)
         st.life_influence = life_influence
         debug.life_influence = life_influence
+        return base_appraisal, plan, appraisal_started
+
+    def _apply_turn_reading(
+        self, st: _TurnState, person: PersonProfile, base_appraisal: AppraisalFrame, plan: TaskPlan | None,
+    ) -> None:
+        debug = st.debug
+        user_message = st.user_message
+        user_id = st.user_id
+        now = st.turn_started_at
+
         if base_appraisal.perceived_emotion is not None:
             # Tone is part of the reading. Without one there is no tone to
             # catch: mood is left alone instead of drifting toward a midpoint.
@@ -981,7 +1007,7 @@ class CognitivePipeline(OwnLifeMixin):
         appraisal = appraise_with_life_history(
             base_appraisal,
             user_message,
-            life_history_context,
+            st.life_history_context,
         )
         appraisal = self._add_execution_detail(appraisal, plan)
         self._note_unavailable_work(appraisal)
@@ -1019,7 +1045,12 @@ class CognitivePipeline(OwnLifeMixin):
             state.arousal, state.valence, state.bonding = relationship_mood(
                 personality, previous, dynamics, state, connection=connection)
         debug.social_state = dynamics.to_dict()
-        timings["appraisal"] = (time.perf_counter() - _ts) * 1000
+
+    def _record_turn_event(self, st: _TurnState) -> None:
+        debug = st.debug
+        timings = st.timings
+        user_message = st.user_message
+        user_id = st.user_id
 
         # ---- Step 4: Context switch (non-additive — sets resting target) ----
         shift = self.person_profiles.get_baseline_shift(user_id)
@@ -1028,7 +1059,7 @@ class CognitivePipeline(OwnLifeMixin):
 
         # ---- Step 5: Event classification + PSI engine update ----
         _ts = time.perf_counter()
-        event = self._classify_event(user_message, detected, appraisal)
+        event = self._classify_event(user_message, st.detected, st.appraisal)
         st.event = event
         is_spike = False  # Social observations were integrated once by update_relationship.
         debug.event_classified = event.event_type.value
@@ -1060,6 +1091,13 @@ class CognitivePipeline(OwnLifeMixin):
                 spike=True,
             )
             self.long_term.store_spike(spike_entry)
+
+    def _retrieve_turn_context(self, st: _TurnState) -> None:
+        debug = st.debug
+        timings = st.timings
+        user_message = st.user_message
+        user_id = st.user_id
+        appraisal = st.appraisal
 
         # ---- Step 9: Memory retrieval ----
         _ts = time.perf_counter()
@@ -1128,6 +1166,11 @@ class CognitivePipeline(OwnLifeMixin):
         debug.skill_context = skill_context
         timings["skill_context_retrieval"] = (time.perf_counter() - _ts) * 1000
 
+    def _check_turn_contradictions(self, st: _TurnState) -> None:
+        debug = st.debug
+        user_id = st.user_id
+        active_topics = st.active_topics
+
         # ---- Step 11: Contradiction check ----
         contradiction_flags: list[str] = []
 
@@ -1156,12 +1199,16 @@ class CognitivePipeline(OwnLifeMixin):
         debug.unresolved_count = len(active_unresolved)
         debug.unresolved_items = list(active_unresolved)
 
+    def _derive_affect_and_commit_decision(self, st: _TurnState) -> None:
+        debug = st.debug
+        timings = st.timings
+
         # ---- Step 11b: Derived affect + agency (0 LLM calls) ----
         _ts = time.perf_counter()
         affect_state = resolve_affect(
             state=self.engine.state,
-            appraisal=appraisal,
-            person=person,
+            appraisal=st.appraisal,
+            person=st.person,
         )
         st.affect_state = affect_state
         debug.affect_state = affect_state
@@ -1169,8 +1216,6 @@ class CognitivePipeline(OwnLifeMixin):
         debug.autonomy_level = self._autonomy_level
         # The private thought is written inside the commit and has its own entry.
         timings["affect_agency"] = (time.perf_counter() - _ts) * 1000 - timings.get("private_thought", 0.0)
-
-        return None
 
     # ------------------------------------------------------------------
     # Stage 2: gated deliberation

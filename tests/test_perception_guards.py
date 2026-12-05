@@ -80,7 +80,17 @@ ROOT = Path(__file__).resolve().parents[1]
 # The modules that turn a message into what the decision sees.
 PERCEPTION_MODULES = ("core/perception.py", "core/appraisal.py", "core/contagion.py")
 # The pipeline's perception stage.
-PERCEPTION_STAGE = (pipeline_core.default_message_reader, CognitivePipeline._stage_pre_pass)
+PRE_PASS_METHODS = (
+    CognitivePipeline._stage_pre_pass,
+    CognitivePipeline._advance_turn_time,
+    CognitivePipeline._read_turn_message,
+    CognitivePipeline._apply_turn_reading,
+    CognitivePipeline._record_turn_event,
+    CognitivePipeline._retrieve_turn_context,
+    CognitivePipeline._check_turn_contradictions,
+    CognitivePipeline._derive_affect_and_commit_decision,
+)
+PERCEPTION_STAGE = (pipeline_core.default_message_reader, *PRE_PASS_METHODS)
 # The stages of a turn traced here: perception and the carrying out of grants.
 TRACED_STAGES = ("_stage_pre_pass", "_stage_deliberation", "_stage_post_process")
 # Modules that hold a reading to the message and route requests. They hold no vocabulary either.
@@ -185,12 +195,13 @@ def test_the_perception_path_does_not_use_core_social():
 
 
 def test_the_pipeline_has_no_reader_but_the_model():
-    factory, stage = (guard.function_unit(function) for function in PERCEPTION_STAGE)
+    factory, *steps = (guard.function_unit(function) for function in PERCEPTION_STAGE)
     assert [n.id for n in ast.walk(factory.tree) if isinstance(n, ast.Name) and n.id == "read_message"] == ["read_message"]
-    called = {n.func.id for n in ast.walk(stage.tree) if isinstance(n, ast.Call) and isinstance(n.func, ast.Name)}
+    called = {n.func.id for step in steps for n in ast.walk(step.tree)
+              if isinstance(n, ast.Call) and isinstance(n.func, ast.Name)}
     assert not called & {"appraise_message", "appraise_message_llm", "detect_emotion", "observe",
                          "is_casual_greeting", "read_social_signals", "brevity_preference"}
-    stage_source = ast.unparse(stage.tree.body[0])
+    stage_source = "\n".join(ast.unparse(step.tree.body[0]) for step in steps)
     assert "self._message_reader(" in stage_source and "appraisal_use_llm" not in stage_source
     names = {name for name, _, _ in imports(guard.module_unit("pipeline/core.py").tree)}
     assert not names & {"core.appraisal.appraise_message", "core.appraisal.appraise_message_llm",
@@ -551,7 +562,8 @@ def test_the_text_is_followed_inside_the_turn_state_and_request_components(reach
 
 def test_the_trace_exercises_every_call_that_hands_over_the_message(reached):
     """A new helper on an untested branch cannot slip past the trace."""
-    stage = guard.function_unit(CognitivePipeline._stage_pre_pass).tree.body[0]
+    stage = ast.Module(body=[guard.function_unit(method).tree.body[0] for method in PRE_PASS_METHODS],
+                       type_ignores=[])
     pipe = CognitivePipeline(ReadingBackend(), tool_executor=ToolExecutor(ToolRegistry()))
     try:
         namespace = {**vars(pipeline_core), "self": pipe}
