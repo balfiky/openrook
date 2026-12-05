@@ -380,6 +380,7 @@
   "forgiveness",
   "hold_back",
   "listener_room",
+  "look_back",
   "mislead",
   "open",
   "patience",
@@ -387,6 +388,7 @@
   "start_plan",
   "taking_the_floor",
   "willingness-1.10",
+  "willingness-1.11",
   "willingness-1.7",
   "willingness-1.8",
   "willingness-1.9",
@@ -397,7 +399,8 @@
   "continue_plan",
   "drop_plan",
   "start_plan",
-  "willingness-1.10"
+  "willingness-1.10",
+  "willingness-1.11"
  ],
  "core/willingness.py::openness_terms": [
   "checkability",
@@ -864,6 +867,27 @@
   "text",
   "title",
   "undigested"
+ ],
+ "runtime/life_history.py::LifeHistoryStore._queue_look_backs": [
+  "after",
+  "attitudes",
+  "before",
+  "change",
+  "context",
+  "domain",
+  "episodes",
+  "fast",
+  "interests",
+  "key",
+  "opinions",
+  "person",
+  "preferences",
+  "proposition",
+  "questions",
+  "record_id",
+  "size",
+  "subject",
+  "weight"
  ],
  "runtime/life_history.py::LifeHistoryStore._record_cycle": [
   "digested",

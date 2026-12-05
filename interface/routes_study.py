@@ -208,7 +208,7 @@ def study_export(
 def study_development() -> dict:
     """How the character has changed: born as, now, and the experiences behind each change.
 
-    Read-only, from the shared Life History. A character that has not started yet has no view.
+    Reads Life History and the Study log once the character has started.
     """
     from runtime.life_history import LifeHistoryStore, life_history_db_path
 
@@ -216,7 +216,20 @@ def study_development() -> dict:
     if not os.path.exists(life_history_db_path(config)):
         return {"available": False, "records": [], "waiting": [], "pending_episodes": []}
     with LifeHistoryStore(config, read_only=True) as store:
-        return {"available": True, **store.development_view()}
+        view = {"available": True, **store.development_view()}
+    if not config.research_mode:
+        path = study_log_path(config.data_dir)
+        view["look_backs"] = []
+        if os.path.exists(path):
+            log = StudyLog(path)
+            try:
+                view["look_backs"] = [
+                    {"entry_id": entry["entry_id"], **entry["record"]["look_back"]}
+                    for entry in log.entries(kind="look_back", full=True, limit=200)
+                ]
+            finally:
+                log.close()
+    return view
 
 
 def _read_lies_from_db(db_path: str, *, include_known: bool, limit: int) -> list[dict]:

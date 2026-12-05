@@ -50,6 +50,9 @@ class LifeHistoryError(ValueError):
     """Raised when life-history intake or storage cannot be completed."""
 
 
+LOOK_BACK_DOMAINS = frozenset({"opinions", "interests", "preferences", "attitudes"})
+
+
 DEFAULT_DRIVES: dict[str, tuple[float, str]] = {
     "curiosity": (0.50, "Need to encounter, question, and understand more of the world."),
     "competence": (0.50, "Need to become more capable and less error-prone."),
@@ -435,9 +438,10 @@ class LifeHistoryStore:
             id INTEGER PRIMARY KEY, person TEXT NOT NULL, experience_id INTEGER, cycle_id INTEGER,
             record_id TEXT NOT NULL, episodes_json TEXT NOT NULL, quotation TEXT NOT NULL)""")
         self._conn.execute("CREATE INDEX IF NOT EXISTS learning_ties_person ON learning_person_ties (person)")
+        at = time.time()
         row = self._conn.execute(
             "INSERT INTO learning_cycles (experience_id, at, record_json) VALUES (?, ?, ?)",
-            (cycle["experience_id"], time.time(), json.dumps(cycle, ensure_ascii=False)))
+            (cycle["experience_id"], at, json.dumps(cycle, ensure_ascii=False)))
         cycle_id = int(row.lastrowid)
         for step in cycle["steps"]:
             for tie in (step.get("reach") or {}).get("ties", []):
@@ -449,7 +453,74 @@ class LifeHistoryStore:
                         (person, experience_id, cycle_id, record_id, episodes_json, quotation)
                         VALUES (?, ?, ?, ?, ?, ?)""", (tie["person"], cycle["experience_id"], cycle_id,
                         str(proposed_record or ""), json.dumps(tie["episodes"]), tie["evidence"]))
+        self._queue_look_backs(cycle_id, at, cycle["changes"], cycle["history"])
         return cycle_id
+
+    def _queue_look_backs(self, cycle_id: int, at: float, changes: list[dict], history: list[dict]) -> None:
+        """Keep the stood episodes with their exact accepted view change, in the cycle's transaction."""
+        for index, change in enumerate(changes):
+            if change["lane"] != "fast" or change["domain"] not in LOOK_BACK_DOMAINS:
+                continue
+            tied: dict[str, set[str]] = {}
+            for tie in change["reach"]["ties"]:
+                if tie["kind"] == "person" and tie["stood"]:
+                    tied.setdefault(tie["person"], set()).update(tie["episodes"])
+            if not tied:
+                continue
+            view = {name: change[name] for name in ("domain", "key", "record_id", "kind", "size")}
+            for side in ("before", "after"):
+                record = change[side]
+                view[side] = None if record is None else {
+                    name: record[name] for name in
+                    ("proposition", "description", "subject", "context", "questions", "confidence", "weight")
+                    if name in record
+                }
+            self._conn.execute("""CREATE TABLE IF NOT EXISTS learning_look_backs (
+                id INTEGER PRIMARY KEY AUTOINCREMENT, cycle_id INTEGER NOT NULL, change_index INTEGER NOT NULL,
+                person TEXT NOT NULL, at REAL NOT NULL, data TEXT NOT NULL, reviewed INTEGER NOT NULL DEFAULT 0,
+                UNIQUE (cycle_id, change_index, person))""")
+            for item in history:
+                person = item["person"]
+                # G1 chose these from state, newest first. Apply remembered acts in their past order.
+                episodes = [episode for episode in item["episodes"] if episode["id"] in tied.get(person, ())]
+                if episodes:
+                    data = {"change": view, "episodes": list(reversed(episodes))}
+                    self._conn.execute("""INSERT INTO learning_look_backs (cycle_id, change_index, person, at, data)
+                        VALUES (?, ?, ?, ?, ?)""", (cycle_id, index, person, at, json.dumps(data, ensure_ascii=False)))
+
+    def pending_look_backs(self) -> list[dict]:
+        if self.config.research_mode or not self.developing._has_table("learning_look_backs"):
+            return []
+        return [{**dict(row), "id": f"look_back:{row['id']}"} for row in self._conn.execute(
+            """SELECT id, person, at, json_extract(data, '$.change.size') AS size
+                FROM learning_look_backs WHERE reviewed = 0 ORDER BY id""")]
+
+    @staticmethod
+    def _look_back_row(row: sqlite3.Row) -> dict:
+        return {"id": f"look_back:{row['id']}", "person": row["person"],
+                "cycle_id": row["cycle_id"], "at": row["at"], **json.loads(row["data"])}
+
+    def pending_look_back(self, identifier: str, person: str) -> dict | None:
+        if self.config.research_mode or not self.developing._has_table("learning_look_backs"):
+            return None
+        row = self._conn.execute("SELECT * FROM learning_look_backs WHERE id = ? AND person = ? AND reviewed = 0",
+                                 (identifier.removeprefix("look_back:"), person)).fetchone()
+        return self._look_back_row(row) if row else None
+
+    def finish_look_back(self, identifier: str, person: str) -> None:
+        with self._conn:
+            self._conn.execute("UPDATE learning_look_backs SET reviewed = 1 WHERE id = ? AND person = ?",
+                               (identifier.removeprefix("look_back:"), person))
+
+    def publish_look_back(self, user_id: str, result: dict) -> str:
+        complete = result["status"] == "reviewed"
+        entry = self._note_learning(
+            kind="look_back", person=user_id, record={"look_back": result},
+            relationship=self._relationship_dir(result["person"]), entry_id=result["id"] if complete else None,
+        )
+        if complete and entry:
+            self.finish_look_back(result["id"], result["person"])
+        return entry
 
     def learning_cycles(self) -> list[dict]:
         if self.config.research_mode or not self.developing._has_table("learning_cycles"):
@@ -487,17 +558,23 @@ class LifeHistoryStore:
         return mood
 
     def _log_cycle(self, cycle: dict) -> None:
+        self._note_learning(kind="learning_cycle", person="", record={"learning_cycle": cycle},
+                            relationship=cycle["relationship"])
+
+    def _note_learning(self, *, kind: str, person: str, record: dict, relationship: str,
+                       entry_id: str | None = None) -> str:
         from core.memory.study_log import StudyLog, study_log_path
 
         try:
             study = StudyLog(study_log_path(self.config.data_dir))
             try:
-                study.note(kind="learning_cycle", person="", record={"learning_cycle": cycle},
-                           relationship=cycle["relationship"])
+                entry = study.note(kind=kind, person=person, record=record, relationship=relationship, entry_id=entry_id)
+                return "" if study.degraded else entry
             finally:
                 study.close()
         except Exception:
-            log.exception("Learning cycle could not be written to the study log")
+            log.exception("Learning could not be written to the study log")
+            return ""
 
     def _unfinished_cycle(self, cycle: dict, development: dict) -> None:
         """Keep the owner's record of an unsuccessful reading or reflection."""
@@ -561,8 +638,12 @@ class LifeHistoryStore:
                                        (json.dumps(record), row["id"]))
         # What it has got used to from this person goes with them.
         habituation = self.developing.forget_habituation(canonical)
+        look_backs = 0
+        if self.developing._has_table("learning_look_backs"):
+            look_backs = self._conn.execute("DELETE FROM learning_look_backs WHERE person = ?", (canonical,)).rowcount
         self._conn.commit()
-        return {"ties_removed": removed, "cycles_removed": cycles, "habituation_removed": habituation}
+        return {"ties_removed": removed, "cycles_removed": cycles, "habituation_removed": habituation,
+                "look_backs_removed": look_backs}
 
     def ingest_pasted_text(
         self,

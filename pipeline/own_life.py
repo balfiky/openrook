@@ -7,6 +7,7 @@ agenda. What it selects is then carried out here:
 * nothing or rest: nothing runs;
 * reflect: one waiting experience is digested (the fast lane develops), and the
   character's own description is rewritten when that is due;
+* look_back: one change of view is brought to bear on earlier exchanges with a person;
 * pursue: tools of its own choosing, inside the owner's permission level and
   its own folder, under the execution scope of that decision; or the next steps
   of a plan it had started;
@@ -25,6 +26,7 @@ from dataclasses import asdict, dataclass, field, replace
 import json
 import logging
 import os
+from contextlib import closing
 from types import SimpleNamespace
 from typing import Any, Callable
 
@@ -39,8 +41,8 @@ from core.grants import execution_scope, plan_step_operands
 from core.inference import CallCapReached, call_cap_refusals, call_telemetry, generate, inference_turn
 from core.inference_errors import ResearchBudgetExceeded, ResearchStudyLimit
 from core.own_life import (
-    ENERGY_USE, FOLLOW_UP, GOAL, GRIEVANCE, PLAN, QUESTION, Matter, Person, action_of, contact_target,
-    decide_wake, describe, faded, matter_of, own_matters, wake_options,
+    ENERGY_USE, FOLLOW_UP, GOAL, GRIEVANCE, LOOK_BACK, PLAN, QUESTION, Matter, Person, action_of, contact_target,
+    decide_wake, describe, faded, matter_of, own_matters, settle, wake_options,
 )
 from core.proactive import trace_of
 from core.request_routing import LEARNING
@@ -126,11 +128,11 @@ class OwnMoment:
 
     @property
     def target(self) -> str:
-        """Whom a contact is for, or whose plan a continuation/drop/pursuit concerns."""
+        """The person a contact, look-back or plan concerns."""
         chosen = self.intention
         if chosen is None:
             return ""
-        if chosen.kind == "contact":
+        if chosen.kind in ("contact", LOOK_BACK):
             return contact_target(chosen)
         if chosen.kind in ("continue_plan", "drop_plan") and chosen.plan_for_person:
             person_ref = contact_target(chosen)
@@ -207,7 +209,9 @@ class OwnLifeMixin:
         return tuple(matters)
 
     def as_person(self, key: str = "", *, reachable: bool = True) -> Person:
-        user_id = self._bound_user_id or key
+        user_id = self._bound_user_id or self._own_life_rel_key.partition(":")[2] or key
+        if self._own_life_rel_key:
+            self._refresh_relationship_state(user_id)
         profile = self.person_profiles.get_or_create(user_id)
         last = self._last_external_input_at if self._last_external_input_at is not None else self._last_turn_time
         return Person(key or user_id, user_id,
@@ -215,7 +219,7 @@ class OwnLifeMixin:
                           schema_version=LEGACY_STATE_VERSION if self._research_mode else STATE_VERSION),
                       unit(profile.trust),
                       absence=max(0.0, time.time() - last) if last is not None else 0.0,
-                      unanswered=self._own_unanswered, reachable=reachable)
+                      unanswered=self._own_unanswered, reachable=reachable, rel_key=self._own_life_rel_key)
 
     def _note_open_matters(self, st: _TurnState) -> None:
         """Keep what a delivered turn left open with the person, from the decision and the receipts.
@@ -424,6 +428,23 @@ class OwnLifeMixin:
             and self._autobiographical_learning
         )
 
+    def _look_back_matters(self, people: tuple[Person, ...]) -> tuple[Matter, ...]:
+        if (self._research_mode or not self.can_reflect() or not self._features.relationship_memory
+                or self._llm_backend_fast is None):
+            return ()
+        from runtime.life_history import LifeHistoryStore, life_history_db_path
+
+        by_relationship = {person.rel_key: person.key for person in people if person.rel_key}
+        if not by_relationship or not os.path.isfile(life_history_db_path(self._runtime_config)):
+            return ()
+        now = time.time()
+        with LifeHistoryStore(self._runtime_config, read_only=True) as history:
+            return tuple(
+                Matter(item["id"], LOOK_BACK, "A changed view bears on earlier exchanges.",
+                       faded(abs(item["size"]), now - item["at"]), person=by_relationship[item["person"]])
+                for item in history.pending_look_backs() if item["person"] in by_relationship
+            )
+
     def begin_wake(self, matters: tuple[Matter, ...] = (), people: tuple[Person, ...] = (), *,
                    taken_up: dict[str, float] | None = None,
                    plans: tuple[Any, ...] | list[Any] | None = None) -> OwnMoment:
@@ -457,15 +478,16 @@ class OwnLifeMixin:
                 open_plans = tuple(all_open)
         plan_load = unfinished_plan_load(open_plans) if not self._research_mode else 0.0
         state = DecisionState(**self.engine.snapshot(), trust=0.5, unfinished_plan_load=plan_load)
+        policy_version = RESEARCH_POLICY_VERSION if self._research_mode else POLICY_VERSION
         matters = (*own_matters(st.developing_self, st.life_history_context, state.energy,
                                 include_questions=self._research_mode),
-                   *self.inner_matters(), *matters)
+                   *self.inner_matters(), *matters, *self._look_back_matters(tuple(people)))
         matters = tuple({m.id: m for m in matters}.values())
         cap_lookup = self._tool_executor.registry.get if self._tool_executor is not None else None
         base_options = wake_options(
             whole, matters, tuple(people), state, tools=bool(self.own_tools()),
             taken_up=taken_up, reflect=self.can_reflect(),
-            plans=open_plans, capability_lookup=cap_lookup,
+            plans=open_plans, capability_lookup=cap_lookup, policy_version=policy_version,
         )
         personality = Personality.from_self(st.developing_self, "")
         plan_outcome = None
@@ -498,9 +520,8 @@ class OwnLifeMixin:
                     whole, matters, tuple(people), state, tools=bool(self.own_tools()),
                     taken_up=taken_up, reflect=self.can_reflect(),
                     plans=open_plans, plan_proposals=(plan_outcome.proposal,),
-                    capability_lookup=cap_lookup,
+                    capability_lookup=cap_lookup, policy_version=policy_version,
                 )
-        policy_version = RESEARCH_POLICY_VERSION if self._research_mode else POLICY_VERSION
         size = draw_size(0, len(options), policy_version=policy_version)
         if self._draw_source is not None:
             random_element = dict(draw=self._draw_source(size), draw_source="injected")
@@ -769,6 +790,66 @@ class OwnLifeMixin:
                 **(result.get("development") or {}),
             }
         return result
+
+    def own_look_back(self, moment: OwnMoment, person: Person, *, turn_index: int = 0) -> dict:
+        """Read and settle a selected look-back under the person's relationship lock."""
+        if self._research_mode or moment.action != LOOK_BACK or moment.target != person.key or not person.rel_key:
+            return {"status": "unavailable"}
+        from core.memory.relationship import RelationshipMemory
+        from runtime.life_history import LifeHistoryStore
+        from runtime.look_back import apply_hindsight, read_look_back, relationship_snapshot
+        from runtime.storage import existing_user_db_path
+
+        config = self._runtime_config
+        user_dir = config.user_data_dir(person.rel_key)
+        path = existing_user_db_path(user_dir)
+        if not os.path.isfile(path):
+            return {"status": "unavailable", "reason": "no_relationship"}
+        identifier = matter_of(moment.intention)
+        with LifeHistoryStore(config) as history, closing(RelationshipMemory(config.user_db_path(person.rel_key))) as ledger:
+            matter = history.pending_look_back(identifier, person.rel_key)
+            if matter is None:
+                return {"status": "nothing_waiting"}
+            result = ledger.look_back_result(person.name, identifier)
+            if result is None:
+                change = matter["change"]
+                reading = read_look_back(self._llm_backend_fast, person=person.rel_key,
+                                         change=change, episodes=matter["episodes"])
+                now = time.time()
+                current = history.effective_self()
+                held = history.developing.held(current, change["domain"], change["key"])
+                standing = held["standing"] if held else 0.0
+                p = Personality.from_self(current, person.name)
+                with self.engine.lock:
+                    previous, index, trust = ledger.look_back_state(person.name)
+                    mood_before = self.engine.snapshot()
+                    state = DecisionState(**mood_before, trust=trust)
+                    previous = settle(previous, p, state, now)
+                    dynamics, after = apply_hindsight(
+                        reading["facts"], previous, p, state, standing=standing, now=now, matter=identifier,
+                    )
+                    mood_after = {**mood_before, **{name: getattr(after, name) for name in ("arousal", "valence", "bonding")}}
+                    result = {
+                        **matter, **reading, "looked_back_at": now, "standing": standing,
+                        "before": relationship_snapshot(p, previous, state),
+                        "after": relationship_snapshot(p, dynamics, after),
+                        "mood": {"before": mood_before, "after": mood_after},
+                    }
+                    if reading["status"] == "reviewed":
+                        moved = dynamics != previous or after.trust != state.trust
+                        updated = replace(dynamics, updated_at=now, last_turn_id=identifier) if moved else None
+                        saved = ledger.save_look_back(person.name, identifier, result, dynamics=updated,
+                                                      turn_index=max(turn_index, index) + 1, trust=after.trust)
+                        if saved:
+                            for name in ("arousal", "valence", "bonding"):
+                                setattr(self.engine.state, name, mood_after[name])
+                            self.charge(moment, ENERGY_USE * moment.intention.effort)
+                        else:
+                            result = ledger.look_back_result(person.name, identifier)
+                if self._own_life_store is not None:
+                    self._own_life_store.take_up(identifier, rel_key=person.rel_key)
+            entry = history.publish_look_back(person.name, result)
+            return {"status": result["status"], "entry_id": entry, "reason": result.get("reason", "")}
 
     def reflect_on_held(self, user_id: str) -> dict:
         """Digest the turns this conversation still holds undigested (its person is not talking now)."""
@@ -1538,6 +1619,10 @@ class OwnLifeMixin:
                 )
                 if moment.record["reflection"].get("status") in {"digested", "described", "reflected"}:
                     self.charge(moment, ENERGY_USE * chosen.effort)
+            elif moment.action == LOOK_BACK:
+                person = next(person for person in moment.people if person.key == moment.target)
+                moment.record["look_back"] = self.own_look_back(moment, person, turn_index=self._turn_index)
+                self._refresh_relationship_state(user_id)
             elif moment.action == "continue_plan":
                 carried = self.carry_plan(moment)
                 moment.record["plan"] = carried

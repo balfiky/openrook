@@ -378,12 +378,46 @@ class RelationshipMemory:
         return RelationshipDynamics.from_dict(self.social_state(source_person)), 0
 
     def save_dynamics(self, source_person: str, dynamics: RelationshipDynamics, turn_index: int) -> None:
+        with self._conn:
+            self._write_dynamics(source_person, dynamics, turn_index)
+
+    def _write_dynamics(self, source_person: str, dynamics: RelationshipDynamics, turn_index: int) -> None:
         self._conn.execute(
             "INSERT INTO relationship_dynamics (source_person, payload, turn_index) VALUES (?, ?, ?) "
             "ON CONFLICT(source_person) DO UPDATE SET payload=excluded.payload, turn_index=excluded.turn_index",
             (source_person, json.dumps(dynamics.to_dict(), sort_keys=True), turn_index),
         )
-        self._conn.commit()
+
+    def look_back_state(self, source_person: str) -> tuple[RelationshipDynamics, int, float]:
+        dynamics, index = self.load_dynamics(source_person)
+        row = self._conn.execute("SELECT trust FROM person_profiles WHERE person_id = ?", (source_person,)).fetchone()
+        return dynamics, index, row["trust"] if row is not None else 0.5
+
+    def look_back_result(self, source_person: str, matter: str) -> dict | None:
+        if self._conn.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'look_back_results'").fetchone():
+            row = self._conn.execute("SELECT data FROM look_back_results WHERE source_person = ? AND matter = ?",
+                                     (source_person, matter)).fetchone()
+            if row:
+                return json.loads(row["data"])
+        return None
+
+    def save_look_back(self, source_person: str, matter: str, result: dict, *,
+                       dynamics: RelationshipDynamics | None, turn_index: int, trust: float) -> bool:
+        """Commit the once-only marker, injury, grievance and trust in the same person's database."""
+        with self._conn:
+            self._conn.execute("BEGIN IMMEDIATE")
+            self._conn.execute("""CREATE TABLE IF NOT EXISTS look_back_results (
+                source_person TEXT NOT NULL, matter TEXT NOT NULL, data TEXT NOT NULL,
+                PRIMARY KEY (source_person, matter))""")
+            inserted = self._conn.execute("INSERT OR IGNORE INTO look_back_results VALUES (?, ?, ?)",
+                                          (source_person, matter, json.dumps(result, ensure_ascii=False))).rowcount
+            if inserted and dynamics is not None:
+                self._write_dynamics(source_person, dynamics, turn_index)
+                now = dynamics.updated_at
+                self._conn.execute("""INSERT INTO person_profiles (person_id, trust, created_at, updated_at)
+                    VALUES (?, ?, ?, ?) ON CONFLICT(person_id) DO UPDATE
+                    SET trust = excluded.trust, updated_at = excluded.updated_at""", (source_person, trust, now, now))
+            return bool(inserted)
 
     def upsert_open_loop(self, loop: OpenLoop) -> int:
         """Insert or strengthen an equivalent open loop."""

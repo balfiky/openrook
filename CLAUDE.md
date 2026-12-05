@@ -8,7 +8,7 @@ develops. It has a life of its own between chats, may keep things to itself or s
 is not so about itself (never about work it did), and the owner reads what it truly
 thought in an owner-only study log. Nothing may depend on a particular model.
 
-The conversational policy is `willingness-1.11` (`core/willingness.py::POLICY_VERSION`; research mode stays on
+The conversational policy is `willingness-1.12` (`core/willingness.py::POLICY_VERSION`; research mode stays on
 `willingness-1.6`).
 Read the document for a subsystem before changing it:
 [architecture](docs/ARCHITECTURE.md), [reading contract](docs/development/reading-contract.md),
@@ -382,14 +382,16 @@ it speaks of its own principles are its own choice.
   recency. Each proposal uses its own verified ties. Reading documents or pursuit output can also move the
   shared mood using the largest proposal resonance. Conversation digestion and reflection keep the mood
   they found. The owner can read every cycle, including rejected proposals and before and after mood.
-  Memory wipe removes that person's ties and cycles that name them. Research mode uses its original
-  prompts, steps and records.
+  A fast-lane change to an opinion, interest, question, taste or attitude with a verified person tie
+  puts a look-back on the agenda for that person and the cited episodes. Memory wipe removes that person's ties,
+  cycles that name them, and their pending and completed look-backs. Research mode uses its original prompts,
+  steps and records.
 
 ## Its own life
 
 Between conversations the character wakes at the owner's interval (`runtime/own_life.py`). A wake is one call
 of `core.willingness.decide` in scope `self`, no request components, over options from its own agenda
-(`core/own_life.py::wake_options`): nothing, rest, reflect, pursue, contact, and (for accepted plans and plans of its own) continue_plan, drop_plan, and start_plan. `reflect` is offered only when it
+(`core/own_life.py::wake_options`): nothing, rest, reflect, look_back, pursue, contact, and (for accepted plans and plans of its own) continue_plan, drop_plan, and start_plan. `reflect` is offered only when it
 can be carried out (`pipeline/own_life.py::can_reflect`: autobiographical learning, life-history context, and
 a data folder all enabled), for waiting undigested experience, a self-description that is due, or something in
 state to think over (open questions in its developing self, unresolved tension, or live injury/grievance),
@@ -413,6 +415,15 @@ a made decision); having done something only makes it worth less, and that fades
   person-plan gates for `web.fetch`. The intake uses the offering person and the wake's G1 reach state.
   The wake entry shows the cycle, and a completed, dropped or unreadable plan releases its payload.
   An unreadable source closes with its reason and zero promise price. Contact remains a separate choice.
+- A `look_back` in `willingness-1.12` competes beside reflection using the size of the accepted change,
+  closeness or resentment, and 0.18 effort. Its pull fades and is sated like other wake matters. One optional
+  counted call receives the before and after view and up to three cited excerpts of 600 characters each as
+  JSON data. The reading's quotation rule withdraws ungrounded facts. An unusable answer leaves the matter
+  waiting. The live relationship math applies each grounded re-appraisal once, weighted by the view's standing,
+  fact confidence and the hurt already held. Injury, grievance, trust and the shared mood can move. Repair evidence
+  and scrutiny get no contribution from hindsight. The Study log and its development view show the facts and
+  their effects. See [Round G3](docs/development/round-g3-lookback.md) for the numbers. Earlier policies replay
+  under their own versions, and research keeps its earlier wake options and tables.
 - It does not wake while someone is talking to it, while the character is archived, replaced or restored, or
   without a model. A wake's selected `pursue`, `continue_plan`, or `start_plan` is the separate decision
   between-chats activity needs and opens an execution scope of purpose `self` (`core/grants.py`); inside

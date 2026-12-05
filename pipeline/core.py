@@ -84,7 +84,7 @@ from core.willingness import (
     INTENTION_OPENNESS_KINDS, LEGACY_STATE_VERSION, MAX_PROPOSALS, OWN_SUBJECT, POLICY_VERSION,
     RESEARCH_POLICY_VERSION, STANCE_ACTS, STATE_VERSION, DecisionState, Personality, RelationshipDynamics,
     RequestComponent, commit_relationship, decide, draw_size, needs_intention_openness, perception_dict,
-    proposal_terms, turning_away, update_relationship,
+    proposal_terms, relationship_mood, turning_away, update_relationship,
 )
 from core.emotional_engine import EmotionalEngine
 from core.memory.short_term import ShortTermMemory
@@ -1011,15 +1011,12 @@ class CognitivePipeline(OwnLifeMixin):
                 ]
         # Changes describe injury, not a category-triggered reaction. No energy
         # restoration, task-readiness clamp or pressure-derived bonding shift.
-        dh, dr = dynamics.h - previous.h, dynamics.r - previous.r
-        state = self.engine.state
-        state.arousal = max(0.0, min(1.0, state.arousal + dh * (0.25 + 0.35 * personality.pride)))
-        state.valence = max(0.0, min(1.0, state.valence - dh * (0.3 + 0.4 * personality.pride)))
         affiliation = appraisal.perception.affiliation * (1 - appraisal.perception.uncertainty)
         connection = affiliation * (1 - appraisal.perception.hostile_intent) * (1 - dynamics.h) * (1 - dynamics.r)
-        state.bonding = max(0.0, min(1.0, state.bonding
-            + 0.06 * connection * personality.value("kindness") * (1 - state.bonding)
-            - dr * (0.15 + 0.2 * personality.pride)))
+        with self.engine.lock:
+            state = self.engine.state
+            state.arousal, state.valence, state.bonding = relationship_mood(
+                personality, previous, dynamics, state, connection=connection)
         debug.social_state = dynamics.to_dict()
         timings["appraisal"] = (time.perf_counter() - _ts) * 1000
 

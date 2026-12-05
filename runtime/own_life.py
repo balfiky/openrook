@@ -39,8 +39,9 @@ from core.clock import clock as time
 from core.clock import identifiers as uuid
 from core.emotional_engine import EmotionalEngine
 from core.inference import CallCapReached, call_gate, inference_turn
+from core.memory.relationship import RelationshipMemory
 from core.own_life import (
-    BACKLOG, ENERGY_USE, REST_RECOVERY, Matter, Person, latest_by_relationship, matter_of, sated, settle,
+    BACKLOG, ENERGY_USE, LOOK_BACK, REST_RECOVERY, Matter, Person, latest_by_relationship, matter_of, sated, settle,
     settled_dynamics,
 )
 from core.types import TaskPlan, TaskStatus, TaskStep, ToolObservation, ToolResult, UnresolvedItem
@@ -446,6 +447,11 @@ class LifeStore:
         return [{"key": row["key"], "rel_key": row["rel_key"], "user_id": row["user_id"],
                  "updated_at": row["updated_at"], **json.loads(row["data"])}
                 for row in self._run("SELECT * FROM people ORDER BY updated_at", fetch=True)]
+
+    def update_person_relationship(self, rel_key: str, dynamics: RelationshipDynamics, trust: float) -> None:
+        """Refresh every cached conversation for this person's relationship."""
+        self._run("UPDATE people SET data = json_set(data, '$.dynamics', json(?), '$.trust', ?) WHERE rel_key = ?",
+                  (json.dumps(dynamics.to_dict()), trust, rel_key))
 
     def forget_person(self, rel_key: str) -> dict[str, int]:
         """Remove every own-life record about ``rel_key``: person row, matters, inbox, and taken entries."""
@@ -1009,7 +1015,7 @@ class OwnLife:
             people.append(Person(record["key"], record["user_id"], dynamics, float(record.get("trust", 0.5)),
                                  absence=max(0.0, now - float(record.get("last_exchange_at") or now)),
                                  unanswered=int(record.get("unanswered") or 0),
-                                 reachable=self._reachable(record["key"])))
+                                 reachable=self._reachable(record["key"]), rel_key=record["rel_key"]))
             for item in record.get("matters", []):
                 try:
                     matters.append(Matter(**{**item, "person": record["key"]}))
@@ -1142,6 +1148,11 @@ class OwnLife:
                 self.store.take_up(about, rel_key=reflected_rel)
                 if moment.record["reflection"].get("status") in {"digested", "described", "reflected"}:
                     pipeline.charge(moment, ENERGY_USE * chosen.effort)
+            elif action == LOOK_BACK:
+                person = next(person for person in moment.people if person.key == moment.target)
+                async with manager._get_or_create_user_lock(person.rel_key):
+                    moment.record["look_back"] = await manager._run_blocking(
+                        self._in_turn, calls, partial(self._look_back, pipeline, moment, person))
             elif moment.learning_plan is not None:
                 rec = moment.learning_plan
                 # A study needs the person's material and relationship, but no
@@ -1207,6 +1218,20 @@ class OwnLife:
         outcome.update({"delivered": delivered, "calls": len(calls),
                         **{key: moment.record[key] for key in ("stopped", "failed") if key in moment.record}})
         return outcome
+
+    def _look_back(self, pipeline: Any, moment: Any, person: Person) -> dict:
+        """Apply hindsight without opening a conversation or reaching anybody's channel."""
+        active = [session.pipeline for session in self.manager.active_sessions.values()
+                  if session.rel_key == person.rel_key]
+        index = max((target._turn_index for target in active), default=0)
+        result = pipeline.own_look_back(moment, person, turn_index=index)
+        if result["status"] == "reviewed":
+            with closing(RelationshipMemory(self.config.user_db_path(person.rel_key))) as ledger:
+                dynamics, _, trust = ledger.look_back_state(person.name)
+            self.store.update_person_relationship(person.rel_key, dynamics, trust)
+            for target in active:
+                target._refresh_relationship_state(person.name)
+        return result
 
     async def _reflect(self, moment: Any, calls: list) -> tuple[dict, str, str]:
         manager = self.manager

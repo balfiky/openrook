@@ -124,7 +124,7 @@ def chosen(matters=(), people=(), *, energy=1.0, tools=True, taken_up=None, me=M
 
 def test_a_wake_is_one_decision_of_the_same_function_in_scope_self():
     decision, options = chosen(people=(FRIEND,))
-    assert decision.policy_version == POLICY_VERSION == "willingness-1.11"
+    assert decision.policy_version == POLICY_VERSION == "willingness-1.12"
     assert decision.scope == "self" and decision.components == () and decision.proposals == options
     assert {option.kind for option in options} == {"pursue", "reflect", "contact"}
     assert action_of(decision) == "pursue" and decision.selected_intention.id == "own:pursue:self:interests:tides"

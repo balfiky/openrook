@@ -1,6 +1,6 @@
 """Report learning reach and the timing of offered study with local stores.
 
-Run with python3 -m openrook_tools.learning_sim for G1 or add --offered for G2.
+Run with python3 -m openrook_tools.learning_sim for G1, --offered for G2, or --look-back for G3.
 
 The second table runs the real functions (``LifeHistoryStore.ingest_external_text``, digestion,
 habituation, elasticity) on a clock the simulation controls, which is the one clock the developing
@@ -26,11 +26,12 @@ from core.emotional_engine import EmotionalEngine
 from core.review import REVIEW_SYS_PROMPT
 from core.self_intent import ACTION_PROPOSAL_SYS_PROMPT, PLAN_PROPOSAL_SYS_PROMPT
 from core.study_record import decide_from_record
-from core.willingness import Personality, promise_price
+from core.willingness import Personality, RelationshipDynamics, promise_price
 from runtime.config import RuntimeConfig
 from runtime.developing_self import SLOW_STEP, record_id
-from runtime.learning_reach import TIES_TO_RECORDS, move_mood, openness
-from runtime.life_history import OWN_PURSUIT, LifeHistoryStore, compute_influence_weight
+from runtime.learning_reach import TIES_TO_PEOPLE, TIES_TO_RECORDS, move_mood, openness
+from runtime.life_history import HISTORY_HEADING, OWN_PURSUIT, REFLECTION_PROMPT, LifeHistoryStore, compute_influence_weight
+from runtime.look_back import LOOK_BACK_PROMPT
 from runtime.sessions.manager import SessionManager
 from runtime.tools import create_tool_executor
 
@@ -278,7 +279,127 @@ def offered_table() -> str:
     return _table(["Preset", "Offered by", "Outcome", "Wakes", "Promise price"], rows)
 
 
+LOOK_BACK_TOPIC = "first accounts"
+LOOK_BACK_QUOTE = "The first account can leave out the perspective of someone who was there."
+EARLIER_ACCOUNT = "You dismissed what the tide recorder wrote."
+LOOK_BACK_PEOPLE = (("close", "Close", 0.15, 0.14, 0.90), ("grudge", "Grievance", 0.55, 0.65, 0.32))
+
+
+class _LookBackModel(_OfferModel):
+    """Ground the same change in both people's history, then vary the hindsight reading."""
+
+    def __init__(self, direction: str) -> None:
+        self.direction = direction
+
+    def generate(self, system: str, user: str) -> str:
+        if system == LOOK_BACK_PROMPT:
+            data = json.loads(user)
+            return json.dumps({"facts": [
+                {"episode_id": episode["id"], "reading": self.direction, "quotation": EARLIER_ACCOUNT,
+                 "target_probability": 1.0, "hostile_intent": 0.90 if self.direction == "more_hostile" else 0.05,
+                 "intensity": 0.90, "personal_significance": 0.90, "expectation_violation": 0.90,
+                 "confidence": 1.0}
+                for episode in data["episodes"]
+            ]})
+        if HISTORY_HEADING in user and not system.startswith("Interpret the supplied interaction episode"):
+            given = user.split(HISTORY_HEADING + "\n", 1)[1]
+            history, _ = json.JSONDecoder().raw_decode(given)
+            return json.dumps({"summary": LOOK_BACK_QUOTE, "confidence": 1, "self_updates": [{
+                "domain": "opinions", "key": LOOK_BACK_TOPIC, "record": record_id("opinions", LOOK_BACK_TOPIC),
+                "confidence": 1.0, "delta": 1, "evidence": LOOK_BACK_QUOTE, "evidence_kind": "interaction",
+                "reason": "The account describes whose perspective the first entry can miss.",
+                TIES_TO_PEOPLE: [{"person_id": person["person"], "evidence": EARLIER_ACCOUNT,
+                                  "episode_ids": [episode["id"] for episode in person["episodes"]]}
+                                 for person in history],
+            }]})
+        if system.startswith("Interpret the supplied interaction episode"):
+            return '{"summary": "An earlier exchange.", "confidence": 1, "self_updates": []}'
+        if system.startswith(REFLECTION_PROMPT):
+            return '{"thought": "I considered what happened.", "confidence": 1, "self_updates": []}'
+        return super().generate(system, user)
+
+
+async def _look_back_run(soul: SoulConfig, root: Path, direction: str) -> list[list[str]]:
+    config = RuntimeConfig(data_dir=str(root), tools_enabled=False)
+    now = START
+    rng = random.Random(20261205)
+    backend = _LookBackModel(direction)
+    with configuration_scope(OpenRookConfig(soul=soul)), patch.object(clock, "time", lambda: now), \
+            patch.object(spontaneity, "fresh_draw", lambda size: tuple(rng.uniform(-1, 1) for _ in range(size))), \
+            patch.object(spontaneity, "SOURCE", "simulation-seed"):
+        manager = _SimulationSessions(config, backend_factory=lambda: backend)
+        try:
+            life = manager._life
+            for name, _, injury, grievance, trust in LOOK_BACK_PEOPLE:
+                session = await manager.ensure_session("console", name, "chat")
+                pipeline = session.pipeline
+                pipeline._ensure_bound_user(name)
+                profile = pipeline.person_profiles.get_or_create(name)
+                profile.trust = trust
+                pipeline.person_profiles.save(profile)
+                pipeline.relationship_memory.save_dynamics(
+                    name, RelationshipDynamics(h=injury, r=grievance, updated_at=now), 0)
+                pipeline._refresh_relationship_state(name)
+                life.remember(session.session_key, session.rel_key, pipeline)
+            engine = life._life_pipeline().engine
+            with engine.lock:
+                engine.state.bonding = 0.68
+            with LifeHistoryStore(config) as store:
+                for name, *_ in LOOK_BACK_PEOPLE:
+                    for episode in range(1, 4):
+                        excerpt = f"{EARLIER_ACCOUNT} This was exchange {episode}."
+                        store.ingest_external_text(
+                            title=f"Exchange {episode}", text=json.dumps({"dialogue": [{"role": "user", "content": excerpt}]}),
+                            source_type="conversation_learning_text", source_ref=f"{name}:{episode}", participants=[name],
+                            llm_client=backend, metadata={"input_mode": "autobiographical", "source_person": f"console:{name}",
+                                                          "development_only": True},
+                        )
+                store.ingest_pasted_text(title="An outside account", text=LOOK_BACK_QUOTE, llm_client=backend)
+            wakes = int(DAY // config.life_wake_interval_seconds)
+            chosen = 0
+            for _ in range(wakes):
+                now += config.life_wake_interval_seconds
+                chosen += (await life.wake())["action"] == "look_back"
+            study = life._life_pipeline().study_log
+            last_day = {person.name: person for person in life.people(now)[0]}
+            rows = []
+            logged = 0
+            for name, label, injury, grievance, trust in LOOK_BACK_PEOPLE:
+                looks = study.entries(kind="look_back", person=name, limit=200, full=True)
+                logged += len(looks)
+                results = [entry["record"]["look_back"] for entry in looks if entry["record"]["look_back"]["status"] == "reviewed"]
+                final = last_day[name]
+                before = results[0]["before"] if results else {"injury": injury, "grievance": grievance, "trust": trust}
+                after = results[0]["after"] if results else before
+                moves = [f"{before[key]:.3f} → {after[key]:.3f}" for key in ("injury", "grievance", "trust")]
+                damping = " / ".join(f"{fact['damping']:.3f}" for result in results for fact in result["facts"])
+                end = " / ".join(f"{value:.3f}" for value in (final.dynamics.h, final.dynamics.r, final.trust))
+                rows.append([label, direction.replace("_", " "), f"{len(looks)}/{wakes}", *moves, damping or "—", end])
+            if logged != chosen:
+                raise RuntimeError("A selected look-back did not reach the study log")
+            return rows
+        finally:
+            await manager.shutdown()
+
+
+def look_back_table() -> str:
+    rows = []
+    with TemporaryDirectory(prefix="openrook-look-back-") as directory:
+        for preset in presets_catalog():
+            soul = SoulConfig(**preset["soul"])
+            soul.opinions = [*soul.opinions, {"topic": LOOK_BACK_TOPIC, "view": "The first account can miss a perspective.",
+                                             "confidence": 0.36}]
+            for direction in ("more_hostile", "less_hostile"):
+                root = Path(directory) / preset["key"] / direction
+                rows.extend([preset["label"], *row] for row in asyncio.run(_look_back_run(soul, root, direction)))
+    return _table(["Preset", "Person", "Hindsight", "Look-backs/wakes", "Injury", "Grievance", "Trust",
+                   "Damping by episode", "Day end (injury / grievance / trust)"], rows)
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--offered", action="store_true", help="Show the timing and promise prices of offered study.")
-    print(offered_table() if parser.parse_args().offered else tables())
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--offered", action="store_true", help="Show the timing and promise prices of offered study.")
+    mode.add_argument("--look-back", action="store_true", help="Show one day of looking back after a view changes.")
+    args = parser.parse_args()
+    print(look_back_table() if args.look_back else offered_table() if args.offered else tables())

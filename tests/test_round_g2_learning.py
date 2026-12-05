@@ -161,7 +161,7 @@ async def test_grant_takes_up_unread_material_and_wake_studies_after_restart(tmp
             await manager.handle_message("console", "alice", "chat", message)
             session = manager.active_sessions["console:alice:chat"]
             decision = session.last_debug.turn_decision
-            assert decision.grants and decision.policy_version == "willingness-1.11"
+            assert decision.grants and decision.policy_version == "willingness-1.12"
             assert decide_from_record(decision.to_dict()).to_dict() == decision.to_dict()
             receipt, = session.last_debug.tool_trace.executed_results
             assert receipt.metadata["intake_status"] == "taken_up"

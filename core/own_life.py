@@ -28,7 +28,8 @@ from typing import Any, Callable, Iterable
 from core.self_intent import conversation_sources, plan_step_costs
 from core.types import TaskStatus
 from core.willingness import (
-    COMPANY, LEGACY_STATE_VERSION, MAX_PROPOSALS, POLICY_VERSION, STATE_VERSION, _PER_PART_OPENNESS,
+    COMPANY, LEGACY_STATE_VERSION, LOOK_BACK_POLICY_VERSION, MAX_PROPOSALS, POLICY_VERSION, STATE_VERSION,
+    _PER_PART_OPENNESS,
     DecisionState, Perception, Personality, RelationshipDynamics, SelfProposal,
     TurnDecision, closeness, decide, plan_bond, plan_duty, resentment, unit, update_relationship,
 )
@@ -37,7 +38,8 @@ from core.willingness import (
 # Kept unchanged so earlier simulations and tables reproduce identically.
 ACTIONS = ("nothing", "rest", "reflect", "pursue", "contact")
 PLAN_ACTIONS = ("continue_plan", "drop_plan", "start_plan")
-WAKE_ACTIONS = (*ACTIONS, *PLAN_ACTIONS)
+LOOK_BACK = "look_back"
+WAKE_ACTIONS = (*ACTIONS, *PLAN_ACTIONS, LOOK_BACK)
 
 # Kinds of matter on the agenda.
 INTEREST, QUESTION, GOAL, PLAN, FOLLOW_UP, BACKLOG, GRIEVANCE = (
@@ -45,7 +47,8 @@ INTEREST, QUESTION, GOAL, PLAN, FOLLOW_UP, BACKLOG, GRIEVANCE = (
 
 # What each activity asks of the character, as the effort the decision prices against its
 # energy, and what carrying it out then takes from that energy (the same number).
-EFFORT = {"rest": 0.0, "reflect": 0.15, "pursue": 0.3, "contact": 0.2}
+# Looking back uses 0.18 effort to read and compare the episodes, beside reflection's 0.15.
+EFFORT = {"rest": 0.0, "reflect": 0.15, LOOK_BACK: 0.18, "pursue": 0.3, "contact": 0.2}
 ENERGY_USE = 0.25   # energy an activity uses, per unit of its effort
 # Company is missed gradually: the share of it felt after an absence is 1 - exp(-hours / this).
 ABSENCE_HOURS = 24.0
@@ -67,6 +70,8 @@ REFLECT_QUESTION = 0.6
 REFLECT_GRIEVANCE = 0.4
 REFLECT_QUESTION_UNCERTAINTY = 0.4
 REFLECT_GRIEVANCE_UNCERTAINTY = 0.45
+LOOK_BACK_CHANGE = 3.0
+LOOK_BACK_UNCERTAINTY = 0.25
 # While the character rests, time restores this much more energy than while it is merely idle.
 REST_RECOVERY = 2.0
 
@@ -101,6 +106,7 @@ class Person:
     absence: float = 0.0          # seconds since the last exchange with them
     unanswered: int = 0           # messages of its own they have not answered
     reachable: bool = True        # a channel exists on which a message can reach them
+    rel_key: str = ""             # the relationship shared by this person's conversations
 
 
 def sated(times: tuple[float, ...] | list[float], now: float) -> float:
@@ -181,6 +187,7 @@ def wake_options(current_self: dict, matters: tuple[Matter, ...], people: tuple[
                  plans: Iterable[Any] = (),
                  plan_proposals: Iterable[SelfProposal] = (),
                  capability_lookup: Callable[[str], Any] | None = None,
+                 policy_version: str = POLICY_VERSION,
                  ) -> tuple[SelfProposal, ...]:
     """Every option this moment holds, with the estimates the decision will price.
 
@@ -191,6 +198,8 @@ def wake_options(current_self: dict, matters: tuple[Matter, ...], people: tuple[
       over (an open question in its developing self, an unresolved item, or a
       live injury/grievance). Offered only when ``reflect`` is true (reflection
       can be carried out). Priced from state like the other options.
+    * ``look_back``: an accepted change in view that bears on past exchanges.
+      The step's size and the connection or hurt with the person price it.
     * ``pursue``: an interest, question, goal or unfinished plan of its own, or
       what it holds against someone. It needs tools; without any, nothing can
       be pursued. A subject recently taken up is worth less (``taken_up``).
@@ -209,7 +218,7 @@ def wake_options(current_self: dict, matters: tuple[Matter, ...], people: tuple[
     def add(kind: str, key: str, content: str, reason: str, refs, value: float, *, cost: float = 0.0,
             urgency: float = 0.0, uncertainty: float = 0.0) -> None:
         value = unit(value * SATED ** taken_up.get(key, 0.0))
-        if not value or EFFORT[kind] > energy:
+        if (not value and kind != LOOK_BACK) or EFFORT[kind] > energy:
             return
         identifier = f"own:{kind}:{key}"
         options[identifier] = SelfProposal(identifier, kind, content, reason or content,
@@ -300,6 +309,15 @@ def wake_options(current_self: dict, matters: tuple[Matter, ...], people: tuple[
         if think_over:
             _, key, content, reason, refs, raw_val, unc = max(think_over, key=lambda item: (item[0], item[1]))
             add("reflect", key, content, reason, refs, raw_val, uncertainty=unc)
+        if policy_version == LOOK_BACK_POLICY_VERSION:
+            for matter in matters:
+                if matter.kind != LOOK_BACK or matter.person not in by_key:
+                    continue
+                person = by_key[matter.person]
+                felt = Personality.from_self(current_self, person.name) if current_self else everyone
+                pull = max(closeness(felt, person.trust, state.bonding), resentment(felt, person.dynamics))
+                add(LOOK_BACK, matter.id, matter.content, matter.reason, (f"person:{person.key}", *matter.refs),
+                    LOOK_BACK_CHANGE * matter.strength * unit(pull), uncertainty=LOOK_BACK_UNCERTAINTY)
     plan_list = tuple(plans or ())
     managed_plan_ids = {
         str(getattr(getattr(rec, "plan", rec), "id", "") or getattr(rec, "id", ""))
@@ -495,7 +513,7 @@ def decide_wake(personality: Personality, state: DecisionState, options: tuple[S
 
 
 def action_of(decision: TurnDecision) -> str:
-    """Which action a wake's decision came to (one of ACTIONS or PLAN_ACTIONS)."""
+    """Which action a wake's decision came to."""
     chosen = decision.selected_intention
     return chosen.kind if chosen is not None and chosen.kind in WAKE_ACTIONS else "nothing"
 

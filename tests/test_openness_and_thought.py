@@ -86,7 +86,7 @@ RESENTFUL = dict(trust=0.2, injury=0.4, grievance=0.7)
 
 
 def test_the_policy_version_moved_and_seeded_draws_did_not():
-    assert POLICY_VERSION == "willingness-1.11" and SEED_LABEL == "willingness-1.4"
+    assert POLICY_VERSION == "willingness-1.12" and SEED_LABEL == "willingness-1.4"
     # The seed of a turn is what it was before, so every seeded table of the earlier policy is reproduced.
     assert turn_seed(7, "someone", "3") == turn_seed(7, "someone", "3")
     import hashlib

@@ -1,7 +1,7 @@
 // "How it has changed" page of the Settings workspace: born as, now, and the experiences behind
 // each change. Everything shown is model or user text, so it is written with textContent.
 import { readJsonResponse } from "/assets/lib/http.js";
-import { learningCycle } from "/assets/learning-cycle.js";
+import { learningCycle, lookBack } from "/assets/learning-cycle.js";
 
 const state = { view: null, loaded: false };
 const $ = (id) => document.getElementById(id);
@@ -176,6 +176,15 @@ function render() {
       el("p", "muted", [cycle.source.type, cycle.source.ref, cycle.status].join(" · ").replaceAll("_", " ")),
       learningCycle(cycle, el));
     cycles.append(details);
+  }
+  const lookBacks = $("changesLookBacks");
+  lookBacks.replaceChildren();
+  lookBacks.closest(".panel").hidden = !view.look_backs?.length;
+  for (const result of view.look_backs || []) {
+    const details = el("details", "life-row compact");
+    details.append(el("summary", "", [result.person, result.change.key, when(result.looked_back_at)].join(" · ")),
+      lookBack(result, el));
+    lookBacks.append(details);
   }
 }
 

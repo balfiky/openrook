@@ -1426,7 +1426,7 @@ def test_the_changed_page_is_part_of_settings_in_plain_html_and_js(served):
     assert "innerHTML" not in source and "Born as" in source and "import {" in source
     assert [line for line in source.splitlines() if line.startswith("import ")] == [
         'import { readJsonResponse } from "/assets/lib/http.js";',
-        'import { learningCycle } from "/assets/learning-cycle.js";',
+        'import { learningCycle, lookBack } from "/assets/learning-cycle.js";',
     ]
     study = (ROOT / "interface/static/study.js").read_text(encoding="utf-8")
     assert "How it developed" in study and 'entry.kind === "development"' in study

@@ -1,7 +1,7 @@
 // Study page of the Settings workspace: the owner's view of what went on inside, turn by turn.
 // Record text is user and model text, so everything is written with textContent.
 import { readJsonResponse } from "/assets/lib/http.js";
-import { learningCycle } from "/assets/learning-cycle.js";
+import { learningCycle, lookBack } from "/assets/learning-cycle.js";
 
 const PAGE_SIZE = 40;
 const state = { entries: [], total: 0, selected: "", loaded: false, nextCursor: null };
@@ -299,11 +299,14 @@ function renderTimeline() {
     row.type = "button";
     row.setAttribute("aria-current", String(entry.entry_id === state.selected));
     const head = el("div", "life-row-head");
-    const titles = { own_activity: "Own activity", development: "Development", testing: "Testing", learning_cycle: "Learning cycle" };
+    const titles = { own_activity: "Own activity", development: "Development", testing: "Testing",
+      learning_cycle: "Learning cycle", look_back: "Look-back" };
     head.append(el("strong", "", titles[entry.kind] || "Turn " + entry.turn_id),
       el("span", "", when(entry.created_at)));
     row.append(head);
-    if (entry.kind !== "learning_cycle") {
+    if (entry.kind === "look_back") {
+      row.append(el("div", "study-said", entry.person));
+    } else if (entry.kind !== "learning_cycle") {
       row.append(el("div", "study-said", entry.user_input || (entry.kind === "testing" ? "Owner testing control" : "(no message)")));
     }
     const chips = el("div", "chip-row");
@@ -500,6 +503,14 @@ function renderDetail(entry) {
       el("h3", "", cycle.source.title),
       el("p", "muted", [cycle.source.type, cycle.source.ref, cycle.status, when(entry.created_at)].join(" · ")),
       learningCycle(cycle, el),
+    );
+    return;
+  }
+  if (entry.kind === "look_back" && record.look_back) {
+    $("studyDetail").replaceChildren(
+      el("h3", "", "Look-back · " + record.look_back.change.key),
+      el("p", "muted", when(entry.created_at)),
+      lookBack(record.look_back, el),
     );
     return;
   }

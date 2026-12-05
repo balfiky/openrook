@@ -41,3 +41,43 @@ export function learningCycle(cycle, el) {
   box.append(detail);
   return box;
 }
+
+export function lookBack(result, el) {
+  const box = el("div", "life-list");
+  const readable = (value) => String(value).replaceAll("_", " ");
+  const decimal = (value) => Number(value).toFixed(3);
+  box.append(el("p", "muted", [result.person, readable(result.status), result.reason && readable(result.reason)]
+    .filter(Boolean).join(" · ")));
+  const relationships = el("table", "study-table");
+  const heading = el("tr");
+  heading.append(el("th", "", "Relationship"), el("th", "", "Before"), el("th", "", "After"));
+  relationships.append(heading);
+  for (const key of ["injury", "grievance", "trust", "closeness", "resentment"]) {
+    const row = el("tr");
+    row.append(el("th", "", key), el("td", "", decimal(result.before[key])), el("td", "", decimal(result.after[key])));
+    relationships.append(row);
+  }
+  box.append(relationships);
+  const change = el("details");
+  change.append(el("summary", "", "Change in view"),
+    el("pre", "output study-raw", JSON.stringify(result.change, null, 2)));
+  box.append(change);
+  const facts = new Map((result.facts || []).map((fact) => [fact.episode_id, fact]));
+  for (const episode of result.episodes || []) {
+    const fact = facts.get(episode.id);
+    const row = el("details", "changes-step");
+    const reading = fact ? " · " + readable(fact.reading) : "";
+    row.append(el("summary", "", episode.id + reading), el("blockquote", "changes-evidence", episode.text));
+    if (fact) {
+      row.append(el("p", "muted", fact.stood ? "Quoted evidence" : "Withdrawn · " + readable(fact.reason)));
+      if (fact.quotation) row.append(el("blockquote", "changes-evidence", fact.quotation));
+      row.append(el("pre", "output study-raw", JSON.stringify(fact, null, 2)));
+    }
+    box.append(row);
+  }
+  const mood = el("details");
+  mood.append(el("summary", "", "Mood before and after"),
+    el("pre", "output study-raw", JSON.stringify(result.mood, null, 2)));
+  box.append(mood);
+  return box;
+}

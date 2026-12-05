@@ -19,7 +19,7 @@ seed, which is what tests and offline tools use.
 
 The same function decides what the character does with a moment of its own (a
 wake of its life loop): a decision of scope ``self`` with no request
-components, whose options are its own intentions (rest, reflect, pursue,
+components, whose options are its own intentions (rest, reflect, look back, pursue,
 contact) and doing nothing. Nobody is being spoken to in such a moment, so no
 conversational act is realised or rewarded and no floor is taken; the options
 are priced by the same resource terms as any intention and one is picked, or
@@ -35,9 +35,13 @@ import itertools
 import json
 import math
 import random
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
-POLICY_VERSION = "willingness-1.11"
+if TYPE_CHECKING:
+    from core.types import ModulatorState
+
+LOOK_BACK_POLICY_VERSION = "willingness-1.12"
+POLICY_VERSION = LOOK_BACK_POLICY_VERSION
 # Research mode stays on the policy in force before round E (single-turn openness,
 # earlier openness prices, v2 relationship state without scrutiny).
 RESEARCH_POLICY_VERSION = "willingness-1.6"
@@ -46,7 +50,7 @@ RESEARCH_POLICY_VERSION = "willingness-1.6"
 # price standing lies, those whose intentions may carry a concrete tool step, and those
 # that carry multi-step plans (taking on, continuing, dropping, and starting plans).
 # A record is written, and run again, as its own policy wrote it.
-_HAS_PLANS = ("willingness-1.10", POLICY_VERSION)
+_HAS_PLANS = ("willingness-1.10", "willingness-1.11", POLICY_VERSION)
 _HAS_SELF_ACTION = ("willingness-1.9", *_HAS_PLANS)
 _HAS_STANDING_LIES = ("willingness-1.8", *_HAS_SELF_ACTION)
 _PER_PART_OPENNESS = ("willingness-1.7", *_HAS_STANDING_LIES)
@@ -95,7 +99,7 @@ SAY_PRICE = 2.0
 # they asked, granted or not, so declining a request never makes room to talk about itself.
 # An idle turn leaves room; a turn that carries real work for the person leaves less.
 OWN_SUBJECT = ("pursue", "share", "redirect")
-# Every kind of intention. ``reflect`` and ``contact`` exist only in a wake of the character's
+# Every kind of intention. ``reflect``, ``look_back`` and ``contact`` exist only in a wake of the character's
 # own life; ``withhold`` (say nothing to this person now), ``leave`` (end this conversation)
 # and ``act`` (one concrete tool step of its own, willingness-1.9+) exist in a person's turn.
 # ``accept_plan``, ``continue_plan``, ``drop_plan`` and ``start_plan`` (willingness-1.10+)
@@ -104,7 +108,7 @@ PLAN_INTENTIONS = ("accept_plan", "continue_plan", "drop_plan", "start_plan")
 INTENTION_OPENNESS_KINDS = ("act", "continue_plan", "drop_plan", "start_plan")
 _ACT_ONLY_KINDS = ("act",)
 INTENTIONS = ("pursue", "share", "disagree", "decline", "defer", "redirect", "close", "rest",
-              "reflect", "contact", "withhold", "leave", "act", *PLAN_INTENTIONS)
+              "reflect", "look_back", "contact", "withhold", "leave", "act", *PLAN_INTENTIONS)
 # Intentions that say nothing: no conversational act is realised or rewarded.
 UNSPOKEN = ("rest", "withhold")
 # What turning away from a person costs, whatever is felt: a fixed part, a part by patience,
@@ -926,15 +930,25 @@ def turn_seed(character_seed: int, relationship_id: str, turn_id: str) -> int:
     return int.from_bytes(hashlib.sha256(source.encode()).digest()[:8], "big")
 
 
+def injury_signal(perception: Perception) -> float:
+    """The share of an act felt as targeted injury."""
+    o = perception
+    return (unit(o.target_probability) * unit(o.hostile_intent) * unit(o.intensity)
+            * (0.3 + 0.7 * unit(o.personal_significance))
+            * (0.65 + 0.35 * unit(o.expectation_violation)))
+
+
 def update_relationship(
     previous: RelationshipDynamics, personality: Personality, perception: Perception,
     state: DecisionState, *, elapsed: float, now: float, turn_id: str,
+    hindsight_relief: float = 0.0,
 ) -> tuple[RelationshipDynamics, float]:
     """Integrate injury and interpersonal trust once, separately from reliability.
 
     Goodwill builds trust slowly through existing connection and remaining
     headroom. Injury/grievance impede it; targeted harm damages it faster.
     Repair observations alone establish neither goodwill nor reliability.
+    A less hostile reading of a memory can relieve hurt and restore some trust.
     """
     if previous.last_turn_id == turn_id:
         return previous, 0.0
@@ -942,9 +956,7 @@ def update_relationship(
     for value in asdict(state).values():
         if isinstance(value, (int, float)):
             unit(value)
-    injury = (unit(o.target_probability) * unit(o.hostile_intent) * unit(o.intensity)
-              * (0.3 + 0.7 * unit(o.personal_significance))
-              * (0.65 + 0.35 * unit(o.expectation_violation)))
+    injury = injury_signal(o)
     repair = (unit(o.repair_attempt) * unit(o.repair_credibility)
               * unit(o.repair_relevance) * (1 - unit(o.uncertainty)))
     hours = max(0.0, elapsed) / 3600
@@ -965,6 +977,11 @@ def update_relationship(
     r = unit(r + (0.08 + 0.25 * p.pride + 0.2 * (1 - p.forgiveness))
              * injury * (previous.h + injury) * (1 - r)
              - (0.03 + 0.4 * p.forgiveness) * repair * r)
+    if hindsight_relief:
+        hindsight_relief = unit(hindsight_relief)
+        relief = p.forgiveness * hindsight_relief
+        h = unit(h - (0.1 + 0.8 * p.forgiveness) * relief * h)
+        r = unit(r - (0.03 + 0.4 * p.forgiveness) * relief * r)
     attempted = previous.repair_attempted
     if o.repair_attempt:
         attempted += (RepairEvidence(turn_id, o.repair_loop_id, o.repair_credibility,
@@ -974,12 +991,24 @@ def update_relationship(
                        evidence_refs=refs, updated_at=now, last_turn_id=turn_id)
     reliability = max(-1.0, min(1.0, o.reliability))
     trust_delta = reliability * unit(o.reliability_confidence) * (0.02 + 0.1 * (1 - p.patience))
-    goodwill = o.affiliation * (1 - o.uncertainty) * (1 - o.hostile_intent)
+    goodwill = o.affiliation * (1 - o.uncertainty) * (1 - o.hostile_intent) + hindsight_relief
     connection = (0.5 + 0.5 * state.bonding) * (1 - h) * (1 - r)
     openness = (0.01 + 0.025 * p.value("kindness") + 0.015 * p.value("loyalty")) * (1 - 0.5 * p.pride)
     trust_delta += openness * goodwill * connection * (1 - state.trust)
     trust_delta -= (0.04 + 0.08 * p.pride) * injury * (1 - o.uncertainty) * state.trust
     return dynamics, unit(state.trust + trust_delta) - state.trust
+
+
+def relationship_mood(personality: Personality, previous: RelationshipDynamics,
+                      dynamics: RelationshipDynamics, state: DecisionState | ModulatorState, *,
+                      connection: float = 0.0) -> tuple[float, float, float]:
+    """Mood and bonding follow the change in hurt and any connection in the encounter."""
+    dh, dr = dynamics.h - previous.h, dynamics.r - previous.r
+    arousal = unit(state.arousal + dh * (0.25 + 0.35 * personality.pride))
+    valence = unit(state.valence - dh * (0.3 + 0.4 * personality.pride))
+    bonding = unit(state.bonding + 0.06 * connection * personality.value("kindness") * (1 - state.bonding)
+                   - dr * (0.15 + 0.2 * personality.pride))
+    return arousal, valence, bonding
 
 
 def _unsure(c: RequestComponent) -> float:
@@ -1725,10 +1754,12 @@ def decide(
         noise = noise_bound(p.spontaneity, s.arousal)
     if not math.isfinite(noise) or not 0 <= noise <= MAX_NOISE:
         raise ValueError(f"Noise must be bounded to [0, {MAX_NOISE}]")
-    if not with_openness and policy_version == POLICY_VERSION:
+    if not with_openness and policy_version in ("willingness-1.11", POLICY_VERSION):
         effective_version = "willingness-1.4"
     else:
         effective_version = policy_version
+    if (not wake or effective_version != LOOK_BACK_POLICY_VERSION) and any(prop.kind == "look_back" for prop in proposals):
+        raise ValueError("Look-back proposals require a willingness-1.12 wake")
     seed = turn_seed(character_seed, relationship_id, turn_id)
     base_size = STANCE_ACTS + len(components) + len(proposals)
     has_action = needs_intention_openness(proposals, effective_version)

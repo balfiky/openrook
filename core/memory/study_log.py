@@ -251,7 +251,7 @@ def _option_targets_rel_key(option_id: Any, rel_key: str, person_matter_ids: set
     if text.startswith("own:contact:"):
         target, _, _ = text[len("own:contact:"):].partition("|")
         return _matches_rel_key(target, rel_key)
-    for prefix in ("own:pursue:", "own:continue_plan:", "own:drop_plan:"):
+    for prefix in ("own:pursue:", "own:continue_plan:", "own:drop_plan:", "own:look_back:"):
         if text.startswith(prefix):
             matter = text[len(prefix):]
             return (
@@ -499,7 +499,7 @@ def _scrub_wake_row(
             target, sep, rest = option_id[len("own:contact:"):].partition("|")
             if _matches_rel_key(target, rel_key) or target in session_keys:
                 return f"own:contact:{REDACTED_PERSON}{sep}{_rewrite_ref(rest) if rest else rest}"
-        for prefix in ("own:pursue:", "own:continue_plan:", "own:drop_plan:"):
+        for prefix in ("own:pursue:", "own:continue_plan:", "own:drop_plan:", "own:look_back:"):
             if option_id.startswith(prefix):
                 matter = option_id[len(prefix):]
                 rewritten = _rewrite_ref(matter)
@@ -799,10 +799,11 @@ class StudyLog:
                     " self_initiated = ?, held_back = ?, misled = ?, self_acted = ?, record = ? WHERE entry_id = ?",
                     params)
 
-    def note(self, *, kind: str, person: str, record: dict, source: str = "", relationship: str = "") -> str:
+    def note(self, *, kind: str, person: str, record: dict, source: str = "", relationship: str = "",
+             entry_id: str | None = None) -> str:
         """A complete entry that belongs to no turn; returns its id ("" if it could not be written)."""
         try:
-            entry_id = uuid.uuid4().hex
+            entry_id = entry_id or uuid.uuid4().hex
             now = time.time()
             params = (entry_id, kind, person, now, now, _dumps(record), source, relationship)
         except Exception:
@@ -810,7 +811,7 @@ class StudyLog:
             return ""
         done = self._write(
             "INSERT INTO entries (entry_id, kind, person, created_at, updated_at, status, record, source, relationship)"
-            " VALUES (?, ?, ?, ?, ?, 'complete', ?, ?, ?)", params)
+            " VALUES (?, ?, ?, ?, ?, 'complete', ?, ?, ?) ON CONFLICT(entry_id) DO NOTHING", params)
         return entry_id if done else ""
 
     def _write(self, sql: str, params: tuple) -> bool:
