@@ -20,7 +20,7 @@ import hashlib
 import math
 from pathlib import Path
 from dataclasses import asdict
-from typing import Any, Protocol
+from typing import Any, Literal, Protocol
 
 from config.loader import DEFAULT_SELF_PRESERVATION, get_config, research_configuration
 from core.character_vector import is_legacy_evolution_event, is_undigested_experience
@@ -307,8 +307,9 @@ class LifeHistoryStore:
             self.developing.initialize(soul_payload, legacy=version is not None)
             # Existing values are retained as the migrated learned baseline.
             for name, drive in self.developing.read()["drives"].items():
-                self._conn.execute("UPDATE drive_states SET value = ?, baseline = ?, birth_baseline = ? WHERE name = ?",
-                                   (drive["value"], drive["baseline"], drive["birth_baseline"], name))
+                self._write_drive_state(
+                    name, value=drive["value"], baseline=drive["baseline"], birth_baseline=drive["birth_baseline"],
+                )
             self._conn.execute("UPDATE life_schema_version SET version = 3")
         self._conn.commit()
 
@@ -1131,10 +1132,7 @@ class LifeHistoryStore:
             if abs(delta) < 0.001:
                 continue
             new_value = baseline + delta * pow(0.5, elapsed_days / 30.0)
-            self._conn.execute(
-                "UPDATE drive_states SET value = ?, updated_at = ? WHERE name = ?",
-                (_clamp(new_value), now, name),
-            )
+            self._write_drive_state(name, value=_clamp(new_value), updated_at=now)
             decayed_drives += 1
         if _commit:
             self._conn.commit()
@@ -1622,15 +1620,7 @@ class LifeHistoryStore:
                                  mood=self._reading_mood(tone, resonance, reason=reason))
                 for change in changes:
                     if change["domain"] == "drives":
-                        after = change["after"]
-                        before = change["before"] or {"value": 0.0}
-                        event = self._apply_drive_change(experience_id, {
-                            "name": change["key"], "delta": after["value"] - before["value"],
-                            "reason": change["reason"], "confidence": change["confidence"],
-                            "evidence": change["evidence"],
-                        }, batch_id=batch_id)
-                        self._conn.execute("UPDATE drive_states SET baseline = ? WHERE name = ?",
-                                           (after["baseline"], change["key"]))
+                        event = self._apply_consolidated_drive_change(experience_id, change, batch_id=batch_id)
                     else:
                         event = self._insert_evolution_event(
                             experience_id=experience_id,
@@ -2530,17 +2520,7 @@ class LifeHistoryStore:
                 experience_id = exp_id
                 for change in changes:
                     if change["domain"] == "drives":
-                        after = change["after"]
-                        before = change["before"] or {"value": 0.0}
-                        event = self._apply_drive_change(exp_id, {
-                            "name": change["key"], "delta": after["value"] - before["value"],
-                            "reason": change["reason"], "confidence": change["confidence"],
-                            "evidence": change["evidence"],
-                        }, batch_id=batch_id)
-                        self._conn.execute(
-                            "UPDATE drive_states SET baseline = ? WHERE name = ?",
-                            (after["baseline"], change["key"]),
-                        )
+                        event = self._apply_consolidated_drive_change(exp_id, change, batch_id=batch_id)
                     else:
                         event = self._insert_evolution_event(
                             experience_id=exp_id,
@@ -2958,12 +2938,30 @@ class LifeHistoryStore:
                   if self.config.research_mode else birth.soul.drives)
         for name, value in drives.items():
             description = DEFAULT_DRIVES.get(name, (0.0, ""))[1]
+            self._write_drive_state(
+                name, insert="INSERT OR IGNORE", value=value, description=description, updated_at=now,
+            )
+
+    def _write_drive_state(
+        self,
+        name: str,
+        *,
+        insert: Literal["INSERT", "INSERT OR IGNORE"] | None = None,
+        **columns: Any,
+    ) -> None:
+        """Write the supplied drive columns in the caller's transaction."""
+        if insert is not None:
+            fields = ", ".join(("name", *columns))
+            placeholders = ", ".join("?" for _ in range(len(columns) + 1))
             self._conn.execute(
-                """
-                INSERT OR IGNORE INTO drive_states (name, value, description, updated_at)
-                VALUES (?, ?, ?, ?)
-                """,
-                (name, value, description, now),
+                f"{insert} INTO drive_states ({fields}) VALUES ({placeholders})",
+                (name, *columns.values()),
+            )
+        else:
+            assignments = ", ".join(f"{column} = ?" for column in columns)
+            self._conn.execute(
+                f"UPDATE drive_states SET {assignments} WHERE name = ?",
+                (*columns.values(), name),
             )
 
     def _ensure_metabolism_state(self) -> None:
@@ -3675,10 +3673,7 @@ class LifeHistoryStore:
                 raise LifeHistoryError(
                     "Cannot rollback batch because a later drive change exists."
                 )
-            self._conn.execute(
-                "UPDATE drive_states SET value = ?, updated_at = ? WHERE name = ?",
-                (float(row["before_value"]), time.time(), row["drive_name"]),
-            )
+            self._write_drive_state(row["drive_name"], value=float(row["before_value"]), updated_at=time.time())
             reverted += 1
         return reverted
 
@@ -3811,6 +3806,21 @@ class LifeHistoryStore:
         )
         return event
 
+    def _apply_consolidated_drive_change(
+        self, experience_id: int, change: dict[str, Any], *, batch_id: str,
+    ) -> dict[str, Any] | None:
+        after = change["after"]
+        before = change["before"] or {"value": 0.0}
+        event = self._apply_drive_change(experience_id, {
+            "name": change["key"], "delta": after["value"] - before["value"],
+            "reason": change["reason"], "confidence": change["confidence"],
+            "evidence": change["evidence"],
+        }, batch_id=batch_id)
+        # The baseline uses the original key even when the value write is skipped
+        # for a tiny delta or goes to a normalized name.
+        self._write_drive_state(change["key"], baseline=after["baseline"])
+        return event
+
     def _apply_drive_change(
         self,
         experience_id: int,
@@ -3823,8 +3833,7 @@ class LifeHistoryStore:
             return None
         row = self._conn.execute("SELECT * FROM drive_states WHERE name = ?", (name,)).fetchone()
         if row is None:
-            self._conn.execute("INSERT INTO drive_states (name, value, description, updated_at, baseline) VALUES (?, 0, '', ?, 0)",
-                               (name, time.time()))
+            self._write_drive_state(name, insert="INSERT", value=0, description="", updated_at=time.time(), baseline=0)
             row = self._conn.execute("SELECT * FROM drive_states WHERE name = ?", (name,)).fetchone()
         assert row is not None
         before = float(row["value"])
@@ -3835,10 +3844,7 @@ class LifeHistoryStore:
         reason = _trim(str(change.get("reason") or "Experience changed drive pressure."), 900)
         confidence = _clamp(_safe_float(change.get("confidence", 0.6), 0.6))
         now = time.time()
-        self._conn.execute(
-            "UPDATE drive_states SET value = ?, updated_at = ? WHERE name = ?",
-            (after, now, name),
-        )
+        self._write_drive_state(name, value=after, updated_at=now)
         if self.config.research_mode:
             state = self.effective_self()
             drive = state["drives"].setdefault(name, {"value": before, "baseline": before, "birth_baseline": None})
@@ -3847,7 +3853,7 @@ class LifeHistoryStore:
                 drive["baseline"] = _clamp(drive["baseline"] + (after - before))
                 state["revision"] += 1
                 self.developing._save(state)
-                self._conn.execute("UPDATE drive_states SET baseline = ? WHERE name = ?", (drive["baseline"], name))
+                self._write_drive_state(name, baseline=drive["baseline"])
         self._conn.execute(
             """
             INSERT INTO drive_changes
