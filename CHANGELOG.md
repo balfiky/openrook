@@ -4,6 +4,24 @@ All notable changes to OpenRook are documented here.
 
 ## Unreleased — OpenRook and experience-grounded autonomy
 
+### Round H2 — Crash-safe files
+
+- Write every state file the app reads back through `runtime/atomic_files.py`:
+  a temporary file in the same folder, fsync, rename, fsync of the folder; the
+  old file stays whole on any failure, existing permission bits are kept and new
+  secret files are 0600. Converted: `runtime_config.yaml` (every settings save,
+  token rotation, people list), `admin_state.json`, both `soul.yaml` writers,
+  session engine state and history, the skills registry, archive manifests and
+  the restored personality file.
+- Set aside an empty, cut-off or unparseable session state, session history or
+  skills registry as `<name>.corrupt-<unix time>` with a warning naming both
+  paths, and carry on from defaults, so a crash no longer locks a person out.
+  Memory wipe removes the set-aside copies.
+- Refuse to start (`openrook`, `openrook-web`, the web app, `openrook-setup`,
+  `openrook-genesis-reset`) when `runtime_config.yaml` exists but is empty or
+  does not parse, naming the file and how to recover; a missing file starts as
+  before. See `docs/development/round-h2-crash-safety.md`.
+
 ### Round H1 — Owner only (one owner across channels)
 
 - Add an opt-in **Owner only** switch (`owner_only: false` by default),

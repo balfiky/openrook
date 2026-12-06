@@ -7,6 +7,7 @@ import os
 from core.clock import clock as time
 
 from core.types import UnresolvedItem
+from runtime import atomic_files
 
 ConversationHistory = list[dict[str, str]]
 
@@ -19,7 +20,8 @@ def save_engine_state(
 ) -> None:
     """Save engine modulator snapshot to a JSON file.
 
-    Writes atomically (tmp + rename) to avoid corruption on crash.
+    Written crash-safely (``runtime.atomic_files``: temp file, fsync, rename,
+    folder fsync), so a crash leaves the previous file or this one, whole.
     """
     state = {
         "modulator_snapshot": snapshot,
@@ -35,24 +37,38 @@ def save_engine_state(
         state["unresolved_items"] = serialized
     if extra_state:
         state.update(extra_state)
-    tmp = state_path + ".tmp"
     os.makedirs(os.path.dirname(state_path), exist_ok=True)
-    with open(tmp, "w") as f:
-        json.dump(state, f)
-    os.replace(tmp, state_path)
+    atomic_files.write_json(state_path, state, follow_links=False)
 
 
-def load_engine_state(state_path: str) -> dict | None:
+def load_engine_state(state_path: str, *, set_aside_damaged: bool = False) -> dict | None:
     """Load a previously saved engine state.
 
     Returns None if the file doesn't exist.
     Returns dict with keys: modulator_snapshot, saved_at.
+
+    With ``set_aside_damaged`` (the session path), an empty, cut-off or unparseable
+    file, or one that is not an engine state, is renamed aside as
+    ``<name>.corrupt-<unix time>`` with a warning and None is returned, so the
+    session opens from defaults. Without it a damaged file raises, as before.
     """
+    if set_aside_damaged:
+        return atomic_files.load_or_set_aside(state_path, _parse_engine_state)
     if not os.path.exists(state_path):
         return None
     with open(state_path) as f:
         data = json.load(f)
     data.setdefault("unresolved_items", [])
+    return data
+
+
+def _parse_engine_state(raw: bytes) -> dict:
+    data = atomic_files.parse_json_object(raw)
+    if not isinstance(data.get("modulator_snapshot"), dict):
+        raise atomic_files.DamagedFile("no modulator snapshot")
+    data.setdefault("unresolved_items", [])
+    if not isinstance(data["unresolved_items"], list):
+        raise atomic_files.DamagedFile("unresolved items are not a list")
     return data
 
 
@@ -65,18 +81,26 @@ def save_conversation_history(history_path: str, history: ConversationHistory) -
         ],
         "saved_at": time.time(),
     }
-    tmp = history_path + ".tmp"
     os.makedirs(os.path.dirname(history_path), exist_ok=True)
-    with open(tmp, "w") as f:
-        json.dump(payload, f)
-    os.replace(tmp, history_path)
+    atomic_files.write_json(history_path, payload, follow_links=False)
 
 
-def load_conversation_history(history_path: str) -> ConversationHistory:
+def load_conversation_history(
+    history_path: str, *, set_aside_damaged: bool = False,
+) -> ConversationHistory:
     """Load a previously persisted hot transcript.
 
     Returns an empty list if no transcript exists or if the file is malformed.
+    With ``set_aside_damaged`` (the session path), a malformed file is also renamed
+    aside as ``<name>.corrupt-<unix time>`` with a warning; a read-only caller
+    leaves it where it is.
     """
+    if set_aside_damaged:
+        try:
+            history = atomic_files.load_or_set_aside(history_path, _parse_history)
+        except OSError:
+            return []
+        return history or []
     if not os.path.exists(history_path):
         return []
     try:
@@ -87,6 +111,14 @@ def load_conversation_history(history_path: str) -> ConversationHistory:
     history = payload.get("history") if isinstance(payload, dict) else None
     if not isinstance(history, list):
         return []
+    return _clean_history(history)
+
+
+def _parse_history(raw: bytes) -> ConversationHistory:
+    payload = atomic_files.parse_json_object(raw)
+    history = payload.get("history")
+    if not isinstance(history, list):
+        raise atomic_files.DamagedFile("no history list")
     return _clean_history(history)
 
 

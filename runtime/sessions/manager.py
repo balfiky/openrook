@@ -586,11 +586,12 @@ class SessionManager:
         )
 
         # Restore per-session engine state from disk if present. Fall back to the
-        # legacy per-user path so older runtime state still restores once.
+        # legacy per-user path so older runtime state still restores once. A damaged
+        # file (after a crash) is set aside and the session opens from defaults.
         state_path = self.config.session_state_path(session_key)
-        saved = load_engine_state(state_path)
+        saved = load_engine_state(state_path, set_aside_damaged=True)
         if saved is None:
-            saved = load_engine_state(self.config.user_state_path(rel_key))
+            saved = load_engine_state(self.config.user_state_path(rel_key), set_aside_damaged=True)
         if saved is not None and self._agent is None:
             pipeline.restore_state(
                 saved["modulator_snapshot"],
@@ -604,7 +605,7 @@ class SessionManager:
                      saved.get("saved_at", 0))
 
         history_path = self.config.session_history_path(session_key)
-        history = load_conversation_history(history_path)
+        history = load_conversation_history(history_path, set_aside_damaged=True)
         if history:
             pipeline.restore_conversation_history(history)
             log.info("Restored %d hot transcript item(s) for %s", len(history), session_key)

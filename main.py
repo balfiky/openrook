@@ -11,7 +11,7 @@ from pathlib import Path
 
 from config.environment import project_env
 from runtime.app import OpenRookApp
-from runtime.config import RuntimeConfig
+from runtime.config import ConfigFileDamaged, load_config_for_start
 from runtime.security import ensure_owner_token
 
 
@@ -59,7 +59,10 @@ def main() -> None:
             "Run openrook-setup or openrook-web to create it "
             "(use --config for a custom path)."
         )
-    config = RuntimeConfig.from_yaml(str(config_path))
+    try:
+        config = load_config_for_start(str(config_path))
+    except ConfigFileDamaged as exc:
+        raise SystemExit(str(exc)) from None
     os.environ["OPENROOK_RUNTIME_CONFIG"] = str(config_path)
     from config.loader import reset_config
     reset_config()

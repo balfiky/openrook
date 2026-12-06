@@ -65,7 +65,7 @@ from pipeline.pending_thought import (
     schedule_pipeline_thought,
     schedule_session_thought,
 )
-from runtime.config import RuntimeConfig, normalize_owner_accounts
+from runtime.config import ConfigFileDamaged, RuntimeConfig, check_config_file, normalize_owner_accounts
 from runtime.debug.api import _debug_to_dict as _serialize_debug
 from runtime.people import (
     NotAnsweredError,
@@ -117,6 +117,9 @@ def start_background_work(config: RuntimeConfig) -> None:
 
 @asynccontextmanager
 async def _lifespan(app: FastAPI):
+    # A configuration file that exists but is empty or does not parse stops the
+    # start instead of loading as defaults (Round H2).
+    check_config_file(RUNTIME_CONFIG_PATH)
     # Ensure installs that are already set up, have a character, or are configured
     # get a persisted owner_token on start (without crashing if the file is unwritable).
     config = _load_runtime_config()
@@ -2271,6 +2274,9 @@ def main() -> None:
 
     try:
         cfg = _bootstrap_runtime_config(config_path)
+    except ConfigFileDamaged as exc:
+        print(str(exc), file=sys.stderr)
+        sys.exit(2)
     except Exception as exc:
         print(
             f"failed to read or create runtime config at {config_path!r}: {exc}",

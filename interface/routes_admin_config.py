@@ -10,7 +10,6 @@ from __future__ import annotations
 
 import asyncio
 import copy
-import json
 import os
 from pathlib import Path
 import time
@@ -20,6 +19,7 @@ from fastapi import APIRouter, Depends, Header, HTTPException
 from pydantic import BaseModel, Field
 
 from interface import api as api_mod
+from runtime import atomic_files
 from runtime.config import RuntimeConfig, normalize_owner_account
 from runtime.llm.diagnostics import check_llm_connection, llm_health
 from runtime.llm.discovery import discover_llm_models
@@ -855,8 +855,7 @@ def _write_admin_state(
         data["completed_at"] = now
     if consent_acknowledged and not existing.get("consent_acknowledged_at"):
         data["consent_acknowledged_at"] = now
-    with open(path, "w") as f:
-        json.dump(data, f, indent=2, sort_keys=True)
+    atomic_files.write_json(path, data, secret=True, indent=2, sort_keys=True)
 
 
 def _admin_setup_status(config: RuntimeConfig) -> dict:

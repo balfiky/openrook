@@ -660,6 +660,9 @@ a made decision); having done something only makes it worth less, and that fades
   Archives include `<data_dir>/self/` and `<workspace>/own` (leaving the rest of the workspace in place),
   preserve internal symlinks without crossing symlinked `self`/`own` boundaries, validate manifest folder names,
   refuse with 409 before moving when targets are in the way, and restore older archives cleanly.
+- A state file the app reads back is written through `runtime/atomic_files.py` (temp file, fsync, rename, folder
+  fsync); a damaged session or skills-registry file is set aside as `<name>.corrupt-<unix time>`, never deleted,
+  and a start with an existing but empty or unparseable `runtime_config.yaml` is refused ([Round H2](docs/development/round-h2-crash-safety.md)).
 - Memory wipe (`POST /admin/users/delete` and `DELETE /v1/users/{platform}/{user_id}`, one shared helper in
   `interface/v1.py` with `_WIPE_STORES`) holds the per-user lock (and wake lock) for the whole wipe, closes
   live sessions without digesting or saving hot state, purges persisted hot-session files first, deletes the

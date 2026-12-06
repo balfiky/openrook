@@ -52,6 +52,7 @@ from pipeline.types import (
     EmptyReplyError,
 )
 from pipeline.pending_thought import schedule_session_thought
+from runtime.atomic_files import is_set_aside_name, is_temporary_name
 from runtime.debug.api import _debug_to_dict
 from runtime.debug.persona_view import build_persona_view
 from runtime.people import (
@@ -1015,21 +1016,34 @@ def _discard_pipeline_undigested(session: Any) -> None:
 
 
 def _purge_hot_session_files(user_dir: str) -> int:
-    """Delete persisted hot-session / undigested-turn files immediately so nothing can be digested later."""
+    """Delete persisted hot-session / undigested-turn files immediately so nothing can be digested later.
+
+    Their crash-safe write leftovers (``.<name>.<random>.tmp``) and damaged copies set
+    aside on load (``<name>.corrupt-<unix time>``) go with them.
+    """
     removed = 0
     sessions_dir = os.path.join(user_dir, "sessions")
     if os.path.isdir(sessions_dir):
         for name in os.listdir(sessions_dir):
-            if name.endswith(".json") or name.endswith(".json.tmp"):
+            if (
+                name.endswith(".json")
+                or name.endswith(".json.tmp")
+                or is_temporary_name(name)
+                or is_set_aside_name(name)
+            ):
                 path = os.path.join(sessions_dir, name)
                 if os.path.isfile(path) or os.path.islink(path):
                     os.unlink(path)
                     if name.endswith(".json"):
                         removed += 1
-    for legacy_name in ("engine_state.json", "engine_state.json.tmp"):
-        legacy_path = os.path.join(user_dir, legacy_name)
-        if os.path.isfile(legacy_path) or os.path.islink(legacy_path):
-            os.unlink(legacy_path)
+    if os.path.isdir(user_dir):
+        for name in os.listdir(user_dir):
+            if name in ("engine_state.json", "engine_state.json.tmp") or (
+                "engine_state.json" in name and (is_temporary_name(name) or is_set_aside_name(name))
+            ):
+                legacy_path = os.path.join(user_dir, name)
+                if os.path.isfile(legacy_path) or os.path.islink(legacy_path):
+                    os.unlink(legacy_path)
     return removed
 
 

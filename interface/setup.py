@@ -17,8 +17,8 @@ from typing import Callable
 
 from config import loader as config_loader
 from interface import character_state
-from runtime import character_archive
-from runtime.config import RuntimeConfig
+from runtime import atomic_files, character_archive
+from runtime.config import ConfigFileDamaged, RuntimeConfig, load_config_for_start
 from runtime.llm.backend import list_codex_models
 from runtime.llm.diagnostics import check_llm_connection
 from runtime.llm.discovery import discover_llm_models
@@ -119,7 +119,7 @@ def _initialize_workspace(
 ) -> bool:
     config_path = config_path.expanduser().resolve()
     config_path.parent.mkdir(parents=True, exist_ok=True)
-    existing_config = RuntimeConfig.from_yaml(str(config_path)) if config_path.exists() else None
+    existing_config = load_config_for_start(str(config_path)) if config_path.exists() else None
     target_data_dir = str(_resolve_data_dir(config_path, data_dir))
     created = force or existing_config is None
     if force:
@@ -189,7 +189,7 @@ def _run_terminal_setup(
 ) -> RuntimeConfig:
     env = environ if environ is not None else os.environ
     config_path = config_path.expanduser().resolve()
-    existing_config = RuntimeConfig.from_yaml(str(config_path)) if config_path.exists() else None
+    existing_config = load_config_for_start(str(config_path)) if config_path.exists() else None
     existing_data_dir = existing_config.data_dir if existing_config is not None else ""
     existing_workspace = existing_config.resolved_tools_workspace if existing_config is not None else None
     existing_soul_path = (
@@ -300,7 +300,7 @@ def _run_terminal_setup(
     except Exception:
         if previous_config_bytes is not None:
             try:
-                config_path.write_bytes(previous_config_bytes)
+                atomic_files.write_bytes(config_path, previous_config_bytes, secret=True)
             except OSError:
                 pass
         for arch_dir, arch_ws, arch_manifest in reversed(archived_list):
@@ -834,11 +834,8 @@ def _soul_yaml_path(
 
 
 def _write_soul_yaml(soul: dict, path: Path) -> None:
-    import yaml
-
     path.parent.mkdir(parents=True, exist_ok=True)
-    with open(path, "w", encoding="utf-8") as f:
-        yaml.safe_dump({"soul": soul}, f, sort_keys=False, allow_unicode=True)
+    atomic_files.write_yaml(path, {"soul": soul}, sort_keys=False, allow_unicode=True)
 
 
 def _mark_setup_complete(config: RuntimeConfig) -> None:
@@ -850,8 +847,7 @@ def _mark_setup_complete(config: RuntimeConfig) -> None:
         "completed_at": now,
         "last_config_save_at": now,
     }
-    with open(path, "w", encoding="utf-8") as f:
-        json.dump(data, f, indent=2, sort_keys=True)
+    atomic_files.write_json(path, data, secret=True, indent=2, sort_keys=True)
 
 
 def _browser_url(host: str, port: int) -> str:
@@ -905,7 +901,7 @@ def main(argv: list[str] | None = None) -> None:
             force=args.force,
             show_identity=args.show_identity,
         )
-    except SetupRefusedError as exc:
+    except (SetupRefusedError, ConfigFileDamaged) as exc:
         print(str(exc), file=sys.stderr)
         raise SystemExit(1) from None
 

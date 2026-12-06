@@ -357,20 +357,18 @@ async def _save_soul(req: api_mod.AdminSoulUpdateRequest) -> dict:
 
 
 def _write_soul_yaml(data: dict, path: str) -> None:
-    """Atomic YAML write: temp file in the same dir, then os.replace."""
-    import yaml as _yaml
+    """Crash-safe YAML write (``runtime.atomic_files``: temp file, fsync, rename, folder fsync)."""
+    from runtime import atomic_files
 
     Path(path).parent.mkdir(parents=True, exist_ok=True)
-    tmp_path = path + ".tmp"
-    with open(tmp_path, "w", encoding="utf-8") as handle:
-        _yaml.safe_dump(
-            data,
-            handle,
-            sort_keys=False,
-            allow_unicode=True,
-            default_flow_style=False,
-        )
-    os.replace(tmp_path, path)
+    atomic_files.write_yaml(
+        path,
+        data,
+        follow_links=False,
+        sort_keys=False,
+        allow_unicode=True,
+        default_flow_style=False,
+    )
 
 
 def _soul_file_snapshot() -> dict:

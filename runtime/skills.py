@@ -28,6 +28,7 @@ from pathlib import Path
 from typing import Any
 
 from core.perception import is_unspaced, quoted_in, tokens
+from runtime import atomic_files
 from runtime.config import RuntimeConfig
 
 
@@ -341,7 +342,7 @@ def import_skill(
         )
     else:
         dest.mkdir(parents=True, exist_ok=False)
-        (dest / SKILL_FILENAME).write_text(skill_text + "\n", encoding="utf-8")
+        atomic_files.write_text(dest / SKILL_FILENAME, skill_text + "\n")
 
     audit = audit_skill_path(dest)
     record = {
@@ -746,28 +747,31 @@ def _tree_checksum(root: Path) -> str:
 
 
 def _read_registry(root: Path) -> dict[str, Any]:
-    path = _registry_path(root)
-    if not path.exists():
+    """The skills registry; a damaged one (empty, cut off, not a registry) is set aside.
+
+    The damaged file is renamed to ``registry.json.corrupt-<unix time>`` with a
+    warning and the registry starts empty; the skill folders stay on disk.
+    """
+    data = atomic_files.load_or_set_aside(_registry_path(root), _parse_registry)
+    if data is None:
         return {"version": REGISTRY_VERSION, "skills": []}
-    try:
-        data = json.loads(path.read_text(encoding="utf-8"))
-    except json.JSONDecodeError as exc:
-        raise SkillError(f"Skill registry is not valid JSON: {exc}") from exc
-    if not isinstance(data, dict):
-        raise SkillError("Skill registry must be a JSON object.")
+    return data
+
+
+def _parse_registry(raw: bytes) -> dict[str, Any]:
+    data = atomic_files.parse_json_object(raw)
     data.setdefault("version", REGISTRY_VERSION)
     data.setdefault("skills", [])
     if not isinstance(data["skills"], list):
-        raise SkillError("Skill registry 'skills' field must be a list.")
+        raise atomic_files.DamagedFile("the skills field is not a list")
     return data
 
 
 def _write_registry(root: Path, registry: dict[str, Any]) -> None:
     root.mkdir(parents=True, exist_ok=True)
-    path = _registry_path(root)
-    tmp = path.with_suffix(".json.tmp")
-    tmp.write_text(json.dumps(registry, indent=2, sort_keys=True) + "\n", encoding="utf-8")
-    os.replace(tmp, path)
+    atomic_files.write_json(
+        _registry_path(root), registry, follow_links=False, trailing_newline=True, indent=2, sort_keys=True,
+    )
 
 
 def _registry_path(root: Path) -> Path:

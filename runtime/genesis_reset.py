@@ -14,7 +14,7 @@ from pathlib import Path
 from config import loader as config_loader
 from config.environment import project_env
 from runtime import character_archive
-from runtime.config import RuntimeConfig
+from runtime.config import ConfigFileDamaged, load_config_for_start
 
 
 CONFIRMATION = "REPLACE"
@@ -27,7 +27,11 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     config_path = Path(args.config).expanduser().resolve()
-    config = RuntimeConfig.from_yaml(str(config_path))
+    try:
+        config = load_config_for_start(str(config_path))
+    except ConfigFileDamaged as exc:
+        print(str(exc))
+        return 1
     if config.research_mode:
         print("Cannot reset a character while research_mode is enabled.")
         return 1

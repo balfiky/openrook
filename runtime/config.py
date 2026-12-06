@@ -385,7 +385,11 @@ class RuntimeConfig:
 
     @classmethod
     def from_yaml(cls, path: str) -> RuntimeConfig:
-        """Load config from a YAML file.  Missing keys use defaults."""
+        """Load config from a YAML file.  Missing keys use defaults.
+
+        An empty file also loads as defaults here; the start path refuses one
+        first (:func:`load_config_for_start`).
+        """
         import yaml
 
         if not os.path.exists(path):
@@ -442,8 +446,12 @@ class RuntimeConfig:
         return data
 
     def write_yaml(self, path: str) -> None:
-        """Persist this config to YAML."""
-        import yaml
+        """Persist this config to YAML.
+
+        Written crash-safely (``runtime.atomic_files``): a crash during a save
+        leaves the previous file or the new one, whole, never an empty file.
+        """
+        from runtime import atomic_files
 
         parent = os.path.dirname(path)
         if parent:
@@ -451,18 +459,13 @@ class RuntimeConfig:
         # The file can hold secrets (api_key, llm_api_key, telegram_token);
         # create it owner-read/write only instead of the default umask, and
         # tighten pre-existing files on every save.
-        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-        with os.fdopen(fd, "w") as f:
-            yaml.safe_dump(
-                self.to_yaml_dict(),
-                f,
-                sort_keys=False,
-                default_flow_style=False,
-            )
-        try:
-            os.chmod(path, 0o600)
-        except OSError:
-            pass
+        atomic_files.write_yaml(
+            path,
+            self.to_yaml_dict(),
+            mode=0o600,
+            sort_keys=False,
+            default_flow_style=False,
+        )
 
     def to_public_dict(self) -> dict[str, object]:
         """Serialize for UI/API use without exposing secret values."""
@@ -530,6 +533,59 @@ class RuntimeConfig:
         state_path = self.session_state_path(session_key)
         root, _ext = os.path.splitext(state_path)
         return f"{root}.history.json"
+
+
+class ConfigFileDamaged(RuntimeError):
+    """The configuration file exists but is empty or does not parse (Round H2)."""
+
+    def __init__(self, path: str, problem: str) -> None:
+        self.path = path
+        self.problem = problem
+        name = os.path.basename(path) or path
+        super().__init__(
+            f"The configuration file {path} exists but {problem}. OpenRook will not start "
+            "with default settings in its place, because that would lose the API keys, "
+            "owner_token and owner_only and reopen setup. To recover, restore the file from "
+            f"your own copy, or move it away (for example rename it to {name}.broken) and run "
+            "openrook-setup to set up again; with --init-only --data-dir <your data folder> it "
+            "writes a starter file that keeps the character, and you enter the settings again "
+            "in Settings."
+        )
+
+
+def check_config_file(path: str) -> None:
+    """Refuse a configuration file that exists but is empty or does not parse.
+
+    A missing file is not checked (setup creates it). A file that cannot be opened
+    raises its ``OSError`` as before.
+    """
+    import yaml
+
+    if not os.path.exists(path):
+        return
+    try:
+        # Read as from_yaml reads it.
+        with open(path) as f:
+            data = yaml.safe_load(f)
+    except UnicodeDecodeError:
+        raise ConfigFileDamaged(path, "is not readable text") from None
+    except yaml.YAMLError as exc:
+        detail = " ".join(str(exc).split())[:200]
+        raise ConfigFileDamaged(path, f"does not parse as YAML ({detail})") from None
+    if data is None:
+        raise ConfigFileDamaged(path, "is empty")
+    if not isinstance(data, dict):
+        raise ConfigFileDamaged(path, "does not hold settings")
+
+
+def load_config_for_start(path: str) -> RuntimeConfig:
+    """Load the configuration when the app or terminal setup starts.
+
+    Raises :class:`ConfigFileDamaged` for a file that exists but is empty or does not
+    parse, instead of falling back to defaults; a missing file loads as before.
+    """
+    check_config_file(path)
+    return RuntimeConfig.from_yaml(path)
 
 
 def _safe_path_token(value: str) -> str:

@@ -25,6 +25,8 @@ from typing import Any
 
 import yaml
 
+from runtime import atomic_files
+
 # Owner-side folders that are not part of a character and stay where they are.
 # The rest of ``workspace`` belongs to the owner; only ``<workspace>/own``
 # (the character's own folder) moves with the character.
@@ -142,9 +144,7 @@ def _new_id(root: Path, name: str) -> str:
 
 
 def _write_json(path: Path, data: dict) -> None:
-    tmp = path.with_name(path.name + ".tmp")
-    tmp.write_text(json.dumps(data, indent=2, sort_keys=True, ensure_ascii=False), encoding="utf-8")
-    os.replace(tmp, path)
+    atomic_files.write_json(path, data, follow_links=False, indent=2, sort_keys=True, ensure_ascii=False)
 
 
 def _read_manifest(folder: Path) -> dict[str, Any] | None:
@@ -238,6 +238,7 @@ def archive_current(
         soul_copied = False
         if soul_file and Path(soul_file).is_file():
             shutil.copy2(soul_file, folder / SOUL_COPY)
+            atomic_files.fsync_file(folder / SOUL_COPY)
             soul_copied = True
         manifest: dict[str, Any] = {
             "id": archive_id,
@@ -475,7 +476,7 @@ def restore_archive(
                 _rename(own_staged, own_target)
                 placed_own = True
             if soul_staged.exists():
-                os.replace(soul_staged, soul_target)
+                atomic_files.replace_file(soul_staged, soul_target)
         except Exception:
             if placed_own and own_staged is not None:
                 _rename(own_target, own_staged)
