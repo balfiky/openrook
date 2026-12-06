@@ -138,6 +138,39 @@
           <pre class="output" id="telegramTestOutput" hidden></pre>
         </details>
 
+        <details class="settings-section" id="settings-people">
+          <summary>
+            <span>Who it talks to</span>
+            <small>Owner only mode, linked accounts, and unknown private Telegram senders.</small>
+          </summary>
+          <div class="panel inset" id="ownerOnlyPanel">
+            <div class="panel-heading">
+              <h3>Owner only</h3>
+              <button class="secondary" id="refreshOwnerAccountsBtn" type="button">Refresh</button>
+            </div>
+            <label class="checkbox-row">
+              <input id="ownerOnlyToggle" type="checkbox">
+              <span><strong>Owner only</strong> — answer only the owner's accounts and treat them as one person</span>
+            </label>
+            <p class="settings-mini" id="ownerOnlyHelp">
+              Off by default. When on, all linked accounts (Telegram, linked browsers, and console) share one relationship, memory and conversation, and nobody else is answered. Turning this switch on does not link a browser by itself.
+            </p>
+            <div class="section-actions">
+              <button class="secondary" id="linkThisBrowserBtn" type="button">Link this browser</button>
+              <span class="settings-mini" id="ownerBrowserState"></span>
+            </div>
+            <div class="panel-heading">
+              <h3>Owner accounts</h3>
+            </div>
+            <div class="life-list" id="ownerAccountsList"></div>
+            <div class="panel-heading">
+              <h3>Unknown Telegram accounts</h3>
+              <button class="secondary" id="clearUnknownAccountsBtn" type="button">Clear list</button>
+            </div>
+            <div class="life-list" id="unknownAccountsList"></div>
+          </div>
+        </details>
+
         <details class="settings-section" id="settings-tools">
           <summary>
             <span>Tools</span>

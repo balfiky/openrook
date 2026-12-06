@@ -21,7 +21,7 @@ function show(messages, { returning }) {
   const fresh = messages.filter(item => item && item.id && !shown.has(item.id));
   fresh.forEach(item => shown.add(item.id));
   const unseen = fresh.filter(item => typeof item.message === 'string' && item.message
-    && !(item.chat_id === chat.chatId && alreadyOnPage(item.message)));
+    && !((!item.chat_id || item.chat_id === chat.chatId) && alreadyOnPage(item.message)));
   if (unseen.length && returning) {
     chat.addNotice(unseen.length === 1 ? 'One message arrived while you were away.'
       : unseen.length + ' messages arrived while you were away.');

@@ -4,6 +4,32 @@ All notable changes to OpenRook are documented here.
 
 ## Unreleased — OpenRook and experience-grounded autonomy
 
+### Round H1 — Owner only (one owner across channels)
+
+- Add an opt-in **Owner only** switch (`owner_only: false` by default),
+  `owner_accounts` (`telegram:<id>` / `web:<browser id>`), and a once-pinned
+  `owner_key` in `runtime/config.py`, all bypassed in research mode and omitted
+  from research manifests.
+- Route all account-to-person and session-key lookups through a single resolver
+  (`runtime/people.py`): with Owner only on, `telegram:<owner_chat_id>`, linked
+  accounts in `owner_accounts`, and the local console share one stored person,
+  relationship, memory, and conversation (`<owner_key>:owner`), and nobody else
+  is answered. Unlinked web browsers receive HTTP 403 with a plain interface
+  notice (`interface/notices.py`), status from `GET /chat/status`, and empty
+  history/inbox; unknown private Telegram senders are dropped and recorded in
+  `shared/unknown_accounts.db` (at most 20, archived with the character, never
+  read during turns).
+- Route own-life messages to the owner's last-used account if its channel is
+  running, falling back to another running owner channel, with shared web inbox
+  delivery across linked browsers (empty `chat_id` for the owner's single
+  conversation, settled once on acknowledgement) and CLI-only reachability
+  excluding the web inbox.
+- Add owner-token-gated pairing endpoints (`GET/POST /admin/owner/accounts`,
+  `DELETE /admin/owner/accounts/{account}`, `DELETE /admin/owner/unknown`) with
+  HTTP 409 conflict checks everywhere an owner account is set when that account
+  already has its own separate stored person, plus the **Who it talks to**
+  section in Settings.
+
 ### Phase 2c run-18 follow-up
 
 - Isolate role-play soul saves in each run's data directory. Restore the original

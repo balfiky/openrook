@@ -54,10 +54,23 @@ from pipeline.pending_thought import (
 )
 from runtime.learning_intake import LearningPayload, LearningRequest
 from runtime.llm.lazy import LazyLLMBackend
+from runtime.people import (
+    OWNER_LAST_ACCOUNT_KEY,
+    OWNER_SESSION_CHAT,
+    _parse_account_pair,
+    accounts_for,
+    configured_owner_accounts,
+    is_owner_or_self_pending,
+    is_owner_rel_key,
+    owner_only_active,
+    owner_rel_key,
+    resolve_rel_key,
+)
 
 log = logging.getLogger(__name__)
 
 LIFE_SESSION = ("life:self:own", "life:self", "self")   # session key, relationship key, user id
+OFFERS_SERVICE = ("web:offers:offers", "web:offers")     # service session key, relationship key
 HOUR = 3600.0
 OWN_CALLS = 5          # generation calls one wake may spend, like a turn; the hourly cap counts every call
 WAITING_SHOWN = 8      # how many waiting experiences are put on the agenda (a bound on its size)
@@ -352,28 +365,30 @@ def own_life_path(data_dir: str) -> str:
     return os.path.join(data_dir, "shared", "own_life.db")
 
 
-def _rel_key_from_target(target: str) -> str:
+def _rel_key_from_target(target: str, config: Any = None) -> str:
     """Extract ``platform:user_id`` from a session key (``platform:user_id:chat_id``) or rel key."""
     parts = str(target or "").split(":", 2)
     if len(parts) >= 2 and parts[0] and parts[1]:
-        return f"{parts[0]}:{parts[1]}"
+        raw = f"{parts[0]}:{parts[1]}"
+        return resolve_rel_key(config, raw) if config is not None else raw
     return ""
 
 
-def _infer_rel_key(matter: str) -> str:
+def _infer_rel_key(matter: str, config: Any = None) -> str:
     """Infer ``platform:user_id`` from a matter id when the id carries a platform-qualified key."""
     text = str(matter or "")
     for prefix in ("person:", "grievance:", "backlog:session:"):
         if text.startswith(prefix):
-            return _rel_key_from_target(text[len(prefix):])
+            return _rel_key_from_target(text[len(prefix):], config)
     return ""
 
 
 class LifeStore:
     """What the character's own life keeps between wakes. Opened per use; safe from any thread."""
 
-    def __init__(self, path: str) -> None:
+    def __init__(self, path: str, *, config: Any = None) -> None:
         self.path = path
+        self.config = config
         self._lock = threading.Lock()
         self._ready = False
 
@@ -435,6 +450,18 @@ class LifeStore:
         self._run("INSERT INTO state (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
                   (key, json.dumps(value, ensure_ascii=False, default=str)))
 
+    def record_owner_account(self, platform: str, account_id: str) -> None:
+        """Record the owner account that most recently wrote (Round H1)."""
+        plat = str(platform or "").strip().lower()
+        acct = str(account_id or "").strip()
+        if plat and acct:
+            self.put(OWNER_LAST_ACCOUNT_KEY, f"{plat}:{acct}")
+
+    def last_owner_account(self) -> str | None:
+        """Return the last-used owner account string (``platform:id``), or None."""
+        value = self.get(OWNER_LAST_ACCOUNT_KEY)
+        return str(value) if value else None
+
     # people ---------------------------------------------------------------
     def save_person(self, key: str, rel_key: str, user_id: str, data: dict) -> None:
         self._run("INSERT INTO people (key, rel_key, user_id, data, updated_at) VALUES (?, ?, ?, ?, ?)"
@@ -450,22 +477,49 @@ class LifeStore:
 
     def update_person_relationship(self, rel_key: str, dynamics: RelationshipDynamics, trust: float) -> None:
         """Refresh every cached conversation for this person's relationship."""
+        payload = json.dumps(dynamics.to_dict())
+        cfg = self.config
+        canonical = resolve_rel_key(cfg, rel_key) if cfg is not None else rel_key
+        if cfg is not None and is_owner_rel_key(cfg, canonical):
+            with self._lock, closing(self._open()) as connection, connection:
+                keys = [
+                    row["key"]
+                    for row in connection.execute("SELECT key, rel_key FROM people").fetchall()
+                    if row["rel_key"] == canonical or resolve_rel_key(cfg, row["rel_key"]) == canonical
+                ]
+                if keys:
+                    connection.executemany(
+                        "UPDATE people SET data = json_set(data, '$.dynamics', json(?), '$.trust', ?) WHERE key = ?",
+                        [(payload, trust, key) for key in keys],
+                    )
+            return
         self._run("UPDATE people SET data = json_set(data, '$.dynamics', json(?), '$.trust', ?) WHERE rel_key = ?",
-                  (json.dumps(dynamics.to_dict()), trust, rel_key))
+                  (payload, trust, rel_key))
 
-    def forget_person(self, rel_key: str) -> dict[str, int]:
+    def forget_person(self, rel_key: str, *, config: Any = None) -> dict[str, int]:
         """Remove every own-life record about ``rel_key``: person row, matters, inbox, and taken entries."""
         if not self.exists():
             return {"people": 0, "inbox": 0, "taken": 0}
-        _platform, _sep, user_id = rel_key.partition(":")
+        cfg = config if config is not None else self.config
+        canonical = resolve_rel_key(cfg, rel_key) if cfg is not None else rel_key
+        is_owner = cfg is not None and is_owner_rel_key(cfg, canonical)
+        _platform, _sep, user_id = canonical.partition(":")
         with self._lock:
             connection = self._open()
             try:
-                rows = connection.execute(
-                    "SELECT key, data FROM people WHERE rel_key = ?", (rel_key,),
+                all_people = connection.execute(
+                    "SELECT key, rel_key, data FROM people",
                 ).fetchall()
+                rows = [
+                    row for row in all_people
+                    if row["rel_key"] == canonical
+                    or (is_owner and resolve_rel_key(cfg, row["rel_key"]) == canonical)
+                ]
+                matched_rels: set[str] = {canonical}
                 matter_ids: set[str] = set()
                 for row in rows:
+                    if row["rel_key"]:
+                        matched_rels.add(str(row["rel_key"]))
                     try:
                         payload = json.loads(row["data"])
                     except (TypeError, ValueError):
@@ -473,40 +527,72 @@ class LifeStore:
                     for matter in payload.get("matters") or ():
                         if isinstance(matter, dict) and matter.get("id"):
                             matter_ids.add(str(matter["id"]))
+                if is_owner:
+                    matched_rels.add("console:user")
                 for prow in connection.execute(
-                    "SELECT id FROM plans WHERE owner_kind = 'person' AND (rel_key = ? OR instr(session_key, ?) = 1)",
-                    (rel_key, f"{rel_key}:"),
+                    "SELECT id, rel_key, session_key FROM plans WHERE owner_kind = 'person'",
                 ).fetchall():
-                    matter_ids.add(f"plan:{prow['id']}")
-                people_deleted = connection.execute(
-                    "DELETE FROM people WHERE rel_key = ?", (rel_key,),
-                ).rowcount
-                inbox_deleted = connection.execute(
-                    "DELETE FROM inbox WHERE rel_key = ?", (rel_key,),
-                ).rowcount
-                exact_legacy = {
-                    f"person:{rel_key}",
-                    f"grievance:{rel_key}",
-                    f"care:{rel_key}",
-                    f"backlog:session:{rel_key}",
-                    f"follow_up:{rel_key}",
-                }
-                prefix_legacy = (
-                    f"person:{rel_key}:",
-                    f"grievance:{rel_key}:",
-                    f"care:{rel_key}:",
-                    f"backlog:session:{rel_key}:",
-                    f"follow_up:{rel_key}:",
+                    prow_rel = str(prow["rel_key"] or "")
+                    prow_sess = str(prow["session_key"] or "")
+                    if (
+                        prow_rel == canonical
+                        or prow_sess.startswith(f"{canonical}:")
+                        or (
+                            is_owner
+                            and (
+                                resolve_rel_key(cfg, prow_rel) == canonical
+                                or _rel_key_from_target(prow_sess, cfg) == canonical
+                            )
+                        )
+                    ):
+                        matter_ids.add(f"plan:{prow['id']}")
+                people_keys = [(row["key"],) for row in rows]
+                people_deleted = (
+                    connection.executemany("DELETE FROM people WHERE key = ?", people_keys).rowcount
+                    if people_keys else 0
                 )
+                if is_owner:
+                    inbox_ids = [
+                        (row["id"],)
+                        for row in connection.execute("SELECT id, rel_key FROM inbox").fetchall()
+                        if row["rel_key"] == canonical or resolve_rel_key(cfg, row["rel_key"]) == canonical
+                    ]
+                    inbox_deleted = (
+                        connection.executemany("DELETE FROM inbox WHERE id = ?", inbox_ids).rowcount
+                        if inbox_ids else 0
+                    )
+                else:
+                    inbox_deleted = connection.execute(
+                        "DELETE FROM inbox WHERE rel_key = ?", (canonical,),
+                    ).rowcount
+                exact_legacy: set[str] = set()
+                prefix_legacy_list: list[str] = []
+                for key_item in matched_rels:
+                    exact_legacy.update({
+                        f"person:{key_item}",
+                        f"grievance:{key_item}",
+                        f"care:{key_item}",
+                        f"backlog:session:{key_item}",
+                        f"follow_up:{key_item}",
+                    })
+                    prefix_legacy_list.extend([
+                        f"person:{key_item}:",
+                        f"grievance:{key_item}:",
+                        f"care:{key_item}:",
+                        f"backlog:session:{key_item}:",
+                        f"follow_up:{key_item}:",
+                    ])
                 if user_id:
                     exact_legacy.add(f"follow_up:{user_id}")
-                    prefix_legacy = (*prefix_legacy, f"follow_up:{user_id}:")
+                    prefix_legacy_list.append(f"follow_up:{user_id}:")
+                prefix_legacy = tuple(prefix_legacy_list)
                 to_delete: list[tuple[int]] = []
                 for row in connection.execute("SELECT rowid, matter, rel_key FROM taken").fetchall():
                     row_rel = str(row["rel_key"] or "")
                     matter = str(row["matter"] or "")
                     if row_rel:
-                        if row_rel == rel_key:
+                        resolved_row_rel = resolve_rel_key(cfg, row_rel) if cfg is not None else row_rel
+                        if row_rel == canonical or (is_owner and resolved_row_rel == canonical):
                             to_delete.append((row["rowid"],))
                     elif (
                         matter in matter_ids
@@ -519,6 +605,11 @@ class LifeStore:
                     taken_deleted = connection.executemany(
                         "DELETE FROM taken WHERE rowid = ?", to_delete,
                     ).rowcount
+                if is_owner:
+                    connection.execute(
+                        "DELETE FROM state WHERE key = ?",
+                        (OWNER_LAST_ACCOUNT_KEY,),
+                    )
                 connection.commit()
                 return {
                     "people": int(people_deleted),
@@ -576,7 +667,11 @@ class LifeStore:
     # what was taken up ----------------------------------------------------
     def take_up(self, matter: str, receipts: list[dict] | None = None, *, rel_key: str = "") -> None:
         now = time.time()
-        owner_rel = str(rel_key or "").strip() or _infer_rel_key(matter)
+        raw_rel = str(rel_key or "").strip()
+        if raw_rel:
+            owner_rel = resolve_rel_key(self.config, raw_rel) if self.config is not None else raw_rel
+        else:
+            owner_rel = _infer_rel_key(matter, self.config)
         self._run("INSERT INTO taken (matter, at, receipts, rel_key) VALUES (?, ?, ?, ?)",
                   (matter, now, json.dumps(receipts or [], ensure_ascii=False, default=str), owner_rel))
         self._run("DELETE FROM taken WHERE at < ?", (now - 14 * 24 * HOUR,))
@@ -603,15 +698,17 @@ class LifeStore:
         if not record.created_at:
             record.created_at = now
         rel_key = (
-            _rel_key_from_target(record.rel_key) or _rel_key_from_target(record.session_key) or record.rel_key
+            _rel_key_from_target(record.rel_key)
+            or _rel_key_from_target(record.session_key)
+            or record.rel_key
             if record.owner_kind == "person" else ""
         )
         record.rel_key = rel_key
         sql = (
             "INSERT INTO plans (id, owner_kind, rel_key, session_key, status, origin_decision_id,"
             " interest_key, data, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
-            " ON CONFLICT(id) DO UPDATE SET owner_kind = excluded.owner_kind, rel_key = excluded.rel_key,"
-            " session_key = excluded.session_key, status = excluded.status,"
+            " ON CONFLICT(id) DO UPDATE SET"
+            " status = excluded.status,"
             " origin_decision_id = excluded.origin_decision_id, interest_key = excluded.interest_key,"
             " data = excluded.data, updated_at = excluded.updated_at"
         )
@@ -647,11 +744,20 @@ class LifeStore:
         request = LearningRequest(tuple(json.loads(row["urls"])), row["inline_text"])
         return LearningPayload(request, row["actor"], row["sitting"])
 
+    def _normalize_plan_record(self, record: PlanRecord) -> PlanRecord:
+        if self.config is None or not owner_only_active(self.config) or not record.rel_key:
+            return record
+        resolved = _rel_key_from_target(record.rel_key, self.config) or _rel_key_from_target(record.session_key, self.config)
+        if is_owner_rel_key(self.config, resolved):
+            record.rel_key = resolved
+            record.session_key = f"{resolved}:{OWNER_SESSION_CHAT}"
+        return record
+
     def get_plan(self, plan_id: str) -> PlanRecord | None:
         if not self.exists() or not plan_id:
             return None
         rows = self._run("SELECT * FROM plans WHERE id = ?", (plan_id,), fetch=True)
-        return PlanRecord.from_row(rows[0]) if rows else None
+        return self._normalize_plan_record(PlanRecord.from_row(rows[0])) if rows else None
 
     def list_plans(
         self,
@@ -665,24 +771,35 @@ class LifeStore:
             return []
         clauses: list[str] = []
         params: list[Any] = []
+        owner_filter: str | None = None
         if owner_kind is not None:
             clauses.append("owner_kind = ?")
             params.append(owner_kind)
         if rel_key is not None:
-            canonical = _rel_key_from_target(rel_key) or rel_key
-            clauses.append("rel_key = ?")
-            params.append(canonical)
+            canonical = _rel_key_from_target(rel_key, self.config) or rel_key
+            if self.config is not None and is_owner_rel_key(self.config, canonical):
+                owner_filter = canonical
+            else:
+                clauses.append("rel_key = ?")
+                params.append(canonical)
         if open_only:
             placeholders = ",".join("?" for _ in OPEN_PLAN_STATUSES)
             clauses.append(f"status IN ({placeholders}) AND origin_decision_id != ''")
             params.extend(OPEN_PLAN_STATUSES)
         where = f" WHERE {' AND '.join(clauses)}" if clauses else ""
+        if owner_filter is not None:
+            rows = self._run(
+                f"SELECT * FROM plans{where} ORDER BY updated_at DESC",
+                tuple(params), fetch=True,
+            )
+            normalized = [self._normalize_plan_record(PlanRecord.from_row(row)) for row in rows]
+            return [rec for rec in normalized if rec.rel_key == owner_filter][:max(1, int(limit))]
         params.append(max(1, int(limit)))
         rows = self._run(
             f"SELECT * FROM plans{where} ORDER BY updated_at DESC LIMIT ?",
             tuple(params), fetch=True,
         )
-        return [PlanRecord.from_row(row) for row in rows]
+        return [self._normalize_plan_record(PlanRecord.from_row(row)) for row in rows]
 
     def open_plans(
         self,
@@ -717,20 +834,42 @@ class LifeStore:
             finally:
                 connection.close()
 
-    def forget_plans(self, rel_key: str) -> int:
+    def forget_plans(self, rel_key: str, *, config: Any = None) -> int:
         """Remove every plan owned by ``rel_key`` (leaves self plans and other people's plans intact)."""
         if not self.exists() or not rel_key:
             return 0
-        canonical = _rel_key_from_target(rel_key) or rel_key
+        cfg = config if config is not None else self.config
+        canonical = _rel_key_from_target(rel_key, cfg) or rel_key
+        is_owner = cfg is not None and is_owner_rel_key(cfg, canonical)
         with self._lock:
             connection = self._open()
             try:
-                cur = connection.execute(
-                    "DELETE FROM plans WHERE owner_kind = 'person' AND (rel_key = ? OR instr(session_key, ?) = 1)",
-                    (canonical, f"{canonical}:"),
-                )
+                if is_owner:
+                    to_delete = [
+                        (row["id"],)
+                        for row in connection.execute(
+                            "SELECT id, rel_key, session_key FROM plans WHERE owner_kind = 'person'",
+                        ).fetchall()
+                        if (
+                            row["rel_key"] == canonical
+                            or str(row["session_key"] or "").startswith(f"{canonical}:")
+                            or _rel_key_from_target(row["rel_key"], cfg) == canonical
+                            or _rel_key_from_target(row["session_key"], cfg) == canonical
+                        )
+                    ]
+                    cur = (
+                        connection.executemany("DELETE FROM plans WHERE id = ?", to_delete)
+                        if to_delete else None
+                    )
+                    deleted = int(cur.rowcount or 0) if cur is not None else 0
+                else:
+                    cur = connection.execute(
+                        "DELETE FROM plans WHERE owner_kind = 'person' AND (rel_key = ? OR instr(session_key, ?) = 1)",
+                        (canonical, f"{canonical}:"),
+                    )
+                    deleted = int(cur.rowcount or 0)
                 connection.commit()
-                return int(cur.rowcount or 0)
+                return deleted
             finally:
                 connection.close()
 
@@ -804,12 +943,13 @@ class OwnLife:
     def __init__(self, manager: Any) -> None:
         self.manager = manager
         self.config = manager.config
-        self.store = LifeStore(own_life_path(self.config.data_dir))
+        self.store = LifeStore(own_life_path(self.config.data_dir), config=self.config)
         self.mood = SharedMood(self.store)
         # A channel per platform (:class:`Channel`, or a bare async sender that raises when it
         # cannot send). The web needs none: its messages wait in the inbox, which the page reads
-        # live and when it returns, and acknowledges.
+        # live and when it returns, and acknowledges. The CLI-only app sets web_inbox_enabled=False.
         self.senders: dict[str, Any] = {}
+        self.web_inbox_enabled: bool = True
         self._refused = 0   # requests the hourly cap refused, since the runtime started
         # Set by the web server: True while the character is being archived, replaced or restored.
         self.paused: Callable[[], bool] = lambda: False
@@ -836,6 +976,10 @@ class OwnLife:
         if self._loop is None and _has_loop():
             self._loop = asyncio.get_running_loop()
 
+    def record_owner_account(self, platform: str, account_id: str) -> None:
+        """Record which owner account most recently sent a message."""
+        self.store.record_owner_account(platform, account_id)
+
     def other_known_people(
         self,
         speaker_rel_key: str,
@@ -853,14 +997,14 @@ class OwnLife:
         on two channels is one person). Stored dynamics are eased for elapsed time with ``settle``.
         """
         now = time.time() if now is None else now
-        excluded_rel = str(speaker_rel_key or "").strip()
+        excluded_rel = resolve_rel_key(self.config, str(speaker_rel_key or "").strip())
         excluded_ids = {uid for uid in (str(speaker_user_id or "").strip(), str(current_user_id or "").strip()) if uid}
         latest: dict[str, tuple[tuple[float, float], dict[str, Any]]] = {}
         custom_names: dict[str, tuple[float, str]] = {}
         for record in self.store.people():
             if record.get("key") == LIFE_SESSION[0] or record.get("rel_key") == LIFE_SESSION[1]:
                 continue
-            rel = str(record.get("rel_key") or "").strip()
+            rel = resolve_rel_key(self.config, str(record.get("rel_key") or "").strip())
             uid = str(record.get("user_id") or "").strip()
             if not uid or (excluded_rel and rel == excluded_rel) or uid in excluded_ids or rel in excluded_ids:
                 continue
@@ -968,11 +1112,7 @@ class OwnLife:
     # The agenda
     # ------------------------------------------------------------------
 
-    def _reachable(self, session_key: str) -> bool:
-        """Whether a message can reach this conversation now: the web inbox, or a channel that is running."""
-        platform = session_key.split(":", 1)[0]
-        if platform == "web":
-            return True
+    def _channel_running(self, platform: str) -> bool:
         channel = self.senders.get(platform)
         if channel is None:
             return False
@@ -981,32 +1121,101 @@ class OwnLife:
         except Exception:
             return False
 
+    def _web_reachable(self) -> bool:
+        if "web" in self.senders:
+            return self._channel_running("web")
+        return bool(self.web_inbox_enabled)
+
+    def _reachable(self, session_key: str) -> bool:
+        """Whether a message can reach this conversation now: the web inbox, or a channel that is running."""
+        if not owner_only_active(self.config):
+            platform = session_key.split(":", 1)[0]
+            if platform == "web":
+                return True
+            return self._channel_running(platform)
+        rel_key = _rel_key_from_target(session_key, self.config)
+        if not is_owner_rel_key(self.config, rel_key):
+            return False
+        accounts = accounts_for(
+            self.config,
+            rel_key,
+            last_account=self.store.last_owner_account(),
+        )
+        for plat, _acct_id in accounts:
+            if plat == "web":
+                if self._web_reachable():
+                    return True
+            elif self._channel_running(plat):
+                return True
+        if self._channel_running("console"):
+            return True
+        return False
+
     def people(self, now: float) -> tuple[tuple[Person, ...], tuple[Matter, ...], dict[str, dict]]:
         """Everyone it knows, how things stand with each now, and the matters open with them."""
+        owner_active = owner_only_active(self.config)
         records = {record["key"]: record for record in self.store.people()}
         for session_key, session in self.manager.active_sessions.items():
-            if session_key != LIFE_SESSION[0] and not session.has_active_work:
+            if session_key in {LIFE_SESSION[0], OFFERS_SERVICE[0]} or session.rel_key == OFFERS_SERVICE[1]:
+                continue
+            if owner_active and not is_owner_rel_key(self.config, resolve_rel_key(self.config, session.rel_key)):
+                continue
+            if not session.has_active_work:
                 self.remember(session_key, session.rel_key, session.pipeline)
         records.update({record["key"]: record for record in self.store.people()})
+        raw_records: list[dict] = []
+        for record in records.values():
+            if record.get("key") == OFFERS_SERVICE[0] or record.get("rel_key") == OFFERS_SERVICE[1]:
+                continue
+            item = dict(record)
+            if owner_active:
+                resolved_rel = resolve_rel_key(self.config, str(item.get("rel_key") or ""))
+                if not is_owner_rel_key(self.config, resolved_rel):
+                    continue
+                owner_uid = resolved_rel.split(":", 1)[1] if ":" in resolved_rel else item.get("user_id", "")
+                item["rel_key"] = resolved_rel
+                item["user_id"] = owner_uid
+                item["key"] = f"{resolved_rel}:{OWNER_SESSION_CHAT}"
+            raw_records.append(item)
         # One person can have several chats; the one last used is where they are reached.
-        latest = latest_by_relationship(list(records.values()))
-        # When an owner Telegram chat is configured, the owner can be reached from day one
-        # without having chatted first. Whether it ever writes is still decided as before.
-        owner_chat_id = str(getattr(self.config, "owner_chat_id", "") or "").strip()
+        latest = latest_by_relationship(raw_records)
+        # When an owner Telegram chat is configured (or a browser is linked under Owner only),
+        # the owner can be reached from day one without having chatted first. Whether it ever
+        # writes is still decided as before.
         telegram_token = str(getattr(self.config, "telegram_token", "") or "").strip()
-        if owner_chat_id and telegram_token:
-            owner_rel = f"telegram:{owner_chat_id}"
-            if owner_rel not in latest:
-                latest[owner_rel] = {
-                    "key": f"telegram:{owner_chat_id}:{owner_chat_id}",
-                    "rel_key": owner_rel,
-                    "user_id": owner_chat_id,
+        if owner_active:
+            owner_key = owner_rel_key(self.config)
+            owner_accts = configured_owner_accounts(self.config)
+            has_tg = bool(telegram_token) and any(p == "telegram" for p, _ in owner_accts)
+            has_web = any(p == "web" for p, _ in owner_accts)
+            has_console = self._channel_running("console")
+            if owner_key and ":" in owner_key and (has_tg or has_web or has_console) and owner_key not in latest:
+                owner_uid = owner_key.split(":", 1)[1]
+                latest[owner_key] = {
+                    "key": f"{owner_key}:{OWNER_SESSION_CHAT}",
+                    "rel_key": owner_key,
+                    "user_id": owner_uid,
                     "dynamics": {},
                     "trust": 0.5,
                     "last_exchange_at": now,
                     "unanswered": 0,
                     "matters": [],
                 }
+        else:
+            owner_chat_id = str(getattr(self.config, "owner_chat_id", "") or "").strip()
+            if owner_chat_id and telegram_token:
+                owner_rel = f"telegram:{owner_chat_id}"
+                if owner_rel not in latest:
+                    latest[owner_rel] = {
+                        "key": f"telegram:{owner_chat_id}:{owner_chat_id}",
+                        "rel_key": owner_rel,
+                        "user_id": owner_chat_id,
+                        "dynamics": {},
+                        "trust": 0.5,
+                        "last_exchange_at": now,
+                        "unanswered": 0,
+                        "matters": [],
+                    }
         state = DecisionState()
         neutral = self._relationship_personality()
         people, matters = [], []
@@ -1045,18 +1254,26 @@ class OwnLife:
             if os.path.exists(life_history_db_path(self.config)):
                 with LifeHistoryStore(self.config) as history:
                     for item in history.pending_development(status="waiting"):
-                        if not (item.get("metadata") or {}).get("held_by_session"):
-                            matters.append(Matter(f"backlog:store:{item['occurrence_id']}", BACKLOG,
-                                                  str(item.get("title") or item["occurrence_id"]), 1.0))
+                        if (item.get("metadata") or {}).get("held_by_session"):
+                            continue
+                        if not is_owner_or_self_pending(self.config, item):
+                            continue
+                        matters.append(Matter(f"backlog:store:{item['occurrence_id']}", BACKLOG,
+                                              str(item.get("title") or item["occurrence_id"]), 1.0))
                     # A document or letter it decided to read that no model has read yet.
                     for item in history.pending_reads():
                         matters.append(Matter(f"backlog:read:{item['id']}", BACKLOG,
                                               str(item.get("title") or f"offer {item['id']}"), 1.0))
         except Exception:
             log.exception("Waiting experience could not be listed")
+        owner_active = owner_only_active(self.config)
         for session_key, session in self.manager.active_sessions.items():
+            if session_key in {LIFE_SESSION[0], OFFERS_SERVICE[0]} or session.rel_key == OFFERS_SERVICE[1]:
+                continue
+            if owner_active and not is_owner_rel_key(self.config, resolve_rel_key(self.config, session.rel_key)):
+                continue
             held = len(getattr(session.pipeline, "_development_history", ()) or ())
-            if held and session_key != LIFE_SESSION[0] and not session.has_active_work:
+            if held and not session.has_active_work:
                 matters.append(Matter(f"backlog:session:{session_key}", BACKLOG,
                                       f"{held} undigested turn(s) with {session.user_id}", 1.0, person=session_key))
         return tuple(matters[:WAITING_SHOWN])
@@ -1113,6 +1330,11 @@ class OwnLife:
         people, matters, records = await manager._run_blocking(self.people, now)
         matters = (*matters, *await manager._run_blocking(self.waiting_experience, records))
         open_plans = await manager._run_blocking(self.store.open_plans)
+        if owner_only_active(self.config):
+            open_plans = [
+                rec for rec in open_plans
+                if rec.owner_kind == "self" or is_owner_rel_key(self.config, rec.rel_key)
+            ]
         taken_up = self.store.taken_up(now)
         calls: list[dict] = []
 
@@ -1136,7 +1358,7 @@ class OwnLife:
                 about = matter_of(chosen)
                 if not reflected_rel and about == "experience:undigested":
                     backlog_rels = {
-                        _rel_key_from_target(m.person)
+                        _rel_key_from_target(m.person, self.config)
                         for m in moment.matters
                         if m.kind == BACKLOG and m.person
                     } - {""}
@@ -1144,7 +1366,7 @@ class OwnLife:
                         reflected_rel = next(iter(backlog_rels))
                 if not reflected_rel and about.startswith("grievance:"):
                     # Thinking over what it holds against one person is a record about that person.
-                    reflected_rel = _rel_key_from_target(about[len("grievance:"):])
+                    reflected_rel = _rel_key_from_target(about[len("grievance:"):], self.config)
                 self.store.take_up(about, rel_key=reflected_rel)
                 if moment.record["reflection"].get("status") in {"digested", "described", "reflected"}:
                     pipeline.charge(moment, ENERGY_USE * chosen.effort)
@@ -1195,7 +1417,7 @@ class OwnLife:
                 pursue_rel = ""
                 if moment.matter is not None and moment.matter.person:
                     match = next((item for item in records.values() if item["key"] == moment.matter.person), None)
-                    pursue_rel = match["rel_key"] if match is not None else _rel_key_from_target(moment.matter.person)
+                    pursue_rel = match["rel_key"] if match is not None else _rel_key_from_target(moment.matter.person, self.config)
                 self.store.take_up(matter_of(chosen), result.get("steps", []), rel_key=pursue_rel)
             elif action == "contact":
                 delivered = await self._with_person(moment, calls, records)
@@ -1259,6 +1481,9 @@ class OwnLife:
         record = next((item for item in records.values() if item["key"] == key or item["rel_key"] == key), None)
         if record is None:
             moment.record["message"] = {"to": key, "sent": False, "reason": "unknown person"}
+            return ""
+        if owner_only_active(self.config) and not is_owner_rel_key(self.config, resolve_rel_key(self.config, record["rel_key"])):
+            moment.record["message"] = {"to": key, "sent": False, "reason": "owner_only"}
             return ""
         session_key = record["key"]
         session = await manager._get_or_create(session_key, record["rel_key"], record["user_id"])
@@ -1342,6 +1567,57 @@ class OwnLife:
 
     async def deliver(self, session_key: str, rel_key: str, user_id: str, message: str) -> dict:
         """Hand a message of its own to the person's channel. Returns how it went, for the log."""
+        if owner_only_active(self.config):
+            resolved_rel = resolve_rel_key(self.config, rel_key)
+            if not is_owner_rel_key(self.config, resolved_rel):
+                return {
+                    "via": session_key.split(":", 1)[0],
+                    "status": "not_delivered",
+                    "reason": "owner_only",
+                }
+            owner_session = f"{resolved_rel}:{OWNER_SESSION_CHAT}"
+            accounts = accounts_for(
+                self.config,
+                resolved_rel,
+                last_account=self.store.last_owner_account(),
+            )
+            candidates = list(accounts)
+            last_acct = _parse_account_pair(self.store.last_owner_account())
+            if last_acct is not None and last_acct[0] == "console" and self._channel_running("console"):
+                candidates = [last_acct, *candidates]
+            elif self._channel_running("console"):
+                owner_uid = resolved_rel.split(":", 1)[1] if ":" in resolved_rel else user_id
+                candidates.append(("console", owner_uid))
+            last_not_delivered: dict | None = None
+            for plat, acct_id in candidates:
+                if plat == "web":
+                    if not self._web_reachable():
+                        continue
+                    identifier = self.store.post(resolved_rel, owner_session, message, via="inbox")
+                    self.announce()
+                    return {"via": "inbox", "id": identifier, "status": "posted"}
+                if not self._channel_running(plat):
+                    continue
+                channel = self.senders.get(plat)
+                send = channel.send if isinstance(channel, Channel) else channel
+                try:
+                    result = send(acct_id, acct_id, message)
+                    if asyncio.iscoroutine(result):
+                        await result
+                    return {"via": plat, "status": "sent"}
+                except NotDelivered as error:
+                    last_not_delivered = {"via": plat, "status": "not_delivered", "reason": error.reason}
+                    continue
+                except Exception as error:
+                    log.exception("A message of its own could not be delivered")
+                    return {"via": plat, "status": "failed", "error": type(error).__name__}
+            if last_not_delivered is not None:
+                return last_not_delivered
+            return {
+                "via": candidates[0][0] if candidates else "none",
+                "status": "not_delivered",
+                "reason": "no running channel",
+            }
         platform, _, rest = session_key.partition(":")
         chat_id = rest.partition(":")[2]
         if platform == "web":

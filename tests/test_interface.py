@@ -681,6 +681,10 @@ class TestConfigEndpoint:
             # normalize_mcp_tool_categories: values must be in
             # VALID_MCP_TOOL_CATEGORIES (default {}).
             "mcp_tool_categories": {"mcp.x.*": "read_only"},
+            # normalize_owner_accounts / normalize_owner_key: require
+            # telegram:<id> or web:<id> format (default [] / "").
+            "owner_accounts": ["web:browser-1"],
+            "owner_key": "web:browser-1",
         }
         # Deprecated internal compat attributes are intentionally excluded from
         # to_yaml_dict(), to_public_dict(), and ConfigUpdateRequest.

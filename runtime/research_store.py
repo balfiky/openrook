@@ -163,6 +163,8 @@ class ResearchStore:
         credentials = {
             key: runtime.pop(key, "") for key in ("llm_api_key", "api_key", "telegram_token", "owner_token")
         }
+        for key in ("owner_only", "owner_accounts", "owner_key"):
+            runtime.pop(key, None)
         credentials["llm_api_key"] = config.effective_llm_api_key
         birth = research_configuration(config.research_birth_policy)
         birth_configuration = asdict(birth)

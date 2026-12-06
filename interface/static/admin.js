@@ -17,6 +17,7 @@ const state = createSurfaceState({
     skillsLoaded: false,
     life: null,
     lifeLoaded: false,
+    ownerAccounts: null,
     activePage: "overview",
 }, {});
 
@@ -743,7 +744,7 @@ const state = createSurfaceState({
     const list = document.getElementById("toolsList");
     if (summary) summary.innerHTML = `<p class="empty-copy">Loading tools...</p>`;
     if (list) list.innerHTML = "";
-    const res = await authedFetch("/v1/tools?platform=web&user_id=admin&chat_id=admin");
+    const res = await authedFetch("/v1/tools");
     const data = await readJsonResponse(res);
     if (!res.ok) throw new Error(data.detail || "Tools HTTP " + res.status);
     state.tools = data.tools || [];
@@ -1056,9 +1057,167 @@ const state = createSurfaceState({
   function browserChatId() {
     try { return localStorage.getItem("openrook_user_id") || ""; } catch (_err) { return ""; }
   }
+  function ensureBrowserChatId() {
+    let id = browserChatId();
+    if (!id) {
+      id = (typeof crypto !== "undefined" && crypto.randomUUID)
+        ? crypto.randomUUID()
+        : "id-" + Math.random().toString(36).slice(2);
+      try { localStorage.setItem("openrook_user_id", id); } catch (_err) { /* ignore storage errors */ }
+    }
+    return id;
+  }
   function withChatId(url) {
     const id = browserChatId();
     return id ? url + (url.includes("?") ? "&" : "?") + "user_id=" + encodeURIComponent(id) : url;
+  }
+
+  function formatSeenTime(ts) {
+    if (!ts) return "";
+    try { return new Date(Number(ts) * 1000).toLocaleString(); } catch (_err) { return String(ts); }
+  }
+
+  async function loadOwnerAccounts() {
+    const panel = document.getElementById("ownerOnlyPanel");
+    if (!panel) return;
+    const res = await authedFetch(withChatId("/admin/owner/accounts"));
+    const data = await readJsonResponse(res);
+    if (!res.ok) throw new Error(responseErrorMessage(data, "Owner accounts HTTP " + res.status));
+    state.ownerAccounts = data;
+    renderOwnerAccounts();
+  }
+
+  function renderOwnerAccounts() {
+    const data = state.ownerAccounts;
+    const toggle = document.getElementById("ownerOnlyToggle");
+    const linkBtn = document.getElementById("linkThisBrowserBtn");
+    const browserState = document.getElementById("ownerBrowserState");
+    const accountsList = document.getElementById("ownerAccountsList");
+    const unknownList = document.getElementById("unknownAccountsList");
+    const clearBtn = document.getElementById("clearUnknownAccountsBtn");
+    if (!data) return;
+
+    if (toggle) toggle.checked = !!data.owner_only;
+    const browser = data.browser || {};
+    if (linkBtn) {
+      linkBtn.disabled = !!browser.linked;
+      linkBtn.textContent = browser.linked ? "This browser is linked" : "Link this browser";
+    }
+    if (browserState) {
+      if (browser.linked) {
+        browserState.textContent = `Linked (${browser.account}).`;
+      } else if (browser.has_conflict) {
+        browserState.textContent = `${browser.account} already has its own stored person. Wipe it in Testing first.`;
+      } else if (browser.account) {
+        browserState.textContent = `Not linked (${browser.account}).`;
+      } else {
+        browserState.textContent = "This browser has no chat id yet; linking will assign one.";
+      }
+    }
+
+    if (accountsList) {
+      const accounts = Array.isArray(data.accounts) ? data.accounts : [];
+      if (!accounts.length) {
+        accountsList.innerHTML = `<p class="empty-copy">No owner accounts linked yet.</p>`;
+      } else {
+        accountsList.innerHTML = accounts.map((item) => {
+          const action = item.removable
+            ? `<button class="secondary" type="button" data-owner-unlink="${escapeAttr(item.account)}">Unlink</button>`
+            : `<span class="settings-mini">Set via owner_chat_id</span>`;
+          return `
+            <article class="life-row compact">
+              <div class="life-row-head">
+                <strong>${escapeHtml(item.account)}</strong>
+                ${action}
+              </div>
+            </article>
+          `;
+        }).join("");
+      }
+    }
+
+    if (unknownList) {
+      const unknown = Array.isArray(data.unknown) ? data.unknown : [];
+      if (clearBtn) clearBtn.disabled = !unknown.length;
+      if (!unknown.length) {
+        unknownList.innerHTML = `<p class="empty-copy">No unknown private Telegram accounts have written.</p>`;
+      } else {
+        unknownList.innerHTML = unknown.map((item) => {
+          const title = item.display_name ? `${item.display_name} (${item.account})` : item.account;
+          const seen = `first ${formatSeenTime(item.first_seen_at)} · last ${formatSeenTime(item.last_seen_at)}`;
+          return `
+            <article class="life-row compact">
+              <div class="life-row-head">
+                <div>
+                  <strong>${escapeHtml(title)}</strong>
+                  <div class="settings-mini">${escapeHtml(seen)}</div>
+                </div>
+                <button class="secondary" type="button" data-owner-claim="${escapeAttr(item.account)}">This is me</button>
+              </div>
+            </article>
+          `;
+        }).join("");
+      }
+    }
+  }
+
+  async function toggleOwnerOnly(enabled) {
+    const toggle = document.getElementById("ownerOnlyToggle");
+    if (toggle) toggle.disabled = true;
+    try {
+      const res = await authedFetch("/admin/config", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ owner_only: !!enabled }),
+      });
+      const data = await readJsonResponse(res);
+      if (!res.ok) {
+        if (toggle) toggle.checked = !enabled;
+        throw new Error(responseErrorMessage(data, "Could not update Owner only"));
+      }
+      state.config = data.config || state.config;
+      state.metadata = data.field_metadata || state.metadata;
+      await loadOwnerAccounts();
+      showToast(enabled ? "Owner only enabled." : "Owner only disabled.");
+    } finally {
+      if (toggle) toggle.disabled = false;
+    }
+  }
+
+  async function addOwnerAccount(account) {
+    const res = await authedFetch(withChatId("/admin/owner/accounts"), {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ account }),
+    });
+    const data = await readJsonResponse(res);
+    if (!res.ok) throw new Error(responseErrorMessage(data, "Could not link account"));
+    state.ownerAccounts = data;
+    state.config.owner_accounts = data.owner_accounts || [];
+    state.config.owner_key = data.owner_key || state.config.owner_key;
+    renderOwnerAccounts();
+    showToast(data.already_linked ? `${account} is already linked.` : `Linked ${account}.`);
+  }
+
+  async function unlinkOwnerAccount(account) {
+    const res = await authedFetch(withChatId(`/admin/owner/accounts/${encodeURIComponent(account)}`), {
+      method: "DELETE",
+    });
+    const data = await readJsonResponse(res);
+    if (!res.ok) throw new Error(responseErrorMessage(data, "Could not unlink account"));
+    state.ownerAccounts = data;
+    state.config.owner_accounts = data.owner_accounts || [];
+    renderOwnerAccounts();
+    showToast(`Unlinked ${account}.`);
+  }
+
+  async function clearUnknownAccounts() {
+    const res = await authedFetch("/admin/owner/unknown", { method: "DELETE" });
+    const data = await readJsonResponse(res);
+    if (!res.ok) throw new Error(responseErrorMessage(data, "Could not clear unknown accounts"));
+    if (state.ownerAccounts) state.ownerAccounts.unknown = [];
+    renderOwnerAccounts();
+    showToast("Cleared unknown Telegram accounts.");
   }
 
   function offerToast(data) {
@@ -1401,6 +1560,10 @@ const state = createSurfaceState({
         document.getElementById("lifeTimeline").innerHTML = `<p class="empty-copy">${escapeHtml(err.message || String(err))}</p>`;
         showToast(err.message || String(err), "error");
       }),
+      loadOwnerAccounts().catch((err) => {
+        const list = document.getElementById("ownerAccountsList");
+        if (list) list.innerHTML = `<p class="empty-copy">${escapeHtml(err.message || String(err))}</p>`;
+      }),
     ]);
   }
 
@@ -1479,6 +1642,7 @@ const state = createSurfaceState({
 
       await refreshStatusOnly();
       renderAllForms();
+      await loadOwnerAccounts().catch(() => {});
       state.toolsLoaded = false;
       await loadTools();
       const applyState = data.apply_state || {};
@@ -1781,6 +1945,29 @@ const state = createSurfaceState({
     document.getElementById("testLlmBtn").addEventListener("click", () => testLlm());
     document.getElementById("overviewTestLlmBtn").addEventListener("click", () => testLlm(true));
     document.getElementById("testTelegramBtn").addEventListener("click", testTelegram);
+    document.getElementById("ownerOnlyToggle")?.addEventListener("change", (event) => {
+      toggleOwnerOnly(!!event.target.checked).catch((err) => showToast(err.message || String(err), "error"));
+    });
+    document.getElementById("linkThisBrowserBtn")?.addEventListener("click", () => {
+      const id = ensureBrowserChatId();
+      addOwnerAccount(`web:${id}`).catch((err) => showToast(err.message || String(err), "error"));
+    });
+    document.getElementById("refreshOwnerAccountsBtn")?.addEventListener("click", () => {
+      loadOwnerAccounts().then(() => showToast("Refreshed owner accounts.")).catch((err) => showToast(err.message || String(err), "error"));
+    });
+    document.getElementById("clearUnknownAccountsBtn")?.addEventListener("click", () => {
+      clearUnknownAccounts().catch((err) => showToast(err.message || String(err), "error"));
+    });
+    document.getElementById("ownerAccountsList")?.addEventListener("click", (event) => {
+      const btn = event.target.closest("[data-owner-unlink]");
+      if (!btn) return;
+      unlinkOwnerAccount(btn.dataset.ownerUnlink).catch((err) => showToast(err.message || String(err), "error"));
+    });
+    document.getElementById("unknownAccountsList")?.addEventListener("click", (event) => {
+      const btn = event.target.closest("[data-owner-claim]");
+      if (!btn) return;
+      addOwnerAccount(btn.dataset.ownerClaim).catch((err) => showToast(err.message || String(err), "error"));
+    });
     document.getElementById("refreshPersonaBtn").addEventListener("click", async () => {
       await loadPersonaState();
       renderPersonaAdminPage();

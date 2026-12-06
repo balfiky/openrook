@@ -19,6 +19,7 @@ let restoringHistory = true;
 let wizardReplacing = false; // set by Settings > Create a new character; saving then archives the living one
 let historyNeedsAuth = false;
 let historyNotice = null;
+let ownerAccessNotice = null;
 let currentBackend = 'The model';
 let agentName = 'OpenRook';
 const ChatState = createSurfaceState({ sending: false, messageCount: 0 }, {
@@ -151,7 +152,9 @@ document.addEventListener('change', e => {
   }
 });
 async function loadChatStatus() {
-  const res = await fetch('/chat/status');
+  const res = await fetch('/chat/status', {
+    headers: userId ? { 'X-OpenRook-User-Id': userId } : {},
+  });
   const data = await readJsonResponse(res);
   if (!res.ok) throw new Error(connectionSummary(data));
   if (data.name) applyAgentName(data.name);
@@ -160,6 +163,11 @@ async function loadChatStatus() {
     backendStatus.textContent = data.setup_required
       ? 'Setup required'
       : (data.ready ? 'Ready' : 'Not ready — check Settings');
+  }
+  ownerAccessNotice?.remove();
+  ownerAccessNotice = null;
+  if (data.owner_only && data.linked === false && data.notice) {
+    ownerAccessNotice = addNotice(data.notice, true, 'not_linked');
   }
   if (
     data.setup_required
@@ -283,6 +291,14 @@ async function sendMessage() {
       if (kind === 'backend_failure') {
         const detail = connectionSummary(data);
         addNotice('Could not get a reply. ' + (detail || EMPTY_REPLY_NOTICES.backend_failure), true, 'backend_failure');
+        return;
+      }
+      if (res.status === 403 && kind === 'not_linked') {
+        addNotice(
+          (data && typeof data === 'object' && data.detail) || 'This browser is not linked to the owner.',
+          true,
+          'not_linked'
+        );
         return;
       }
       throw new Error(connectionSummary(data));

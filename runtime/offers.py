@@ -23,6 +23,9 @@ import logging
 import os
 from typing import Any
 
+from runtime.people import OWNER_SESSION_CHAT, owner_only_active, owner_rel_key
+from runtime.storage import existing_user_db_path
+
 log = logging.getLogger(__name__)
 
 OWNER_CHAT = "offers"
@@ -32,6 +35,13 @@ SERVICE_USER = "offers"
 
 def relationship_for(config: Any, browser_user_id: str = "") -> tuple[str, str, bool]:
     """The (platform, user id) that stands for the owner, and whether that relationship exists."""
+    if owner_only_active(config):
+        key = owner_rel_key(config)
+        if key and ":" in key:
+            db_path = existing_user_db_path(config.user_data_dir(key))
+            if os.path.exists(db_path):
+                return OWNER_SESSION_CHAT, key, True
+        return SERVICE_PLATFORM, SERVICE_USER, False
     candidates = []
     if browser_user_id.strip():
         candidates.append(("web", browser_user_id.strip()))
@@ -44,16 +54,25 @@ def relationship_for(config: Any, browser_user_id: str = "") -> tuple[str, str, 
 
 
 async def consider(api_mod: Any, offer_id: int, user_id: str = "") -> dict[str, Any]:
-    config = api_mod._load_runtime_config()
+    cfg_getter = getattr(api_mod, "_active_owner_config", api_mod._load_runtime_config)
+    config = cfg_getter()
     if config.research_mode:
         return {"offer_id": offer_id, "decided": "unavailable", "reason": "research"}
     platform, who, exists = relationship_for(config, user_id)
     try:
         manager = api_mod.get_session_manager()
-        session = await manager.ensure_session(platform, who, OWNER_CHAT)
+        if owner_only_active(config) and exists:
+            session = await manager.ensure_owner_session()
+        else:
+            session = await manager.ensure_session(platform, who, OWNER_CHAT)
         # One turn at a time on this relationship, like any other work of the session.
         async with session._send_lock:
-            return await manager._run_blocking(session.pipeline.consider_offer, who, offer_id, relationship=exists)
+            return await manager._run_blocking(
+                session.pipeline.consider_offer,
+                session.user_id,
+                offer_id,
+                relationship=exists,
+            )
     except Exception as error:  # the document is kept either way; it can be offered again
         log.exception("Offer %s could not be put to the character", offer_id)
         return {"offer_id": offer_id, "decided": "unavailable", "reason": type(error).__name__}

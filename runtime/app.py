@@ -44,8 +44,10 @@ class OpenRookApp:
         life = getattr(self.session_manager, "_life", None)
         if life is not None:
             # The character's own messages reach a person only on a channel that is running.
+            # The CLI-only app never serves the web inbox.
             from runtime.own_life import Channel
 
+            life.web_inbox_enabled = False
             life.senders["console"] = Channel(self._send_console, lambda: self._console is not None)
             life.senders["telegram"] = Channel(self._send_telegram, lambda: self._telegram is not None)
 
@@ -241,7 +243,7 @@ class OpenRookApp:
         if len(parts) < 3:
             log.warning("Cannot deliver a message of its own: bad session_key %s", session_key)
             raise NotDelivered("bad session key")
-        platform, _, chat_id = parts
+        platform, _raw_uid, chat_id = parts
         if platform == "console":
             await self._send_console(chat_id, user_id, message)
         elif platform == "telegram":

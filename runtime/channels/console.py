@@ -10,6 +10,7 @@ import sys
 from interface.notices import empty_kind_for_error, status_notice_for
 from pipeline.pending_thought import schedule_session_thought
 from pipeline.types import EMPTY_BACKEND_FAILURE, EMPTY_EXPRESSION_FAILURE
+from runtime.people import owner_only_active, owner_rel_key, pin_console_owner_key, session_key_for
 from runtime.sessions.manager import SessionManager
 from runtime.llm.diagnostics import diagnose_llm_error, record_llm_health
 
@@ -75,7 +76,11 @@ class ConsoleChannel:
                 print("Unknown command. Type /help to see console commands.", flush=True)
                 continue
 
-            session_key = f"{self._platform}:{self._user_id}:{self._chat_id}"
+            if owner_only_active(self._manager.config) and not owner_rel_key(self._manager.config):
+                pin_console_owner_key(self._manager.config, self._user_id)
+            session_key = session_key_for(
+                self._manager.config, self._platform, self._user_id, self._chat_id,
+            )
             try:
                 response = await self._manager.handle_message(
                     self._platform, self._user_id, self._chat_id, text,

@@ -26,7 +26,9 @@ from fastapi import (
     BackgroundTasks,
     Depends,
     FastAPI,
+    Header,
     HTTPException,
+    Request,
     UploadFile,
     WebSocket,
     WebSocketDisconnect,
@@ -45,7 +47,12 @@ from interface.auth import (
 )
 from interface import character_gate
 from interface.errors import llm_error_payload, redact_error
-from interface.notices import empty_kind_for_error, status_notice_for
+from interface.notices import (
+    NOT_LINKED_KIND,
+    empty_kind_for_error,
+    not_linked_notice,
+    status_notice_for,
+)
 from interface.v1 import build_v1_router
 from pipeline import CognitivePipeline
 from pipeline.types import (
@@ -58,9 +65,21 @@ from pipeline.pending_thought import (
     schedule_pipeline_thought,
     schedule_session_thought,
 )
-from runtime.config import RuntimeConfig
+from runtime.config import RuntimeConfig, normalize_owner_accounts
 from runtime.debug.api import _debug_to_dict as _serialize_debug
+from runtime.people import (
+    NotAnsweredError,
+    answered,
+    first_owner_account_conflict,
+    is_owner_rel_key,
+    is_owner_session_key,
+    owner_only_active,
+    person_for,
+    session_key_for,
+    stored_person_conflict,
+)
 from runtime.security import ensure_owner_token, is_setup_completed, tokens_equal
+from runtime.unknown_accounts import UnknownAccountsStore
 # codex_cli_available and list_codex_models are re-exported as patchable
 # module attributes; route modules call them via the interface.api module
 # object so tests can monkeypatch them here.
@@ -419,6 +438,7 @@ app.include_router(
         reload_pending_getter=lambda: any(not t.done() for t in _background_shutdown_tasks),
         setup_required_getter=_is_setup_required,
         on_missing_token_when_closed=_ensure_owner_token_when_closed,
+        owner_config_getter=lambda: _active_owner_config(),
     )
 )
 
@@ -550,6 +570,8 @@ class ConfigUpdateRequest(BaseModel):
     mcp_tool_categories: dict[str, str] | None = None
     metabolism_min_elapsed_days: float | None = Field(default=None, ge=0, le=30)
     owner_chat_id: str | None = None
+    owner_only: bool | None = None
+    owner_accounts: list[str] | None = None
     clear_telegram_token: bool = False
     clear_llm_api_key: bool = False
     clear_api_key: bool = False
@@ -707,6 +729,7 @@ def _wire_own_life(manager: SessionManager) -> None:
     if life is None:
         return
     life.paused = character_gate.is_closed   # nothing of its own while it is archived, replaced or restored
+    life.web_inbox_enabled = True
 
     from runtime.own_life import Channel, NotDelivered
 
@@ -755,13 +778,49 @@ async def favicon():
     return brand_asset("openrook-icon.svg")
 
 
+def _active_owner_config() -> RuntimeConfig:
+    """Return the active config for Owner-only routing without creating a session manager."""
+    if _session_manager is not None:
+        return _session_manager.config
+    return _load_runtime_config()
+
+
+def _effective_pinned_owner_key(existing: RuntimeConfig) -> str:
+    """Return ``existing.owner_key``, or a live SessionManager's pinned key when disk lacks one."""
+    disk_key = str(getattr(existing, "owner_key", "") or "").strip()
+    if disk_key:
+        return disk_key
+    if _session_manager is not None:
+        return str(getattr(_session_manager.config, "owner_key", "") or "").strip()
+    return ""
+
+
+@app.exception_handler(NotAnsweredError)
+async def _not_answered_handler(_request: Request, _exc: NotAnsweredError) -> JSONResponse:
+    return JSONResponse(
+        status_code=403,
+        content={"detail": not_linked_notice(), "empty_kind": NOT_LINKED_KIND},
+    )
+
+
 @app.get("/chat/status")
-async def chat_status() -> dict:
+async def chat_status(
+    user_id: str = "",
+    x_openrook_user_id: str | None = Header(default=None, alias="X-OpenRook-User-Id"),
+) -> dict:
     """Minimal public status for the chat page: character name, readiness, and whether setup is needed.
 
     Requires no token and exposes no settings, secrets, or personality details.
+    When Owner only is active, also tells the browser whether its id is linked
+    and provides the plain interface notice when it is not.
     """
-    config = _load_runtime_config()
+    browser_id = (user_id or x_openrook_user_id or "").strip()
+    if browser_id:
+        try:
+            _reject_path_traversal_ids(browser_id)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=f"user_id: {exc}") from exc
+    config = _active_owner_config()
     reloading = (
         character_gate.is_closed()
         or any(not t.done() for t in _background_shutdown_tasks)
@@ -769,18 +828,32 @@ async def chat_status() -> dict:
     )
     setup = _routes_admin._admin_setup_status(config)
     ready = not reloading and _routes_admin._llm_configured(config)
-    return {
+    payload: dict = {
         "name": _routes_admin._read_soul_name(),
         "ready": bool(ready),
         "setup_required": bool(setup["required"]),
     }
+    if owner_only_active(config):
+        linked = bool(browser_id) and answered(config, WEB_PLATFORM, browser_id)
+        payload["owner_only"] = True
+        payload["linked"] = linked
+        payload["notice"] = "" if linked else not_linked_notice()
+    return payload
 
 
 @app.post("/chat", dependencies=[Depends(_require_bearer)])
 async def chat(req: ChatRequest, background_tasks: BackgroundTasks = None):
     override = _pipeline_override
     manager = None
-    session_key = _session_key(req.user_id, req.chat_id)
+    session_key = f"{WEB_PLATFORM}:{req.user_id}:{req.chat_id}"
+    if override is None:
+        cfg = _active_owner_config()
+        if not answered(cfg, WEB_PLATFORM, req.user_id):
+            return JSONResponse(
+                status_code=403,
+                content={"detail": not_linked_notice(), "empty_kind": NOT_LINKED_KIND},
+            )
+        session_key = _session_key(req.user_id, req.chat_id, config=cfg)
     scheduled_via_bg = False
 
     def _schedule_bg() -> None:
@@ -806,6 +879,13 @@ async def chat(req: ChatRequest, background_tasks: BackgroundTasks = None):
             return SilentChatResponse(response="", empty_kind=EMPTY_CHOSEN_SILENCE)
 
         manager = get_session_manager()
+        if not answered(manager.config, WEB_PLATFORM, req.user_id):
+            manager = None
+            return JSONResponse(
+                status_code=403,
+                content={"detail": not_linked_notice(), "empty_kind": NOT_LINKED_KIND},
+            )
+        session_key = _session_key(req.user_id, req.chat_id, config=manager.config)
         response = await manager.handle_message(
             WEB_PLATFORM,
             req.user_id,
@@ -816,6 +896,12 @@ async def chat(req: ChatRequest, background_tasks: BackgroundTasks = None):
         if response:
             return ChatResponse(response=response)
         return SilentChatResponse(response="", empty_kind=EMPTY_CHOSEN_SILENCE)
+    except NotAnsweredError:
+        manager = None
+        return JSONResponse(
+            status_code=403,
+            content={"detail": not_linked_notice(), "empty_kind": NOT_LINKED_KIND},
+        )
     except HTTPException:
         raise
     except Exception as exc:
@@ -890,7 +976,7 @@ async def debug(user_id: str = "default", chat_id: str = "default") -> dict:
 
     manager = get_session_manager()
     session = await manager.ensure_session(WEB_PLATFORM, user_id, chat_id)
-    return _session_debug(_session_key(user_id, chat_id), session)
+    return _session_debug(session.session_key, session)
 
 
 @app.get("/config", dependencies=[Depends(_require_owner)])
@@ -963,108 +1049,161 @@ async def update_config(req: ConfigUpdateRequest) -> dict:
     if execution_mode == "closed_loop" and feedback_mode != "receipts":
         raise HTTPException(status_code=422, detail="Closed-loop execution requires receipt feedback")
 
-    config = RuntimeConfig(
-        data_dir=next_data_dir,
-        soul_path=next_soul_path,
-        max_queue_per_user=_keep(req.max_queue_per_user, existing.max_queue_per_user),
-        max_active_sessions=_keep(req.max_active_sessions, existing.max_active_sessions),
-        session_timeout_seconds=_keep(req.session_timeout_seconds, existing.session_timeout_seconds),
-        console_enabled=_keep(req.console_enabled, existing.console_enabled),
-        telegram_token=existing.telegram_token,
-        telegram_allowlist=(
-            existing.telegram_allowlist if req.telegram_allowlist is None
-            else {item.strip() for item in req.telegram_allowlist if item.strip()}
-        ),
-        telegram_poll_timeout=_keep(req.telegram_poll_timeout, existing.telegram_poll_timeout),
-        dedupe_ttl=_keep(req.dedupe_ttl, existing.dedupe_ttl),
-        llm_backend=_keep(req.llm_backend, existing.llm_backend),
-        llm_base_url=(
-            existing.llm_base_url if req.llm_base_url is None
-            else req.llm_base_url.strip()
-        ),
-        llm_model=(
-            existing.llm_model if req.llm_model is None
-            else req.llm_model.strip()
-        ),
-        llm_api_key=existing.llm_api_key,
-        llm_request_timeout_seconds=_keep(req.llm_request_timeout_seconds, existing.llm_request_timeout_seconds),
-        llm_auxiliary_timeout_seconds=(req.llm_auxiliary_timeout_seconds
-            if "llm_auxiliary_timeout_seconds" in req.model_fields_set else existing.llm_auxiliary_timeout_seconds),
-        llm_auxiliary_cooldown_seconds=_keep(req.llm_auxiliary_cooldown_seconds, existing.llm_auxiliary_cooldown_seconds),
-        # An explicit null returns to the built-in default; leaving it out keeps the saved value.
-        llm_reading_max_output_tokens=(req.llm_reading_max_output_tokens
-            if "llm_reading_max_output_tokens" in req.model_fields_set else existing.llm_reading_max_output_tokens),
-        llm_thought_max_output_tokens=(req.llm_thought_max_output_tokens
-            if "llm_thought_max_output_tokens" in req.model_fields_set else existing.llm_thought_max_output_tokens),
-        debug_host=_keep_str(req.debug_host, existing.debug_host, fallback="127.0.0.1"),
-        debug_port=_keep(req.debug_port, existing.debug_port),
-        proactive_enabled=_keep(req.proactive_enabled, existing.proactive_enabled),
-        proactive_check_interval=_keep(req.proactive_check_interval, existing.proactive_check_interval),
-        life_enabled=_keep(req.life_enabled, existing.life_enabled),
-        life_wake_interval_seconds=_keep(req.life_wake_interval_seconds, existing.life_wake_interval_seconds),
-        life_calls_per_hour=_keep(req.life_calls_per_hour, existing.life_calls_per_hour),
-        life_actions_per_wake=_keep(req.life_actions_per_wake, existing.life_actions_per_wake),
-        research_mode=_keep(req.research_mode, existing.research_mode),
-        research_birth_policy=_keep_str(req.research_birth_policy, existing.research_birth_policy, fallback="configured"),
-        research_action_framing=_keep_str(req.research_action_framing, existing.research_action_framing, fallback="agent_owned"),
-        research_action_feedback=feedback_mode,
-        research_execution_mode=execution_mode,
-        research_context_mode=_keep_str(req.research_context_mode, existing.research_context_mode, fallback="full"),
-        research_memory_mode=_keep_str(req.research_memory_mode, existing.research_memory_mode, fallback="legacy"),
-        research_progress_estimates=_keep(req.research_progress_estimates, existing.research_progress_estimates),
-        research_appraisal_mode=_keep_str(req.research_appraisal_mode, existing.research_appraisal_mode, fallback="legacy"),
-        research_dispositions=_keep(req.research_dispositions, existing.research_dispositions),
-        research_json_schema=_keep(req.research_json_schema, existing.research_json_schema),
-        research_inference_retries=_keep(req.research_inference_retries, existing.research_inference_retries),
-        research_max_steps_per_activation=_keep(req.research_max_steps_per_activation, existing.research_max_steps_per_activation),
-        research_initial_session=_keep(req.research_initial_session, existing.research_initial_session),
-        research_calls_per_day=_keep(req.research_calls_per_day, existing.research_calls_per_day),
-        research_episode_idle_seconds=_keep(req.research_episode_idle_seconds, existing.research_episode_idle_seconds),
-        research_episode_max_turns=_keep(req.research_episode_max_turns, existing.research_episode_max_turns),
-        research_reflection_interval=_keep(req.research_reflection_interval, existing.research_reflection_interval),
-        autobiographical_learning=_keep(
-            req.autobiographical_learning, existing.autobiographical_learning
-        ),
-        pending_intake_ttl_turns=_keep(req.pending_intake_ttl_turns, existing.pending_intake_ttl_turns),
-        api_key=existing.api_key,
-        owner_token=existing.owner_token,
-        cors_origins=(
-            existing.cors_origins if req.cors_origins is None
-            else [o.strip() for o in req.cors_origins if o.strip()]
-        ),
-        tools_enabled=(
-            existing.tools_enabled if req.tools_enabled is None
-            else bool(req.tools_enabled)
-        ),
-        autonomy_level=(
-            existing.autonomy_level
-            if req.autonomy_level is None
-            else _normalize_autonomy_level(req.autonomy_level)
-        ),
-        tools_workspace=(
-            existing.tools_workspace if req.tools_workspace is None
-            else req.tools_workspace.strip()
-        ),
-        shell_tool_enabled=(
-            existing.shell_tool_enabled if req.shell_tool_enabled is None
-            else bool(req.shell_tool_enabled)
-        ),
-        shell_command_allowlist=(
-            list(existing.shell_command_allowlist)
-            if req.shell_command_allowlist is None
-            else [str(entry).strip() for entry in req.shell_command_allowlist if str(entry).strip()]
-        ),
-        mcp_tool_categories=(
-            dict(existing.mcp_tool_categories)
-            if req.mcp_tool_categories is None
-            else _normalize_mcp_tool_categories(req.mcp_tool_categories)
-        ),
-        metabolism_min_elapsed_days=_keep(req.metabolism_min_elapsed_days, existing.metabolism_min_elapsed_days),
-        owner_chat_id=(
-            existing.owner_chat_id if req.owner_chat_id is None
-            else req.owner_chat_id.strip()
-        ),
+    next_owner_chat_id = (
+        existing.owner_chat_id if req.owner_chat_id is None
+        else req.owner_chat_id.strip()
     )
+    next_owner_only = _keep(req.owner_only, existing.owner_only)
+    try:
+        next_owner_accounts = (
+            list(existing.owner_accounts) if req.owner_accounts is None
+            else normalize_owner_accounts(req.owner_accounts)
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    try:
+        config = RuntimeConfig(
+            data_dir=next_data_dir,
+            soul_path=next_soul_path,
+            max_queue_per_user=_keep(req.max_queue_per_user, existing.max_queue_per_user),
+            max_active_sessions=_keep(req.max_active_sessions, existing.max_active_sessions),
+            session_timeout_seconds=_keep(req.session_timeout_seconds, existing.session_timeout_seconds),
+            console_enabled=_keep(req.console_enabled, existing.console_enabled),
+            telegram_token=existing.telegram_token,
+            telegram_allowlist=(
+                existing.telegram_allowlist if req.telegram_allowlist is None
+                else {item.strip() for item in req.telegram_allowlist if item.strip()}
+            ),
+            telegram_poll_timeout=_keep(req.telegram_poll_timeout, existing.telegram_poll_timeout),
+            dedupe_ttl=_keep(req.dedupe_ttl, existing.dedupe_ttl),
+            llm_backend=_keep(req.llm_backend, existing.llm_backend),
+            llm_base_url=(
+                existing.llm_base_url if req.llm_base_url is None
+                else req.llm_base_url.strip()
+            ),
+            llm_model=(
+                existing.llm_model if req.llm_model is None
+                else req.llm_model.strip()
+            ),
+            llm_api_key=existing.llm_api_key,
+            llm_request_timeout_seconds=_keep(req.llm_request_timeout_seconds, existing.llm_request_timeout_seconds),
+            llm_auxiliary_timeout_seconds=(req.llm_auxiliary_timeout_seconds
+                if "llm_auxiliary_timeout_seconds" in req.model_fields_set else existing.llm_auxiliary_timeout_seconds),
+            llm_auxiliary_cooldown_seconds=_keep(req.llm_auxiliary_cooldown_seconds, existing.llm_auxiliary_cooldown_seconds),
+            # An explicit null returns to the built-in default; leaving it out keeps the saved value.
+            llm_reading_max_output_tokens=(req.llm_reading_max_output_tokens
+                if "llm_reading_max_output_tokens" in req.model_fields_set else existing.llm_reading_max_output_tokens),
+            llm_thought_max_output_tokens=(req.llm_thought_max_output_tokens
+                if "llm_thought_max_output_tokens" in req.model_fields_set else existing.llm_thought_max_output_tokens),
+            debug_host=_keep_str(req.debug_host, existing.debug_host, fallback="127.0.0.1"),
+            debug_port=_keep(req.debug_port, existing.debug_port),
+            proactive_enabled=_keep(req.proactive_enabled, existing.proactive_enabled),
+            proactive_check_interval=_keep(req.proactive_check_interval, existing.proactive_check_interval),
+            life_enabled=_keep(req.life_enabled, existing.life_enabled),
+            life_wake_interval_seconds=_keep(req.life_wake_interval_seconds, existing.life_wake_interval_seconds),
+            life_calls_per_hour=_keep(req.life_calls_per_hour, existing.life_calls_per_hour),
+            life_actions_per_wake=_keep(req.life_actions_per_wake, existing.life_actions_per_wake),
+            research_mode=_keep(req.research_mode, existing.research_mode),
+            research_birth_policy=_keep_str(req.research_birth_policy, existing.research_birth_policy, fallback="configured"),
+            research_action_framing=_keep_str(req.research_action_framing, existing.research_action_framing, fallback="agent_owned"),
+            research_action_feedback=feedback_mode,
+            research_execution_mode=execution_mode,
+            research_context_mode=_keep_str(req.research_context_mode, existing.research_context_mode, fallback="full"),
+            research_memory_mode=_keep_str(req.research_memory_mode, existing.research_memory_mode, fallback="legacy"),
+            research_progress_estimates=_keep(req.research_progress_estimates, existing.research_progress_estimates),
+            research_appraisal_mode=_keep_str(req.research_appraisal_mode, existing.research_appraisal_mode, fallback="legacy"),
+            research_dispositions=_keep(req.research_dispositions, existing.research_dispositions),
+            research_json_schema=_keep(req.research_json_schema, existing.research_json_schema),
+            research_inference_retries=_keep(req.research_inference_retries, existing.research_inference_retries),
+            research_max_steps_per_activation=_keep(req.research_max_steps_per_activation, existing.research_max_steps_per_activation),
+            research_initial_session=_keep(req.research_initial_session, existing.research_initial_session),
+            research_calls_per_day=_keep(req.research_calls_per_day, existing.research_calls_per_day),
+            research_episode_idle_seconds=_keep(req.research_episode_idle_seconds, existing.research_episode_idle_seconds),
+            research_episode_max_turns=_keep(req.research_episode_max_turns, existing.research_episode_max_turns),
+            research_reflection_interval=_keep(req.research_reflection_interval, existing.research_reflection_interval),
+            autobiographical_learning=_keep(
+                req.autobiographical_learning, existing.autobiographical_learning
+            ),
+            pending_intake_ttl_turns=_keep(req.pending_intake_ttl_turns, existing.pending_intake_ttl_turns),
+            api_key=existing.api_key,
+            owner_token=existing.owner_token,
+            cors_origins=(
+                existing.cors_origins if req.cors_origins is None
+                else [o.strip() for o in req.cors_origins if o.strip()]
+            ),
+            tools_enabled=(
+                existing.tools_enabled if req.tools_enabled is None
+                else bool(req.tools_enabled)
+            ),
+            autonomy_level=(
+                existing.autonomy_level
+                if req.autonomy_level is None
+                else _normalize_autonomy_level(req.autonomy_level)
+            ),
+            tools_workspace=(
+                existing.tools_workspace if req.tools_workspace is None
+                else req.tools_workspace.strip()
+            ),
+            shell_tool_enabled=(
+                existing.shell_tool_enabled if req.shell_tool_enabled is None
+                else bool(req.shell_tool_enabled)
+            ),
+            shell_command_allowlist=(
+                list(existing.shell_command_allowlist)
+                if req.shell_command_allowlist is None
+                else [str(entry).strip() for entry in req.shell_command_allowlist if str(entry).strip()]
+            ),
+            mcp_tool_categories=(
+                dict(existing.mcp_tool_categories)
+                if req.mcp_tool_categories is None
+                else _normalize_mcp_tool_categories(req.mcp_tool_categories)
+            ),
+            metabolism_min_elapsed_days=_keep(req.metabolism_min_elapsed_days, existing.metabolism_min_elapsed_days),
+            owner_chat_id=next_owner_chat_id,
+            owner_only=next_owner_only,
+            owner_accounts=next_owner_accounts,
+            owner_key=_effective_pinned_owner_key(existing),
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    if not config.research_mode:
+        if req.owner_chat_id is not None and next_owner_chat_id:
+            tg_acct = f"telegram:{next_owner_chat_id}"
+            conflict = (
+                first_owner_account_conflict(config, accounts=[tg_acct])
+                if config.owner_only
+                else (tg_acct if stored_person_conflict(config, tg_acct) else None)
+            )
+            if conflict:
+                raise HTTPException(
+                    status_code=409,
+                    detail=(
+                        f"Account {conflict} already has its own stored person. "
+                        f"Wipe {conflict} first before setting it as an owner account."
+                    ),
+                )
+        if req.owner_accounts is not None:
+            conflict = first_owner_account_conflict(config, accounts=config.owner_accounts)
+            if conflict:
+                raise HTTPException(
+                    status_code=409,
+                    detail=(
+                        f"Account {conflict} already has its own stored person. "
+                        f"Wipe {conflict} first before linking it to the owner."
+                    ),
+                )
+        if req.owner_only is True:
+            conflict = first_owner_account_conflict(config)
+            if conflict:
+                raise HTTPException(
+                    status_code=409,
+                    detail=(
+                        f"Account {conflict} already has its own stored person. "
+                        f"Wipe {conflict} first before turning Owner only on."
+                    ),
+                )
 
     if req.clear_telegram_token:
         config.telegram_token = ""
@@ -1184,6 +1323,12 @@ async def update_config(req: ConfigUpdateRequest) -> dict:
         config.write_yaml(RUNTIME_CONFIG_PATH)
         reload_result = await _reload_runtime_from_config(config)
 
+    if next_owner_chat_id and not config.research_mode and config.data_dir:
+        try:
+            UnknownAccountsStore(config.data_dir).remove(f"telegram:{next_owner_chat_id}")
+        except Exception:
+            _log.exception("Could not clear paired Telegram account from unknown accounts")
+
     return _config_payload(
         config,
         saved=True,
@@ -1205,8 +1350,13 @@ async def session_history(user_id: str = "default", chat_id: str = "default") ->
     if _pipeline_override is not None:
         history = _pipeline_override.export_conversation_history()
     else:
+        cfg = _active_owner_config()
+        if not answered(cfg, WEB_PLATFORM, user_id):
+            return {"history": []}
         config = get_session_manager().config
-        path = config.session_history_path(_session_key(user_id, chat_id))
+        if not answered(config, WEB_PLATFORM, user_id):
+            return {"history": []}
+        path = config.session_history_path(_session_key(user_id, chat_id, config=config))
         history = await asyncio.to_thread(load_conversation_history, path)
     return {"history": history}
 
@@ -1227,12 +1377,35 @@ async def chat_inbox(user_id: str = "default", wait: float = 0.0) -> dict:
         raise HTTPException(status_code=400, detail=f"user_id: {exc}") from exc
     if _pipeline_override is not None:
         return {"messages": []}
-    life = getattr(get_session_manager(), "_life", None)
+    cfg = _active_owner_config()
+    if not answered(cfg, WEB_PLATFORM, user_id):
+        return {"messages": []}
+    manager = get_session_manager()
+    if not answered(manager.config, WEB_PLATFORM, user_id):
+        return {"messages": []}
+    life = getattr(manager, "_life", None)
     if life is None:
         return {"messages": []}
-    messages = await life.inbox(f"{WEB_PLATFORM}:{user_id}", wait=max(0.0, min(float(wait), 30.0)))
-    return {"messages": [{"id": item["id"], "message": item["message"], "created_at": item["created_at"],
-                          "chat_id": item["session_key"].split(":", 2)[-1]} for item in messages]}
+    rel_key, _resolved_uid = person_for(manager.config, WEB_PLATFORM, user_id)
+    messages = await life.inbox(rel_key, wait=max(0.0, min(float(wait), 30.0)))
+    return {
+        "messages": [
+            {
+                "id": item["id"],
+                "message": item["message"],
+                "created_at": item["created_at"],
+                "chat_id": (
+                    ""
+                    if (
+                        is_owner_session_key(manager.config, item["session_key"])
+                        or is_owner_rel_key(manager.config, rel_key)
+                    )
+                    else item["session_key"].split(":", 2)[-1]
+                ),
+            }
+            for item in messages
+        ]
+    }
 
 
 @app.post("/chat/inbox/ack", dependencies=[Depends(_require_bearer)])
@@ -1240,18 +1413,28 @@ async def chat_inbox_ack(req: InboxAcknowledgement) -> dict:
     """The page showed these messages: they are delivered. Only this person's own messages are marked."""
     if _pipeline_override is not None:
         return {"acknowledged": 0}
-    life = getattr(get_session_manager(), "_life", None)
+    cfg = _active_owner_config()
+    if not answered(cfg, WEB_PLATFORM, req.user_id):
+        return {"acknowledged": 0}
+    manager = get_session_manager()
+    if not answered(manager.config, WEB_PLATFORM, req.user_id):
+        return {"acknowledged": 0}
+    life = getattr(manager, "_life", None)
     if life is None:
         return {"acknowledged": 0}
-    return {"acknowledged": await life.acknowledge(f"{WEB_PLATFORM}:{req.user_id}", req.ids)}
+    rel_key, _resolved_uid = person_for(manager.config, WEB_PLATFORM, req.user_id)
+    return {"acknowledged": await life.acknowledge(rel_key, req.ids)}
 
 
 async def _end_session_result(req: EndSessionRequest):
     if _pipeline_override is not None:
-        return await asyncio.to_thread(_pipeline_override.end_session, user_id=req.user_id)
+        return (
+            await asyncio.to_thread(_pipeline_override.end_session, user_id=req.user_id),
+            _session_key(req.user_id, req.chat_id),
+        )
     manager = get_session_manager()
     session = await manager.ensure_session(WEB_PLATFORM, req.user_id, req.chat_id)
-    return await session.end_session()
+    return await session.end_session(), session.session_key
 
 
 async def _rest_result(req: RestRequest) -> dict:
@@ -1259,13 +1442,20 @@ async def _rest_result(req: RestRequest) -> dict:
         pipeline = _pipeline_override
         energy_before = pipeline.engine.state.energy
         pipeline.apply_rest(req.hours)
+        key = _session_key(req.user_id, req.chat_id)
     else:
         manager = get_session_manager()
         session = await manager.ensure_session(WEB_PLATFORM, req.user_id, req.chat_id)
         pipeline = session.pipeline
         energy_before = pipeline.engine.state.energy
         await session.apply_rest(req.hours)
-    return {"hours": req.hours, "energy_before": energy_before, "energy_after": pipeline.engine.state.energy}
+        key = session.session_key
+    return {
+        "session_key": key,
+        "hours": req.hours,
+        "energy_before": energy_before,
+        "energy_after": pipeline.engine.state.energy,
+    }
 
 
 @app.post("/session/end", dependencies=[Depends(_require_owner)])
@@ -1273,11 +1463,12 @@ async def end_session(req: EndSessionRequest) -> dict:
     """End the conversation and report its total saved memory records. Owner only."""
     from interface.routes_study import record_testing_action
 
-    result = _digested_for_chat(await _end_session_result(req))
+    raw_result, session_key_value = await _end_session_result(req)
+    result = _digested_for_chat(raw_result)
     record_testing_action(
         _load_runtime_config(),
         "session_end",
-        {"session_key": _session_key(req.user_id, req.chat_id), "memories_written": result["memories_written"]},
+        {"session_key": session_key_value, "memories_written": result["memories_written"]},
     )
     return result
 
@@ -1287,11 +1478,12 @@ async def owner_end_session(req: EndSessionRequest) -> dict:
     """The owner's view of the same operation, with the full digest."""
     from interface.routes_study import record_testing_action
 
-    digested = _digested_to_dict(await _end_session_result(req))
+    raw_result, session_key_value = await _end_session_result(req)
+    digested = _digested_to_dict(raw_result)
     record_testing_action(
         _load_runtime_config(),
         "session_end",
-        {"session_key": _session_key(req.user_id, req.chat_id), "memories_written": digested["memories_written"]},
+        {"session_key": session_key_value, "memories_written": digested["memories_written"]},
     )
     return digested
 
@@ -1305,7 +1497,7 @@ async def rest(req: RestRequest) -> dict:
     record_testing_action(
         _load_runtime_config(),
         "session_rest",
-        {"session_key": _session_key(req.user_id, req.chat_id), **result},
+        result,
     )
     return {"hours": result["hours"]}
 
@@ -1318,9 +1510,13 @@ async def owner_rest(req: RestRequest) -> dict:
     record_testing_action(
         _load_runtime_config(),
         "session_rest",
-        {"session_key": _session_key(req.user_id, req.chat_id), **result},
+        result,
     )
-    return result
+    return {
+        "hours": result["hours"],
+        "energy_before": result["energy_before"],
+        "energy_after": result["energy_after"],
+    }
 
 
 @app.websocket("/ws")
@@ -1340,6 +1536,14 @@ async def websocket_chat(ws: WebSocket) -> None:
         if header_token and not authed:
             await ws.close(code=status.WS_1008_POLICY_VIOLATION)
             return
+    query_uid = (
+        ws.query_params.get("user_id")
+        or ws.headers.get("x-openrook-user-id")
+        or ""
+    ).strip()
+    if _pipeline_override is None and query_uid and not answered(_active_owner_config(), WEB_PLATFORM, query_uid):
+        await ws.close(code=status.WS_1008_POLICY_VIOLATION, reason=not_linked_notice()[:120])
+        return
     await ws.accept()
 
     def _parse_ws_frame(raw_frame: str) -> dict | None:
@@ -1398,6 +1602,18 @@ async def websocket_chat(ws: WebSocket) -> None:
 
             override = _pipeline_override
             manager = None
+            ws_session_key = f"{WEB_PLATFORM}:{user_id}:{chat_id}"
+            if override is None:
+                ws_cfg = _active_owner_config()
+                if not answered(ws_cfg, WEB_PLATFORM, str(user_id)):
+                    await ws.send_text(json.dumps({
+                        "type": "error",
+                        "status": 403,
+                        "empty_kind": NOT_LINKED_KIND,
+                        "detail": not_linked_notice(),
+                    }))
+                    continue
+                ws_session_key = _session_key(str(user_id), str(chat_id), config=ws_cfg)
             try:
                 try:
                     if override is not None:
@@ -1411,6 +1627,16 @@ async def websocket_chat(ws: WebSocket) -> None:
                         )
                     else:
                         manager = get_session_manager()
+                        if not answered(manager.config, WEB_PLATFORM, str(user_id)):
+                            manager = None
+                            await ws.send_text(json.dumps({
+                                "type": "error",
+                                "status": 403,
+                                "empty_kind": NOT_LINKED_KIND,
+                                "detail": not_linked_notice(),
+                            }))
+                            continue
+                        ws_session_key = _session_key(str(user_id), str(chat_id), config=manager.config)
                         response = await manager.handle_message(
                             WEB_PLATFORM,
                             user_id,
@@ -1422,6 +1648,14 @@ async def websocket_chat(ws: WebSocket) -> None:
                             if response
                             else {"response": "", "empty_kind": EMPTY_CHOSEN_SILENCE}
                         )
+                except NotAnsweredError:
+                    manager = None
+                    payload = {
+                        "type": "error",
+                        "status": 403,
+                        "empty_kind": NOT_LINKED_KIND,
+                        "detail": not_linked_notice(),
+                    }
                 except character_gate.CharacterBusy as exc:
                     payload = {"type": "error", "detail": str(exc)}
                 except Exception as exc:
@@ -1454,7 +1688,7 @@ async def websocket_chat(ws: WebSocket) -> None:
                 if override is not None:
                     await schedule_pipeline_thought(override)
                 elif manager is not None:
-                    await schedule_session_thought(manager, _session_key(user_id, chat_id))
+                    await schedule_session_thought(manager, ws_session_key)
     except WebSocketDisconnect:
         pass
 
@@ -1591,8 +1825,9 @@ async def _read_upload_bytes(upload: UploadFile, *, max_bytes: int, label: str) 
     return payload
 
 
-def _session_key(user_id: str, chat_id: str) -> str:
-    return f"{WEB_PLATFORM}:{user_id}:{chat_id}"
+def _session_key(user_id: str, chat_id: str, *, config: RuntimeConfig | None = None) -> str:
+    cfg = config if config is not None else _active_owner_config()
+    return session_key_for(cfg, WEB_PLATFORM, user_id, chat_id)
 
 
 def _session_debug(session_key_value: str, session: UserSession) -> dict:
@@ -1629,6 +1864,30 @@ def _digested_to_dict(result) -> dict:
         "energy_drain": result.energy_drain,
         "unresolved_flags": result.unresolved_flags,
     }
+
+
+def _sync_owner_config(config: RuntimeConfig) -> None:
+    """Propagate live Owner-only pairing fields to any active in-process manager."""
+    manager = _session_manager
+    if manager is not None:
+        manager.config.owner_only = config.owner_only
+        manager.config.owner_accounts = list(config.owner_accounts)
+        manager.config.owner_key = config.owner_key
+        manager.config.owner_chat_id = config.owner_chat_id
+        life = getattr(manager, "_life", None)
+        if life is not None and getattr(life, "config", None) is not None:
+            life.config.owner_only = config.owner_only
+            life.config.owner_accounts = list(config.owner_accounts)
+            life.config.owner_key = config.owner_key
+            life.config.owner_chat_id = config.owner_chat_id
+    tg = _telegram_channel
+    if tg is not None:
+        tg_mgr = getattr(tg, "_manager", None)
+        if tg_mgr is not None and tg_mgr is not manager:
+            tg_mgr.config.owner_only = config.owner_only
+            tg_mgr.config.owner_accounts = list(config.owner_accounts)
+            tg_mgr.config.owner_key = config.owner_key
+            tg_mgr.config.owner_chat_id = config.owner_chat_id
 
 
 def _sync_owner_token_secrets(config: RuntimeConfig) -> None:

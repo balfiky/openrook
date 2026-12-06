@@ -210,17 +210,31 @@ class OwnLifeMixin:
         return tuple(matters)
 
     def as_person(self, key: str = "", *, reachable: bool = True) -> Person:
-        user_id = self._bound_user_id or self._own_life_rel_key.partition(":")[2] or key
-        if self._own_life_rel_key:
+        from runtime.people import owner_only_active, resolve_rel_key, session_key_for
+
+        cfg = getattr(self, "_runtime_config", None)
+        rel_key = self._own_life_rel_key
+        person_key = key
+        if cfg is not None and owner_only_active(cfg):
+            if rel_key:
+                rel_key = resolve_rel_key(cfg, rel_key)
+            if person_key and ":" in person_key:
+                parts = person_key.split(":", 2)
+                if len(parts) == 3:
+                    person_key = session_key_for(cfg, parts[0], parts[1], parts[2])
+                elif len(parts) == 2:
+                    person_key = resolve_rel_key(cfg, person_key)
+        user_id = self._bound_user_id or rel_key.partition(":")[2] or person_key
+        if rel_key:
             self._refresh_relationship_state(user_id)
         profile = self.person_profiles.get_or_create(user_id)
         last = self._last_external_input_at if self._last_external_input_at is not None else self._last_turn_time
-        return Person(key or user_id, user_id,
+        return Person(person_key or user_id, user_id,
                       self._dynamics or RelationshipDynamics(
                           schema_version=LEGACY_STATE_VERSION if self._research_mode else STATE_VERSION),
                       unit(profile.trust),
                       absence=max(0.0, time.time() - last) if last is not None else 0.0,
-                      unanswered=self._own_unanswered, reachable=reachable, rel_key=self._own_life_rel_key)
+                      unanswered=self._own_unanswered, reachable=reachable, rel_key=rel_key)
 
     def _note_open_matters(self, st: _TurnState) -> None:
         """Keep what a delivered turn left open with the person, from the decision and the receipts.
@@ -750,8 +764,13 @@ class OwnLifeMixin:
                     if result.get("changed"):
                         self._effective_self = store.effective_self()
                 else:
-                    held = tuple(item["occurrence_id"] for item in store.pending_development(status="waiting")
-                                 if (item.get("metadata") or {}).get("held_by_session"))
+                    from runtime.people import is_owner_or_self_pending
+
+                    held = tuple(
+                        item["occurrence_id"] for item in store.pending_development(status="waiting")
+                        if (item.get("metadata") or {}).get("held_by_session")
+                        or not is_owner_or_self_pending(config, item)
+                    )
                     digested = store.digest_pending_development(backend, limit=1, exclude=held)
                     if digested:
                         any_digested = any(item.get("status") != "undigested" for item in digested)

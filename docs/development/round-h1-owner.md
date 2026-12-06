@@ -1,5 +1,7 @@
 # Round H1. One owner, every channel
 
+Status: built.
+
 ## Why
 
 A person is a channel account today (`platform:user_id`). The owner talking on Telegram and on the

@@ -20,6 +20,18 @@ from core.pipeline_features import PipelineFeatures
 from pipeline import CognitivePipeline
 from runtime.config import RuntimeConfig
 from runtime.llm.diagnostics import diagnose_llm_error, record_llm_health
+from runtime.people import (
+    NotAnsweredError,
+    OWNER_ONLY_PLATFORMS,
+    OWNER_SESSION_CHAT,
+    answered,
+    is_owner_rel_key,
+    owner_only_active,
+    owner_rel_key,
+    person_for,
+    pin_console_owner_key,
+    session_key_for,
+)
 from runtime.llm.lazy import LazyLLMBackend
 from runtime.learning_intake import (
     LearningIntakeError,
@@ -151,11 +163,25 @@ class SessionManager:
         if not self._accepting:
             raise RuntimeError("Runtime is shutting down — not accepting messages")
 
-        rel_key = f"{platform}:{user_id}"
-        session_key = f"{platform}:{user_id}:{chat_id}"
+        if owner_only_active(self.config) and str(platform or "").strip().lower() == "console":
+            if not owner_rel_key(self.config):
+                pin_console_owner_key(self.config, user_id)
+
+        if not answered(self.config, platform, user_id):
+            raise NotAnsweredError(f"{platform}:{user_id}")
+
+        rel_key, resolved_user_id = person_for(self.config, platform, user_id)
+        session_key = session_key_for(self.config, platform, user_id, chat_id)
+
+        if (
+            self._life is not None
+            and is_owner_rel_key(self.config, rel_key)
+            and platform in (*OWNER_ONLY_PLATFORMS, "console")
+        ):
+            await self._run_blocking(self._life.record_owner_account, platform, user_id)
 
         for attempt in range(2):
-            session = await self._get_or_create(session_key, rel_key, user_id)
+            session = await self._get_or_create(session_key, rel_key, resolved_user_id)
             # Reset idle timer on acceptance (before processing starts)
             self._reset_idle_timer(session_key)
             try:
@@ -179,11 +205,54 @@ class SessionManager:
         chat_id: str,
     ) -> UserSession:
         """Return an existing session or create a clean one without sending a turn."""
-        rel_key = f"{platform}:{user_id}"
-        session_key = f"{platform}:{user_id}:{chat_id}"
-        session = await self._get_or_create(session_key, rel_key, user_id)
+        plat = str(platform or "").strip().lower()
+        uid = str(user_id or "").strip()
+        cid = str(chat_id or "").strip()
+        if owner_only_active(self.config) and plat == "console" and not owner_rel_key(self.config):
+            pin_console_owner_key(self.config, uid)
+        is_offers_service = (plat, uid, cid) == ("web", "offers", "offers")
+        if not is_offers_service and not answered(self.config, platform, user_id):
+            raise NotAnsweredError(f"{platform}:{user_id}")
+        rel_key, resolved_user_id = person_for(self.config, platform, user_id)
+        session_key = session_key_for(self.config, platform, user_id, chat_id)
+        session = await self._get_or_create(session_key, rel_key, resolved_user_id)
         self._reset_idle_timer(session_key)
         return session
+
+    async def ensure_owner_session(self) -> UserSession:
+        """Return or open the owner's single session ``<owner_key>:owner`` directly."""
+        if not owner_only_active(self.config):
+            raise NotAnsweredError("owner_only is not active")
+        key = owner_rel_key(self.config)
+        if not key or ":" not in key:
+            raise NotAnsweredError("owner_key is not set")
+        owner_uid = key.split(":", 1)[1]
+        session_key = f"{key}:{OWNER_SESSION_CHAT}"
+        session = await self._get_or_create(session_key, key, owner_uid)
+        self._reset_idle_timer(session_key)
+        return session
+
+    def list_tool_capabilities(self) -> list[Any]:
+        """Return registered tool capabilities without creating a person or session."""
+        for session in self._sessions.values():
+            executor = getattr(session.pipeline, "tool_executor", None)
+            if executor is not None:
+                return list(executor.registry.list_tools())
+        if self._tool_executor_factory is None:
+            return []
+        executor = self._tool_executor_factory()
+        if executor is None:
+            return []
+        try:
+            return list(executor.registry.list_tools())
+        finally:
+            for resource in getattr(executor, "owned_resources", ()) or ():
+                close = getattr(resource, "close", None)
+                if callable(close):
+                    try:
+                        close()
+                    except Exception:
+                        log.exception("Failed to close temporary tool executor resource")
 
     async def _run_blocking(self, fn: Any, *args: Any, **kwargs: Any) -> Any:
         """Run synchronous runtime work on the manager-owned executor."""

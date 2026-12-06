@@ -622,6 +622,14 @@ class CognitivePipeline(OwnLifeMixin):
                 all_open = store.open_plans()
             except Exception:
                 log.exception("Could not read open plans from own-life store")
+        if self._runtime_config is not None:
+            from runtime.people import is_owner_rel_key, owner_only_active
+
+            if owner_only_active(self._runtime_config):
+                all_open = [
+                    rec for rec in all_open
+                    if rec.owner_kind == "self" or is_owner_rel_key(self._runtime_config, rec.rel_key)
+                ]
         seen_ids = {rec.id for rec in all_open}
         active = self._open_active_plan()
         if active is not None and active.id not in seen_ids:
@@ -1438,7 +1446,7 @@ class CognitivePipeline(OwnLifeMixin):
         data_dir = getattr(self._runtime_config, "data_dir", "") if self._runtime_config is not None else ""
         if data_dir and not self._research_mode:
             from runtime.own_life import LifeStore, own_life_path
-            self._own_life_store = LifeStore(own_life_path(data_dir))
+            self._own_life_store = LifeStore(own_life_path(data_dir), config=self._runtime_config)
             return self._own_life_store
         return None
 
@@ -5315,13 +5323,25 @@ class CognitivePipeline(OwnLifeMixin):
     def _digest_backlog(self, backend) -> list:
         """One older episode that waited for a model, if any does."""
         from runtime.life_history import LifeHistoryStore
+        from runtime.people import is_owner_or_self_pending, owner_only_active
+
+        owner_only = owner_only_active(self._runtime_config)
         current = f"autobiography:{self._development_episode_id}"
         with LifeHistoryStore(self._runtime_config, reach=self._learning_context()) as store:
-            waiting = [item for item in store.pending_development(status="waiting")
-                       if item["occurrence_id"] != current]
+            waiting = [
+                item for item in store.pending_development(status="waiting")
+                if item["occurrence_id"] != current
+                and (not owner_only or is_owner_or_self_pending(self._runtime_config, item))
+            ]
             reads = store.pending_reads() if not waiting else []
             if waiting:
                 self._development_backlog = len(waiting) > 1 or None
+                if owner_only:
+                    return store.digest_pending_development(
+                        backend,
+                        limit=1,
+                        only={item["occurrence_id"] for item in waiting},
+                    )
                 return store.digest_pending_development(backend, limit=1, exclude=(current,))
             if reads:
                 # A document or letter it decided to read that no model has digested yet.

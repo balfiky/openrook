@@ -246,3 +246,12 @@ manifest (`birth_start`: policy, start, personality name), whatever the config s
   `evals/learning_baselines.py` states it too. The protocol files and their hashes are unchanged.
 - **Drives.** A new `configured` run takes the setup personality's drives as its birth drives (they used to be the
   neutral defaults), so it does not match an older `configured` run in that respect. Existing manifests are unchanged.
+
+## Owner only across channels
+
+With the opt-in **Owner only** switch (`owner_only: false` by default), every channel account of the owner
+(`owner_chat_id`, linked browsers and Telegram accounts in `owner_accounts`, and the local console) resolves through
+`runtime/people.py` to one stored person (`owner_key`) and one conversation (`<owner_key>:owner`), and nobody else is
+answered. Pairing, unknown private Telegram senders and Settings > "Who it talks to" are documented in
+[Round H1: One owner, every channel](round-h1-owner.md). It adds nothing to the reading, decision, prompts or review,
+and research mode ignores it.

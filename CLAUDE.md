@@ -636,6 +636,15 @@ a made decision); having done something only makes it worth less, and that fades
   when empty), and clients never send `api_key` to owner routes.
 - When `owner_chat_id` and `telegram_token` are configured, `OwnLife.people()` includes the owner from day
   one without waiting for them to chat first (whether the character ever writes is still decided as before).
+- **Owner only** (`owner_only=False` by default, with `owner_accounts` and a once-pinned `owner_key`,
+  [Round H1](docs/development/round-h1-owner.md)): when turned on, every account of the owner
+  (`telegram:<owner_chat_id>`, linked `owner_accounts`, and `console`) resolves through `runtime/people.py` to
+  one stored person, one session (`<owner_key>:owner`), one memory and one conversation, and nobody else is
+  answered (HTTP 403 with a plain notice from `interface/notices.py` on web/`/v1`, dropped and recorded in
+  `shared/unknown_accounts.db` for private Telegram chats only, paired in Settings > "Who it talks to" with
+  409 if an account already has its own stored person). When off, or in research mode (which omits the three
+  fields from manifests), nothing changes; when on, it adds nothing to the reading, the decision, any prompt
+  or any review.
 - Tools default to on (`tools_enabled=True`) everywhere a config is created while `shell_tool_enabled` stays
   off (`False`); explicit `tools_enabled: false` in YAML is preserved, and `looks_unconfigured` recognises a
   fresh install without relying on `tools_enabled=False`. At `assisted` autonomy, own-life activity may also

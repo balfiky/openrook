@@ -354,7 +354,7 @@ def study_plans(
         config = api_mod._load_runtime_config()
         path = own_life_path(config.data_dir)
         if os.path.exists(path):
-            store = LifeStore(path)
+            store = LifeStore(path, config=config)
     records = (
         store.list_plans(
             rel_key=rel_key or None,
@@ -390,8 +390,10 @@ def study_last_turn(user_id: str = "default", chat_id: str = "default", platform
         if callable(complete_lies):
             complete_lies()
     else:
+        from runtime.people import session_key_for
+
         manager = api_mod.get_session_manager()
-        key = f"{platform or api_mod.WEB_PLATFORM}:{user_id}:{chat_id}"
+        key = session_key_for(manager.config, platform or api_mod.WEB_PLATFORM, user_id, chat_id)
         session = manager.active_sessions.get(key)
         if session is None:
             raise HTTPException(status_code=404, detail="No such session")

@@ -24,6 +24,103 @@ _DEPRECATED_COMPAT_FIELDS = frozenset({
 # Valid values for mcp_tool_categories entries. "cognitive" is reserved for
 # OpenRook-internal tools and may not be assigned to MCP tools by operators.
 VALID_MCP_TOOL_CATEGORIES = ("read_only", "write", "destructive", "external_action")
+VALID_OWNER_ACCOUNT_PLATFORMS = ("telegram", "web")
+_DISALLOWED_OWNER_ID_MARKERS = ("/", "\\", "..", ":", "\x00")
+
+
+def normalize_owner_account(value: object) -> str:
+    """Validate and normalize one owner account (``telegram:<id>`` or ``web:<id>``)."""
+    if not isinstance(value, str):
+        raise ValueError(
+            "owner_accounts entries must be strings of the form 'telegram:<id>' or 'web:<id>'"
+        )
+    raw = value.strip()
+    if ":" not in raw:
+        raise ValueError(
+            f"Invalid owner account {value!r}: expected 'telegram:<id>' or 'web:<id>'"
+        )
+    platform, account_id = raw.split(":", 1)
+    platform = platform.strip().lower()
+    account_id = account_id.strip()
+    if platform not in VALID_OWNER_ACCOUNT_PLATFORMS:
+        raise ValueError(
+            f"Invalid owner account {value!r}: platform must be one of: "
+            f"{', '.join(VALID_OWNER_ACCOUNT_PLATFORMS)}"
+        )
+    if not account_id or len(account_id) > 128 or any(ch.isspace() for ch in account_id):
+        raise ValueError(
+            f"Invalid owner account {value!r}: account id must be non-empty without whitespace"
+        )
+    for marker in _DISALLOWED_OWNER_ID_MARKERS:
+        if marker in account_id:
+            raise ValueError(
+                f"Invalid owner account {value!r}: account id contains disallowed character"
+            )
+    return f"{platform}:{account_id}"
+
+
+def normalize_owner_accounts(value: object) -> list[str]:
+    """Validate and deduplicate ``owner_accounts`` preserving order."""
+    if not isinstance(value, list):
+        raise ValueError(
+            "owner_accounts must be a list of 'telegram:<id>' or 'web:<id>' strings"
+        )
+    seen: set[str] = set()
+    normalized: list[str] = []
+    for item in value:
+        acct = normalize_owner_account(item)
+        if acct not in seen:
+            seen.add(acct)
+            normalized.append(acct)
+    return normalized
+
+
+def normalize_owner_key(value: object) -> str:
+    """Validate ``owner_key`` (empty, or ``<platform>:<id>``)."""
+    if not isinstance(value, str):
+        raise ValueError("owner_key must be a string")
+    raw = value.strip()
+    if not raw:
+        return ""
+    if ":" not in raw:
+        raise ValueError(f"Invalid owner_key {value!r}: expected '<platform>:<id>'")
+    platform, user_id = raw.split(":", 1)
+    platform = platform.strip().lower()
+    user_id = user_id.strip()
+    if (
+        not platform
+        or not user_id
+        or len(platform) > 128
+        or len(user_id) > 128
+        or any(ch.isspace() for ch in platform)
+        or any(ch.isspace() for ch in user_id)
+    ):
+        raise ValueError(f"Invalid owner_key {value!r}: expected '<platform>:<id>'")
+    for part in (platform, user_id):
+        for marker in _DISALLOWED_OWNER_ID_MARKERS:
+            if marker in part:
+                raise ValueError(f"Invalid owner_key {value!r}: contains disallowed character")
+    return f"{platform}:{user_id}"
+
+
+def pin_owner_key(config: RuntimeConfig) -> str:
+    """Pin ``config.owner_key`` once to the first owner account when empty.
+
+    Order: ``telegram:<owner_chat_id>`` (when set), then ``owner_accounts`` in
+    order. A non-empty ``owner_key`` is never cleared or overwritten.
+    """
+    existing = str(getattr(config, "owner_key", "") or "").strip()
+    if existing:
+        return existing
+    owner_chat_id = str(getattr(config, "owner_chat_id", "") or "").strip()
+    if owner_chat_id:
+        config.owner_key = normalize_owner_key(f"telegram:{owner_chat_id}")
+        return config.owner_key
+    accounts = list(getattr(config, "owner_accounts", ()) or ())
+    if accounts:
+        config.owner_key = normalize_owner_key(accounts[0])
+        return config.owner_key
+    return ""
 
 
 def normalize_mcp_tool_categories(value: object) -> dict[str, str]:
@@ -195,6 +292,13 @@ class RuntimeConfig:
     # chat used by ``self.alert_owner`` when OpenRook chooses to reach out
     # out-of-band.
     owner_chat_id: str = ""
+    # Round H1: Owner-only mode. Off by default so existing installs behave
+    # identically. When on, all accounts of the owner (telegram:<owner_chat_id>,
+    # owner_accounts, and console) resolve to one stored person (owner_key) and
+    # one session, and nobody else is answered.
+    owner_only: bool = False
+    owner_accounts: list[str] = field(default_factory=list)
+    owner_key: str = ""
 
     def __post_init__(self) -> None:
         if (
@@ -272,6 +376,12 @@ class RuntimeConfig:
         if (isinstance(self.life_actions_per_wake, bool) or not isinstance(self.life_actions_per_wake, int)
                 or self.life_actions_per_wake < 0):
             raise ValueError("The most tool actions per wake is a whole number, zero or more")
+        if not isinstance(self.owner_only, bool):
+            raise ValueError("owner_only must be boolean")
+        self.owner_accounts = normalize_owner_accounts(self.owner_accounts)
+        self.owner_key = normalize_owner_key(self.owner_key)
+        if not self.research_mode:
+            pin_owner_key(self)
 
     @classmethod
     def from_yaml(cls, path: str) -> RuntimeConfig:
@@ -298,10 +408,26 @@ class RuntimeConfig:
         mtc = data.get("mcp_tool_categories")
         if mtc is not None:
             data["mcp_tool_categories"] = normalize_mcp_tool_categories(mtc)
+        # Normalize owner_accounts and owner_key (old YAML files omit both)
+        if "owner_accounts" in data:
+            oa = data.get("owner_accounts")
+            if oa is None:
+                data["owner_accounts"] = []
+            elif isinstance(oa, list):
+                data["owner_accounts"] = [str(x) for x in oa]
+            else:
+                raise ValueError(
+                    "owner_accounts must be a list of 'telegram:<id>' or 'web:<id>' strings"
+                )
+        if "owner_key" in data:
+            ok = data.get("owner_key")
+            data["owner_key"] = "" if ok is None else str(ok)
         # Drop unknown keys so __init__ doesn't blow up
         known = {f.name for f in dc_fields(cls)}
         filtered = {k: v for k, v in data.items() if k in known}
-        return cls(**filtered)
+        cfg = cls(**filtered)
+        cfg._source_path = path
+        return cfg
 
     def to_yaml_dict(self) -> dict[str, object]:
         """Serialize to a YAML-friendly dict in dataclass field order."""

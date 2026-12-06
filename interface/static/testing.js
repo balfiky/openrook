@@ -6,6 +6,10 @@ import { $, el, notice, ownerRequest, guarded } from "/admin/assets/owner-tools.
 const state = { sessions: [], selected: "", questions: [], questionCounts: {} };
 
 function parts(key) {
+  const item = state.sessions.find((entry) => entry.session_key === key);
+  if (item && item.platform === "owner") {
+    return { session_key: key };
+  }
   const [platform = "web", userId = "default", ...rest] = String(key || "").split(":");
   return { platform, user_id: userId, chat_id: rest.join(":") || "default" };
 }
@@ -31,7 +35,8 @@ function renderSessions() {
     select.firstChild.value = "";
   }
   for (const item of state.sessions) {
-    const option = el("option", "", item.session_key + " - " + (item.emotion_label || "") + ", energy "
+    const label = (item.platform === "owner" ? "owner · " : "") + item.session_key;
+    const option = el("option", "", label + " - " + (item.emotion_label || "") + ", energy "
       + (typeof item.energy === "number" ? item.energy.toFixed(2) : "?"));
     option.value = item.session_key;
     select.append(option);

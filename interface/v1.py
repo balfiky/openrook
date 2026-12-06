@@ -40,7 +40,12 @@ from interface.auth import (
     build_require_owner,
 )
 from interface.errors import llm_error_payload, redact_error
-from interface.notices import empty_kind_for_error, status_notice_for
+from interface.notices import (
+    NOT_LINKED_KIND,
+    empty_kind_for_error,
+    not_linked_notice,
+    status_notice_for,
+)
 from pipeline.types import (
     EMPTY_BACKEND_FAILURE,
     EMPTY_CHOSEN_SILENCE,
@@ -49,6 +54,15 @@ from pipeline.types import (
 from pipeline.pending_thought import schedule_session_thought
 from runtime.debug.api import _debug_to_dict
 from runtime.debug.persona_view import build_persona_view
+from runtime.people import (
+    NotAnsweredError,
+    answered,
+    is_owner_session_key,
+    owner_only_active,
+    person_for,
+    session_key_for,
+    session_label_parts,
+)
 from runtime.sessions.manager import SessionManager
 from runtime.sessions.user_session import UserSession
 
@@ -116,12 +130,14 @@ class V1RestRequest(BaseModel):
     user_id: str = Field("default", min_length=1, max_length=_MAX_ID_CHARS)
     chat_id: str = Field("default", min_length=1, max_length=_MAX_ID_CHARS)
     platform: str = Field("web", min_length=1, max_length=_MAX_ID_CHARS)
+    session_key: str = Field("", max_length=256)
 
 
 class V1EndSessionRequest(BaseModel):
     user_id: str = Field("default", min_length=1, max_length=_MAX_ID_CHARS)
     chat_id: str = Field("default", min_length=1, max_length=_MAX_ID_CHARS)
     platform: str = Field("web", min_length=1, max_length=_MAX_ID_CHARS)
+    session_key: str = Field("", max_length=256)
 
 
 # ---------------------------------------------------------------------------
@@ -137,6 +153,7 @@ def build_v1_router(
     reload_pending_getter=lambda: False,
     setup_required_getter=None,
     on_missing_token_when_closed=None,
+    owner_config_getter=None,
 ) -> APIRouter:
     """Create the ``/v1`` router.
 
@@ -163,8 +180,29 @@ def build_v1_router(
     def get_manager() -> SessionManager:
         return session_manager_getter()
 
-    def _session_key(platform: str, user_id: str, chat_id: str) -> str:
-        return f"{platform}:{user_id}:{chat_id}"
+    def get_owner_config():
+        return owner_config_getter() if owner_config_getter is not None else config_getter()
+
+    async def _ensure_v1_session(
+        mgr: SessionManager,
+        platform: str,
+        user_id: str,
+        chat_id: str,
+        session_key: str = "",
+    ) -> UserSession:
+        if session_key:
+            if is_owner_session_key(mgr.config, session_key):
+                return await mgr.ensure_owner_session()
+            if owner_only_active(mgr.config):
+                raise NotAnsweredError(session_key)
+            parts = session_key.split(":", 2)
+            if len(parts) == 3:
+                return await mgr.ensure_session(parts[0], parts[1], parts[2])
+            raise HTTPException(status_code=400, detail="Invalid session_key")
+        return await mgr.ensure_session(platform, user_id, chat_id)
+
+    def _session_key(platform: str, user_id: str, chat_id: str, *, cfg=None) -> str:
+        return session_key_for(cfg if cfg is not None else config_getter(), platform, user_id, chat_id)
 
     # ------------------------------------------------------------------
     # Public endpoints (no auth even when api_key is set)
@@ -211,7 +249,7 @@ def build_v1_router(
         _validate_path_token("user_id", user_id)
         _validate_path_token("chat_id", chat_id)
         mgr = get_manager()
-        session_key = _session_key(platform, user_id, chat_id)
+        session_key = _session_key(platform, user_id, chat_id, cfg=mgr.config)
         session = mgr.active_sessions.get(session_key)
         if session is None:
             return build_persona_view(
@@ -241,8 +279,14 @@ def build_v1_router(
         _validate_path_token("platform", req.platform)
         _validate_path_token("user_id", req.user_id)
         _validate_path_token("chat_id", req.chat_id)
+        cfg = get_owner_config()
+        if not answered(cfg, req.platform, req.user_id):
+            return JSONResponse(
+                status_code=status.HTTP_403_FORBIDDEN,
+                content={"detail": not_linked_notice(), "empty_kind": NOT_LINKED_KIND},
+            )
         mgr = None
-        session_key = _session_key(req.platform, req.user_id, req.chat_id)
+        session_key = _session_key(req.platform, req.user_id, req.chat_id, cfg=cfg)
         scheduled_via_bg = False
 
         def _schedule_bg() -> None:
@@ -255,10 +299,23 @@ def build_v1_router(
         try:
             try:
                 mgr = get_manager()
+                if not answered(mgr.config, req.platform, req.user_id):
+                    mgr = None
+                    return JSONResponse(
+                        status_code=status.HTTP_403_FORBIDDEN,
+                        content={"detail": not_linked_notice(), "empty_kind": NOT_LINKED_KIND},
+                    )
+                session_key = _session_key(req.platform, req.user_id, req.chat_id, cfg=mgr.config)
                 response = await mgr.handle_message(
                     req.platform, req.user_id, req.chat_id, req.message,
                 )
                 session = await mgr.ensure_session(req.platform, req.user_id, req.chat_id)
+            except NotAnsweredError:
+                mgr = None
+                return JSONResponse(
+                    status_code=status.HTTP_403_FORBIDDEN,
+                    content={"detail": not_linked_notice(), "empty_kind": NOT_LINKED_KIND},
+                )
             except Exception as exc:
                 config = config_getter()
                 backend_error = llm_error_payload(exc, config)
@@ -292,8 +349,8 @@ def build_v1_router(
                 raise
             payload: dict[str, Any] = {
                 "response": response,
-                "session_key": session_key,
-                "user_id": req.user_id,
+                "session_key": session.session_key,
+                "user_id": session.user_id,
             }
             if not response:
                 payload["empty_kind"] = EMPTY_CHOSEN_SILENCE
@@ -317,19 +374,21 @@ def build_v1_router(
     async def list_sessions() -> dict[str, Any]:
         mgr = get_manager()
         now = time.time()
-        items = [
-            {
-                "session_key": key,
-                "platform": key.split(":", 2)[0] if ":" in key else "",
-                "user_id": session.user_id,
-                "rel_key": session.rel_key,
-                "idle_seconds": round(now - session.last_activity, 1),
-                "queue_size": session.queue_depth,
-                "emotion_label": session.pipeline.engine.to_emotion_label(),
-                "energy": session.pipeline.engine.state.energy,
-            }
-            for key, session in mgr.active_sessions.items()
-        ]
+        items = []
+        for key, session in mgr.active_sessions.items():
+            plat_label, _uid, _chat = session_label_parts(mgr.config, key)
+            items.append(
+                {
+                    "session_key": key,
+                    "platform": plat_label,
+                    "user_id": session.user_id,
+                    "rel_key": session.rel_key,
+                    "idle_seconds": round(now - session.last_activity, 1),
+                    "queue_size": session.queue_depth,
+                    "emotion_label": session.pipeline.engine.to_emotion_label(),
+                    "energy": session.pipeline.engine.state.energy,
+                }
+            )
         return {"count": len(items), "sessions": items}
 
     @router.get(
@@ -378,7 +437,7 @@ def build_v1_router(
     )
     async def delete_user(platform: str, user_id: str) -> Any:
         """Evict live sessions for this user without digesting them and delete all persisted data for them."""
-        result = await delete_user_data(config_getter(), get_manager(), platform, user_id)
+        result = await delete_user_data(get_owner_config(), get_manager(), platform, user_id)
         if not result.get("complete", True):
             return JSONResponse(status_code=500, content=result)
         return result
@@ -392,13 +451,15 @@ def build_v1_router(
         from interface.routes_study import record_testing_action
 
         mgr = get_manager()
-        session = await mgr.ensure_session(req.platform, req.user_id, req.chat_id)
+        session = await _ensure_v1_session(
+            mgr, req.platform, req.user_id, req.chat_id, req.session_key,
+        )
         result = await session.end_session()
         record_testing_action(
             config_getter(),
             "session_end",
             {
-                "session_key": _session_key(req.platform, req.user_id, req.chat_id),
+                "session_key": session.session_key,
                 "memories_written": result.memories_written,
             },
         )
@@ -413,9 +474,11 @@ def build_v1_router(
         from interface.routes_study import record_testing_action
 
         mgr = get_manager()
-        session = await mgr.ensure_session(req.platform, req.user_id, req.chat_id)
+        session = await _ensure_v1_session(
+            mgr, req.platform, req.user_id, req.chat_id, req.session_key,
+        )
         result = await session.end_session()
-        key = _session_key(req.platform, req.user_id, req.chat_id)
+        key = session.session_key
         record_testing_action(
             config_getter(),
             "session_end",
@@ -432,7 +495,9 @@ def build_v1_router(
 
     async def _rest(req: V1RestRequest) -> tuple[Any, float]:
         mgr = get_manager()
-        session = await mgr.ensure_session(req.platform, req.user_id, req.chat_id)
+        session = await _ensure_v1_session(
+            mgr, req.platform, req.user_id, req.chat_id, req.session_key,
+        )
         energy_before = session.pipeline.engine.state.energy
         await session.apply_rest(req.hours)
         return session, energy_before
@@ -446,7 +511,7 @@ def build_v1_router(
         from interface.routes_study import record_testing_action
 
         session, energy_before = await _rest(req)
-        key = _session_key(req.platform, req.user_id, req.chat_id)
+        key = session.session_key
         record_testing_action(
             config_getter(),
             "session_rest",
@@ -468,7 +533,7 @@ def build_v1_router(
         from interface.routes_study import record_testing_action
 
         session, energy_before = await _rest(req)
-        key = _session_key(req.platform, req.user_id, req.chat_id)
+        key = session.session_key
         energy_after = session.pipeline.engine.state.energy
         record_testing_action(
             config_getter(),
@@ -546,7 +611,7 @@ def build_v1_router(
     ) -> dict[str, Any]:
         mgr = get_manager()
         session = await mgr.ensure_session(platform, user_id, chat_id)
-        profile = session.pipeline.person_profiles.get_or_create(user_id)
+        profile = session.pipeline.person_profiles.get_or_create(session.user_id)
         return {
             "person_id": profile.person_id,
             "name": profile.name,
@@ -581,7 +646,7 @@ def build_v1_router(
     ) -> dict[str, Any]:
         mgr = get_manager()
         session = await mgr.ensure_session(platform, user_id, chat_id)
-        entries = session.pipeline.long_term.by_person(user_id)[:limit]
+        entries = session.pipeline.long_term.by_person(session.user_id)[:limit]
         return {
             "count": session.pipeline.long_term.count(),
             "returned": len(entries),
@@ -617,11 +682,12 @@ def build_v1_router(
         mgr = get_manager()
         session = await mgr.ensure_session(platform, user_id, chat_id)
         mem = session.pipeline.relationship_memory
-        events = mem.recent_events(user_id, topic=topic, limit=event_limit)
-        loops = mem.active_loops(user_id, topic=topic, limit=loop_limit)
+        who = session.user_id
+        events = mem.recent_events(who, topic=topic, limit=event_limit)
+        loops = mem.active_loops(who, topic=topic, limit=loop_limit)
         return {
-            "event_count": mem.count_events(user_id),
-            "open_loop_count": mem.count_open_loops(user_id),
+            "event_count": mem.count_events(who),
+            "open_loop_count": mem.count_open_loops(who),
             "events": [event.to_dict() for event in events],
             "open_loops": [loop.to_dict() for loop in loops],
         }
@@ -641,16 +707,17 @@ def build_v1_router(
     ) -> dict[str, Any]:
         mgr = get_manager()
         session = await mgr.ensure_session(platform, user_id, chat_id)
+        who = session.user_id
         if query:
             entries = session.pipeline.semantic_memory.retrieve(
                 query,
-                source_person=user_id,
+                source_person=who,
                 topic=topic,
                 limit=limit,
             )
         else:
             entries = session.pipeline.semantic_memory.recent(
-                source_person=user_id,
+                source_person=who,
                 topic=topic,
                 limit=limit,
             )
@@ -674,13 +741,9 @@ def build_v1_router(
         chat_id: str = Query("default"),
         platform: str = Query("web"),
     ) -> dict[str, Any]:
+        del user_id, chat_id, platform
         mgr = get_manager()
-        session = await mgr.ensure_session(platform, user_id, chat_id)
-        executor = session.pipeline.tool_executor
-        if executor is None:
-            return {"count": 0, "tools": []}
-        registry = executor.registry
-        tools = registry.list_tools()
+        tools = mgr.list_tool_capabilities()
         return {
             "count": len(tools),
             "tools": [
@@ -818,7 +881,7 @@ def _clear_own_life_store(cfg, target: _WipeTarget) -> dict[str, int]:
     """Remove this person's own-life records (people, inbox, taken)."""
     from runtime.own_life import LifeStore, own_life_path
 
-    return LifeStore(own_life_path(cfg.data_dir)).forget_person(target.rel_key)
+    return LifeStore(own_life_path(cfg.data_dir), config=cfg).forget_person(target.rel_key)
 
 
 def _clear_learning_reach_store(cfg, target: _WipeTarget) -> dict[str, int]:
@@ -834,7 +897,7 @@ def _clear_plans_store(cfg, target: _WipeTarget) -> int:
     """Remove this person's stored plans from the character's agenda."""
     from runtime.own_life import LifeStore, own_life_path
 
-    return LifeStore(own_life_path(cfg.data_dir)).forget_plans(target.rel_key)
+    return LifeStore(own_life_path(cfg.data_dir), config=cfg).forget_plans(target.rel_key)
 
 
 def _clear_lie_memory_store(_cfg, target: _WipeTarget) -> int:
@@ -990,7 +1053,8 @@ async def delete_user_data(
     _validate_path_token("platform", platform_name)
     _validate_path_token("user_id", user_id)
 
-    rel_key = f"{platform_name}:{user_id}"
+    rel_key, resolved_user_id = person_for(cfg, platform_name, user_id)
+    resolved_platform = rel_key.split(":", 1)[0] if ":" in rel_key else platform_name
     user_dir = cfg.user_data_dir(rel_key)
 
     # Defense in depth: ensure the resolved path is actually inside data_dir
@@ -1005,8 +1069,8 @@ async def delete_user_data(
 
     relationship = os.path.relpath(os.path.abspath(user_dir), os.path.abspath(cfg.data_dir))
     target = _WipeTarget(
-        platform=platform_name,
-        user_id=user_id,
+        platform=resolved_platform,
+        user_id=resolved_user_id,
         rel_key=rel_key,
         user_dir=user_dir,
         relationship=relationship,
@@ -1080,7 +1144,7 @@ async def delete_user_data(
                     await mgr.evict_session(key, end_conversation=False)
 
             existed = os.path.isdir(user_dir)
-            rows_deleted = _count_user_rows(existing_user_db_path(user_dir), user_id)
+            rows_deleted = _count_user_rows(existing_user_db_path(user_dir), resolved_user_id)
 
             errors: dict[str, str] = {}
             session_files_removed = 0
@@ -1160,8 +1224,8 @@ async def delete_user_data(
                 "complete": complete,
                 "errors": errors,
                 "rel_key": rel_key,
-                "platform": platform_name,
-                "user_id": user_id,
+                "platform": resolved_platform,
+                "user_id": resolved_user_id,
                 "rows_deleted": rows_deleted,
                 "study_entries_deleted": study_entries_deleted,
                 "study_entries_redacted": study_entries_redacted,

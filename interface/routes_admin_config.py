@@ -16,15 +16,22 @@ from pathlib import Path
 import time
 from typing import Literal
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, Header, HTTPException
 from pydantic import BaseModel, Field
 
 from interface import api as api_mod
-from runtime.config import RuntimeConfig
+from runtime.config import RuntimeConfig, normalize_owner_account
 from runtime.llm.diagnostics import check_llm_connection, llm_health
 from runtime.llm.discovery import discover_llm_models
+from runtime.people import (
+    first_owner_account_conflict,
+    is_linked_owner_account,
+    pin_owner_key,
+    stored_person_conflict,
+)
 from runtime.security import generate_owner_token, is_loopback_host, looks_unconfigured
 from runtime.sessions.manager import SessionManager
+from runtime.unknown_accounts import UnknownAccountsStore
 
 router = APIRouter(dependencies=[Depends(api_mod._require_owner)])
 
@@ -76,6 +83,14 @@ class AdminStorageTestRequest(BaseModel):
     data_dir: str | None = None
     tools_workspace: str | None = None
     create_missing: bool = True
+
+
+class AdminOwnerAccountRequest(BaseModel):
+    """Pair one owner account (``telegram:<id>`` or ``web:<browser id>``)."""
+
+    account: str = ""
+    platform: str = ""
+    account_id: str = ""
 
 
 @router.get("/admin/status")
@@ -230,6 +245,212 @@ async def admin_rotate_owner_token() -> dict:
     }
 
 
+def _owner_accounts_payload(config: RuntimeConfig, browser_user_id: str = "") -> dict:
+    """Payload shared by GET/POST/DELETE ``/admin/owner/accounts``."""
+    owner_chat_id = str(config.owner_chat_id or "").strip()
+    accounts: list[dict[str, object]] = []
+    seen: set[str] = set()
+    if owner_chat_id:
+        tg_acct = f"telegram:{owner_chat_id}"
+        seen.add(tg_acct)
+        accounts.append({
+            "account": tg_acct,
+            "platform": "telegram",
+            "account_id": owner_chat_id,
+            "source": "owner_chat_id",
+            "removable": False,
+        })
+    for acct in config.owner_accounts:
+        if acct in seen:
+            continue
+        seen.add(acct)
+        plat, acct_id = acct.split(":", 1)
+        accounts.append({
+            "account": acct,
+            "platform": plat,
+            "account_id": acct_id,
+            "source": "owner_accounts",
+            "removable": True,
+        })
+    browser_id = browser_user_id.strip()
+    browser_acct = f"web:{browser_id}" if browser_id else ""
+    linked = bool(browser_id) and is_linked_owner_account(config, "web", browser_id)
+    has_conflict = (
+        bool(browser_acct)
+        and not linked
+        and stored_person_conflict(config, browser_acct)
+    )
+    unknown = UnknownAccountsStore(config.data_dir).list() if config.data_dir else []
+    return {
+        "owner_only": bool(config.owner_only),
+        "owner_key": config.owner_key,
+        "owner_chat_id": owner_chat_id,
+        "owner_accounts": list(config.owner_accounts),
+        "accounts": accounts,
+        "browser": {
+            "user_id": browser_id,
+            "account": browser_acct,
+            "linked": linked,
+            "has_conflict": has_conflict,
+        },
+        "unknown": unknown,
+    }
+
+
+@router.get("/admin/owner/accounts")
+async def admin_get_owner_accounts(
+    user_id: str = "",
+    x_openrook_user_id: str | None = Header(default=None, alias="X-OpenRook-User-Id"),
+) -> dict:
+    """List the owner's accounts, this browser's link state, and unknown private Telegram senders."""
+    browser_id = (user_id or x_openrook_user_id or "").strip()
+    if browser_id:
+        try:
+            api_mod._reject_path_traversal_ids(browser_id)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=f"user_id: {exc}") from exc
+    config = api_mod._load_runtime_config()
+    return _owner_accounts_payload(config, browser_id)
+
+
+@router.post("/admin/owner/accounts")
+async def admin_add_owner_account(
+    req: AdminOwnerAccountRequest,
+    user_id: str = "",
+    x_openrook_user_id: str | None = Header(default=None, alias="X-OpenRook-User-Id"),
+) -> dict:
+    """Add an account (``telegram:<id>`` or ``web:<browser id>``) to ``owner_accounts``."""
+    raw = req.account.strip()
+    if not raw and req.platform.strip() and req.account_id.strip():
+        raw = f"{req.platform.strip()}:{req.account_id.strip()}"
+    try:
+        normalized = normalize_owner_account(raw)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    existing = api_mod._load_runtime_config()
+    browser_id = (user_id or x_openrook_user_id or "").strip()
+    if not browser_id and normalized.startswith("web:"):
+        browser_id = normalized.split(":", 1)[1]
+
+    owner_chat_id = str(existing.owner_chat_id or "").strip()
+    already_owner_chat = bool(owner_chat_id) and normalized == f"telegram:{owner_chat_id}"
+    already_in_list = normalized in existing.owner_accounts
+
+    pinned_owner_key = api_mod._effective_pinned_owner_key(existing)
+    # Determine what owner_key will be after adding this account (never overwriting a pinned key).
+    effective_owner_key = pinned_owner_key
+    if not effective_owner_key:
+        if owner_chat_id:
+            effective_owner_key = f"telegram:{owner_chat_id}"
+        elif existing.owner_accounts:
+            effective_owner_key = existing.owner_accounts[0]
+        else:
+            effective_owner_key = normalized
+
+    conflict = first_owner_account_conflict(
+        existing,
+        accounts=[normalized],
+        owner_key=effective_owner_key,
+    )
+    if conflict:
+        raise HTTPException(
+            status_code=409,
+            detail=(
+                f"Account {conflict} already has its own stored person. "
+                f"Wipe {conflict} first before linking it to the owner."
+            ),
+        )
+
+    if already_owner_chat or already_in_list:
+        staged_values = existing.to_yaml_dict()
+        staged_values["telegram_allowlist"] = set(existing.telegram_allowlist)
+        staged_values["owner_key"] = pinned_owner_key
+        staged = RuntimeConfig(**staged_values)
+        pin_owner_key(staged)
+        staged.write_yaml(api_mod.RUNTIME_CONFIG_PATH)
+        api_mod._sync_owner_config(staged)
+        if staged.data_dir:
+            UnknownAccountsStore(staged.data_dir).remove(normalized)
+        return {
+            "ok": True,
+            "added": False,
+            "already_linked": True,
+            "account": normalized,
+            **_owner_accounts_payload(staged, browser_id),
+        }
+
+    next_accounts = [*existing.owner_accounts, normalized]
+    staged_values = existing.to_yaml_dict()
+    staged_values["telegram_allowlist"] = set(existing.telegram_allowlist)
+    staged_values["owner_accounts"] = next_accounts
+    staged_values["owner_key"] = pinned_owner_key
+    staged = RuntimeConfig(**staged_values)
+    pin_owner_key(staged)
+    staged.write_yaml(api_mod.RUNTIME_CONFIG_PATH)
+    api_mod._sync_owner_config(staged)
+    if staged.data_dir:
+        UnknownAccountsStore(staged.data_dir).remove(normalized)
+    return {
+        "ok": True,
+        "added": True,
+        "already_linked": False,
+        "account": normalized,
+        **_owner_accounts_payload(staged, browser_id),
+    }
+
+
+@router.delete("/admin/owner/accounts/{account:path}")
+async def admin_remove_owner_account(
+    account: str,
+    user_id: str = "",
+    x_openrook_user_id: str | None = Header(default=None, alias="X-OpenRook-User-Id"),
+) -> dict:
+    """Unlink one account from ``owner_accounts``. ``owner_chat_id`` is changed in Channels settings."""
+    try:
+        normalized = normalize_owner_account(account)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    existing = api_mod._load_runtime_config()
+    owner_chat_id = str(existing.owner_chat_id or "").strip()
+    if owner_chat_id and normalized == f"telegram:{owner_chat_id}" and normalized not in existing.owner_accounts:
+        raise HTTPException(
+            status_code=400,
+            detail="owner_chat_id is changed in Channels settings, not unlinked here.",
+        )
+    if normalized not in existing.owner_accounts:
+        raise HTTPException(
+            status_code=404,
+            detail=f"Owner account {normalized} is not linked.",
+        )
+
+    next_accounts = [acct for acct in existing.owner_accounts if acct != normalized]
+    staged_values = existing.to_yaml_dict()
+    staged_values["telegram_allowlist"] = set(existing.telegram_allowlist)
+    staged_values["owner_accounts"] = next_accounts
+    # A non-empty owner_key is never cleared or overwritten.
+    staged_values["owner_key"] = existing.owner_key
+    staged = RuntimeConfig(**staged_values)
+    staged.write_yaml(api_mod.RUNTIME_CONFIG_PATH)
+    api_mod._sync_owner_config(staged)
+    browser_id = (user_id or x_openrook_user_id or "").strip()
+    return {
+        "ok": True,
+        "removed": True,
+        "account": normalized,
+        **_owner_accounts_payload(staged, browser_id),
+    }
+
+
+@router.delete("/admin/owner/unknown")
+async def admin_clear_unknown_accounts() -> dict:
+    """Clear the table of unknown private Telegram senders."""
+    config = api_mod._load_runtime_config()
+    cleared = UnknownAccountsStore(config.data_dir).clear() if config.data_dir else 0
+    return {"ok": True, "cleared": cleared, "unknown": []}
+
+
 @router.post("/admin/test/llm")
 async def admin_test_llm(req: AdminLLMTestRequest) -> dict:
     """Validate LLM settings, with live provider calls opt-in."""
@@ -376,6 +597,9 @@ _CONFIG_FIELD_SECTIONS = {
     "pending_intake_ttl_turns": "runtime",
     "metabolism_min_elapsed_days": "learning",
     "owner_chat_id": "channels",
+    "owner_only": "access",
+    "owner_accounts": "access",
+    "owner_key": "access",
 }
 
 _SESSION_RELOAD_FIELDS = {
@@ -408,7 +632,18 @@ _SESSION_RELOAD_FIELDS = {
     "mcp_tool_categories",
     "metabolism_min_elapsed_days",
 }
-_LIVE_RELOAD_FIELDS = {"api_key", "owner_token", "telegram_token", "telegram_allowlist", "telegram_poll_timeout", "dedupe_ttl"}
+_LIVE_RELOAD_FIELDS = {
+    "api_key",
+    "owner_token",
+    "telegram_token",
+    "telegram_allowlist",
+    "telegram_poll_timeout",
+    "dedupe_ttl",
+    "owner_chat_id",
+    "owner_only",
+    "owner_accounts",
+    "owner_key",
+}
 
 
 def _admin_config_payload(

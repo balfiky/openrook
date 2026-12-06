@@ -21,7 +21,9 @@ from runtime.debug.mental_state import (
 )
 from runtime.debug.persona_view import build_persona_view
 from runtime.debug.relationship_view import build_relationship_view
+from runtime.people import answered, owner_only_active, person_for, session_key_for
 from runtime.sessions.manager import SessionManager
+from runtime.unknown_accounts import UnknownAccountsStore
 from runtime.llm.diagnostics import diagnose_llm_error, record_llm_health
 
 log = logging.getLogger(__name__)
@@ -260,8 +262,32 @@ class TelegramChannel:
         chat_type: str = str(chat.get("type") or "").strip().lower()
         text: str = msg["text"]
 
-        # Allowlist
-        if self._allowlist and user_id not in self._allowlist:
+        # Owner-only mode: private chats only, allowlist has no effect,
+        # unknown private senders are dropped and recorded for Settings.
+        config = self._manager.config
+        if owner_only_active(config):
+            is_private = (
+                chat_type == "private" if chat_type else str(chat_id) == user_id
+            )
+            if not is_private:
+                log.debug("Ignoring non-private Telegram chat %s in owner-only mode", chat_id)
+                return
+            if not answered(config, "telegram", user_id):
+                display_name = _telegram_display_name(from_user)
+                data_dir = str(getattr(config, "data_dir", "") or "").strip()
+                if data_dir:
+                    try:
+                        await asyncio.to_thread(
+                            UnknownAccountsStore(data_dir).record,
+                            "telegram",
+                            user_id,
+                            display_name,
+                        )
+                    except Exception:
+                        log.exception("Could not record unknown Telegram account %s", user_id)
+                log.debug("Dropping Telegram message from unlinked account %s in owner-only mode", user_id)
+                return
+        elif self._allowlist and user_id not in self._allowlist:
             log.debug("User %s not in allowlist, ignoring", user_id)
             return
 
@@ -281,7 +307,7 @@ class TelegramChannel:
         self, user_id: str, chat_id: int, text: str,
     ) -> None:
         typing_task = asyncio.create_task(self._typing_loop(chat_id))
-        session_key = f"telegram:{user_id}:{chat_id}"
+        session_key = session_key_for(self._manager.config, "telegram", user_id, str(chat_id))
         try:
             response = await self._manager.handle_message(
                 "telegram", user_id, str(chat_id), text,
@@ -396,7 +422,7 @@ class TelegramChannel:
         await self._client.send_message(chat_id, _telegram_help_text(include_owner=include_owner))
 
     async def _cmd_status(self, user_id: str, chat_id: int) -> None:
-        session_key = f"telegram:{user_id}:{chat_id}"
+        session_key = session_key_for(self._manager.config, "telegram", user_id, str(chat_id))
         session = self._manager.active_sessions.get(session_key)
         if session is None:
             await self._client.send_message(chat_id, "No active session.")
@@ -452,7 +478,7 @@ class TelegramChannel:
     async def _cmd_reset(self, user_id: str, chat_id: int) -> None:
         from interface.routes_study import record_testing_action
 
-        session_key = f"telegram:{user_id}:{chat_id}"
+        session_key = session_key_for(self._manager.config, "telegram", user_id, str(chat_id))
         session = self._manager.active_sessions.get(session_key)
         if session is None:
             await self._client.send_message(chat_id, "No active session to reset.")
@@ -479,8 +505,8 @@ class TelegramChannel:
         """Close the current Telegram chat session and discard hot state."""
         from interface.routes_study import record_testing_action
 
-        session_key = f"telegram:{user_id}:{chat_id}"
-        rel_key = f"telegram:{user_id}"
+        session_key = session_key_for(self._manager.config, "telegram", user_id, str(chat_id))
+        rel_key, _resolved_uid = person_for(self._manager.config, "telegram", user_id)
 
         if session_key in self._manager.active_sessions:
             await self._manager.evict_session(session_key)
@@ -509,7 +535,7 @@ class TelegramChannel:
         await self._client.send_message(chat_id, message)
 
     async def _cmd_debug(self, user_id: str, chat_id: int) -> None:
-        session_key = f"telegram:{user_id}:{chat_id}"
+        session_key = session_key_for(self._manager.config, "telegram", user_id, str(chat_id))
         session = self._manager.active_sessions.get(session_key)
         if session is None:
             await self._client.send_message(
@@ -668,7 +694,8 @@ class TelegramChannel:
         section = parts[1].strip().lower() if len(parts) > 1 else "summary"
         if section not in {"summary", "emotions", "emotion", "perception", "life", "skills", "tools", "memory", "all"}:
             section = "summary"
-        view = build_persona_view(session=session, session_key=f"telegram:{user_id}:{chat_id}")
+        session_key = session_key_for(self._manager.config, "telegram", user_id, str(chat_id))
+        view = build_persona_view(session=session, session_key=session_key)
 
         if section in {"emotions", "emotion"}:
             message = _format_persona_emotions(view)
@@ -693,8 +720,23 @@ class TelegramChannel:
         await self._client.send_message(chat_id, message)
 
     def _active_session(self, user_id: str, chat_id: int):
-        session_key = f"telegram:{user_id}:{chat_id}"
+        session_key = session_key_for(self._manager.config, "telegram", user_id, str(chat_id))
         return self._manager.active_sessions.get(session_key)
+
+
+def _telegram_display_name(from_user: dict) -> str:
+    """Best-effort plain display label from a Telegram ``from`` user object."""
+    first = str(from_user.get("first_name") or "").strip()
+    last = str(from_user.get("last_name") or "").strip()
+    username = str(from_user.get("username") or "").strip()
+    full = " ".join(part for part in (first, last) if part)
+    if full and username:
+        return f"{full} (@{username})"
+    if full:
+        return full
+    if username:
+        return f"@{username}"
+    return ""
 
 
 # What went on inside the character is for the owner, not for whoever is chatting.

@@ -247,7 +247,7 @@ def _admin_persona_payload(manager: SessionManager) -> dict:
     sessions = []
     channel_counts: dict[str, int] = {}
     for session_key, session in sorted(manager.active_sessions.items()):
-        platform_name, user_id, chat_id = _split_session_key(session_key)
+        platform_name, user_id, chat_id = _split_session_key(session_key, getattr(manager, "config", None))
         channel_counts[platform_name] = channel_counts.get(platform_name, 0) + 1
         sessions.append({
             "session_key": session_key,
@@ -268,7 +268,11 @@ def _admin_persona_payload(manager: SessionManager) -> dict:
     }
 
 
-def _split_session_key(session_key: str) -> tuple[str, str, str]:
+def _split_session_key(session_key: str, config: RuntimeConfig | None = None) -> tuple[str, str, str]:
+    if config is not None:
+        from runtime.people import session_label_parts
+
+        return session_label_parts(config, session_key)
     parts = str(session_key or "").split(":", 2)
     if len(parts) == 3:
         return parts[0], parts[1], parts[2]
