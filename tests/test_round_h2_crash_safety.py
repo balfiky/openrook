@@ -5,7 +5,8 @@
   old file whole and no temporary file behind; permission bits are kept, and a new file
   that holds secrets is owner-only.
 * A session whose engine-state or history file is damaged opens from defaults, the file
-  is set aside as ``<name>.corrupt-<unix time>``, and the next message gets a normal turn.
+  is set aside as ``<name>.corrupt-<unix time>-<random>``, and the next message gets a
+  normal turn; a damaged state file takes its history aside with it.
 * An empty or unparseable ``runtime_config.yaml`` stops every start path with an error
   naming the file; a missing one still starts.
 * Every converted writer is exercised through its real caller.
@@ -23,7 +24,10 @@ import os
 from pathlib import Path
 import re
 import stat
+import subprocess
 import sys
+import textwrap
+import threading
 
 from fastapi.testclient import TestClient
 import pytest
@@ -32,21 +36,25 @@ import yaml
 from config import loader as config_loader
 import interface.api as interface_api
 from interface import setup as setup_mod
+from interface import uninstall
 from interface.api import app, set_pipeline, set_session_manager
+from interface.routes_admin_config import _write_admin_state
 from interface.v1 import _purge_hot_session_files
 from runtime import atomic_files
 from runtime import character_archive
 from runtime import genesis_reset
 from runtime.config import ConfigFileDamaged, RuntimeConfig, load_config_for_start
 from runtime.people import pin_console_owner_key
+from runtime.security import is_setup_completed
 from runtime.sessions.manager import SessionManager
 from runtime.sessions.persistence import (
+    delete_conversation_history,
     load_conversation_history,
     load_engine_state,
     save_conversation_history,
     save_engine_state,
 )
-from runtime.skills import import_skill, list_skills, set_skill_enabled
+from runtime.skills import SkillError, _write_registry, import_skill, list_skills, set_skill_enabled, skills_root
 from tests._fakes import VaryingMockLLMBackend
 from tests.support.auth import TEST_OWNER_TOKEN, owner_headers
 
@@ -126,16 +134,16 @@ class TestAtomicWrite:
         assert events.index(file_sync) < events.index(renames[0]) < events.index(folder_sync)
         assert _temporaries(tmp_path) == []
 
-    def test_an_existing_file_keeps_its_permission_bits(self, tmp_path):
+    def test_an_existing_file_keeps_its_permission_bits_unless_it_holds_secrets(self, tmp_path):
         target = tmp_path / "soul.yaml"
         target.write_text("old\n", encoding="utf-8")
         target.chmod(0o640)
         atomic_files.write_text(target, "new\n")
         assert target.read_text(encoding="utf-8") == "new\n" and _mode(target) == 0o640
-        # Marking it secret does not change a file that already exists.
+        # A file that holds secrets is made owner-only, also when it was more open.
         target.chmod(0o644)
         atomic_files.write_text(target, "newer\n", secret=True)
-        assert _mode(target) == 0o644
+        assert _mode(target) == 0o600
 
     def test_a_new_secret_file_is_owner_only_and_a_new_plain_file_follows_the_umask(self, tmp_path):
         previous = os.umask(0o022)
@@ -262,7 +270,7 @@ def _set_aside_copies(path: Path) -> list[Path]:
 def _assert_set_aside(path: Path, content: bytes, caplog) -> None:
     copies = _set_aside_copies(path)
     assert len(copies) == 1
-    assert re.fullmatch(re.escape(path.name) + r"\.corrupt-\d+", copies[0].name)
+    assert re.fullmatch(re.escape(path.name) + r"\.corrupt-\d+-[0-9a-f]+", copies[0].name)
     assert copies[0].read_bytes() == content                       # never deleted, never changed
     assert any(
         record.levelno == logging.WARNING
@@ -688,3 +696,538 @@ def _answers():
         "",        # keep its spontaneity, starting interests and opinions
     ])
     return lambda _prompt: next(answers)
+
+
+# ---------------------------------------------------------------------------
+# Fixes after the independent review
+# ---------------------------------------------------------------------------
+
+REPO = Path(__file__).resolve().parents[1]
+
+
+def _python(code: str, *, cwd: Path, env: dict[str, str] | None = None) -> subprocess.CompletedProcess:
+    """Run ``code`` in a fresh interpreter, as a console script would start."""
+    environment = {key: value for key, value in os.environ.items() if not key.startswith("OPENROOK_")}
+    environment["PYTHONPATH"] = os.pathsep.join(filter(None, [str(REPO), environment.get("PYTHONPATH", "")]))
+    environment.update(env or {})
+    return subprocess.run(
+        [sys.executable, "-c", textwrap.dedent(code)],
+        cwd=cwd, env=environment, capture_output=True, text=True, timeout=300,
+    )
+
+
+class TestConfigReadAtStart:
+    def test_a_damaged_config_in_the_working_folder_reaches_the_refusal_not_the_import(self, tmp_path):
+        (tmp_path / "runtime_config.yaml").write_text("llm_model: local\nowner_token: [abc\n", encoding="utf-8")
+        good = tmp_path / "elsewhere" / "runtime_config.yaml"
+        good.parent.mkdir()
+        RuntimeConfig(data_dir=str(tmp_path / "elsewhere" / "data")).write_yaml(str(good))
+        result = _python(
+            f"""
+            import sys
+            import uvicorn
+            served = []
+            uvicorn.run = lambda *args, **kwargs: served.append(args)
+            import interface.api as api
+            from fastapi.testclient import TestClient
+            from runtime.config import ConfigFileDamaged
+            try:
+                with TestClient(api.app):
+                    print("STARTED")
+            except ConfigFileDamaged as exc:
+                print("REFUSED", exc.path)
+            sys.argv = ["openrook-web", "--config", {str(good)!r}]
+            api.main()
+            print("SERVED" if served else "NOT SERVED")
+            """,
+            cwd=tmp_path,
+            env={"OPENROOK_CONFIG_DIR": str(tmp_path / "identity")},
+        )
+        assert result.returncode == 0, result.stderr[-3000:]
+        assert "REFUSED runtime_config.yaml" in result.stdout and "STARTED" not in result.stdout
+        assert "SERVED" in result.stdout.split() and "NOT SERVED" not in result.stdout
+
+    def test_cors_origins_are_taken_from_the_config_the_app_started_with(self, tmp_path, monkeypatch, isolated_web):
+        path = tmp_path / "runtime_config.yaml"
+        RuntimeConfig(data_dir=str(tmp_path / "data"), cors_origins=["https://allowed.example"]).write_yaml(str(path))
+        monkeypatch.setattr(interface_api, "RUNTIME_CONFIG_PATH", str(path))
+        monkeypatch.setattr(interface_api, "create_llm_backend", lambda _config: VaryingMockLLMBackend(response="Hello."))
+        with TestClient(app) as client:
+            allowed = client.get("/v1/health", headers={"Origin": "https://allowed.example"})
+            other = client.get("/v1/health", headers={"Origin": "https://other.example"})
+        assert allowed.headers.get("access-control-allow-origin") == "https://allowed.example"
+        assert other.headers.get("access-control-allow-origin") is None
+
+    def test_the_config_is_read_as_utf8_whatever_the_locale(self, tmp_path):
+        path = tmp_path / "runtime_config.yaml"
+        path.write_text("llm_model: modèle\n", encoding="utf-8")
+        result = _python(
+            """
+            import locale, sys
+            if sys.flags.utf8_mode or locale.getencoding().lower().replace("-", "") == "utf8":
+                print("SKIP")
+                raise SystemExit(0)
+            from runtime.config import load_config_for_start
+            print("OK" if load_config_for_start(sys.argv[1]).llm_model == "mod\\u00e8le" else "WRONG")
+            """.replace("sys.argv[1]", repr(str(path))),
+            cwd=tmp_path,
+            env={"LC_ALL": "C", "LANG": "C", "PYTHONUTF8": "0", "PYTHONCOERCECLOCALE": "0"},
+        )
+        if result.stdout.strip() == "SKIP":
+            pytest.skip("this interpreter reads files as UTF-8 under every locale")
+        assert result.returncode == 0, result.stderr[-3000:]
+        assert result.stdout.strip() == "OK"
+
+    def test_uninstall_refuses_a_damaged_config_and_removes_nothing(self, tmp_path, monkeypatch, capsys):
+        monkeypatch.chdir(tmp_path)
+        kept = tmp_path / "data" / "shared" / "life_history.db"
+        kept.parent.mkdir(parents=True)
+        kept.write_bytes(b"a life")
+        config = tmp_path / "custom" / "openrook.yaml"
+        config.parent.mkdir()
+        config.write_text("# OpenRook settings\n", encoding="utf-8")   # cut off after its header comment
+        with pytest.raises(SystemExit) as caught:
+            uninstall.main(["--config", str(config), "--yes"])
+        assert caught.value.code not in (0, None)
+        assert str(config) in capsys.readouterr().err
+        assert kept.read_bytes() == b"a life" and config.read_text(encoding="utf-8") == "# OpenRook settings\n"
+
+
+class TestStateWithoutItsHistory:
+    def test_a_damaged_state_takes_its_history_aside_and_no_legacy_state_is_loaded(self, tmp_path, caplog):
+        config = RuntimeConfig(data_dir=str(tmp_path / "data"))
+        state_path = Path(config.session_state_path(SESSION_KEY))
+        history_path = Path(config.session_history_path(SESSION_KEY))
+        legacy_path = Path(config.user_state_path("console:user"))
+
+        async def talk():
+            manager = SessionManager(config, backend_factory=_mock_factory)
+            try:
+                await manager.handle_message("console", "user", "direct", "remember the blue notebook")
+            finally:
+                await manager.shutdown()
+
+        asyncio.run(talk())
+        saved = load_engine_state(str(state_path))
+        history_bytes = history_path.read_bytes()
+        assert load_conversation_history(str(history_path))
+        save_engine_state(str(legacy_path), saved["modulator_snapshot"], extra_state={"turn_index": 7})
+        legacy_bytes = legacy_path.read_bytes()
+        state_path.write_bytes(b'{"modulator_snapshot": {"arousal"')
+
+        async def reopen():
+            manager = SessionManager(config, backend_factory=_mock_factory)
+            try:
+                with caplog.at_level(logging.WARNING):
+                    opened = await manager.ensure_session("console", "user", "direct")
+                assert opened.pipeline.export_conversation_history() == []
+                assert opened.turn_index == 0
+            finally:
+                await manager.shutdown()
+
+        asyncio.run(reopen())
+        copies = _set_aside_copies(history_path)
+        assert len(copies) == 1 and copies[0].read_bytes() == history_bytes
+        assert legacy_path.read_bytes() == legacy_bytes                 # left where it was, not loaded
+
+
+class TestResearchModeAsBefore:
+    def test_a_damaged_session_state_fails_the_study_and_stays_put(self, tmp_path):
+        config = RuntimeConfig(data_dir=str(tmp_path / "data"), research_mode=True)
+        state_path = Path(config.session_state_path(SESSION_KEY))
+        state_path.parent.mkdir(parents=True)
+        state_path.write_bytes(b"")
+
+        async def run():
+            manager = SessionManager(config, backend_factory=_mock_factory)
+            try:
+                with pytest.raises(ValueError):
+                    await manager.ensure_session("console", "user", "direct")
+            finally:
+                await manager.shutdown()
+
+        asyncio.run(run())
+        assert state_path.read_bytes() == b"" and _set_aside_copies(state_path) == []
+
+    def test_a_damaged_history_is_left_where_it_is(self, tmp_path):
+        config = RuntimeConfig(data_dir=str(tmp_path / "data"), research_mode=True)
+        history_path = Path(config.session_history_path(SESSION_KEY))
+        history_path.parent.mkdir(parents=True)
+        history_path.write_bytes(b"{")
+
+        async def run():
+            manager = SessionManager(config, backend_factory=_mock_factory)
+            try:
+                opened = await manager.ensure_session("console", "user", "direct")
+                assert opened.pipeline.export_conversation_history() == []
+            finally:
+                await manager.shutdown()
+
+        asyncio.run(run())
+        assert _set_aside_copies(history_path) == []
+
+    def test_a_damaged_skill_registry_fails_and_stays_put(self, tmp_path):
+        config = RuntimeConfig(data_dir=str(tmp_path / "data"), research_mode=True)
+        registry = tmp_path / "data" / "skills" / "registry.json"
+        registry.parent.mkdir(parents=True)
+        registry.write_bytes(b"{")
+        with pytest.raises(SkillError):
+            list_skills(config)
+        assert registry.read_bytes() == b"{" and _set_aside_copies(registry) == []
+
+
+class TestPermissionsAndLinks:
+    def test_a_secret_file_is_made_owner_only_even_when_it_was_more_open(self, tmp_path):
+        config = RuntimeConfig(data_dir=str(tmp_path / "data"))
+        state = tmp_path / "data" / "admin_state.json"
+        state.parent.mkdir()
+        state.write_text("{}", encoding="utf-8")
+        state.chmod(0o644)                                              # written before Round H2
+        _write_admin_state(config, setup_completed=True)
+        assert _mode(state) == 0o600
+
+    def test_the_config_put_back_after_a_failed_setup_is_owner_only(self, tmp_path, monkeypatch):
+        path = tmp_path / "runtime_config.yaml"
+        RuntimeConfig(data_dir=str(tmp_path / "data"), owner_token="kept").write_yaml(str(path))
+        path.chmod(0o644)                                               # opened up by hand
+        previous = path.read_bytes()
+
+        def fail(*_args, **_kwargs):
+            raise OSError(errno.EIO, "simulated failure")
+
+        monkeypatch.setattr(RuntimeConfig, "write_yaml", fail)
+        with pytest.raises(OSError):
+            setup_mod._run_terminal_setup(
+                config_path=path, data_dir="data", force=False,
+                input_fn=_answers(), output_fn=lambda _line: None,
+                environ={"OPENROOK_CONFIG_DIR": str(tmp_path / "identity")},
+            )
+        assert path.read_bytes() == previous and _mode(path) == 0o600
+
+    @pytest.mark.skipif(hasattr(os, "geteuid") and os.geteuid() == 0, reason="root may write any file")
+    def test_a_link_a_session_writer_replaces_is_never_followed(self, tmp_path):
+        outside = tmp_path / "outside"
+        outside.mkdir()
+        read_only = outside / "read_only.json"
+        read_only.write_text("{}", encoding="utf-8")
+        read_only.chmod(0o444)
+        wide_open = outside / "wide_open.json"
+        wide_open.write_text("{}", encoding="utf-8")
+        wide_open.chmod(0o666)
+        sessions = tmp_path / "data" / "console_user" / "sessions"
+        sessions.mkdir(parents=True)
+        state = sessions / "direct.json"
+        state.symlink_to(read_only)
+        history = sessions / "direct.history.json"
+        history.symlink_to(wide_open)
+        previous = os.umask(0o022)
+        try:
+            save_engine_state(str(state), {"arousal": 0.5})
+            save_conversation_history(str(history), [{"role": "user", "content": "hi"}])
+        finally:
+            os.umask(previous)
+        assert not state.is_symlink() and _mode(state) == 0o644
+        assert not history.is_symlink() and _mode(history) == 0o644
+        assert read_only.read_text(encoding="utf-8") == "{}" and wide_open.read_text(encoding="utf-8") == "{}"
+        assert _mode(read_only) == 0o444 and _mode(wide_open) == 0o666
+
+    def test_admin_state_never_follows_a_link_out_of_the_data_folder(self, tmp_path):
+        config = RuntimeConfig(data_dir=str(tmp_path / "data"))
+        outside = tmp_path / "elsewhere.json"
+        outside.write_text('{"kept": true}', encoding="utf-8")
+        link = tmp_path / "data" / "admin_state.json"
+        link.parent.mkdir()
+        link.symlink_to(outside)
+        for write in (lambda: _write_admin_state(config, setup_completed=True),
+                      lambda: setup_mod._mark_setup_complete(config)):
+            with pytest.raises(OSError) as caught:
+                write()
+            assert str(link) in str(caught.value) and "data folder" in str(caught.value)
+            assert outside.read_text(encoding="utf-8") == '{"kept": true}' and link.is_symlink()
+        # A link that stays inside the data folder is written through, as before.
+        link.unlink()
+        inside = tmp_path / "data" / "state" / "admin.json"
+        inside.parent.mkdir()
+        inside.write_text("{}", encoding="utf-8")
+        link.symlink_to(inside)
+        _write_admin_state(config, setup_completed=True)
+        assert link.is_symlink() and json.loads(inside.read_text(encoding="utf-8"))["setup_completed"] is True
+
+    def test_restore_refuses_a_staging_file_that_is_a_link(self, tmp_path):
+        data, soul, manifest = _archived_character(tmp_path)
+        outside = tmp_path / "outside.yaml"
+        outside.write_text("untouched\n", encoding="utf-8")
+        staged = soul.with_name(soul.name + ".restore.tmp")
+        staged.symlink_to(outside)
+        with pytest.raises(character_archive.ArchiveError) as caught:
+            character_archive.restore_archive(str(data), manifest["id"], soul_file_in_use=soul, soul_write_path=soul)
+        assert caught.value.status == 409 and str(staged) in str(caught.value)
+        assert outside.read_text(encoding="utf-8") == "untouched\n"
+        assert (data / "shared" / "life_history.db").read_bytes() == b"second"
+        assert yaml.safe_load(soul.read_text(encoding="utf-8"))["soul"]["name"] == "Second"
+
+
+def _archived_character(tmp_path: Path) -> tuple[Path, Path, dict]:
+    """A character archived as "First" and a second one living now."""
+    data = tmp_path / "data"
+    (data / "shared").mkdir(parents=True)
+    (data / "shared" / "life_history.db").write_bytes(b"first")
+    soul = tmp_path / "soul.yaml"
+    soul.write_text(yaml.safe_dump({"soul": {"name": "First"}}), encoding="utf-8")
+    manifest = character_archive.archive_current(str(data), soul_file=soul, reason="test")
+    soul.write_text(yaml.safe_dump({"soul": {"name": "Second"}}), encoding="utf-8")
+    (data / "shared").mkdir()
+    (data / "shared" / "life_history.db").write_bytes(b"second")
+    return data, soul, manifest
+
+
+DAMAGED_SOULS = {
+    "empty": "",
+    "comments_only": "# The personality\n",
+    "cut_off": "soul:\n  name: [Wren\n",
+    "cut_after_its_first_line": "soul:\n",
+    "not_a_personality": "- a\n- list\n",
+}
+
+
+class TestDamagedSoulFile:
+    @pytest.fixture
+    def soul_and_config(self, tmp_path, monkeypatch, isolated_web):
+        soul = tmp_path / "identity" / "soul.yaml"
+        soul.parent.mkdir()
+        path = tmp_path / "runtime_config.yaml"
+        RuntimeConfig(data_dir=str(tmp_path / "data"), llm_model="local", owner_token=TEST_OWNER_TOKEN).write_yaml(
+            str(path)
+        )
+        return soul, path
+
+    @pytest.mark.parametrize("content", list(DAMAGED_SOULS.values()), ids=list(DAMAGED_SOULS))
+    def test_every_start_refuses_and_names_the_soul_file(self, soul_and_config, monkeypatch, capsys, content):
+        import main as console_main
+        import uvicorn
+
+        soul, path = soul_and_config
+        soul.write_text(content, encoding="utf-8")
+        monkeypatch.setattr(sys, "argv", ["openrook", "--config", str(path)])
+        monkeypatch.setattr(console_main, "OpenRookApp", lambda _config: pytest.fail("must not start"))
+        with pytest.raises(SystemExit) as caught:
+            console_main.main()
+        assert str(soul) in str(caught.value.code) and "restore" in str(caught.value.code).lower()
+
+        monkeypatch.setattr(sys, "argv", ["openrook-web", "--config", str(path)])
+        monkeypatch.setattr(uvicorn, "run", lambda *_a, **_k: pytest.fail("must not serve"))
+        with pytest.raises(SystemExit) as caught:
+            interface_api.main()
+        assert caught.value.code == 2 and str(soul) in capsys.readouterr().err
+
+        monkeypatch.setattr(interface_api, "RUNTIME_CONFIG_PATH", str(path))
+        with pytest.raises(ConfigFileDamaged) as refused:
+            with TestClient(app):
+                pass
+        assert str(soul) in str(refused.value)
+        assert soul.read_text(encoding="utf-8") == content            # left for the owner to recover
+
+    @pytest.mark.parametrize("content", list(DAMAGED_SOULS.values()), ids=list(DAMAGED_SOULS))
+    def test_it_never_becomes_a_placeholder_personality(self, soul_and_config, content):
+        soul, _path = soul_and_config
+        soul.write_text(content, encoding="utf-8")
+        config_loader.reset_config()
+        with pytest.raises(ConfigFileDamaged):
+            config_loader.load_config(soul.parent)
+
+
+class TestUndecodableJson:
+    def test_history_route_reads_an_undecodable_history_as_damaged(self, served):
+        client, path, _data_dir = served
+        config = RuntimeConfig.from_yaml(str(path))
+        history = Path(config.session_history_path(interface_api._session_key("u1", "c1", config=config)))
+        history.parent.mkdir(parents=True)
+        history.write_bytes(b"\xff\xfe\xfa not text")
+        response = client.get("/session/history", params={"user_id": "u1", "chat_id": "c1"})
+        assert response.status_code == 200 and response.json() == {"history": []}
+        assert history.read_bytes() == b"\xff\xfe\xfa not text"           # a reader leaves it where it is
+
+    def test_admin_state_reads_undecodable_bytes_as_damaged(self, served):
+        client, path, data_dir = served
+        (data_dir).mkdir(exist_ok=True)
+        (data_dir / "admin_state.json").write_bytes(b"\xff\xfe\xfa")
+        config = RuntimeConfig.from_yaml(str(path))
+        assert is_setup_completed(str(data_dir)) is False
+        assert interface_api._read_admin_state(config) == {}
+        assert client.get("/admin/config").status_code == 200
+
+
+class TestSetAsideRaces:
+    def test_a_file_another_writer_just_replaced_is_never_moved(self, tmp_path, monkeypatch):
+        config = RuntimeConfig(data_dir=str(tmp_path / "data"))
+        root = skills_root(config)
+        registry = root / "registry.json"
+        root.mkdir(parents=True)
+        registry.write_bytes(b"{")
+        good = {"version": 1, "skills": [{"id": "kept", "name": "kept"}]}
+        landed = threading.Event()
+        writer = threading.Thread(target=lambda: (_write_registry(root, good), landed.set()))
+        real_rename = os.rename
+
+        def rename(source, target, *args, **kwargs):
+            if os.fspath(source) == str(registry) and not writer.is_alive() and not landed.is_set():
+                writer.start()
+                landed.wait(2.0)                                       # the other writer lands now, if it can
+            return real_rename(source, target, *args, **kwargs)
+
+        monkeypatch.setattr(os, "rename", rename)
+        list_skills(config)
+        writer.join(10)
+        assert json.loads(registry.read_text(encoding="utf-8"))["skills"][0]["id"] == "kept"
+        copies = _set_aside_copies(registry)
+        assert len(copies) == 1 and copies[0].read_bytes() == b"{"
+
+    def test_two_set_asides_in_the_same_second_keep_both_copies(self, tmp_path, monkeypatch):
+        path = tmp_path / "registry.json"
+        path.write_bytes(b"first")
+        monkeypatch.setattr(atomic_files.time, "time", lambda: 1_700_000_000.0)
+        ready = {"a": threading.Event(), "b": threading.Event()}
+        go = {"a": threading.Event(), "b": threading.Event()}
+        order: list[str] = []
+        real_rename = os.rename
+
+        def rename(source, target, *args, **kwargs):
+            if os.fspath(source) != str(path):
+                return real_rename(source, target, *args, **kwargs)
+            caller = "a" if not order else "b"
+            order.append(caller)
+            ready[caller].set()
+            go[caller].wait(10)
+            result = real_rename(source, target, *args, **kwargs)
+            if caller == "a":
+                path.write_bytes(b"second")         # a second damaged file lands right after
+            return result
+
+        monkeypatch.setattr(os, "rename", rename)
+        first = threading.Thread(target=atomic_files.set_aside, args=(path,))
+        second = threading.Thread(target=atomic_files.set_aside, args=(path,))
+        first.start()
+        assert ready["a"].wait(10)
+        second.start()
+        ready["b"].wait(1.0)                       # it may be about to rename too, under the same name
+        go["a"].set()
+        first.join(10)
+        go["b"].set()
+        second.join(10)
+        copies = sorted(tmp_path.glob("registry.json.corrupt-*"))
+        assert sorted(copy.read_bytes() for copy in copies) == [b"first", b"second"]
+        assert all(re.fullmatch(r"registry\.json\.corrupt-1700000000-[0-9a-f]+", copy.name) for copy in copies)
+
+
+def _fsynced(events: list[tuple], path: Path, kind: str) -> bool:
+    return ("fsync", kind, *_identity(path)) in events
+
+
+class TestDurableCopies:
+    def test_restore_forces_the_copied_files_and_their_folders_to_disk(self, tmp_path, events):
+        data, soul, manifest = _archived_character(tmp_path)
+        events.clear()
+        character_archive.restore_archive(str(data), manifest["id"], soul_file_in_use=soul, soul_write_path=soul)
+        restored = data / "shared" / "life_history.db"
+        assert restored.read_bytes() == b"first"
+        assert _fsynced(events, restored, "file") and _fsynced(events, restored.parent, "folder")
+        assert _fsynced(events, data, "folder")
+
+    def test_restore_forces_the_own_folder_to_disk(self, tmp_path, events):
+        data = tmp_path / "data"
+        (data / "shared").mkdir(parents=True)
+        (data / "shared" / "life_history.db").write_bytes(b"first")
+        workspace = tmp_path / "workspace"
+        note = workspace / "own" / "notes" / "note.txt"
+        note.parent.mkdir(parents=True)
+        note.write_text("mine", encoding="utf-8")
+        manifest = character_archive.archive_current(str(data), soul_file=None, reason="test", workspace=workspace)
+        events.clear()
+        character_archive.restore_archive(str(data), manifest["id"], soul_file_in_use=None,
+                                          soul_write_path=tmp_path / "soul.yaml", workspace=workspace)
+        assert note.read_text(encoding="utf-8") == "mine"
+        assert _fsynced(events, note, "file") and _fsynced(events, note.parent, "folder")
+        assert _fsynced(events, workspace / "own", "folder") and _fsynced(events, workspace, "folder")
+
+    def test_a_skill_folder_import_forces_its_files_to_disk(self, tmp_path, events):
+        source = tmp_path / "source"
+        (source / "scripts").mkdir(parents=True)
+        (source / "SKILL.md").write_text("---\nname: tidy-notes\ndescription: Keep notes tidy.\n---\n\nSort.\n",
+                                         encoding="utf-8")
+        (source / "scripts" / "sort.sh").write_text("sort\n", encoding="utf-8")
+        config = RuntimeConfig(data_dir=str(tmp_path / "data"))
+        skill_id = import_skill(config, source_path=str(source))["id"]
+        dest = skills_root(config) / skill_id
+        assert _fsynced(events, dest / "SKILL.md", "file") and _fsynced(events, dest / "scripts" / "sort.sh", "file")
+        assert _fsynced(events, dest / "scripts", "folder") and _fsynced(events, dest, "folder")
+        assert _fsynced(events, skills_root(config), "folder")
+
+    def test_deleting_a_conversation_history_forces_its_folder_to_disk(self, tmp_path, events):
+        history = tmp_path / "sessions" / "direct.history.json"
+        save_conversation_history(str(history), [{"role": "user", "content": "hi"}])
+        events.clear()
+        delete_conversation_history(str(history))
+        assert not history.exists() and _fsynced(events, history.parent, "folder")
+
+
+class TestLeftoversAndFolderSyncErrors:
+    def test_replace_file_removes_the_staged_file_when_it_fails(self, tmp_path, monkeypatch):
+        staged = tmp_path / "soul.yaml.restore.tmp"
+        staged.write_text("new\n", encoding="utf-8")
+        target = tmp_path / "soul.yaml"
+        target.write_text("old\n", encoding="utf-8")
+
+        def fail(*_args, **_kwargs):
+            raise OSError(errno.EIO, "simulated failure")
+
+        monkeypatch.setattr(os, "replace", fail)
+        with pytest.raises(OSError):
+            atomic_files.replace_file(staged, target)
+        assert not staged.exists() and target.read_text(encoding="utf-8") == "old\n"
+
+    @pytest.mark.parametrize("failure", [OSError(errno.EIO, "simulated failure"), KeyboardInterrupt()])
+    def test_archive_leaves_no_folder_when_it_fails_before_moving(self, tmp_path, monkeypatch, failure):
+        data = tmp_path / "data"
+        (data / "shared").mkdir(parents=True)
+        (data / "shared" / "life_history.db").write_bytes(b"life")
+        soul = tmp_path / "soul.yaml"
+        soul.write_text("soul:\n  name: First\n", encoding="utf-8")
+
+        def fail(*_args, **_kwargs):
+            raise failure
+
+        monkeypatch.setattr(character_archive, "_write_json", fail)
+        with pytest.raises(type(failure)):
+            character_archive.archive_current(str(data), soul_file=soul, reason="test")
+        assert list(character_archive.archive_root(str(data)).iterdir()) == []
+        assert (data / "shared" / "life_history.db").read_bytes() == b"life"
+
+    def test_an_io_error_syncing_the_folder_is_logged_and_raised(self, tmp_path, monkeypatch, caplog):
+        real_fsync = os.fsync
+
+        def fsync(descriptor):
+            if stat.S_ISDIR(os.fstat(descriptor).st_mode):
+                raise OSError(errno.EIO, "Input/output error")
+            return real_fsync(descriptor)
+
+        monkeypatch.setattr(os, "fsync", fsync)
+        with caplog.at_level(logging.ERROR), pytest.raises(OSError) as caught:
+            atomic_files.write_text(tmp_path / "state.json", "{}")
+        assert caught.value.errno == errno.EIO
+        assert any(record.levelno == logging.ERROR and str(tmp_path) in record.getMessage()
+                   for record in caplog.records)
+
+    def test_too_many_open_files_for_the_folder_sync_is_logged(self, tmp_path, monkeypatch, caplog):
+        real_open = os.open
+
+        def open_(path, flags, *args, **kwargs):
+            if flags & getattr(os, "O_DIRECTORY", 0) and os.fspath(path) == str(tmp_path):
+                raise OSError(errno.EMFILE, "Too many open files")
+            return real_open(path, flags, *args, **kwargs)
+
+        monkeypatch.setattr(os, "open", open_)
+        with caplog.at_level(logging.WARNING):
+            atomic_files.write_text(tmp_path / "state.json", "{}")
+        assert (tmp_path / "state.json").read_text(encoding="utf-8") == "{}"
+        assert any(record.levelno >= logging.WARNING and str(tmp_path) in record.getMessage()
+                   for record in caplog.records)

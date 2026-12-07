@@ -18,7 +18,7 @@ from typing import Mapping
 from core.clock import datetime
 from datetime import timezone
 
-from config.loader import get_config
+from config.loader import get_config, settings_config
 from core.tool_failures import is_operational_unresolved_item
 from core.types import (
     BaselineShift,
@@ -86,7 +86,7 @@ def _load_constants(config: object | None = None) -> EngineConstants:
     )
 
 
-_CONSTANTS = _load_constants()
+_CONSTANTS = _load_constants(settings_config())
 
 # Named module-level aliases preserved for existing importers (pipeline, tests).
 DEFAULT_HALF_LIVES = _CONSTANTS.half_lives

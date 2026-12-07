@@ -12,7 +12,7 @@ from __future__ import annotations
 import sqlite3
 from core.clock import clock as time
 
-from config.loader import get_config
+from config.loader import get_config, settings_config
 from core.schema import ensure_schema_version
 from core.types import BaselineShift, PersonProfile
 from core.profiles.base import Observation, ProfileStore
@@ -21,7 +21,7 @@ from core.profiles.base import Observation, ProfileStore
 # Config-driven constants (loaded from config/profiles_schema.yaml)
 # ---------------------------------------------------------------------------
 
-_cfg = get_config().person
+_cfg = settings_config().person
 TRUST_POSITIVE_DELTA = _cfg.trust_positive_delta
 TRUST_NEGATIVE_DELTA = _cfg.trust_negative_delta
 PRIMACY_INTERACTION_THRESHOLD = _cfg.primacy_interaction_threshold

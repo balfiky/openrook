@@ -233,25 +233,29 @@ def archive_current(
         archive_id = _new_id(root, name)
         folder = root / archive_id
         folder.mkdir()
-        payload = folder / "data"
-        payload.mkdir()
-        soul_copied = False
-        if soul_file and Path(soul_file).is_file():
-            shutil.copy2(soul_file, folder / SOUL_COPY)
-            atomic_files.fsync_file(folder / SOUL_COPY)
-            soul_copied = True
-        manifest: dict[str, Any] = {
-            "id": archive_id,
-            "name": name,
-            "reason": reason,
-            "created_at": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
-            "entries": [item.name for item in entries],
-            "own_workspace": WORKSPACE_OWN_COPY if move_own else None,
-            "soul_file": SOUL_COPY if soul_copied else None,
-            "complete": False,
-            "restored_at": [],
-        }
-        _write_json(folder / MANIFEST, manifest)
+        try:
+            payload = folder / "data"
+            payload.mkdir()
+            soul_copied = False
+            if soul_file and Path(soul_file).is_file():
+                shutil.copy2(soul_file, folder / SOUL_COPY)
+                atomic_files.fsync_file(folder / SOUL_COPY)
+                soul_copied = True
+            manifest: dict[str, Any] = {
+                "id": archive_id,
+                "name": name,
+                "reason": reason,
+                "created_at": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
+                "entries": [item.name for item in entries],
+                "own_workspace": WORKSPACE_OWN_COPY if move_own else None,
+                "soul_file": SOUL_COPY if soul_copied else None,
+                "complete": False,
+                "restored_at": [],
+            }
+            _write_json(folder / MANIFEST, manifest)
+        except BaseException:
+            shutil.rmtree(folder, ignore_errors=True)  # only the folder this call made; nothing was moved yet
+            raise
         moved: list[Path] = []
         moved_own = False
         try:
@@ -436,6 +440,14 @@ def restore_archive(
         staging = root / f".restore-{archive_id}.tmp"
         soul_staged = soul_target.with_name(soul_target.name + ".restore.tmp")
         own_staged = own_target.parent / f".restore-own-{archive_id}.tmp" if own_copy is not None else None
+        # A staging path is this restore's own; a symbolic link there would take the copy
+        # somewhere else (out of the data folder), so it is refused, never followed.
+        for staged_path in (staging, own_staged, soul_staged if soul_copy is not None else None):
+            if staged_path is not None and staged_path.is_symlink():
+                raise ArchiveError(
+                    f"Cannot restore while {staged_path} is a symbolic link; remove it and try again.",
+                    409,
+                )
         shutil.rmtree(staging, ignore_errors=True)
         if own_staged is not None:
             shutil.rmtree(own_staged, ignore_errors=True)
@@ -443,11 +455,15 @@ def restore_archive(
             staging.mkdir()
             for name in names:
                 _copy_entry(payload / name, staging / name)
+            # The copies are forced to disk before anything live is moved.
+            atomic_files.fsync_tree(staging)
             if own_copy is not None and own_staged is not None:
                 own_target.parent.mkdir(parents=True, exist_ok=True)
                 shutil.copytree(own_copy, own_staged, symlinks=True)
+                atomic_files.fsync_tree(own_staged)
             if soul_copy is not None:
                 soul_target.parent.mkdir(parents=True, exist_ok=True)
+                soul_staged.unlink(missing_ok=True)
                 shutil.copy2(soul_copy, soul_staged)
         except Exception:
             shutil.rmtree(staging, ignore_errors=True)
@@ -477,6 +493,10 @@ def restore_archive(
                 placed_own = True
             if soul_staged.exists():
                 atomic_files.replace_file(soul_staged, soul_target)
+            # The renames into the live folders are forced to disk too.
+            atomic_files.fsync_directory(root)
+            if placed_own:
+                atomic_files.fsync_directory(own_target.parent)
         except Exception:
             if placed_own and own_staged is not None:
                 _rename(own_target, own_staged)

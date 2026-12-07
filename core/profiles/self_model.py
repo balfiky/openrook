@@ -10,7 +10,7 @@ No LLM calls. Database reads + math.
 
 from __future__ import annotations
 
-from config.loader import get_config
+from config.loader import get_config, settings_config
 from core.types import SelfProfile
 from core.profiles.base import Observation, ProfileStore
 
@@ -18,7 +18,7 @@ from core.profiles.base import Observation, ProfileStore
 # Config-driven constants (loaded from config/profiles_schema.yaml)
 # ---------------------------------------------------------------------------
 
-_cfg = get_config().self_model
+_cfg = settings_config().self_model
 SELF_ENTITY_ID = _cfg.entity_id
 STRENGTH_THRESHOLD = _cfg.strength_threshold
 FLAW_THRESHOLD = _cfg.flaw_threshold

@@ -847,7 +847,7 @@ def _mark_setup_complete(config: RuntimeConfig) -> None:
         "completed_at": now,
         "last_config_save_at": now,
     }
-    atomic_files.write_json(path, data, secret=True, indent=2, sort_keys=True)
+    atomic_files.write_json(path, data, secret=True, inside=path.parent, indent=2, sort_keys=True)
 
 
 def _browser_url(host: str, port: int) -> str:

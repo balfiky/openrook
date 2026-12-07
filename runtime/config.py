@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import math
 import os
+from collections.abc import Mapping
 from dataclasses import dataclass, field, fields as dc_fields
 
 
@@ -394,7 +395,7 @@ class RuntimeConfig:
 
         if not os.path.exists(path):
             return cls()
-        with open(path) as f:
+        with open(path, encoding="utf-8") as f:
             data = yaml.safe_load(f) or {}
         # Convert list → set for allowlist
         al = data.pop("telegram_allowlist", None)
@@ -553,36 +554,90 @@ class ConfigFileDamaged(RuntimeError):
         )
 
 
+class SoulFileDamaged(ConfigFileDamaged):
+    """The personality file (soul.yaml) exists but is empty or does not parse (Round H2)."""
+
+    def __init__(self, path: str, problem: str) -> None:
+        self.path = path
+        self.problem = problem
+        name = os.path.basename(path) or path
+        RuntimeError.__init__(
+            self,
+            f"The personality file {path} exists but {problem}. OpenRook will not start with an "
+            "empty or stand-in personality in its place. To recover, restore the file from your "
+            "own copy (an archived character keeps its personality file as soul.yaml in its "
+            "folder under archives/ in the data folder), or move it away (for example rename it "
+            f"to {name}.broken) and run openrook-setup to write a new one; if a character has "
+            "lived, setup asks before archiving it and starting a new one.",
+        )
+
+
+def _read_yaml_mapping(path: str, damaged: type[ConfigFileDamaged], not_a_mapping: str) -> dict:
+    """Read a YAML file as UTF-8 that must hold a mapping; anything else raises ``damaged``.
+
+    An empty file and one that holds only comments or blank lines are refused alike: a
+    file cut off after its header comment looks exactly like that.
+    """
+    import yaml
+
+    try:
+        with open(path, encoding="utf-8") as f:
+            data = yaml.safe_load(f)
+    except UnicodeDecodeError:
+        raise damaged(path, "is not readable text") from None
+    except yaml.YAMLError as exc:
+        detail = " ".join(str(exc).split())[:200]
+        raise damaged(path, f"does not parse as YAML ({detail})") from None
+    if data is None:
+        raise damaged(path, "is empty or holds only comments")
+    if not isinstance(data, dict):
+        raise damaged(path, not_a_mapping)
+    return data
+
+
 def check_config_file(path: str) -> None:
     """Refuse a configuration file that exists but is empty or does not parse.
 
     A missing file is not checked (setup creates it). A file that cannot be opened
     raises its ``OSError`` as before.
     """
-    import yaml
-
     if not os.path.exists(path):
         return
-    try:
-        # Read as from_yaml reads it.
-        with open(path) as f:
-            data = yaml.safe_load(f)
-    except UnicodeDecodeError:
-        raise ConfigFileDamaged(path, "is not readable text") from None
-    except yaml.YAMLError as exc:
-        detail = " ".join(str(exc).split())[:200]
-        raise ConfigFileDamaged(path, f"does not parse as YAML ({detail})") from None
-    if data is None:
-        raise ConfigFileDamaged(path, "is empty")
-    if not isinstance(data, dict):
-        raise ConfigFileDamaged(path, "does not hold settings")
+    _read_yaml_mapping(path, ConfigFileDamaged, "does not hold settings")
+
+
+def read_soul_file(path: str) -> dict:
+    """The personality file's content; one that is empty or does not parse raises :class:`SoulFileDamaged`.
+
+    It is never read as an empty personality. A file whose ``soul`` entry is not a
+    mapping (cut off right after ``soul:``) is damaged too.
+    """
+    data = _read_yaml_mapping(path, SoulFileDamaged, "does not hold a personality")
+    if "soul" in data and not isinstance(data["soul"], dict):
+        raise SoulFileDamaged(path, "does not hold a personality")
+    return data
+
+
+def check_soul_file(runtime_config_path: str, *, environ: Mapping[str, str] | None = None) -> None:
+    """Refuse a personality file that exists but is empty or does not parse.
+
+    The file is the one the configuration at ``runtime_config_path`` selects (checked
+    first). A missing file is not checked.
+    """
+    from config.loader import resolve_soul_path
+
+    check_config_file(runtime_config_path)
+    path = resolve_soul_path(runtime_config_path, environ=environ)
+    if path.exists():
+        read_soul_file(str(path))
 
 
 def load_config_for_start(path: str) -> RuntimeConfig:
-    """Load the configuration when the app or terminal setup starts.
+    """Load the configuration when the app, terminal setup or uninstall starts.
 
     Raises :class:`ConfigFileDamaged` for a file that exists but is empty or does not
-    parse, instead of falling back to defaults; a missing file loads as before.
+    parse, instead of falling back to defaults; a missing file loads as before. The
+    app's own starts also check the personality file (:func:`check_soul_file`).
     """
     check_config_file(path)
     return RuntimeConfig.from_yaml(path)

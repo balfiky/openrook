@@ -7,10 +7,11 @@ from config.environment import project_env
 import argparse
 import os
 import shutil
+import sys
 from dataclasses import dataclass
 from pathlib import Path
 
-from runtime.config import RuntimeConfig
+from runtime.config import ConfigFileDamaged, load_config_for_start
 
 
 @dataclass(frozen=True)
@@ -85,7 +86,10 @@ def build_uninstall_plan(
 ) -> UninstallPlan:
     env = environ if environ is not None else os.environ
     config_path = config_path.expanduser().resolve()
-    config = RuntimeConfig.from_yaml(str(config_path))
+    # A configuration file that exists but is empty or does not parse names no data
+    # folder: refuse (ConfigFileDamaged) instead of reading it as defaults, which
+    # would point at ./data (Round H2).
+    config = load_config_for_start(str(config_path))
     data_dir = _resolve_runtime_path(config.data_dir)
     workspace = _resolve_runtime_path(config.resolved_tools_workspace)
 
@@ -179,13 +183,22 @@ def _confirm() -> bool:
 
 def main(argv: list[str] | None = None) -> None:
     args = _parse_args(argv)
-    plan = build_uninstall_plan(
-        config_path=Path(args.config),
-        keep_config=args.keep_config,
-        keep_data=args.keep_data,
-        remove_external_workspace=args.remove_external_workspace,
-        remove_identity=args.remove_identity,
-    )
+    try:
+        plan = build_uninstall_plan(
+            config_path=Path(args.config),
+            keep_config=args.keep_config,
+            keep_data=args.keep_data,
+            remove_external_workspace=args.remove_external_workspace,
+            remove_identity=args.remove_identity,
+        )
+    except ConfigFileDamaged as exc:
+        print(
+            f"The configuration file {exc.path} exists but {exc.problem}, so the data folder it "
+            "names is not known. Nothing was removed. Restore the file from your own copy, or "
+            "remove the data folder and the file yourself.",
+            file=sys.stderr,
+        )
+        raise SystemExit(1) from None
     print(_format_plan(plan))
     if args.dry_run:
         print("Dry run only. Nothing removed.")

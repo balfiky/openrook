@@ -57,7 +57,7 @@ def is_setup_completed(data_dir: str) -> bool:
     try:
         with open(path, encoding="utf-8") as f:
             data = json.load(f)
-    except (FileNotFoundError, json.JSONDecodeError, OSError):
+    except (OSError, ValueError):  # missing, unreadable, not JSON or not text (Round H2)
         return False
     return bool(isinstance(data, dict) and data.get("setup_completed"))
 

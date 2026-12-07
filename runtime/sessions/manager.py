@@ -39,7 +39,7 @@ from runtime.learning_intake import (
     detect_learning_request,
     ingest_learning_from_message,
 )
-from runtime.sessions.persistence import load_conversation_history, load_engine_state
+from runtime.sessions.persistence import load_conversation_history, load_engine_state, load_session_files
 from runtime.sessions.user_session import UserSession
 
 log = logging.getLogger(__name__)
@@ -587,11 +587,19 @@ class SessionManager:
 
         # Restore per-session engine state from disk if present. Fall back to the
         # legacy per-user path so older runtime state still restores once. A damaged
-        # file (after a crash) is set aside and the session opens from defaults.
+        # file (after a crash) is set aside and the session opens from defaults; a
+        # damaged state file takes its transcript aside with it (Round H2). Research
+        # mode reads these files as before Round H2: a damaged state file raises.
         state_path = self.config.session_state_path(session_key)
-        saved = load_engine_state(state_path, set_aside_damaged=True)
-        if saved is None:
-            saved = load_engine_state(self.config.user_state_path(rel_key), set_aside_damaged=True)
+        history_path = self.config.session_history_path(session_key)
+        legacy_state_path = self.config.user_state_path(rel_key)
+        if self.config.research_mode:
+            saved = load_engine_state(state_path)
+            if saved is None:
+                saved = load_engine_state(legacy_state_path)
+            history = load_conversation_history(history_path, undecodable_is_damage=False)
+        else:
+            saved, history = load_session_files(state_path, history_path, legacy_state_path)
         if saved is not None and self._agent is None:
             pipeline.restore_state(
                 saved["modulator_snapshot"],
@@ -604,8 +612,6 @@ class SessionManager:
             log.info("Restored state for %s (saved_at=%.0f)", session_key,
                      saved.get("saved_at", 0))
 
-        history_path = self.config.session_history_path(session_key)
-        history = load_conversation_history(history_path, set_aside_damaged=True)
         if history:
             pipeline.restore_conversation_history(history)
             log.info("Restored %d hot transcript item(s) for %s", len(history), session_key)
