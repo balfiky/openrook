@@ -66,7 +66,7 @@ def active_skill_hashes(config: RuntimeConfig) -> dict[str, str]:
     """
     root = skills_root(config)
     try:
-        registry = _read_registry(root)
+        registry = _read_registry(root, research_mode=_research(config))
     except SkillError:
         return {}
     hashes: dict[str, str] = {}
@@ -149,7 +149,7 @@ def validate_skill_for_offer(
 
 def list_skills(config: RuntimeConfig) -> dict[str, Any]:
     root = skills_root(config)
-    registry = _read_registry(root)
+    registry = _read_registry(root, research_mode=_research(config))
     skills = sorted(
         registry.get("skills", []),
         key=lambda item: (str(item.get("name", "")).lower(), str(item.get("id", ""))),
@@ -183,7 +183,7 @@ def enabled_skill_context(
     keep current always-on behavior for backward compatibility.
     """
     root = skills_root(config)
-    registry = _read_registry(root)
+    registry = _read_registry(root, research_mode=_research(config))
     hint = _context_hint_text(context_hint)
     research = bool(getattr(config, "research_mode", False))
     candidates: list[tuple[dict[str, Any], dict[str, Any], str, str, str]] = []
@@ -330,7 +330,7 @@ def import_skill(
     initial_audit = audit_skill_text(skill_text, source_root=source_root)
     metadata = initial_audit["metadata"]
     display_name = str(metadata.get("name") or name_hint or "imported-skill").strip()
-    skill_id = _unique_skill_id(skills_root(config), display_name)
+    skill_id = _unique_skill_id(skills_root(config), display_name, research_mode=_research(config))
     dest = skills_root(config) / skill_id
     dest.parent.mkdir(parents=True, exist_ok=True)
 
@@ -340,9 +340,12 @@ def import_skill(
             dest,
             ignore=shutil.ignore_patterns(*sorted(_IGNORE_NAMES)),
         )
+        # The copied files and their folders are forced to disk before the registry names them.
+        atomic_files.fsync_tree(dest)
     else:
         dest.mkdir(parents=True, exist_ok=False)
-        atomic_files.write_text(dest / SKILL_FILENAME, skill_text + "\n")
+        atomic_files.write_text(dest / SKILL_FILENAME, skill_text + "\n", follow_links=False)
+    atomic_files.fsync_directory(dest.parent)
 
     audit = audit_skill_path(dest)
     record = {
@@ -359,7 +362,7 @@ def import_skill(
         "metadata": audit["metadata"],
         "compatibility": audit,
     }
-    registry = _read_registry(skills_root(config))
+    registry = _read_registry(skills_root(config), research_mode=_research(config))
     registry["skills"] = [
         item for item in registry.get("skills", [])
         if item.get("id") != skill_id
@@ -393,7 +396,7 @@ def read_skill_text(config: RuntimeConfig, skill_id: str) -> str:
 
 def audit_installed_skill(config: RuntimeConfig, skill_id: str) -> dict[str, Any]:
     skill_id = _validate_skill_id(skill_id)
-    registry = _read_registry(skills_root(config))
+    registry = _read_registry(skills_root(config), research_mode=_research(config))
     record = _find_skill_in_registry(registry, skill_id)
     if record is None:
         raise SkillError(f"Skill not found: {skill_id}")
@@ -420,7 +423,7 @@ def audit_installed_skill(config: RuntimeConfig, skill_id: str) -> dict[str, Any
 
 def set_skill_enabled(config: RuntimeConfig, skill_id: str, enabled: bool) -> dict[str, Any]:
     skill_id = _validate_skill_id(skill_id)
-    registry = _read_registry(skills_root(config))
+    registry = _read_registry(skills_root(config), research_mode=_research(config))
     record = _find_skill_in_registry(registry, skill_id)
     if record is None:
         raise SkillError(f"Skill not found: {skill_id}")
@@ -456,7 +459,7 @@ def delete_skill(config: RuntimeConfig, skill_id: str) -> dict[str, Any]:
     """Remove an imported skill from disk and from the registry."""
     skill_id = _validate_skill_id(skill_id)
     root = skills_root(config)
-    registry = _read_registry(root)
+    registry = _read_registry(root, research_mode=_research(config))
     record = _find_skill_in_registry(registry, skill_id)
     if record is None:
         raise SkillError(f"Skill not found: {skill_id}")
@@ -746,16 +749,41 @@ def _tree_checksum(root: Path) -> str:
     return digest.hexdigest()
 
 
-def _read_registry(root: Path) -> dict[str, Any]:
+def _read_registry(root: Path, *, research_mode: bool) -> dict[str, Any]:
     """The skills registry; a damaged one (empty, cut off, not a registry) is set aside.
 
-    The damaged file is renamed to ``registry.json.corrupt-<unix time>`` with a
-    warning and the registry starts empty; the skill folders stay on disk.
+    The damaged file is renamed to ``registry.json.corrupt-<unix time>-<random>``
+    with a warning and the registry starts empty; the skill folders stay on disk.
+    Research mode reads it as before Round H2: a damaged registry raises
+    :class:`SkillError` and stays where it is.
     """
+    if research_mode:
+        return _read_registry_as_before(root)
     data = atomic_files.load_or_set_aside(_registry_path(root), _parse_registry)
     if data is None:
         return {"version": REGISTRY_VERSION, "skills": []}
     return data
+
+
+def _read_registry_as_before(root: Path) -> dict[str, Any]:
+    path = _registry_path(root)
+    if not path.exists():
+        return {"version": REGISTRY_VERSION, "skills": []}
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except json.JSONDecodeError as exc:
+        raise SkillError(f"Skill registry is not valid JSON: {exc}") from exc
+    if not isinstance(data, dict):
+        raise SkillError("Skill registry must be a JSON object.")
+    data.setdefault("version", REGISTRY_VERSION)
+    data.setdefault("skills", [])
+    if not isinstance(data["skills"], list):
+        raise SkillError("Skill registry 'skills' field must be a list.")
+    return data
+
+
+def _research(config: RuntimeConfig) -> bool:
+    return bool(getattr(config, "research_mode", False))
 
 
 def _parse_registry(raw: bytes) -> dict[str, Any]:
@@ -779,7 +807,9 @@ def _registry_path(root: Path) -> Path:
 
 
 def _find_skill(config: RuntimeConfig, skill_id: str) -> dict[str, Any] | None:
-    return _find_skill_in_registry(_read_registry(skills_root(config)), skill_id)
+    return _find_skill_in_registry(
+        _read_registry(skills_root(config), research_mode=_research(config)), skill_id,
+    )
 
 
 def _find_skill_in_registry(registry: dict[str, Any], skill_id: str) -> dict[str, Any] | None:
@@ -789,8 +819,8 @@ def _find_skill_in_registry(registry: dict[str, Any], skill_id: str) -> dict[str
     return None
 
 
-def _unique_skill_id(root: Path, name: str) -> str:
-    registry = _read_registry(root)
+def _unique_skill_id(root: Path, name: str, *, research_mode: bool) -> str:
+    registry = _read_registry(root, research_mode=research_mode)
     existing = {item.get("id") for item in registry.get("skills", [])}
     base = _slugify(name) or "skill"
     candidate = base

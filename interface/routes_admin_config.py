@@ -855,7 +855,7 @@ def _write_admin_state(
         data["completed_at"] = now
     if consent_acknowledged and not existing.get("consent_acknowledged_at"):
         data["consent_acknowledged_at"] = now
-    atomic_files.write_json(path, data, secret=True, indent=2, sort_keys=True)
+    atomic_files.write_json(path, data, secret=True, inside=config.data_dir, indent=2, sort_keys=True)
 
 
 def _admin_setup_status(config: RuntimeConfig) -> dict:

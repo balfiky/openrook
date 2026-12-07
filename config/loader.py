@@ -81,10 +81,19 @@ def _resolve_prompt_path(filename: str, config_dir: Path | None) -> Path:
 
 
 def _load_yaml(filename: str, config_dir: Path | None = None) -> dict[str, Any]:
-    """Load a YAML file from the config directory. Returns {} on failure."""
+    """Load a YAML file from the config directory. Returns {} for a missing file.
+
+    A personality file (``soul.yaml``) that exists but is empty or does not parse
+    raises ``runtime.config.SoulFileDamaged``: it is never read as an empty
+    personality (Round H2).
+    """
     path = _resolve_yaml_path(filename, config_dir)
     if not path.exists():
         return {}
+    if filename == "soul.yaml":
+        from runtime.config import read_soul_file
+
+        return read_soul_file(str(path))
     with open(path) as f:
         return yaml.safe_load(f) or {}
 
@@ -418,16 +427,18 @@ class OpenRookConfig:
 # Loader
 # ---------------------------------------------------------------------------
 
-def load_config(config_dir: str | Path | None = None) -> OpenRookConfig:
+def load_config(config_dir: str | Path | None = None, *, personality: bool = True) -> OpenRookConfig:
     """Load configuration from YAML files.
 
-    Missing personality fields stay empty, including explicit empty values.
+    Missing personality fields stay empty, including explicit empty values. Without
+    ``personality`` the personality file (and the runtime configuration that names
+    it) is not read and ``soul`` stays empty: for :func:`settings_config` only.
     """
     cdir = Path(config_dir) if config_dir is not None else None
 
     mod = _load_yaml("modulators.yaml", cdir)
     prof = _load_yaml("profiles_schema.yaml", cdir)
-    soul = _load_yaml("soul.yaml", cdir)
+    soul = _load_yaml("soul.yaml", cdir) if personality else {}
     semantic = _load_yaml("semantic_memory.yaml", cdir)
 
     cfg = OpenRookConfig()
@@ -638,6 +649,24 @@ def get_config() -> OpenRookConfig:
     if _config is None:
         _config = load_config()
     return _config
+
+
+def settings_config() -> OpenRookConfig:
+    """The configuration for constants a module reads when it is imported.
+
+    The active configuration when one is loaded or scoped; otherwise the settings
+    files read without the personality, not kept. Importing a module therefore never
+    reads the personality file or the runtime configuration that selects it, so a
+    damaged one reaches the start check, which refuses it and names it, instead of
+    breaking the import (Round H2). Its ``soul`` is empty and must not be used: the
+    personality comes from :func:`get_config`.
+    """
+    scoped = _scoped_config.get()
+    if scoped is not None:
+        return scoped
+    if _config is not None:
+        return _config
+    return load_config(personality=False)
 
 
 def reset_config() -> None:

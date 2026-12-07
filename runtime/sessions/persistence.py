@@ -49,8 +49,9 @@ def load_engine_state(state_path: str, *, set_aside_damaged: bool = False) -> di
 
     With ``set_aside_damaged`` (the session path), an empty, cut-off or unparseable
     file, or one that is not an engine state, is renamed aside as
-    ``<name>.corrupt-<unix time>`` with a warning and None is returned, so the
-    session opens from defaults. Without it a damaged file raises, as before.
+    ``<name>.corrupt-<unix time>-<random>`` with a warning and None is returned, so
+    the session opens from defaults. Without it (research mode, a study's chosen
+    initial snapshot) a damaged file raises, as before Round H2.
     """
     if set_aside_damaged:
         return atomic_files.load_or_set_aside(state_path, _parse_engine_state)
@@ -86,14 +87,16 @@ def save_conversation_history(history_path: str, history: ConversationHistory) -
 
 
 def load_conversation_history(
-    history_path: str, *, set_aside_damaged: bool = False,
+    history_path: str, *, set_aside_damaged: bool = False, undecodable_is_damage: bool = True,
 ) -> ConversationHistory:
     """Load a previously persisted hot transcript.
 
     Returns an empty list if no transcript exists or if the file is malformed.
     With ``set_aside_damaged`` (the session path), a malformed file is also renamed
-    aside as ``<name>.corrupt-<unix time>`` with a warning; a read-only caller
-    leaves it where it is.
+    aside as ``<name>.corrupt-<unix time>-<random>`` with a warning; a read-only
+    caller leaves it where it is. Bytes that are not text are malformed too, unless
+    ``undecodable_is_damage`` is off (research mode reads as before Round H2, when
+    they raised).
     """
     if set_aside_damaged:
         try:
@@ -103,10 +106,13 @@ def load_conversation_history(
         return history or []
     if not os.path.exists(history_path):
         return []
+    damage: tuple[type[Exception], ...] = (OSError, json.JSONDecodeError)
+    if undecodable_is_damage:
+        damage += (UnicodeDecodeError,)
     try:
         with open(history_path) as f:
             payload = json.load(f)
-    except (OSError, json.JSONDecodeError):
+    except damage:
         return []
     history = payload.get("history") if isinstance(payload, dict) else None
     if not isinstance(history, list):
@@ -122,13 +128,41 @@ def _parse_history(raw: bytes) -> ConversationHistory:
     return _clean_history(history)
 
 
+def load_session_files(
+    state_path: str, history_path: str, legacy_state_path: str,
+) -> tuple[dict | None, ConversationHistory]:
+    """A session's engine state and hot transcript, for the session path outside research.
+
+    A damaged file is set aside (:func:`load_engine_state`, :func:`load_conversation_history`).
+    When the state file is damaged its transcript is set aside with it and the session
+    opens from defaults with no transcript: which of the transcript's replies were not
+    chosen is kept in the state file (``history_not_chosen_indices``), so the transcript
+    alone could let a degraded reply into the next turns and into digestion. The older
+    per-user state is then not loaded in its place either. The legacy state is read only
+    when the session has no state file.
+    """
+    loaded = atomic_files.load_checked(state_path, _parse_engine_state)
+    if loaded.damaged:
+        atomic_files.set_aside(history_path, f"its state file {state_path} was damaged")
+        return None, []
+    saved = loaded.value
+    if saved is None:
+        saved = load_engine_state(legacy_state_path, set_aside_damaged=True)
+    return saved, load_conversation_history(history_path, set_aside_damaged=True)
+
+
 def delete_conversation_history(history_path: str) -> None:
-    """Delete a hot transcript and its temporary file if present."""
+    """Delete a hot transcript and its temporary file if present.
+
+    The folder is forced to disk afterwards, so an ended conversation does not come
+    back after a crash.
+    """
     for path in (history_path, history_path + ".tmp"):
         try:
             os.remove(path)
         except (FileNotFoundError, OSError):
             pass
+    atomic_files.fsync_directory(os.path.dirname(history_path) or ".")
 
 
 def _clean_history(raw: list[dict] | list[dict[str, str]]) -> ConversationHistory:

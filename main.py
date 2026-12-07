@@ -11,7 +11,7 @@ from pathlib import Path
 
 from config.environment import project_env
 from runtime.app import OpenRookApp
-from runtime.config import ConfigFileDamaged, load_config_for_start
+from runtime.config import ConfigFileDamaged, check_soul_file, load_config_for_start
 from runtime.security import ensure_owner_token
 
 
@@ -61,6 +61,7 @@ def main() -> None:
         )
     try:
         config = load_config_for_start(str(config_path))
+        check_soul_file(str(config_path))
     except ConfigFileDamaged as exc:
         raise SystemExit(str(exc)) from None
     os.environ["OPENROOK_RUNTIME_CONFIG"] = str(config_path)

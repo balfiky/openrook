@@ -13,14 +13,14 @@ import sqlite3
 from core.clock import clock as time
 from dataclasses import dataclass, field
 
-from config.loader import get_config
+from config.loader import get_config, settings_config
 from core.schema import ensure_schema_version
 
 # ---------------------------------------------------------------------------
 # Config-driven constants (loaded from config/profiles_schema.yaml)
 # ---------------------------------------------------------------------------
 
-_cfg = get_config().profiling
+_cfg = settings_config().profiling
 PRIMACY_DEFAULT = _cfg.primacy_default
 PRIMACY_DECAY_RATE = _cfg.primacy_decay_rate
 OBSERVATION_WINDOW = _cfg.observation_window

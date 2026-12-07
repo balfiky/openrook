@@ -65,7 +65,13 @@ from pipeline.pending_thought import (
     schedule_pipeline_thought,
     schedule_session_thought,
 )
-from runtime.config import ConfigFileDamaged, RuntimeConfig, check_config_file, normalize_owner_accounts
+from runtime.config import (
+    ConfigFileDamaged,
+    RuntimeConfig,
+    check_config_file,
+    check_soul_file,
+    normalize_owner_accounts,
+)
 from runtime.debug.api import _debug_to_dict as _serialize_debug
 from runtime.people import (
     NotAnsweredError,
@@ -117,12 +123,15 @@ def start_background_work(config: RuntimeConfig) -> None:
 
 @asynccontextmanager
 async def _lifespan(app: FastAPI):
-    # A configuration file that exists but is empty or does not parse stops the
-    # start instead of loading as defaults (Round H2).
+    # A configuration or personality file that exists but is empty or does not
+    # parse stops the start instead of loading as defaults (Round H2).
     check_config_file(RUNTIME_CONFIG_PATH)
+    check_soul_file(RUNTIME_CONFIG_PATH)
     # Ensure installs that are already set up, have a character, or are configured
     # get a persisted owner_token on start (without crashing if the file is unwritable).
     config = _load_runtime_config()
+    global _cors_origins
+    _cors_origins = tuple(config.cors_origins)
     if _ensure_owner_token_for_startup(config, RUNTIME_CONFIG_PATH):
         _sync_owner_token_secrets(config)
     # Start Telegram channel if configured
@@ -423,14 +432,43 @@ _require_owner = build_require_owner(
 # CORS — origins are read from runtime_config.yaml at startup. Empty list
 # means same-origin only (browsers block cross-origin XHR), which is the
 # safe default. Changes to ``cors_origins`` take effect on app restart.
-_cors_cfg = _current_config_for_middleware()
-app.add_middleware(
-    CORSMiddleware,
-    allow_origins=list(_cors_cfg.cors_origins),
-    allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
-)
+# Nothing is read at import (Round H2): ``_lifespan`` sets the origins after the
+# start check, so a damaged configuration file reaches the refusal instead of
+# breaking the import; without a lifespan (a test client) the first request reads them.
+_cors_origins: tuple[str, ...] | None = None
+
+
+def _startup_cors_origins() -> tuple[str, ...]:
+    global _cors_origins
+    if _cors_origins is None:
+        _cors_origins = tuple(_current_config_for_middleware().cors_origins)
+    return _cors_origins
+
+
+class _StartupCORS:
+    """CORS with the ``cors_origins`` the app started with (see ``_startup_cors_origins``)."""
+
+    def __init__(self, app) -> None:
+        self.app = app
+        self._built: tuple[tuple[str, ...], CORSMiddleware] | None = None
+
+    async def __call__(self, scope, receive, send) -> None:
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+        origins = _startup_cors_origins()
+        if self._built is None or self._built[0] != origins:
+            self._built = (origins, CORSMiddleware(
+                self.app,
+                allow_origins=list(origins),
+                allow_credentials=True,
+                allow_methods=["*"],
+                allow_headers=["*"],
+            ))
+        await self._built[1](scope, receive, send)
+
+
+app.add_middleware(_StartupCORS)
 
 # Mount the versioned integration API at /v1.
 app.include_router(
@@ -1360,7 +1398,9 @@ async def session_history(user_id: str = "default", chat_id: str = "default") ->
         if not answered(config, WEB_PLATFORM, user_id):
             return {"history": []}
         path = config.session_history_path(_session_key(user_id, chat_id, config=config))
-        history = await asyncio.to_thread(load_conversation_history, path)
+        history = await asyncio.to_thread(
+            load_conversation_history, path, undecodable_is_damage=not config.research_mode,
+        )
     return {"history": history}
 
 
@@ -2140,9 +2180,9 @@ def _admin_state_path(config: RuntimeConfig) -> str:
 def _read_admin_state(config: RuntimeConfig) -> dict:
     path = _admin_state_path(config)
     try:
-        with open(path) as f:
+        with open(path, encoding="utf-8") as f:
             data = json.load(f)
-    except (FileNotFoundError, json.JSONDecodeError, OSError):
+    except (OSError, ValueError):  # missing, unreadable, not JSON or not text (Round H2)
         return {}
     return data if isinstance(data, dict) else {}
 
@@ -2274,6 +2314,7 @@ def main() -> None:
 
     try:
         cfg = _bootstrap_runtime_config(config_path)
+        check_soul_file(config_path)
     except ConfigFileDamaged as exc:
         print(str(exc), file=sys.stderr)
         sys.exit(2)
@@ -2285,14 +2326,6 @@ def main() -> None:
         sys.exit(2)
 
     _ensure_owner_token_for_startup(cfg, config_path)
-
-    # The CORS middleware captured ``cors_origins`` at module import, before
-    # ``--config`` was parsed — so origins from a non-CWD config file were
-    # silently ignored (caught by live UAT). Re-apply them here; the
-    # middleware stack is not built until the app starts serving.
-    for _mw in app.user_middleware:
-        if _mw.cls is CORSMiddleware:
-            _mw.kwargs["allow_origins"] = list(cfg.cors_origins)
 
     if not _is_loopback_host(args.host) and not (cfg.api_key or "").strip():
         print(

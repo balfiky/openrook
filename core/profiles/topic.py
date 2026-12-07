@@ -11,7 +11,7 @@ from __future__ import annotations
 import sqlite3
 from core.clock import clock as time
 
-from config.loader import get_config
+from config.loader import get_config, settings_config
 from core.schema import ensure_schema_version
 from core.types import TopicProfile
 
@@ -19,7 +19,7 @@ from core.types import TopicProfile
 # Config-driven constants (loaded from config/profiles_schema.yaml)
 # ---------------------------------------------------------------------------
 
-_cfg = get_config().topic
+_cfg = settings_config().topic
 AVOIDANCE_CHARGE_THRESHOLD = _cfg.avoidance_charge_threshold
 CONFLICT_AVOIDANCE_THRESHOLD = _cfg.conflict_avoidance_threshold
 CHARGE_POSITIVE_DELTA = _cfg.charge_positive_delta

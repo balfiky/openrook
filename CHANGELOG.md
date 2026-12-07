@@ -8,19 +8,37 @@ All notable changes to OpenRook are documented here.
 
 - Write every state file the app reads back through `runtime/atomic_files.py`:
   a temporary file in the same folder, fsync, rename, fsync of the folder; the
-  old file stays whole on any failure, existing permission bits are kept and new
-  secret files are 0600. Converted: `runtime_config.yaml` (every settings save,
-  token rotation, people list), `admin_state.json`, both `soul.yaml` writers,
-  session engine state and history, the skills registry, archive manifests and
-  the restored personality file.
-- Set aside an empty, cut-off or unparseable session state, session history or
-  skills registry as `<name>.corrupt-<unix time>` with a warning naming both
-  paths, and carry on from defaults, so a crash no longer locks a person out.
-  Memory wipe removes the set-aside copies.
+  old file stays whole on any failure, existing permission bits are kept and
+  secret files are always 0600 (an older, more open file is tightened on its
+  next save). Converted: `runtime_config.yaml` (every settings save, token
+  rotation, people list), `admin_state.json`, both `soul.yaml` writers, session
+  engine state and history, the skills registry, archive manifests and the
+  restored personality file. Archive restore and skill folder import force their
+  copied files and folders to disk, and deleting a conversation history forces
+  its folder to disk. A folder sync that fails with an I/O error is logged and
+  raised. `admin_state.json` and the restore's staging paths never follow a
+  symbolic link out of their folder (refused with a clear error); a writer that
+  replaces a link never looks at what it points to.
+- Set aside an empty, cut-off, unparseable or undecodable session state,
+  session history or skills registry as `<name>.corrupt-<unix time>-<random>`
+  with a warning naming both paths, and carry on from defaults, so a crash no
+  longer locks a person out. A damaged state file takes its history aside with
+  it (which replies were not chosen is kept in the state file) and the older
+  per-user state is not loaded in its place. The set-aside and a writer's
+  replace take the same lock, so a file just replaced is never moved. Research
+  mode keeps its earlier loaders: nothing is set aside and a damaged file fails
+  the study as before. Memory wipe removes the set-aside copies. The admin state
+  readers and the history route read undecodable bytes as damage.
 - Refuse to start (`openrook`, `openrook-web`, the web app, `openrook-setup`,
-  `openrook-genesis-reset`) when `runtime_config.yaml` exists but is empty or
-  does not parse, naming the file and how to recover; a missing file starts as
-  before. See `docs/development/round-h2-crash-safety.md`.
+  `openrook-genesis-reset`) when `runtime_config.yaml` exists but is empty (or
+  holds only comments), does not parse or does not hold settings, naming the
+  file and how to recover; a missing file starts as before. The file is read as
+  UTF-8. Importing the web app reads neither the configuration nor the
+  personality file, so the refusal is what the owner sees. `openrook-uninstall`
+  refuses such a file too and removes nothing. The app's starts (`openrook`,
+  `openrook-web`, the web app) refuse an empty or unparseable `soul.yaml` the
+  same way, and it is never read as an empty personality. See
+  `docs/development/round-h2-crash-safety.md`.
 
 ### Round H1 — Owner only (one owner across channels)
 

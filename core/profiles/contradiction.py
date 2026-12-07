@@ -14,14 +14,14 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 
-from config.loader import get_config
+from config.loader import get_config, settings_config
 from core.profiles.base import ProfileStore
 
 # ---------------------------------------------------------------------------
 # Config-driven constants (loaded from config/profiles_schema.yaml)
 # ---------------------------------------------------------------------------
 
-_cfg = get_config().contradiction
+_cfg = settings_config().contradiction
 CONTRADICTION_THRESHOLD = _cfg.threshold
 RECENT_WINDOW = _cfg.recent_window
 
