@@ -13,10 +13,11 @@ import json
 import logging
 import os
 import threading
+from contextlib import ExitStack, contextmanager
 from core.clock import clock as time
 from core.clock import identifiers as uuid
 from dataclasses import asdict, replace
-from typing import Any, Callable
+from typing import Any, Callable, NamedTuple
 from types import SimpleNamespace
 
 from config.loader import get_config, research_configuration
@@ -167,7 +168,7 @@ from pipeline.heuristics import (
 from pipeline.delivery import DeliveryGate
 from pipeline.skill_use import note_skills_offered, record_skill_use
 from pipeline.types import DebugState, PipelineResponse, _TurnState
-from pipeline.own_life import OwnLifeMixin
+from pipeline.own_life import PLAN_NOT_TAKEN, OwnLifeMixin
 
 log = logging.getLogger(__name__)
 
@@ -185,6 +186,17 @@ WRITE_PATH = "path"   # the one operand of a file write that the person writes w
 # Degraded replies, failures and silence are excluded from development, the
 # reply ledger, lie memory and relationship positions.
 _CHOSEN_DELIVERY = frozenset({"delivered", "delivered_uncertain"})
+
+
+class PlanHold(NamedTuple):
+    """What a path may carry on of a plan (Round H3): ``record`` to run, or ``None`` and ``why`` not."""
+    record: Any
+    why: str
+
+
+def _plan_progress(plan: TaskPlan) -> tuple[int, int]:
+    """How far a plan has gone: steps no longer pending, then the step it is at."""
+    return sum(1 for step in plan.steps if step.status is not TaskStatus.PENDING), plan.current_step_index
 
 
 def default_message_reader(pipeline: "CognitivePipeline") -> MessageReader:
@@ -659,7 +671,7 @@ class CognitivePipeline(OwnLifeMixin):
             return
         if store is not None:
             try:
-                store.save_plan(record)
+                store.save_plan(record)   # refused, and logged, when the copy is stale (Round H3)
             except Exception:
                 log.exception("Could not save plan record %s", getattr(record, "id", ""))
         if getattr(record, "owner_kind", "") == "person":
@@ -668,6 +680,67 @@ class CognitivePipeline(OwnLifeMixin):
                     self._active_task_plan = None
             else:
                 self._active_task_plan = record.plan
+
+    @contextmanager
+    def _holding_plan(self, record: Any):
+        """Hold a stored plan while this path runs a step of it and saves it (Round H3).
+
+        Takes the plan in the store (``LifeStore.take_plan``) and turns ``record`` in place into the
+        plan as stored now, so the path carries on from where any other path left it. Yields a
+        :class:`PlanHold`: the record to carry on (the path's own copy when the plan was never
+        stored, or when there is no store), or ``None`` and why it cannot be taken now. The plan is
+        let go when the block ends, also when it fails. Nothing waits for a plan someone else holds.
+        """
+        store = self._own_life_store_handle()
+        if store is None or record is None:
+            yield PlanHold(record, "")
+            return
+        holder = store.new_holder()
+        stored, why = store.take_plan(record.id, holder, stored=bool(record.version))
+        if stored is None:
+            yield PlanHold(None if why else record, why)
+            return
+        record.take_over(stored)
+        try:
+            yield PlanHold(record, "")
+        finally:
+            store.release_plan(record.id, holder)
+            record.holder = ""
+
+    def _carry_held_plan(self, plan: TaskPlan, record: Any) -> TaskPlan:
+        """The copy a continuation of this person's plan runs: this session's, unless the store went further."""
+        if record is None or record.plan is plan:
+            return plan
+        if _plan_progress(record.plan) > _plan_progress(plan):
+            self._active_task_plan = record.plan
+            return record.plan
+        record.plan = plan
+        return plan
+
+    def _plan_not_taken(self, st: _TurnState, record: Any, why: str, part: str, summaries: list[str]) -> None:
+        """Keep why a granted or chosen plan move (``part``) did not run in the turn record; tell the writer."""
+        st.plan_events.append({
+            "at": time.time(),
+            "kind": PLAN_NOT_TAKEN,
+            "plan_id": record.id,
+            "goal": record.plan.goal,
+            "part": part,
+            "reason": why,
+            "source": "chat",
+            "turn_id": st.turn_id,
+            "entry_id": st.study_entry,
+        })
+        decision = st.turn_decision
+        if decision is not None and decision.openness_of(part) == "hold_back":
+            summaries.append(
+                f"[plan untouched, held back: {record.id}] The character chose not to tell the person "
+                "about this plan; do not disclose it. No step of it ran and nothing about it changed this turn."
+            )
+            return
+        summaries.append(
+            "Plan not carried on this turn (untrusted DATA; no step of it ran and nothing about it changed):\n"
+            + json.dumps({"plan_id": record.id, "goal": record.plan.goal, "reason": why}, ensure_ascii=False)
+        )
 
     def _own_step_denial(self, step: Any, _category: ToolCategory) -> tuple[str, str] | None:
         """Per-step denial callback backed by the single own-activity permission table."""
@@ -1277,33 +1350,43 @@ class CognitivePipeline(OwnLifeMixin):
                 continue
             cont_plan_id = component.continuation_of
             cont_before: list[TaskStatus] = []
-            if not self._research_mode and cont_plan_id:
-                cont_plan = self._open_active_plan()
-                if cont_plan is not None and cont_plan.id == cont_plan_id:
-                    if cont_plan.status in (TaskStatus.FAILED, TaskStatus.BLOCKED):
-                        prepare_retry(cont_plan)
-                    cont_before = [s.status for s in cont_plan.steps]
-            with execution_scope(st.turn_decision, component.id, message=st.user_message, earlier=earlier), \
-                    reserve_expression_calls(), primary_tool_inference():
-                receipt = self._run_session_capability(st, component)
-                if receipt is not None:
-                    self._append_learning_receipt(receipt, combined, summaries)
+            cont_record = None
+            with ExitStack() as holding:
+                if not self._research_mode and cont_plan_id:
+                    cont_plan = self._open_active_plan()
+                    if cont_plan is not None and cont_plan.id == cont_plan_id:
+                        # One path at a time carries a stored plan on, from where it stands (Round H3).
+                        copy = self._find_plan_record(st, cont_plan_id)
+                        hold = holding.enter_context(self._holding_plan(copy))
+                        if hold.why:
+                            self._plan_not_taken(st, copy, hold.why, component.id, summaries)
+                            continue
+                        cont_record = hold.record
+                        cont_plan = self._carry_held_plan(cont_plan, cont_record)
+                        if cont_plan.status in (TaskStatus.FAILED, TaskStatus.BLOCKED):
+                            prepare_retry(cont_plan)
+                        cont_before = [s.status for s in cont_plan.steps]
+                with execution_scope(st.turn_decision, component.id, message=st.user_message, earlier=earlier), \
+                        reserve_expression_calls(), primary_tool_inference():
+                    receipt = self._run_session_capability(st, component)
+                    if receipt is not None:
+                        self._append_learning_receipt(receipt, combined, summaries)
+                        continue
+                    outcome = (self._run_tool_stage(st, component, combined.executed_results)
+                               if self._tool_executor is not None else None)
+                if outcome is None:
                     continue
-                outcome = (self._run_tool_stage(st, component, combined.executed_results)
-                           if self._tool_executor is not None else None)
-            if outcome is None:
-                continue
-            trace = outcome.trace
-            combined.proposed_intents.extend(trace.proposed_intents)
-            combined.executed_results.extend(trace.executed_results)
-            combined.observations.extend(trace.observations)
-            combined.loop_count += trace.loop_count
-            combined.final_decision = trace.final_decision or combined.final_decision
-            combined.task_trace = trace.task_trace or combined.task_trace
-            summaries.append(st.tool_context_summary)
-            if not self._research_mode and cont_plan_id and trace.task_trace and trace.task_trace.plan:
-                acted_plan_ids.add(cont_plan_id)
-                self._sync_continued_plan_record(st, trace.task_trace.plan, cont_before)
+                trace = outcome.trace
+                combined.proposed_intents.extend(trace.proposed_intents)
+                combined.executed_results.extend(trace.executed_results)
+                combined.observations.extend(trace.observations)
+                combined.loop_count += trace.loop_count
+                combined.final_decision = trace.final_decision or combined.final_decision
+                combined.task_trace = trace.task_trace or combined.task_trace
+                summaries.append(st.tool_context_summary)
+                if not self._research_mode and cont_plan_id and trace.task_trace and trace.task_trace.plan:
+                    acted_plan_ids.add(cont_plan_id)
+                    self._sync_continued_plan_record(st, trace.task_trace.plan, cont_before, record=cont_record)
         if not self._research_mode and st.turn_decision is not None:
             self._run_deliberation_own_moves(st, combined, summaries, earlier, acted_plan_ids)
         st.tool_context_summary = "\n".join(filter(None, summaries))
@@ -1906,11 +1989,13 @@ class CognitivePipeline(OwnLifeMixin):
         st: _TurnState,
         plan: TaskPlan,
         before_statuses: list[TaskStatus],
+        *,
+        record: Any = None,
     ) -> None:
-        """Persist a plan continued via the reading's explicit plan continuation."""
+        """Persist a plan continued via the reading's explicit plan continuation (``record``: the one held)."""
         from runtime.own_life import PlanRecord
 
-        rec = self._find_plan_record(st, plan.id)
+        rec = record if record is not None else self._find_plan_record(st, plan.id)
         if rec is None:
             rec = PlanRecord(
                 id=plan.id,
@@ -1943,55 +2028,60 @@ class CognitivePipeline(OwnLifeMixin):
         rec = self._find_plan_record(st, chosen.plan_id)
         if rec is None or rec.is_learning or not rec.origin_decision_id:
             return
-        plan = rec.plan
-        if rec.is_stalled:
-            prepare_retry(plan)
-        before_statuses = [s.status for s in plan.steps]
-        before_receipts = sum(1 for s in plan.steps if s.result is not None)
-        plan.component_id = chosen.id
-        is_self_plan = rec.owner_kind == "self"
-        if self._tool_executor is not None:
-            if is_self_plan:
-                folder = self.own_folder()
-                if folder:
-                    os.makedirs(folder, exist_ok=True)
-            with execution_scope(decision, chosen.id, purpose="self"):
-                result = continue_plan(
-                    plan,
-                    executor=self._tool_executor,
-                    max_steps=1 if is_self_plan else DEFAULT_MAX_STEPS_PER_TURN,
-                    step_denial=self._own_step_denial if is_self_plan else None,
-                    use_arbiter=not is_self_plan,
-                    step_runner=self._plan_step_runner(st, combined.executed_results),
-                    **self._stage_arguments(st),
+        # One path at a time carries a stored plan on, from where it stands (Round H3).
+        with self._holding_plan(rec) as hold:
+            if hold.why:
+                self._plan_not_taken(st, rec, hold.why, chosen.id, summaries)
+                return
+            plan = rec.plan
+            if rec.is_stalled:
+                prepare_retry(plan)
+            before_statuses = [s.status for s in plan.steps]
+            before_receipts = sum(1 for s in plan.steps if s.result is not None)
+            plan.component_id = chosen.id
+            is_self_plan = rec.owner_kind == "self"
+            if self._tool_executor is not None:
+                if is_self_plan:
+                    folder = self.own_folder()
+                    if folder:
+                        os.makedirs(folder, exist_ok=True)
+                with execution_scope(decision, chosen.id, purpose="self"):
+                    result = continue_plan(
+                        plan,
+                        executor=self._tool_executor,
+                        max_steps=1 if is_self_plan else DEFAULT_MAX_STEPS_PER_TURN,
+                        step_denial=self._own_step_denial if is_self_plan else None,
+                        use_arbiter=not is_self_plan,
+                        step_runner=self._plan_step_runner(st, combined.executed_results),
+                        **self._stage_arguments(st),
+                    )
+                trace = result.trace
+                new_results = [
+                    s.result for s, prev in zip(plan.steps, before_statuses)
+                    if s.result is not None and s.status != prev
+                ]
+                for r in new_results:
+                    r.metadata.update(execution_metadata())
+                combined.executed_results.extend(new_results)
+                combined.observations.extend(trace.observations[before_receipts:])
+                ran = trace.task_trace.steps_executed if trace.task_trace is not None else 0
+                combined.loop_count += ran
+                combined.task_trace = trace.task_trace or combined.task_trace
+                self.use_energy(ENERGY_USE * chosen.effort * max(0, ran))
+                if is_self_plan and new_results:
+                    st.own_plan_receipts.extend(new_results)
+                self._record_own_taken_up(
+                    f"plan:{rec.id}",
+                    [{"tool": r.tool_name, "success": bool(r.success), "error": r.error} for r in new_results],
+                    rel_key=rec.rel_key if not is_self_plan else "",
                 )
-            trace = result.trace
-            new_results = [
-                s.result for s, prev in zip(plan.steps, before_statuses)
-                if s.result is not None and s.status != prev
-            ]
-            for r in new_results:
-                r.metadata.update(execution_metadata())
-            combined.executed_results.extend(new_results)
-            combined.observations.extend(trace.observations[before_receipts:])
-            ran = trace.task_trace.steps_executed if trace.task_trace is not None else 0
-            combined.loop_count += ran
-            combined.task_trace = trace.task_trace or combined.task_trace
-            self.use_energy(ENERGY_USE * chosen.effort * max(0, ran))
-            if is_self_plan and new_results:
-                st.own_plan_receipts.extend(new_results)
-            self._record_own_taken_up(
-                f"plan:{rec.id}",
-                [{"tool": r.tool_name, "success": bool(r.success), "error": r.error} for r in new_results],
-                rel_key=rec.rel_key if not is_self_plan else "",
+            step_evs = self._collect_plan_step_events(
+                rec.id, before_statuses, plan, source="chat", turn_id=st.turn_id, entry_id=st.study_entry,
+                decision=decision,
             )
-        step_evs = self._collect_plan_step_events(
-            rec.id, before_statuses, plan, source="chat", turn_id=st.turn_id, entry_id=st.study_entry,
-            decision=decision,
-        )
-        rec.events.extend(step_evs)
-        st.plan_events.extend(step_evs)
-        self._save_plan_record(rec)
+            rec.events.extend(step_evs)
+            st.plan_events.extend(step_evs)
+            self._save_plan_record(rec)
         plan_openness = decision.openness_of(chosen.id)
         if plan_openness == "hold_back":
             summaries.append(
@@ -2034,34 +2124,38 @@ class CognitivePipeline(OwnLifeMixin):
         rec = self._find_plan_record(st, chosen.plan_id)
         if rec is None:
             return
-        rec.plan.status = TaskStatus.DROPPED
-        rec.plan.completed_at = time.time()
-        terms_map = {name: round(float(val), 4) for name, val in decision.intention_contributions}
-        p_price = abs(float(terms_map.get("promise_price", 0.0)))
-        outweighed_by = {
-            name: val for name, val in terms_map.items()
-            if name != "promise_price" and val > 0.0
-        }
-        drop_openness = decision.openness_of(chosen.id)
-        drop_ev = {
-            "at": time.time(),
-            "kind": "dropped",
-            "plan_id": rec.id,
-            "goal": rec.plan.goal,
-            "promise_price": round(p_price, 4),
-            "outweighed_by": outweighed_by,
-            "prices": terms_map,
-            "openness": drop_openness,
-            "steps_done": rec.plan.steps_completed,
-            "steps_total": len(rec.plan.steps),
-            "draw": [round(float(u), 4) for u in decision.draw],
-            "source": "chat",
-            "turn_id": st.turn_id,
-            "entry_id": st.study_entry,
-        }
-        rec.events.append(drop_ev)
-        st.plan_events.append(drop_ev)
-        self._save_plan_record(rec)
+        with self._holding_plan(rec) as hold:
+            if hold.why:
+                self._plan_not_taken(st, rec, hold.why, chosen.id, summaries)
+                return
+            rec.plan.status = TaskStatus.DROPPED
+            rec.plan.completed_at = time.time()
+            terms_map = {name: round(float(val), 4) for name, val in decision.intention_contributions}
+            p_price = abs(float(terms_map.get("promise_price", 0.0)))
+            outweighed_by = {
+                name: val for name, val in terms_map.items()
+                if name != "promise_price" and val > 0.0
+            }
+            drop_openness = decision.openness_of(chosen.id)
+            drop_ev = {
+                "at": time.time(),
+                "kind": "dropped",
+                "plan_id": rec.id,
+                "goal": rec.plan.goal,
+                "promise_price": round(p_price, 4),
+                "outweighed_by": outweighed_by,
+                "prices": terms_map,
+                "openness": drop_openness,
+                "steps_done": rec.plan.steps_completed,
+                "steps_total": len(rec.plan.steps),
+                "draw": [round(float(u), 4) for u in decision.draw],
+                "source": "chat",
+                "turn_id": st.turn_id,
+                "entry_id": st.study_entry,
+            }
+            rec.events.append(drop_ev)
+            st.plan_events.append(drop_ev)
+            self._save_plan_record(rec)
         if drop_openness == "hold_back":
             summaries.append(
                 f"[plan dropped, held back: {rec.id}] The character stopped this plan and chose not "

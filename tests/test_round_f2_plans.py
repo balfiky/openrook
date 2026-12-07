@@ -69,7 +69,7 @@ from pipeline.core import CognitivePipeline
 from pipeline.delivery import hold_unchecked_reply
 from runtime.character_archive import archive_current, restore_archive
 from runtime.developing_self import birth_state
-from runtime.own_life import LifeStore, PlanRecord, own_life_path
+from runtime.own_life import PLAN_CLOSED, LifeStore, PlanRecord, own_life_path
 from runtime.tools import create_tool_executor
 from tests.support.readings import (
     ReadingBackend,
@@ -1461,7 +1461,16 @@ def test_failed_step_next_move_chosen_by_decision_and_chat_permission_refusal(tm
         st_drop = _TState(user_message="", user_id="self", debug=_Dbg(user_message="", user_id="self"))
         st_drop.turn_id = "after_fail_drop"
         moment_drop = _OM(st_drop, dec_drop, tuple(props), (), (), plans=(stalled_rec,))
-        drop_res = pipe.drop_plan_wake(moment_drop, plan_record=stalled_rec)
+        # Round H3: the copy read before the retry is stale (the plan has completed since), so dropping
+        # it is refused and the completion stays; the stalled plan is put back to be dropped.
+        stale = pipe.drop_plan_wake(moment_drop, plan_record=stalled_rec)
+        assert stale == {"status": "not_taken", "reason": PLAN_CLOSED}
+        back = LifeStore(own_life_path(cfg.data_dir))
+        current = back.get_plan(pid)
+        assert current.plan.status == TaskStatus.COMPLETED
+        current.plan = stalled_rec.plan
+        assert back.save_plan(current)
+        drop_res = pipe.drop_plan_wake(moment_drop, plan_record=back.get_plan(pid))
         assert drop_res["status"] == "dropped"
         dropped_rec = LifeStore(own_life_path(cfg.data_dir)).get_plan(pid)
         assert dropped_rec.plan.status == TaskStatus.DROPPED

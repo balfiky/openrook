@@ -31,6 +31,7 @@ from functools import partial
 import json
 import logging
 import os
+import secrets
 import sqlite3
 import threading
 from typing import Any, Callable
@@ -46,7 +47,7 @@ from core.own_life import (
 )
 from core.types import TaskPlan, TaskStatus, TaskStep, ToolObservation, ToolResult, UnresolvedItem
 from core.willingness import DecisionState, Personality, RelationshipDynamics
-from pipeline.own_life import CAP_STOPPED
+from pipeline.own_life import CAP_STOPPED, PLAN_NOT_TAKEN
 from pipeline.pending_thought import (
     mark_session_work_finished,
     mark_session_work_started,
@@ -94,6 +95,21 @@ OPEN_PLAN_STATUSES = (
     TaskStatus.FAILED.value,
     TaskStatus.BLOCKED.value,
 )
+# One holder at a time per stored plan (Round H3). A holder is this run's id and a random part. The run
+# id is chosen when the process starts, so a holder left behind by a process that stopped or crashed
+# names another run and holds nothing; within this run a holder counts only until it is let go. No
+# timer or timeout releases a plan.
+RUN_ID = secrets.token_hex(8)
+_LIVE_HOLDERS: set[str] = set()
+_HOLDERS_LOCK = threading.Lock()
+# Why a path did not carry a stored plan on, or why a save was not written. Kept in the wake entry,
+# the turn's plan events or the log.
+PLAN_HELD = "another conversation or wake is carrying this plan on"
+PLAN_CLOSED = "the plan was finished or dropped elsewhere"
+PLAN_GONE = "the plan is no longer stored"
+PLAN_EXISTS = "a plan with this id is already stored"
+PLAN_STALE = "the stored plan changed since this copy was read"
+PLAN_STORE_UNAVAILABLE = "the plan store could not be reached"
 
 
 def _tool_result_to_dict(result: ToolResult | None) -> dict[str, Any] | None:
@@ -214,6 +230,12 @@ class PlanRecord:
     events: list[dict[str, Any]] = field(default_factory=list)
     created_at: float = 0.0
     updated_at: float = 0.0
+    # Round H3. ``version`` is the stored version this copy was read at (0: never stored); ``holder`` is
+    # set only while this path holds the plan (``LifeStore.take_plan``); ``events_seen`` is how many of
+    # ``events`` were stored when it was read, so a holder keeps what others appended meanwhile.
+    version: int = field(default=0, compare=False)
+    holder: str = field(default="", compare=False, repr=False)
+    events_seen: int = field(default=0, compare=False, repr=False)
 
     def __post_init__(self) -> None:
         if self.owner_kind not in ("person", "self"):
@@ -330,6 +352,7 @@ class PlanRecord:
             plan.id = str(row["id"])
         if not plan.origin_decision_id and row["origin_decision_id"]:
             plan.origin_decision_id = str(row["origin_decision_id"])
+        events = list(payload.get("events") or [])
         return cls(
             id=str(row["id"]),
             owner_kind=str(row["owner_kind"]),
@@ -339,10 +362,28 @@ class PlanRecord:
             interest_key=str(row["interest_key"] or ""),
             plan_basis=str(payload.get("plan_basis") or ""),
             basis_quote=str(payload.get("basis_quote") or ""),
-            events=list(payload.get("events") or []),
+            events=events,
             created_at=float(row["created_at"]),
             updated_at=float(row["updated_at"]),
+            version=int(row["version"]),
+            events_seen=len(events),
         )
+
+    def take_over(self, stored: PlanRecord) -> None:
+        """Become the plan as stored now, held by this path, in place (Round H3).
+
+        Every reference to this copy (the wake's agenda, the turn's open plans) then sees what the path
+        carries on, as it did when each path worked on the copy it read.
+        """
+        self.plan = stored.plan
+        self.events = stored.events
+        self.interest_key = stored.interest_key
+        self.plan_basis = stored.plan_basis
+        self.basis_quote = stored.basis_quote
+        self.updated_at = stored.updated_at
+        self.version = stored.version
+        self.holder = stored.holder
+        self.events_seen = stored.events_seen
 
 
 class NotDelivered(Exception):
@@ -386,9 +427,10 @@ def _infer_rel_key(matter: str, config: Any = None) -> str:
 class LifeStore:
     """What the character's own life keeps between wakes. Opened per use; safe from any thread."""
 
-    def __init__(self, path: str, *, config: Any = None) -> None:
+    def __init__(self, path: str, *, config: Any = None, run_id: str = "") -> None:
         self.path = path
         self.config = config
+        self.run_id = run_id or RUN_ID
         self._lock = threading.Lock()
         self._ready = False
 
@@ -413,13 +455,27 @@ class LifeStore:
                 " rel_key TEXT NOT NULL DEFAULT '', session_key TEXT NOT NULL DEFAULT '',"
                 " status TEXT NOT NULL, origin_decision_id TEXT NOT NULL DEFAULT '',"
                 " interest_key TEXT NOT NULL DEFAULT '', data TEXT NOT NULL,"
-                " created_at REAL NOT NULL, updated_at REAL NOT NULL);"
+                " created_at REAL NOT NULL, updated_at REAL NOT NULL,"
+                " holder TEXT NOT NULL DEFAULT '', version INTEGER NOT NULL DEFAULT 1);"
                 "CREATE INDEX IF NOT EXISTS idx_plans_rel_key ON plans(rel_key);"
                 "CREATE INDEX IF NOT EXISTS idx_plans_status ON plans(status);")
             cols = {row["name"] for row in connection.execute("PRAGMA table_info(taken)")}
             if "rel_key" not in cols:
                 try:
                     connection.execute("ALTER TABLE taken ADD COLUMN rel_key TEXT NOT NULL DEFAULT ''")
+                    connection.commit()
+                except sqlite3.OperationalError as error:
+                    if "duplicate column" not in str(error):
+                        raise
+            # Round H3: who holds a plan and the version a save is checked against. Rows of an older
+            # database start held by nobody, at version 1.
+            plan_cols = {row["name"] for row in connection.execute("PRAGMA table_info(plans)")}
+            for column, definition in (("holder", "TEXT NOT NULL DEFAULT ''"),
+                                       ("version", "INTEGER NOT NULL DEFAULT 1")):
+                if column in plan_cols:
+                    continue
+                try:
+                    connection.execute(f"ALTER TABLE plans ADD COLUMN {column} {definition}")
                     connection.commit()
                 except sqlite3.OperationalError as error:
                     if "duplicate column" not in str(error):
@@ -691,8 +747,15 @@ class LifeStore:
         return [item for row in rows for item in json.loads(row["receipts"])][-8:]
 
     # plans ----------------------------------------------------------------
-    def save_plan(self, record: PlanRecord, *, learning: LearningPayload | None = None) -> None:
-        """Persist the plan and any unread payload together, releasing it when the plan closes."""
+    def save_plan(self, record: PlanRecord, *, learning: LearningPayload | None = None) -> bool:
+        """Persist the plan and any unread payload together, releasing it when the plan closes.
+
+        Every save is checked against the stored plan first (Round H3). A record that was never stored
+        is inserted, and refused when its id is already taken. A stored plan is written by the path that
+        holds it, or, while nobody holds it, from a copy at the stored version; a stale copy is refused,
+        never written over, and a plan removed meanwhile is not put back. The holder keeps the events
+        others appended while it held the plan. Returns whether the plan was written.
+        """
         now = time.time()
         record.updated_at = now
         if not record.created_at:
@@ -704,20 +767,32 @@ class LifeStore:
             if record.owner_kind == "person" else ""
         )
         record.rel_key = rel_key
-        sql = (
-            "INSERT INTO plans (id, owner_kind, rel_key, session_key, status, origin_decision_id,"
-            " interest_key, data, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
-            " ON CONFLICT(id) DO UPDATE SET"
-            " status = excluded.status,"
-            " origin_decision_id = excluded.origin_decision_id, interest_key = excluded.interest_key,"
-            " data = excluded.data, updated_at = excluded.updated_at"
-        )
-        values = (record.id, record.owner_kind, rel_key, record.session_key,
-                  record.status, record.origin_decision_id, record.interest_key,
-                  json.dumps(record.to_storage_dict(), ensure_ascii=False, default=str),
-                  record.created_at, record.updated_at)
         with self._lock, closing(self._open()) as connection, connection:
-            connection.execute(sql, values)
+            connection.execute("BEGIN IMMEDIATE")
+            row = connection.execute("SELECT holder, version, data FROM plans WHERE id = ?", (record.id,)).fetchone()
+            refusal = self._plan_save_refusal(record, row)
+            if refusal:
+                log.warning("Plan %s was not saved: %s", record.id, refusal)
+                return False
+            record.events = self._events_to_keep(record, row)
+            data = json.dumps(record.to_storage_dict(), ensure_ascii=False, default=str)
+            if row is None:
+                version = 1
+                connection.execute(
+                    "INSERT INTO plans (id, owner_kind, rel_key, session_key, status, origin_decision_id,"
+                    " interest_key, data, created_at, updated_at, version) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    (record.id, record.owner_kind, rel_key, record.session_key, record.status,
+                     record.origin_decision_id, record.interest_key, data, record.created_at, record.updated_at,
+                     version),
+                )
+            else:
+                version = int(row["version"]) + 1
+                connection.execute(
+                    "UPDATE plans SET status = ?, origin_decision_id = ?, interest_key = ?, data = ?,"
+                    " updated_at = ?, version = ? WHERE id = ?",
+                    (record.status, record.origin_decision_id, record.interest_key, data, record.updated_at,
+                     version, record.id),
+                )
             if learning is not None:
                 connection.execute(
                     "CREATE TABLE IF NOT EXISTS learning_payloads ("
@@ -731,6 +806,89 @@ class LifeStore:
                 )
             elif record.is_learning and not record.is_open:
                 connection.execute("DELETE FROM learning_payloads WHERE plan_id = ?", (record.id,))
+        record.version = version
+        record.events_seen = len(record.events)
+        return True
+
+    def _plan_save_refusal(self, record: PlanRecord, row: sqlite3.Row | None) -> str:
+        """Why this save must not be written over the stored plan ``row``; empty when it may be."""
+        if row is None:
+            return PLAN_GONE if record.version else ""
+        current = str(row["holder"] or "")
+        if record.holder:
+            return "" if current == record.holder else PLAN_HELD
+        if not record.version:
+            return PLAN_EXISTS
+        if self._held_elsewhere(current, record.holder):
+            return PLAN_HELD
+        return "" if int(row["version"]) == record.version else PLAN_STALE
+
+    @staticmethod
+    def _events_to_keep(record: PlanRecord, row: sqlite3.Row | None) -> list[dict[str, Any]]:
+        """The record's events and, for the holder, those others appended while it held the plan."""
+        if row is None or not record.holder or int(row["version"]) == record.version:
+            return record.events
+        stored = list(json.loads(row["data"]).get("events") or [])
+        seen = record.events_seen
+        return [*record.events[:seen], *stored[seen:], *record.events[seen:]]
+
+    def new_holder(self) -> str:
+        """A holder for one path carrying a plan on: this run's id and a random part."""
+        return f"{self.run_id}:{secrets.token_hex(6)}"
+
+    def _held_elsewhere(self, current: str, holder: str) -> bool:
+        """Whether ``current`` holds the plan for another path: taken in this run and not let go yet.
+
+        A holder from another run (a process that stopped or crashed) or one already let go holds
+        nothing, so a plan is never blocked past the run that took it.
+        """
+        if not current or current == holder:
+            return False
+        run, _, _ = current.partition(":")
+        with _HOLDERS_LOCK:
+            return run == self.run_id and current in _LIVE_HOLDERS
+
+    def take_plan(self, plan_id: str, holder: str, *, stored: bool = True) -> tuple[PlanRecord | None, str]:
+        """Take one open plan for one path while a step of it runs and is saved (Round H3).
+
+        A check-and-update in one transaction: the plan is taken when nobody holds it or its holder is
+        void. Returns the plan as stored now, held by ``holder``, and ""; or None and why not. A plan
+        that was never stored (``stored`` False) and is not in the store gives None and "": the path
+        carries on its own copy, as before.
+        """
+        if not plan_id or not self.exists():
+            return None, (PLAN_GONE if stored else "")
+        try:
+            with self._lock, closing(self._open()) as connection, connection:
+                connection.execute("BEGIN IMMEDIATE")
+                row = connection.execute("SELECT * FROM plans WHERE id = ?", (plan_id,)).fetchone()
+                if row is None:
+                    return None, (PLAN_GONE if stored else "")
+                if self._held_elsewhere(str(row["holder"] or ""), holder):
+                    return None, PLAN_HELD
+                record = PlanRecord.from_row(row)
+                if not record.is_open:
+                    return None, PLAN_CLOSED
+                with _HOLDERS_LOCK:
+                    _LIVE_HOLDERS.add(holder)
+                connection.execute("UPDATE plans SET holder = ? WHERE id = ?", (holder, plan_id))
+        except sqlite3.Error:
+            with _HOLDERS_LOCK:
+                _LIVE_HOLDERS.discard(holder)
+            log.exception("Could not take plan %s", plan_id)
+            return None, PLAN_STORE_UNAVAILABLE
+        record.holder = holder
+        return self._normalize_plan_record(record), ""
+
+    def release_plan(self, plan_id: str, holder: str) -> None:
+        """Let go of a plan ``holder`` took. The hold ends here even when the store cannot be written."""
+        with _HOLDERS_LOCK:
+            _LIVE_HOLDERS.discard(holder)
+        try:
+            with self._lock, closing(self._open()) as connection, connection:
+                connection.execute("UPDATE plans SET holder = '' WHERE id = ? AND holder = ?", (plan_id, holder))
+        except sqlite3.Error:
+            log.exception("Could not clear the holder of plan %s; it holds nothing now", plan_id)
 
     def get_learning_payload(self, plan_id: str) -> LearningPayload | None:
         if not self.exists() or not plan_id:
@@ -818,6 +976,9 @@ class LifeStore:
         with self._lock:
             connection = self._open()
             try:
+                # One transaction from the read to the write, so no other save falls between them; the
+                # version moves on, and a holder's save keeps the event (Round H3).
+                connection.execute("BEGIN IMMEDIATE")
                 rows = connection.execute("SELECT * FROM plans WHERE id = ?", (plan_id,)).fetchall()
                 if not rows:
                     return False
@@ -826,7 +987,7 @@ class LifeStore:
                 record.events.append(entry)
                 record.updated_at = time.time()
                 connection.execute(
-                    "UPDATE plans SET data = ?, updated_at = ? WHERE id = ?",
+                    "UPDATE plans SET data = ?, updated_at = ?, version = version + 1 WHERE id = ?",
                     (json.dumps(record.to_storage_dict(), ensure_ascii=False, default=str), record.updated_at, plan_id),
                 )
                 connection.commit()
@@ -1394,12 +1555,14 @@ class OwnLife:
                 result = await manager._run_blocking(
                     self._in_turn, calls, lambda: pipeline.carry_plan(moment))
                 moment.record["plan"] = result
-                self.store.take_up(f"plan:{chosen.plan_id}" if chosen else "plan", rel_key="")
+                if result.get("status") != PLAN_NOT_TAKEN:   # another path held it: nothing was done (Round H3)
+                    self.store.take_up(f"plan:{chosen.plan_id}" if chosen else "plan", rel_key="")
             elif action == "drop_plan":
                 result = await manager._run_blocking(
                     self._in_turn, calls, lambda: pipeline.drop_plan_wake(moment))
                 moment.record["plan"] = result
-                if chosen is not None and chosen.plan_for_person and moment.target:
+                if (chosen is not None and chosen.plan_for_person and moment.target
+                        and result.get("status") != PLAN_NOT_TAKEN):
                     delivered = await self._with_person(moment, calls, records, plan=False, plan_context=result.get("summary", ""))
             elif action == "start_plan":
                 result = await manager._run_blocking(

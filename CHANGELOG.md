@@ -4,6 +4,27 @@ All notable changes to OpenRook are documented here.
 
 ## Unreleased — OpenRook and experience-grounded autonomy
 
+### Round H3 — No lost or doubled work
+
+- Give every stored plan one holder at a time: `plans` gains `holder` and `version`
+  (added on open to an older `own_life.db`). `LifeStore.take_plan` takes a plan
+  with a check-and-update and returns it as stored now; a holder is this run's id
+  plus a random part, so one left by a stopped or crashed process holds nothing,
+  and it is let go in a `finally` once the step is saved. No timer releases a plan.
+- Every path that runs or drops a step of a stored plan (a wake's carry, study and
+  drop; a turn's chosen continue or drop; a granted continuation) takes it first
+  and carries on the plan as stored. One that cannot take it runs nothing, and
+  says why in the wake entry (`plan.status: not_taken`) or the turn's plan events
+  (`kind: not_taken`).
+- `save_plan` checks the stored version and returns whether it wrote: a stale
+  copy is refused, never written over, and a removed plan is not put back.
+  `append_plan_event` is one transaction, and a holder's save keeps the events
+  others appended meanwhile.
+- Move tool results' mood deltas through one locked `EmotionalEngine.apply_deltas`
+  (same numbers as before); the copies in `core/task_planning.py` and
+  `core/dual_process/tool_loop.py` call it. See
+  `docs/development/round-h3-races.md`.
+
 ### Round H2 — Crash-safe files
 
 - Write every state file the app reads back through `runtime/atomic_files.py`:

@@ -14,6 +14,7 @@ import math
 import threading
 from core.clock import clock as time
 from dataclasses import dataclass
+from typing import Mapping
 from core.clock import datetime
 from datetime import timezone
 
@@ -306,6 +307,20 @@ class EmotionalEngine:
         """Drain energy after processing a message."""
         drain = self._constants.drain_per_message + (intensity * 0.03)
         self.state.energy = max(0.0, self.state.energy - drain)
+
+    @_locked
+    def apply_deltas(self, deltas: Mapping[str, float]) -> None:
+        """Add each delta to the state attribute it names, clamped to [0, 1], under the lock.
+
+        A tool result's appraisal moves the one mood through this method only
+        (Round H3), so a wake and other people's turns that apply theirs at the
+        same moment lose nothing. Names the state does not have are skipped.
+        """
+        state = self.state
+        for modulator, delta in deltas.items():
+            if hasattr(state, modulator):
+                current = getattr(state, modulator)
+                setattr(state, modulator, max(0.0, min(1.0, current + delta)))
 
     @_locked
     def snapshot(self) -> dict[str, float]:

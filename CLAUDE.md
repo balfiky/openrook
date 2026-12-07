@@ -143,7 +143,12 @@ it speaks of its own principles are its own choice.
   steps cannot all be done in one turn (`plan_offer`), `core/willingness.py` prices taking the plan on
   (`accept_plan`, setting `origin_decision_id`), declining it, or doing only what this turn carries, and accepted
   plans (for people or started for its own interests via `start_plan`) sit in `LifeStore` (`plans` table) across
-  chat turns and wakes.
+  chat turns and wakes. A stored plan has one holder at a time ([Round H3](docs/development/round-h3-races.md)):
+  every path that runs or drops a step of it takes it first (`LifeStore.take_plan`, through
+  `CognitivePipeline._holding_plan`), carries on the plan as stored, saves with a version check (a stale copy is
+  refused) and lets go in a `finally` once the step is saved; a holder is this run's id, so one left by a stopped
+  process holds nothing, and nothing waits for or times out a hold. A path that cannot take it runs nothing and
+  records why (`not_taken`) in the wake entry or the turn's plan events.
 - A tool-calling request that fails as unsupported or at the transport level is recorded, is not repeated in
   the turn, and pauses selection for `TOOL_SELECTION_PAUSE_TURNS`; the reply is told truthfully what did and did
   not run. Research does not pause. A grant for `learning.intake` takes up an address or enough pasted text
@@ -452,7 +457,7 @@ a made decision); having done something only makes it worth less, and that fades
   /chat/inbox/ack`; delivered when the page acknowledges it, and only a person's own messages can be).
 - One mood per character: every conversation shares one engine (`runtime/own_life.py::SharedMood`); its methods
   run under `engine.lock`, and code that changes `engine.state` directly holds that lock, never across a model
-  call. Activity uses energy and only elapsed time restores it, faster while it rests. In a person's turn
+  call. A tool result's deltas reach it only through `EmotionalEngine.apply_deltas`. Activity uses energy and only elapsed time restores it, faster while it rests. In a person's turn
   `withhold` (say nothing) and `leave` (end the conversation) exist only where something is held against that
   person (`turning_away`); `leave` only where the life runtime can end the conversation (not in research or
   the single-pipeline API). They are priced like any intention and wear off only through injury and grievance

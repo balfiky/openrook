@@ -88,6 +88,7 @@ REFUSE_OUTSIDE_OWN_FOLDER = "outside_own_folder"
 REFUSE_LEVEL_TOO_LOW = "level_too_low"
 # What a message of its own came to, besides the delivery gate's own outcomes.
 CAP_STOPPED = "stopped_by_call_cap"     # the hourly cap on its own calls stopped it: nothing was sent
+PLAN_NOT_TAKEN = "not_taken"            # another path held the plan it chose, so nothing of it ran (Round H3)
 NOT_DELIVERED = "not_delivered"         # approved, but the channel did not take it
 DELIVERED = frozenset({"posted", "sent", "returned"})   # a delivery report's status when the message arrived
 
@@ -1085,43 +1086,51 @@ class OwnLifeMixin:
             folder = self.own_folder()
             if folder:
                 os.makedirs(folder, exist_ok=True)
-        before_statuses = [s.status for s in plan.steps]
-        plan.component_id = chosen.id
-        with execution_scope(moment.decision, chosen.id, purpose="self"):
-            result = continue_plan(
-                plan, state=self.engine.state, person=person,
-                executor=self._tool_executor, engine=self.engine,
-                agency_decision=moment.st.agency_decision, autonomy_level=self._autonomy_level,
-                max_steps=steps,
-                step_denial=self._own_step_denial,
-                use_arbiter=not is_self_plan,
-                step_runner=self._plan_step_runner(moment.st, []),
-            )
-        ran = result.trace.task_trace.steps_executed if result.trace.task_trace is not None else 0
-        self.charge(moment, per_step * ran)
-        moment.st.debug.tool_trace = result.trace
-        self._record_capability_gaps(result.capability_gaps)
-        self._receipt_history = (self._receipt_history + result.trace.executed_results)[-32:]
-        task = result.trace.task_trace
-        if task is not None and task.plan is not None:
-            moment.st.debug.task_trace = task
-            if not is_self_plan:
-                self._active_task_plan = (
-                    None if task.plan.status in (TaskStatus.COMPLETED, TaskStatus.DROPPED) else task.plan
+        # One path at a time carries a stored plan on, from where it stands (Round H3). The plan is let
+        # go once the step is saved, before anything is learnt from what it returned.
+        with self._holding_plan(rec) as hold:
+            if hold.why:
+                return {"status": PLAN_NOT_TAKEN, "reason": hold.why}
+            if rec is not None:
+                plan = rec.plan   # as stored now; a stalled step is retried as above
+                prepare_retry(plan)
+            before_statuses = [s.status for s in plan.steps]
+            plan.component_id = chosen.id
+            with execution_scope(moment.decision, chosen.id, purpose="self"):
+                result = continue_plan(
+                    plan, state=self.engine.state, person=person,
+                    executor=self._tool_executor, engine=self.engine,
+                    agency_decision=moment.st.agency_decision, autonomy_level=self._autonomy_level,
+                    max_steps=steps,
+                    step_denial=self._own_step_denial,
+                    use_arbiter=not is_self_plan,
+                    step_runner=self._plan_step_runner(moment.st, []),
                 )
-        new_results = [
-            s.result for s, prev in zip(plan.steps, before_statuses)
-            if s.result is not None and s.status != prev
-        ]
-        step_evs = self._collect_plan_step_events(
-            plan.id, before_statuses, plan, source="wake",
-            turn_id=moment.st.turn_id, entry_id=moment.st.study_entry,
-            decision=moment.decision,
-        )
-        if rec is not None:
-            rec.plan = plan
-            rec.events.extend(step_evs)
-            self._save_plan_record(rec)
+            ran = result.trace.task_trace.steps_executed if result.trace.task_trace is not None else 0
+            self.charge(moment, per_step * ran)
+            moment.st.debug.tool_trace = result.trace
+            self._record_capability_gaps(result.capability_gaps)
+            self._receipt_history = (self._receipt_history + result.trace.executed_results)[-32:]
+            task = result.trace.task_trace
+            if task is not None and task.plan is not None:
+                moment.st.debug.task_trace = task
+                if not is_self_plan:
+                    self._active_task_plan = (
+                        None if task.plan.status in (TaskStatus.COMPLETED, TaskStatus.DROPPED) else task.plan
+                    )
+            new_results = [
+                s.result for s, prev in zip(plan.steps, before_statuses)
+                if s.result is not None and s.status != prev
+            ]
+            step_evs = self._collect_plan_step_events(
+                plan.id, before_statuses, plan, source="wake",
+                turn_id=moment.st.turn_id, entry_id=moment.st.study_entry,
+                decision=moment.decision,
+            )
+            if rec is not None:
+                rec.plan = plan
+                rec.events.extend(step_evs)
+                self._save_plan_record(rec)
         moment.st.plan_events.extend(step_evs)
         development: dict[str, Any] | None = None
         if is_self_plan and new_results:
@@ -1139,9 +1148,6 @@ class OwnLifeMixin:
 
     def _study_learning_plan(self, moment: OwnMoment, plan_id: str, effort: float) -> dict:
         """Study one plan's material under the wake's continuation and the F2 fetch gates."""
-        from runtime.learning_intake import LearningIntakeError, study_learning_payload
-        from runtime.life_history import LifeHistoryStore
-
         store = self._own_life_store_handle()
         chosen = moment.intention
         if (self._research_mode or moment.decision.scope != "self" or chosen is None
@@ -1152,6 +1158,21 @@ class OwnLifeMixin:
         payload = store.get_learning_payload(plan_id)
         if rec is None or not rec.is_open or payload is None:
             return {"status": "unavailable", "reason": "no unread material"}
+        # One path at a time carries a stored plan on (Round H3). Studying the material is this plan's
+        # one step, so the plan is held until what was learnt from it is saved.
+        with self._holding_plan(rec) as hold:
+            if hold.why:
+                return {"status": PLAN_NOT_TAKEN, "reason": hold.why}
+            return self._study_held_plan(moment, rec, payload, effort)
+
+    def _study_held_plan(self, moment: OwnMoment, rec: Any, payload: Any, effort: float) -> dict:
+        """The study itself, on the plan as stored now and held by this wake."""
+        from runtime.learning_intake import LearningIntakeError, study_learning_payload
+        from runtime.life_history import LifeHistoryStore
+
+        store = self._own_life_store_handle()
+        chosen = moment.intention
+        plan_id = rec.id
         plan = rec.plan
         step, = plan.steps
         before = [step.status]
@@ -1251,35 +1272,41 @@ class OwnLifeMixin:
         chosen = moment.intention
         if plan is None or chosen is None:
             return {"status": "unavailable", "reason": "no matching plan"}
-        plan.status = TaskStatus.DROPPED
-        plan.completed_at = time.time()
-        terms_map = {name: round(float(val), 4) for name, val in moment.decision.intention_contributions}
-        p_price = abs(float(terms_map.get("promise_price", 0.0)))
-        outweighed_by = {
-            name: val for name, val in terms_map.items()
-            if name != "promise_price" and val > 0.0
-        }
-        drop_ev = {
-            "at": time.time(),
-            "kind": "dropped",
-            "plan_id": plan.id,
-            "goal": plan.goal,
-            "promise_price": round(p_price, 4),
-            "outweighed_by": outweighed_by,
-            "prices": terms_map,
-            "steps_done": plan.steps_completed,
-            "steps_total": len(plan.steps),
-            "draw": [round(float(u), 4) for u in moment.decision.draw],
-            "source": "wake",
-            "turn_id": moment.st.turn_id,
-            "entry_id": moment.st.study_entry,
-        }
-        if rec is not None:
-            rec.plan = plan
-            rec.events.append(drop_ev)
-            self._save_plan_record(rec)
-        elif self._active_task_plan is not None and self._active_task_plan.id == plan.id:
-            self._active_task_plan = None
+        # One path at a time changes a stored plan, from where it stands (Round H3).
+        with self._holding_plan(rec) as hold:
+            if hold.why:
+                return {"status": PLAN_NOT_TAKEN, "reason": hold.why}
+            if rec is not None:
+                plan = rec.plan
+            plan.status = TaskStatus.DROPPED
+            plan.completed_at = time.time()
+            terms_map = {name: round(float(val), 4) for name, val in moment.decision.intention_contributions}
+            p_price = abs(float(terms_map.get("promise_price", 0.0)))
+            outweighed_by = {
+                name: val for name, val in terms_map.items()
+                if name != "promise_price" and val > 0.0
+            }
+            drop_ev = {
+                "at": time.time(),
+                "kind": "dropped",
+                "plan_id": plan.id,
+                "goal": plan.goal,
+                "promise_price": round(p_price, 4),
+                "outweighed_by": outweighed_by,
+                "prices": terms_map,
+                "steps_done": plan.steps_completed,
+                "steps_total": len(plan.steps),
+                "draw": [round(float(u), 4) for u in moment.decision.draw],
+                "source": "wake",
+                "turn_id": moment.st.turn_id,
+                "entry_id": moment.st.study_entry,
+            }
+            if rec is not None:
+                rec.plan = plan
+                rec.events.append(drop_ev)
+                self._save_plan_record(rec)
+            elif self._active_task_plan is not None and self._active_task_plan.id == plan.id:
+                self._active_task_plan = None
         moment.st.plan_events.append(drop_ev)
         return {
             "status": "dropped",

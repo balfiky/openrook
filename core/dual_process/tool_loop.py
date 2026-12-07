@@ -615,10 +615,5 @@ def _format_result_metadata(metadata: dict[str, Any]) -> str:
 
 
 def _apply_emotional_deltas(engine: Any, observation: ToolObservation) -> None:
-    """Apply an observation's emotional deltas to the engine state."""
-    state = engine.state
-    for modulator, delta in observation.emotional_delta.items():
-        if hasattr(state, modulator):
-            current = getattr(state, modulator)
-            new_val = max(0.0, min(1.0, current + delta))
-            setattr(state, modulator, new_val)
+    """Apply an observation's emotional deltas to the engine, under its lock (``EmotionalEngine.apply_deltas``)."""
+    engine.apply_deltas(observation.emotional_delta)

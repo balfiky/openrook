@@ -29,6 +29,7 @@ from core.tool_memory import (
     create_task_unresolved_item,
 )
 from core.dual_process.tool_loop import continue_plan, run_tool_loop
+from core.emotional_engine import EmotionalEngine
 from core.types import ToolIntent
 from tests.support.readings import ScriptedReader, reading, task
 from openrook_tools.registry import ToolRegistry
@@ -49,9 +50,10 @@ def _make_executor_with_builtins():
     return reg, exe
 
 
-class FakeEngine:
-    """Minimal engine mock for tool loop tests."""
+class FakeEngine(EmotionalEngine):
+    """A plain engine for tool loop tests: tool deltas reach it through ``apply_deltas``, under its lock."""
     def __init__(self):
+        super().__init__()
         self.state = ModulatorState()
 
 
