@@ -341,8 +341,15 @@ def test_the_schema_is_strict_and_the_request_fields_are_small():
     for options in ({}, {"plan": True}, {"proposals": True, "plan": True}):
         strict(reading_schema(**options))
     component = reading_schema()["properties"]["request_components"]["items"]["properties"]
-    assert {"tool", "reproduce"} <= set(component) and "plan" not in component
-    assert list(component["tool"]["items"]["properties"]) == ["name", "arguments", "generate"]
+    # An ordinary reading states a tool request and a text to give back as entries of
+    # ``part_details`` (Round H4); research keeps them as fields of their own.
+    details = {variant["properties"]["detail_kind"]["enum"][0]: list(variant["properties"])[1:]
+               for variant in component["part_details"]["items"]["anyOf"]}
+    assert details["tool"] == ["name", "arguments", "generate"] and details["reproduce"] == ["reproduce"]
+    assert "plan" not in component and not {"tool", "reproduce"} & set(component)
+    research = reading_schema(research=True)["properties"]["request_components"]["items"]["properties"]
+    assert {"tool", "reproduce"} <= set(research)
+    assert list(research["tool"]["items"]["properties"]) == ["name", "arguments", "generate"]
     assert reading_schema(plan=True)["properties"]["request_components"]["items"]["properties"]["plan"]["enum"] == [
         "continue", "status", "none"]
     assert {"about_self", "topics"} <= set(reading_schema()["properties"])
@@ -1409,7 +1416,11 @@ def test_an_operand_must_stand_in_the_part_that_asks_for_it_or_in_an_earlier_mes
 def test_the_reader_is_told_that_a_question_can_be_a_task_and_where_to_say_what_is_missing():
     assert "A question is a task when answering it" in READING_SYS_PROMPT
     component = reading_schema()["properties"]["request_components"]["items"]["properties"]
-    assert component["unavailable"] == {"type": "array", "items": {"type": "string"}}
+    entry, = [variant["properties"] for variant in component["part_details"]["items"]["anyOf"]
+              if variant["properties"]["detail_kind"]["enum"] == ["unavailable"]]
+    assert entry["unavailable"] == {"type": "string"}          # one entry for each thing missing (Round H4)
+    research = reading_schema(research=True)["properties"]["request_components"]["items"]["properties"]
+    assert research["unavailable"] == {"type": "array", "items": {"type": "string"}}
     assert '"unavailable"' in READING_SYS_PROMPT
 
 
@@ -2196,7 +2207,9 @@ def test_a_tool_entry_names_the_capability_and_no_component_writes_what_does_not
     # Raised from 13,500 in Phase 6: one more name in nondefault, with what it estimates (about 150 characters).
     # Raised from 13,650 in Round E1: per-part openness facts, caught_concealment, and disclosure_links (~1,900 chars).
     # Raised from 15,800 in Round F2: plan_offer for multi-step work spanning beyond one turn (~530 chars).
-    assert len(READING_SYS_PROMPT) < 16_300 and '"capability_requirements"' not in READING_SYS_PROMPT
+    # Raised from 16,300 in Round H4: evidence_refs names each shown subject a part names, asks about or
+    # talks about, which the subject-change price reads (~140 chars).
+    assert len(READING_SYS_PROMPT) < 16_500 and '"capability_requirements"' not in READING_SYS_PROMPT
 
 
 # ---------------------------------------------------------------------------

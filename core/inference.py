@@ -486,6 +486,11 @@ def reviewing_expression() -> bool:
     return _active_phase.get() == "expression_review"
 
 
+def active_phase() -> str:
+    """The purpose of the model call now being made (``appraisal``, ``generation`` ...); empty outside one."""
+    return _active_phase.get() or ""
+
+
 def requested_output_tokens() -> int | None:
     """The output limit this call asked for itself, if it asked for one."""
     return _output_tokens.get()
@@ -500,7 +505,7 @@ def output_token_limit(default: int) -> int:
     return default
 
 
-def _optional_timeout(backend, latency: _AuxiliaryHealth | None) -> float:
+def _optional_timeout(backend, latency: _AuxiliaryHealth | None, *, before_reply: bool = False) -> float:
     policy = _auxiliary_policy.get()
     primary = policy.request_seconds or getattr(backend, "_timeout", OPTIONAL_TIMEOUT_SECONDS)
     if policy.timeout_seconds is not None:
@@ -508,6 +513,11 @@ def _optional_timeout(backend, latency: _AuxiliaryHealth | None) -> float:
     # A configured slow backend gets a useful first review deadline. Successful
     # generation then supplies measured latency, including across user turns.
     observed = latency.latency_seconds if latency else 0.0
+    if before_reply:
+        # Optional work the person waits for (the action proposal before the decision, Round H4)
+        # gets no share of a long request timeout: at least OPTIONAL_TIMEOUT_SECONDS, and twice
+        # what expression has been taking.
+        return min(primary, max(OPTIONAL_TIMEOUT_SECONDS, 2 * observed))
     return min(primary, max(OPTIONAL_TIMEOUT_SECONDS, primary / 4, 2 * observed))
 
 
@@ -610,7 +620,8 @@ def model_call(phase: str, *, optional=False, backend=None, primary_tool=False, 
     if health is not None and health.retry_after > time.monotonic():
         # No request was made: don't count or log each skipped attempt.
         raise OptionalInferenceCooldown("Optional inference is cooling down")
-    deadline = _optional_timeout(backend, latency) if optional and not _research.get() else None
+    deadline = (_optional_timeout(backend, latency, before_reply=action_proposal)
+                if optional and not _research.get() else None)
     if limit_seconds is not None and not _research.get():
         # A caller's own wall-clock budget, such as what is left of the reading's.
         deadline = limit_seconds if deadline is None else min(deadline, limit_seconds)

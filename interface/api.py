@@ -98,6 +98,7 @@ from runtime.sessions.manager import SessionManager
 from runtime.sessions.persistence import load_conversation_history
 from runtime.sessions.user_session import UserSession
 from runtime.tools import create_tool_executor
+from interface.character_state import life_may_start
 
 _log = logging.getLogger(__name__)
 
@@ -109,15 +110,18 @@ _owner_token_save_failed: set[str] = set()
 
 
 def start_background_work(config: RuntimeConfig) -> None:
-    """Start the runtime's background loops when they are due: at startup and after a character is restored."""
+    """Start the runtime's background loops when they are due: at startup, after a character is
+    restored, and when setup is marked complete."""
     from pathlib import Path
 
     from runtime.character_archive import is_living
 
     research = (Path(config.data_dir) / "shared" / "agent_runtime.db").is_file()
     # A character that has lived goes on with its own life when the app starts; one that has
-    # not been born yet starts it with its first conversation (see get_session_manager).
-    if config.proactive_enabled or research or (config.life_enabled and is_living(config.data_dir)):
+    # not been born yet starts it with its first conversation (see get_session_manager), and
+    # none starts before setup is finished (life_may_start).
+    if config.proactive_enabled or research or (
+            config.life_enabled and is_living(config.data_dir) and life_may_start(config)):
         get_session_manager().start_background()
 
 
@@ -785,6 +789,8 @@ def _wire_own_life(manager: SessionManager) -> None:
         asyncio.get_running_loop()
     except RuntimeError:
         return
+    if not life_may_start(manager.config):
+        return   # setup is not finished: its life starts when it is (routes_admin_config.admin_update_config)
     manager.start_background()
 
 

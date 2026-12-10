@@ -124,7 +124,7 @@ def chosen(matters=(), people=(), *, energy=1.0, tools=True, taken_up=None, me=M
 
 def test_a_wake_is_one_decision_of_the_same_function_in_scope_self():
     decision, options = chosen(people=(FRIEND,))
-    assert decision.policy_version == POLICY_VERSION == "willingness-1.12"
+    assert decision.policy_version == POLICY_VERSION == "willingness-1.13"
     assert decision.scope == "self" and decision.components == () and decision.proposals == options
     assert {option.kind for option in options} == {"pursue", "reflect", "contact"}
     assert action_of(decision) == "pursue" and decision.selected_intention.id == "own:pursue:self:interests:tides"
@@ -1130,6 +1130,10 @@ def test_a_character_that_has_lived_resumes_its_life_when_the_app_starts(tmp_pat
     assert started == []                                   # nobody has been born here yet
     lived = config_for(tmp_path / "lived")
     os.makedirs(os.path.join(lived.data_dir, "shared"))
+    api.start_background_work(lived)
+    assert started == []                                   # born while setup is still open (Round H4)
+    with open(os.path.join(lived.data_dir, "admin_state.json"), "w", encoding="utf-8") as handle:
+        handle.write('{"setup_completed": true}')
     api.start_background_work(lived)                       # at startup, and after a restore
     assert started == [True]
     api.start_background_work(replace(lived, life_enabled=False))

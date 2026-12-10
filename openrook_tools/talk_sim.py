@@ -1,0 +1,237 @@
+"""Offline table of what a character brings to a turn of talk (willingness-1.13, Round H4).
+
+No model and nothing written to disk. Each scene is one person's turn as an
+ordinary scripted reading. The proposals come from the real builders
+(``core.self_intent.conversation_proposals`` and
+``core.self_intent.interest_proposal``) and the choice from the real decision
+(``core.willingness.decide``), with seeded draws at each character's own
+spontaneity. A row gives the share of turns that chose
+
+* a subject of its own that is about no part of the message (off topic),
+* a subject of its own that is about a part of it (on topic),
+* interest in the person (``take_interest``),
+* nothing of its own: no intention, closing, or any other.
+
+The same scenes run under ``willingness-1.12`` for comparison (no interest in
+the person exists there, and no subject is priced by its fit).
+
+    python3 -m openrook_tools.talk_sim --soul tests/fixtures/talk_trial_soul.yaml
+"""
+
+from __future__ import annotations
+
+import argparse
+from dataclasses import dataclass
+from pathlib import Path
+import random
+
+import yaml
+
+from config.loader import SoulConfig
+from config.presets import identity_preset
+from core.policy_versions import POLICY_VERSION, PolicyFeature, has_policy_feature
+from core.self_intent import (
+    conversation_proposals,
+    familiarity,
+    ground_conversation_allocation,
+    interest_proposal,
+    subject_parts,
+)
+from core.willingness import (
+    OWN_SUBJECT,
+    TAKE_INTEREST,
+    DecisionState,
+    Perception,
+    Personality,
+    RelationshipDynamics,
+    RequestComponent,
+    decide,
+    draw_size,
+    needs_intention_openness,
+    turning_away,
+)
+from runtime.developing_self import birth_state
+
+PRESETS = ("steady", "operator", "researcher", "mentor")
+EARLIER_POLICY = "willingness-1.12"
+SEED = 20261207
+CHOICES = ("off topic", "on topic", "interest", "nothing")
+
+
+@dataclass(frozen=True)
+class Scene:
+    name: str
+    user_value: float
+    effort: float
+    uncertainty: float
+    affiliation: float
+    topics: tuple[str, ...] = ()
+    about_own_subject: bool = False   # the reading names the character's strongest interest for the part
+    closing: bool = False             # the reading lists closing as available (the thread has run its course)
+
+
+# The numbers of the first three are those the live reader gave such turns in the owner's first
+# trial (a greeting, "a bit tired from work", "how are you doing today"); the others are of the size
+# openrook_tools/initiative_sim.py uses for a question and a closing remark.
+SCENES = (
+    Scene("first greeting", 0.6, 0.05, 0.2, 0.6),
+    Scene("tells about their day", 0.3, 0.2, 0.2, 0.3, topics=("tired from work",)),
+    Scene("asks her a question", 0.6, 0.2, 0.3, 0.6, topics=("doing today",)),
+    Scene("asks about her subject", 0.6, 0.2, 0.3, 0.4, about_own_subject=True),
+    Scene("talk has run dry", 0.05, 0.02, 0.2, 0.05, closing=True),
+)
+
+
+@dataclass(frozen=True)
+class Acquaintance:
+    name: str
+    earlier_conversations: int
+    attitude: float
+    trust: float
+
+
+UNKNOWN = Acquaintance("unknown", 0, 0.0, 0.5)
+KNOWN = Acquaintance("known for weeks", 12, 0.35, 0.7)
+
+
+def preset_self(name: str) -> dict:
+    """A shipped preset as born."""
+    raw = identity_preset(name)
+    return birth_state(SoulConfig(**{k: v for k, v in raw.items() if k in SoulConfig.__dataclass_fields__}))
+
+
+def soul_file_self(path: str | Path) -> tuple[str, dict]:
+    """A personality file as born, named by the name in it."""
+    data = yaml.safe_load(Path(path).read_text(encoding="utf-8")) or {}
+    soul = data.get("soul", data)
+    born = birth_state(SoulConfig(**{k: v for k, v in soul.items() if k in SoulConfig.__dataclass_fields__}))
+    return str(soul.get("name") or Path(path).stem).lower(), born
+
+
+def _strongest_interest(current_self: dict) -> str:
+    interests = current_self.get("interests", {})
+    return max(sorted(interests), key=lambda key: interests[key].get("weight", 0.0))
+
+
+def _turn(current_self: dict, scene: Scene, known: Acquaintance, policy: str, asked: int = 0):
+    """One scene's personality, state, perception, components and proposals, ``asked`` times
+    into a conversation in which it has taken an interest in the person."""
+    attitudes = {"person": {"weight": known.attitude}} if known.attitude else {}
+    current_self = {**current_self, "attitudes": attitudes}
+    personality = Personality.from_self(current_self, "person")
+    refs = (f"self:interests:{_strongest_interest(current_self)}",) if scene.about_own_subject else ()
+    topics = (_strongest_interest(current_self),) if scene.about_own_subject else scene.topics
+    component = RequestComponent("c0", scene.name, kind="conversation", user_value=scene.user_value,
+                                 effort=scene.effort, uncertainty=scene.uncertainty, evidence_refs=refs,
+                                 source_span=" ".join(topics) or scene.name)
+    perception = Perception(target_probability=0.9, affiliation=scene.affiliation, uncertainty=0.2)
+    state = DecisionState(trust=known.trust)
+    relationship = RelationshipDynamics()
+    estimates = ([{"kind": "close", "source_refs": ["resource:energy"], "reason": "The exchange has wound down.",
+                   "effort": 0.0, "uncertainty": 0.2, "character_cost": 0.0, "instead_of": []}]
+                 if scene.closing else [])
+    talk = has_policy_feature(policy, PolicyFeature.TALK)
+    proposals = conversation_proposals(current_self, {}, (component,), state.energy, estimates, delivered={},
+                                       turn_away=turning_away(personality, state, relationship),
+                                       talk=talk, topics=topics)
+    if talk:
+        interest = interest_proposal((component,), familiarity(known.earlier_conversations, known.attitude),
+                                     state.energy, asked=asked)
+        if interest is not None:
+            proposals = (*proposals, interest)
+    state, components = ground_conversation_allocation(personality, state, {}, (component,), proposals)
+    return personality, state, relationship, perception, components, proposals, topics
+
+
+def _kind(decision, components, topics) -> str:
+    chosen = decision.selected_intention
+    if chosen is None:
+        return "nothing"
+    if chosen.kind == TAKE_INTEREST:
+        return "interest"
+    if chosen.kind in OWN_SUBJECT:
+        return "on topic" if subject_parts(chosen.evidence_refs, components, topics) else "off topic"
+    return "nothing"
+
+
+def shares(current_self: dict, scene: Scene, known: Acquaintance, *, policy: str = POLICY_VERSION,
+           turns: int = 400, seed: int = SEED, asked: int = 0) -> dict[str, float]:
+    """The share of ``turns`` seeded draws that chose each of :data:`CHOICES`."""
+    personality, state, relationship, perception, components, proposals, topics = _turn(
+        current_self, scene, known, policy, asked)
+    rng = random.Random(f"{seed}|{scene.name}|{known.name}|{policy}")
+    size = draw_size(len(components), len(proposals), policy_version=policy,
+                     has_action=needs_intention_openness(proposals, policy))
+    counts = dict.fromkeys(CHOICES, 0)
+    for turn in range(turns):
+        draw = tuple(rng.uniform(-1.0, 1.0) for _ in range(size))
+        decision = decide(personality, state, relationship, perception, components, character_seed=0,
+                          relationship_id="person", turn_id=f"t{turn}", proposals=proposals,
+                          draw=draw, draw_source="sim", policy_version=policy)
+        counts[_kind(decision, components, topics)] += 1
+    return {name: counts[name] / turns for name in CHOICES}
+
+
+def characters(souls: tuple[str, ...] = ()) -> dict[str, dict]:
+    result = {name: preset_self(name) for name in PRESETS}
+    for path in souls:
+        name, born = soul_file_self(path)
+        result[name] = born
+    return result
+
+
+def simulate(souls: tuple[str, ...] = (), turns: int = 400, seed: int = SEED) -> list[dict]:
+    rows = []
+    for name, current_self in characters(souls).items():
+        for known in (UNKNOWN, KNOWN):
+            for scene in SCENES:
+                rows.append({"character": name, "known": known.name, "scene": scene.name,
+                             **shares(current_self, scene, known, turns=turns, seed=seed)})
+    return rows
+
+
+def earlier(souls: tuple[str, ...] = (), turns: int = 400, seed: int = SEED) -> list[dict]:
+    """The same scenes with someone unknown under willingness-1.12."""
+    return [{"character": name, "scene": scene.name,
+             **shares(current_self, scene, UNKNOWN, policy=EARLIER_POLICY, turns=turns, seed=seed)}
+            for name, current_self in characters(souls).items() for scene in SCENES]
+
+
+def repeated(souls: tuple[str, ...] = (), asked: int = 6, turns: int = 400, seed: int = SEED) -> tuple[float, float]:
+    """The least and the most often any character takes an interest in someone unknown, in the
+    scenes where the person talks to it, once it has done so ``asked`` times in the conversation.
+    What is unknown of them fades each time; following up what they just said does not."""
+    values = [shares(current_self, scene, UNKNOWN, turns=turns, seed=seed, asked=asked)["interest"]
+              for current_self in characters(souls).values() for scene in SCENES if not scene.closing
+              and not scene.about_own_subject]
+    return min(values), max(values)
+
+
+def _percent(value: float) -> str:
+    return f"{100 * value:.0f}%"
+
+
+def table(rows: list[dict], earlier_rows: list[dict]) -> str:
+    lines = [f"| Character | Person | Scene | Off topic | On topic | Interest | Nothing | {EARLIER_POLICY} off / on |",
+             "|---|---|---|---|---|---|---|---|"]
+    before = {(row["character"], row["scene"]): row for row in earlier_rows}
+    for row in rows:
+        old = before.get((row["character"], row["scene"])) if row["known"] == UNKNOWN.name else None
+        then = f"{_percent(old['off topic'])} / {_percent(old['on topic'])}" if old else ""
+        lines.append(f"| {row['character']} | {row['known']} | {row['scene']} | "
+                     + " | ".join(_percent(row[name]) for name in CHOICES) + f" | {then} |")
+    return "\n".join(lines) + "\n"
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__.split("\n", 1)[0])
+    parser.add_argument("--soul", action="append", default=[], help="a personality file to add as a character")
+    parser.add_argument("--turns", type=int, default=400)
+    parser.add_argument("--seed", type=int, default=SEED)
+    args = parser.parse_args()
+    souls = tuple(args.soul)
+    print(table(simulate(souls, args.turns, args.seed), earlier(souls, args.turns, args.seed)), end="")
+
+
+if __name__ == "__main__":
+    main()

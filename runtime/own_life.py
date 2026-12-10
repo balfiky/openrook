@@ -1473,11 +1473,14 @@ class OwnLife:
             if not session_has_active_work(session) and (
                 getattr(session.pipeline, "has_pending_thought", False)
                 or getattr(session.pipeline, "has_pending_lie_capture", False)
+                or getattr(session.pipeline, "has_pending_development", False)
             ):
                 mark_session_work_started(session)
                 try:
                     await manager._run_blocking(session.pipeline.complete_pending_thought)
                     await manager._run_blocking(session.pipeline.complete_pending_lie_capture)
+                    if getattr(session.pipeline, "has_pending_development", False):
+                        await manager._run_blocking(session.pipeline.complete_pending_development)
                 finally:
                     mark_session_work_finished(session)
         if any(session_has_active_work(session) for session in manager.active_sessions.values()):
@@ -1685,6 +1688,8 @@ class OwnLife:
                 await manager._run_blocking(target.complete_pending_thought)
             if getattr(target, "has_pending_lie_capture", False):
                 await manager._run_blocking(target.complete_pending_lie_capture)
+            if getattr(target, "has_pending_development", False):
+                await manager._run_blocking(target.complete_pending_development)
             async with session._user_lock or asyncio.Lock():
                 response = await manager._run_blocking(self._in_turn, calls, work)
             if response is not None:

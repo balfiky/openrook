@@ -21,7 +21,9 @@ from core.appraisal import (
 from core.contagion import detect_emotion
 from core.inference import READING_CALLS, inference_turn
 from core.perception import UNREAD_REF, backs_claim, grounded_role, quoted_in
-from core.self_intent import CONVERSATION_INTENT_PROTOCOL
+from core.self_intent import (
+    CONVERSATION_INTENT_PROTOCOL, CONVERSATION_INTENT_PROTOCOL_RESEARCH, READER_PROPOSAL_KINDS,
+)
 from core.types import DetectedEmotion
 from core.willingness import Perception
 from pipeline import CognitivePipeline
@@ -474,13 +476,17 @@ def test_the_advice_check_catches_prescriptive_wording(planted):
 
 
 def test_the_intention_protocol_lists_options_with_grounds_and_no_rule():
-    protocol = CONVERSATION_INTENT_PROTOCOL
-    assert conduct_advice(protocol) == []
-    assert "could support" in protocol and "not advice" in protocol and "empty list is complete" in protocol
-    # Every kind is tied to what the supplied sources contain, not to what the speaker does.
-    for kind in ("pursue", "share", "disagree", "decline", "defer", "redirect", "close", "rest"):
-        assert re.search(rf"^\s+(?:\w+, )?{kind}(?:, \w+)?:", protocol, re.M), kind
-    assert not re.search(r"\b(?:pressure|insist\w*|push\w*|demand\w*)\b", protocol, re.I)
+    # An ordinary reader estimates four kinds; the others are built from the retained self (Round H4).
+    # Research keeps the protocol in which the reader estimates all eight.
+    for protocol, kinds in ((CONVERSATION_INTENT_PROTOCOL, READER_PROPOSAL_KINDS),
+                            (CONVERSATION_INTENT_PROTOCOL_RESEARCH,
+                             ("pursue", "share", "disagree", "decline", "defer", "redirect", "close", "rest"))):
+        assert conduct_advice(protocol) == []
+        assert "could support" in protocol and "not advice" in protocol and "empty list is complete" in protocol
+        # Every kind is tied to what the supplied sources contain, not to what the speaker does.
+        for kind in kinds:
+            assert re.search(rf"^\s+(?:\w+, )?{kind}(?:, \w+)?:", protocol, re.M), kind
+        assert not re.search(r"\b(?:pressure|insist\w*|push\w*|demand\w*)\b", protocol, re.I)
 
 
 # ---------------------------------------------------------------------------
@@ -564,7 +570,10 @@ def test_structured_output_is_requested_when_the_backend_declares_it():
     assert set(schema["required"]) == set(schema["properties"]) >= {
         "language", "perception", "request_components", "tone", "event_type", "reply_length"}
     component = schema["properties"]["request_components"]["items"]
-    assert {"source_span", "role", "autonomy_cost", "value_effects"} <= set(component["required"])
+    assert {"source_span", "part_details", "autonomy_cost", "value_effects"} <= set(component["required"])
+    # What only some parts state is one tagged list in an ordinary reading (Round H4); research keeps its fields.
+    research = reading_schema(research=True)["properties"]["request_components"]["items"]
+    assert {"role", "tool", "reproduce", "ends", "unavailable"} <= set(research["required"])
     plain_backend = ReadingBackend(plain)
     assert read_message("Anything new?", backend=plain_backend).provenance == "model"
 

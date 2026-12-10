@@ -5,6 +5,7 @@ from __future__ import annotations
 import sqlite3
 from pathlib import Path
 
+from runtime.security import is_setup_completed
 from runtime.character_archive import (
     _own_workspace_has_content,
     character_entries,
@@ -50,3 +51,15 @@ def has_lived(data_dir: str, *, workspace: str | Path | None = None) -> bool:
     # State that is neither of those databases, such as self notes or another person's memory, is a life too.
     known = {"shared", OWNER_PAGE_USER_DIR}
     return any(item.name not in known and not item.name.endswith("-journal") for item in character_entries(data_dir))
+
+
+def life_may_start(config) -> bool:
+    """Whether the character's own life may run: once setup is finished, or for a character that has lived.
+
+    A character born while the owner is still in the setup wizard does not wake, write or
+    take anything in until setup is marked complete (Round H4). An install whose character has
+    already lived goes on as before, whatever its setup record says. The web server and the
+    console runtime both ask this before starting it.
+    """
+    return is_setup_completed(config.data_dir) or has_lived(
+        config.data_dir, workspace=config.resolved_tools_workspace)

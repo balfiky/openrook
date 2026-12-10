@@ -42,7 +42,7 @@ from typing import Any, Iterable, NamedTuple
 ROOT = Path(__file__).resolve().parents[2]
 
 _JSON_SCHEMA_WORDS = {"type", "items", "properties", "required", "additionalProperties", "enum",
-                      "object", "array", "string", "number", "boolean"}
+                      "object", "array", "string", "number", "boolean", "anyOf"}
 # The two speaker names the conversation history itself uses.
 _HISTORY_ROLES = {"user", "assistant"}
 # Unicode property values: general categories, their one-letter classes and
@@ -828,7 +828,8 @@ class TextTrace:
         self._files: dict[str, Path | None] = {}
         self._namespaces: dict[tuple[str, str], dict[str, Any]] = {}
         self._owners: dict[tuple[str, str], Any] = {}
-        self._previous: Any = None
+        # What profiled each entry before it: the post-reply stage can run inside a traced session end.
+        self._outer: list[Any] = []
 
     def _profile(self, frame: Any, event: str, argument: Any) -> None:
         if event != "call":
@@ -878,14 +879,14 @@ class TextTrace:
     def __enter__(self) -> "TextTrace":
         import sys
 
-        self._previous = sys.getprofile()
+        self._outer.append(sys.getprofile())
         sys.setprofile(self._profile)
         return self
 
     def __exit__(self, *_: Any) -> None:
         import sys
 
-        sys.setprofile(self._previous)
+        sys.setprofile(self._outer.pop() if self._outer else None)
 
     def units(self) -> list[tuple[Unit, set[str], set[str]]]:
         """The reached functions as source units, each with its text parameters and text fields."""

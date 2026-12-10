@@ -54,6 +54,7 @@ from core.willingness import (
     DecisionState,
     Personality,
     RelationshipDynamics,
+    TAKE_INTEREST,
     SelfProposal,
     closeness,
     noise_bound,
@@ -65,7 +66,53 @@ from core.willingness import (
 )
 
 
+# The kinds of conversational intention the reader estimates in an ordinary turn. pursue, share,
+# decline and rest are built from the retained self itself (conversation_proposals), so the reader
+# is not asked for them (Round H4); research keeps the earlier protocol.
+READER_PROPOSAL_KINDS = ("disagree", "defer", "redirect", "close")
+
 CONVERSATION_INTENT_PROTOCOL = """
+Also list, in self_proposals, the conversational intentions of the kinds below that the
+character's own retained material could support in this context. This is an inventory of what
+is available, not advice: no entry is ranked above another, and an empty list is complete.
+Each entry:
+[{"kind":"disagree|defer|redirect|close",
+  "source_refs":["key from conversation_sources"],
+  "reason":"what in that source and this context makes the intention available",
+  "effort":0..1,"uncertainty":0..1,"character_cost":0..1,
+  "instead_of":["id of a current request component it would take the place of"]}]
+What each kind rests on, as a matter of what conversation_sources contains:
+  disagree: a retained opinion whose stated proposition differs from what the message asserts.
+    The entry reports that difference and the opinion's own recorded reasons.
+  defer: a retained dislike, or a competing retained pursuit, that the request would displace.
+  redirect: a retained subject that this context connects to.
+  close: resource:energy, or a competing retained pursuit, where a thread has run its course.
+A key of the form self:<domain>:<key> is the record current_self[<domain>][<key>], which holds
+its content and reasons; the other keys carry their content with them. Other intentions, such
+as taking up an interest or sharing a view, are formed from the same material elsewhere and are
+not listed here.
+An entry exists only where its source does: a preference, opinion or commitment that is absent
+from conversation_sources is not listed. A bare value or taste name is a weight without
+content, so on its own it supports no redirect entry.
+Entries state availability and estimated cost. Listing one neither requests nor permits it,
+and none grants external work or tools.
+Component ids are c0, c1, and so on, in the order of request_components.
+"""
+
+
+def reader_estimates(estimates: Any) -> tuple[dict[str, Any], ...]:
+    """The reader's own estimates an ordinary turn uses: those of the kinds it is asked for
+    (``READER_PROPOSAL_KINDS``).
+
+    The reading keeps whatever the reader answered. An estimate of another kind was not asked for
+    and does not reach the choice: those kinds are built from the retained self itself.
+    """
+    return tuple(item for item in estimates or () if isinstance(item, dict)
+                 and item.get("kind") in READER_PROPOSAL_KINDS)
+
+
+# The protocol research keeps (pre-Round-H4): every kind is estimated by the reader.
+CONVERSATION_INTENT_PROTOCOL_RESEARCH = """
 Also list, in self_proposals, the conversational intentions that the character's own retained
 material could support in this context. This is an inventory of what is available, not advice:
 no entry is ranked above another, and an empty list is complete. Each entry:
@@ -96,6 +143,14 @@ Component ids are c0, c1, and so on, in the order of request_components.
 _OWN_PURSUIT = "goal:conversation:"   # the commitment a delivered pursuit of its own becomes
 TURNED_FROM = "relationship:held_against"   # the ground of saying nothing to a person or leaving
 HEARD_BEFORE = 0.25   # what is left of a subject's worth to raise, each time this person has heard it
+# Interest in the person (willingness-1.13). Its ground, and how much of what was unknown of them
+# is left to ask after each time it was taken in this conversation (the same per-delivery fade as
+# a subject they have heard: each answer tells part of it). ACQUAINTED earlier conversations leave
+# about a third of a person unknown; a view formed of them (an attitude) is known too.
+PERSON_UNKNOWN = "relationship:not_yet_known"
+ASKED_BEFORE = 0.5
+ACQUAINTED = 3.0
+INTEREST_EFFORT = 0.1
 # Matches core.own_life.SATED so in-conversation actions and between-chats pursuits share satiation.
 ACTION_SATED = 0.5
 # Matches core.task_planning limits so plan offers and self-plan proposals share the same bounds.
@@ -319,11 +374,123 @@ def conversation_sources(current_self: dict, context: dict, energy: float,
     return sources
 
 
+def _subject_key(ref: str) -> tuple[str, str] | None:
+    """The record a subject's reference stands for, as ``(self:domain:key, key)``.
+
+    A pursuit taken up in this conversation is referred to as a goal of the conversation;
+    it stands for the same record.
+    """
+    bare = ref[len(_OWN_PURSUIT):] if ref.startswith(_OWN_PURSUIT) else ref
+    bare = bare[len("conversation:"):] if bare.startswith("conversation:") else bare
+    parts = bare.split(":", 2)
+    if len(parts) != 3 or parts[0] != "self" or not parts[2]:
+        return None
+    return bare, parts[2]
+
+
+def _subject_names(ref: str) -> dict[str, str | None]:
+    """The names a subject's reference goes by when a part is matched to it, each with the key a
+    quoted topic can name (willingness-1.13).
+
+    A record of its self (or a pursuit of this conversation, which stands for the same record)
+    goes by ``self:domain:key``. Any other goal goes by its reference and by its bare id, the two
+    ways the reading names a goal; its id is no subject's name, so no topic names it.
+    """
+    subject = _subject_key(ref)
+    if subject is not None:
+        return {subject[0]: subject[1]}
+    if ref.startswith("goal:") and ref[len("goal:"):]:
+        return {ref: None, ref[len("goal:"):]: None}
+    return {}
+
+
+def _named_subject(name: str) -> str:
+    """What a name the reading gave for a part stands for: a pursuit of this conversation or a
+    record of its self by ``self:domain:key``, anything else as written."""
+    subject = _subject_key(name)
+    return subject[0] if subject is not None else name
+
+
+def _topic_names_key(topic: str, key: str) -> bool:
+    """A topic the reading quoted and a record's key name the same subject: one backs the other."""
+    named = str(key).replace("_", " ").strip()
+    if not named or not fold(named) or not fold(topic):
+        return False
+    return fold(topic) == fold(named) or backs_claim(topic, named) or backs_claim(named, topic)
+
+
+def subject_parts(refs: Iterable[str], components: tuple, topics: Iterable[str] = ()) -> tuple[str, ...]:
+    """The parts of this message a subject of the character's own is about (willingness-1.13).
+
+    A part is about the subject when the reading names one of the subject's records or goals for
+    that part (its ``evidence_refs`` or ``value_effects``), both sides taken by what they stand
+    for (:func:`_subject_names`: a pursuit of this conversation is its record, a goal is itself),
+    or when a topic the reading quoted backs the record's key or the key backs the topic
+    (:func:`core.perception.backs_claim`, either way); such a topic belongs to the parts whose
+    span holds it, or to the whole message when none does. Structure only: record keys and goal
+    ids, the reading's own names and its quotations.
+    """
+    subjects: dict[str, str | None] = {}
+    for ref in refs:
+        if isinstance(ref, str):
+            subjects.update(_subject_names(ref))
+    if not subjects:
+        return ()
+    fitted: set[str] = set()
+    for component in components:
+        named = {_named_subject(name) for name in (*component.evidence_refs,
+                                                    *(name for name, _ in component.value_effects))
+                 if isinstance(name, str)}
+        if named & set(subjects):
+            fitted.add(component.id)
+    keys = [key for key in subjects.values() if key]
+    for topic in topics:
+        if not isinstance(topic, str) or not topic.strip():
+            continue
+        if any(_topic_names_key(topic, key) for key in keys):
+            holding = {c.id for c in components if backs_claim(topic, c.source_span)}
+            fitted |= holding or {c.id for c in components}
+    return tuple(c.id for c in components if c.id in fitted)
+
+
+def familiarity(earlier_conversations: float, attitude: float = 0.0) -> float:
+    """How well the character knows a person, from 0 (a stranger) to 1 (willingness-1.13).
+
+    Each earlier conversation with them tells part of what there is (``ACQUAINTED`` of them
+    leave about a third unknown), and a view it has formed of them (its attitude, either way)
+    is known as well. Counted in conversations, never in turns.
+    """
+    talked = 1 - math.exp(-max(0.0, float(earlier_conversations)) / ACQUAINTED)
+    return unit(1 - (1 - talked) * (1 - unit(abs(float(attitude)))))
+
+
+def interest_proposal(components: tuple, known: float, energy: float,
+                      asked: int = 0) -> SelfProposal | None:
+    """Interest in the person it is talking with (``take_interest``, willingness-1.13).
+
+    Its worth to the decision is what is still unknown of them: ``1 - known``, less
+    ``ASKED_BEFORE`` of it each time it was taken in the conversation going on (``asked``; a
+    new conversation starts again from nothing, as ``known`` already grows with each one).
+    It follows up the conversation parts of this message, by id; a message that only asks for
+    work says nothing of the person's to follow up, and offers none. The content is data, not
+    a line to say.
+    """
+    follows = tuple(c.id for c in components if c.kind == "conversation")
+    if INTEREST_EFFORT > energy or not follows:
+        return None
+    unknown = unit((1 - unit(known)) * ASKED_BEFORE ** max(0, asked))
+    identifier = f"self:{TAKE_INTEREST}:{PERSON_UNKNOWN}"
+    return SelfProposal(identifier, TAKE_INTEREST, f"Not yet known of this person: {unknown:.4f}",
+                        "What it does not yet know of this person.", (PERSON_UNKNOWN,), unknown,
+                        effort=INTEREST_EFFORT, follows_up=follows, familiarity=round(unit(known), 4))
+
+
 def conversation_proposals(current_self: dict, context: dict, components: tuple, energy: float,
                            estimates=(), delivered: dict | None = None,
                            turn_away: tuple[float, float, float] | None = None,
                            can_leave: bool = True,
-                           *, include_questions: bool = False) -> tuple[SelfProposal, ...]:
+                           *, include_questions: bool = False, talk: bool = False,
+                           topics: Iterable[str] = ()) -> tuple[SelfProposal, ...]:
     """Generate grounded alternatives; content survives selection verbatim as data.
 
     Deterministic sources keep the path useful without optional inference. The
@@ -343,8 +510,16 @@ def conversation_proposals(current_self: dict, context: dict, components: tuple,
     like any other; with nothing held against the person neither exists.
     ``can_leave`` is False where nothing would end the conversation (no life
     runtime is attached): ``leave`` is then not an option at all.
+
+    ``talk`` (willingness-1.13, ordinary mode) records on each subject of its own
+    which parts of this message it is about (:func:`subject_parts`, with the
+    reading's ``topics``), and keeps one proposal per subject: a pursuit taken
+    up earlier in this conversation is raised through the subject's own
+    proposal, which keeps the conversation's goal among its grounds, and not
+    as a second proposal of the same subject.
     """
     delivered = delivered or {}
+    topics = tuple(topics)
     sources = conversation_sources(current_self, context, energy, include_questions=include_questions)
     ids = {c.id for c in components}
     proposals = {}
@@ -388,13 +563,23 @@ def conversation_proposals(current_self: dict, context: dict, components: tuple,
                 value = value * HEARD_BEFORE ** max((delivered.get(ref, 0) for ref in evidence), default=0)
             proposals[identifier] = SelfProposal(identifier, kind, content, reason, evidence,
                 value, effort=effort, uncertainty=uncertainty,
-                character_cost=cost, instead_of=tuple(instead))
+                character_cost=cost, instead_of=tuple(instead),
+                fits=subject_parts(refs, components, topics) if talk and kind in OWN_SUBJECT else ())
         except (TypeError, ValueError):
             return
 
     pursue_domains = {"interests", "questions", "goals"} if include_questions else {"interests", "goals"}
+    # A pursuit of this conversation whose subject is itself a source is that subject's (talk).
+    carried = {}
+    if talk:
+        for ref in sources:
+            subject = _subject_key(ref) if ref.startswith(_OWN_PURSUIT) else None
+            if subject and subject[0] in sources:
+                carried[ref] = subject[0]
     for ref, record in sources.items():
         domain = record["domain"]
+        if ref in carried:
+            continue
         if domain in pursue_domains and not record.get("negative"):
             add("pursue", [ref], record["reason"])
         elif domain == "opinions":
@@ -417,12 +602,19 @@ def conversation_proposals(current_self: dict, context: dict, components: tuple,
         kind = estimate.get("kind")
         if not isinstance(kind, str):
             continue
+        if kind in OWN_SUBJECT and carried:
+            refs = list(dict.fromkeys(carried.get(ref, ref) for ref in refs))
         if kind in {"decline", "defer", "redirect", "close", "rest"} and not instead:
             instead = sorted(ids)
         reason = estimate.get("reason")
         if isinstance(reason, str) and reason.strip():
             add(kind, refs, reason, effort=estimate.get("effort", 0.2),
                 uncertainty=estimate.get("uncertainty", 0.3), cost=estimate.get("character_cost", 0.0), instead=instead)
+    for goal, subject in carried.items():
+        identifier = f"self:pursue:{subject}"
+        if identifier in proposals:
+            own = proposals[identifier]
+            proposals[identifier] = replace(own, evidence_refs=tuple(dict.fromkeys((*own.evidence_refs, goal))))
     if turn_away is not None and turn_away[0] > 0:
         worth, cost, facing = turn_away
         # Ending the conversation is said to the person's face; saying nothing is not.

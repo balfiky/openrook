@@ -198,6 +198,9 @@ async def admin_update_config(req: AdminConfigUpdateRequest) -> dict:
             last_config_save_at=time.time(),
             consent_acknowledged=req.consent_acknowledged or False,
         )
+    # Saving reloaded the runtime and stopped its background work. With setup now recorded as
+    # complete (saved above), its own life starts here, without a restart (Round H4).
+    api_mod.start_background_work(config)
     payload = _admin_config_payload(
         config,
         saved=True,

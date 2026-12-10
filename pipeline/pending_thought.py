@@ -6,12 +6,19 @@ generation (so the thought never sees the reply), held on the pipeline as a
 :class:`PendingThought`, and completed right after the reply goes out — or
 synchronously before the next turn, session end, idle digestion, own-life
 activity, or close if it has not run yet.
+
+In a session the turn's optional development work (:class:`PendingDevelopment`)
+waits for a quiet moment instead: no turn of that person in progress. Its model
+call is made without the person's lock, so a turn that starts meanwhile goes on
+with the self as it stands, and what it found is applied under the lock
+afterwards. Session end, idle digestion, own-life activity, offers and study
+reads still complete it first; close and a memory wipe drop what has not started.
 """
 
 from __future__ import annotations
 
 import asyncio
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 import logging
 from typing import Any
 
@@ -29,6 +36,41 @@ class PendingThought:
     evidence: dict[str, Any]
     turn_record: dict[str, Any] | None = None
     debug: Any = None
+    discarded: bool = False
+
+
+# The development step a unit of post-reply work takes (``PendingDevelopment.step``), chosen when it
+# runs: the waiting episode, its own description, or one experience of the backlog; 0 is none.
+DEVELOP_EPISODE, DEVELOP_DESCRIPTION, DEVELOP_BACKLOG = 1, 2, 3
+
+# Where a unit stands: waiting for a quiet moment, its model calls under way, or its calls made
+# and its result waiting to be applied under the person's lock.
+QUEUED, WORKING, WORKED = "queued", "working", "worked"
+
+
+@dataclass
+class PendingDevelopment:
+    """The optional model work of one turn, done after its reply is handed over.
+
+    What the turn left for it: its unused optional calls (``calls_left``), whether it
+    recorded a turn for development (``develop``), whether ended sessions waited for
+    digestion (``sessions``), and whether skills were in the prompt (``skills``). Which
+    development step it takes (``step``) is chosen when it runs, from what is owed then.
+    Nothing here changes what was decided or said.
+    """
+
+    entry_id: str
+    turn_id: str
+    user_id: str
+    develop: bool
+    sessions: bool
+    skills: bool
+    calls_left: int
+    turn: Any = None
+    step: int = 0
+    state: str = QUEUED
+    calls: list = field(default_factory=list)
+    settle: Any = None          # what the work found for the session's own state, applied under the lock
     discarded: bool = False
 
 
@@ -90,11 +132,54 @@ def _track_task(task: asyncio.Task) -> asyncio.Task:
     return task
 
 
-async def schedule_session_thought(manager: Any, session_key: str) -> None:
-    """Schedule deferred post-reply work (private thought and lie capture) for one active session.
+def _pending_key(pipeline: Any, name: str) -> str:
+    getter = getattr(pipeline, name, None)
+    key = getter() if callable(getter) else ""
+    return key if isinstance(key, str) else ""
 
-    Returns immediately after spawning the task so the HTTP/WS/channel
-    caller never waits on optional post-reply model calls.
+
+async def _complete_session_development(session: Any) -> None:
+    """The post-reply development a session owes, at a quiet moment.
+
+    It starts only while no turn of that person is in progress (it waits for one to end), makes
+    its model calls without the person's lock, so a turn that starts meanwhile is not held up and
+    goes on with the self as it stands, and applies what it found under the lock afterwards, then
+    saves the session. Units run one at a time, in the order of their turns.
+    """
+    pipeline = session.pipeline
+    lock = getattr(session, "_user_lock", None)
+    saver = getattr(session, "_save_hot_state", None)
+    while not getattr(session, "_stopped", False) and getattr(pipeline, "has_pending_development", False):
+        if lock is not None and lock.locked():
+            async with lock:        # a turn of this person is in progress: wait for it to end
+                pass
+            continue
+        worked = await session._run_blocking(pipeline.work_pending_development)
+        if getattr(session, "_stopped", False):
+            return
+        applied = False
+        if lock is not None:
+            async with lock:
+                if getattr(session, "_stopped", False):
+                    return
+                applied = await session._run_blocking(pipeline.apply_pending_development)
+                if applied and callable(saver):
+                    await session._run_blocking(saver)
+        else:
+            applied = await session._run_blocking(pipeline.apply_pending_development)
+            if applied and callable(saver):
+                await session._run_blocking(saver)
+        if not worked and not applied:
+            return      # whatever is owed is in another caller's hands
+
+
+async def schedule_session_thought(manager: Any, session_key: str) -> None:
+    """Schedule deferred post-reply work for one active session.
+
+    That is the private thought, lie capture and the turn's optional development work
+    (``CognitivePipeline.complete_pending_development``). Returns immediately after
+    spawning the task so the HTTP/WS/channel caller never waits on optional post-reply
+    model calls.
     """
     if manager is None or not session_key:
         return
@@ -113,7 +198,8 @@ async def schedule_session_thought(manager: Any, session_key: str) -> None:
     lie_key = lie_getter() if callable(lie_getter) else ""
     if not isinstance(lie_key, str):
         lie_key = ""
-    if not entry_id and not lie_key:
+    development_key = _pending_key(pipeline, "pending_development_entry")
+    if not entry_id and not lie_key and not development_key:
         return
 
     async def _complete() -> None:
@@ -122,7 +208,9 @@ async def schedule_session_thought(manager: Any, session_key: str) -> None:
             return
         need_thought = bool(entry_id and session.pipeline.pending_thought_entry() == entry_id)
         need_lies = bool(lie_key and session.pipeline.pending_lie_capture_entry() == lie_key)
-        if not need_thought and not need_lies:
+        need_development = bool(development_key
+                                and getattr(session.pipeline, "has_pending_development", False))
+        if not need_thought and not need_lies and not need_development:
             return
         mark_session_work_started(session)
         try:
@@ -136,6 +224,8 @@ async def schedule_session_thought(manager: Any, session_key: str) -> None:
                     session.pipeline.complete_pending_lie_capture,
                     entry_id=lie_key,
                 )
+            if need_development:
+                await _complete_session_development(session)
         finally:
             mark_session_work_finished(session)
 
@@ -154,7 +244,8 @@ async def schedule_pipeline_thought(pipeline: Any) -> None:
     lie_key = lie_getter() if callable(lie_getter) else ""
     if not isinstance(lie_key, str):
         lie_key = ""
-    if not entry_id and not lie_key:
+    development_key = _pending_key(pipeline, "pending_development_entry")
+    if not entry_id and not lie_key and not development_key:
         return
 
     async def _complete() -> None:
@@ -163,6 +254,8 @@ async def schedule_pipeline_thought(pipeline: Any) -> None:
             await asyncio.to_thread(pipeline.complete_pending_thought, entry_id=entry_id)
         if lie_key and pipeline.pending_lie_capture_entry() == lie_key:
             await asyncio.to_thread(pipeline.complete_pending_lie_capture, entry_id=lie_key)
+        if development_key and getattr(pipeline, "has_pending_development", False):
+            await asyncio.to_thread(pipeline.complete_pending_development)
 
     _track_task(asyncio.get_running_loop().create_task(_complete(), name="private-thought:pipeline"))
 

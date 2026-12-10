@@ -8,7 +8,7 @@ develops. It has a life of its own between chats, may keep things to itself or s
 is not so about itself (never about work it did), and the owner reads what it truly
 thought in an owner-only study log. Nothing may depend on a particular model.
 
-The conversational policy is `willingness-1.12` (`core/willingness.py::POLICY_VERSION`; research mode stays on
+The conversational policy is `willingness-1.13` (`core/willingness.py::POLICY_VERSION`; research mode stays on
 `willingness-1.6`).
 Read the document for a subsystem before changing it:
 [architecture](docs/ARCHITECTURE.md), [reading contract](docs/development/reading-contract.md),
@@ -70,14 +70,18 @@ it speaks of its own principles are its own choice.
   debug and turn records. The reading's own limit is 4096 by default (`llm_reading_max_output_tokens`), apart
   from expression's; research keeps its bounded limits and records truncation. Its schema stays valid for strict structured output (every property
   required): ask only for fields something consumes, list rarely non-default numbers in `nondefault`, keep
-  what only some components say in lists that are empty for the others. Do not add a field without a
+  what only some components say in lists that are empty for the others (outside research one tagged list,
+  `part_details`, whose entries say by `detail_kind` whether they are a `role`, `tool`, `reproduce`, `ends`,
+  `unavailable` or `disclosure_links` entry; research keeps those fields). Do not add a field without a
   consumer, and do not give a field a name that is an ordinary word (the vocabulary guard excuses the
   reading's field names everywhere). A tool request is a list on the component that makes it, empty
   otherwise; `plan` is a field only while a plan is running; a task's capability names are taken from its tool
-  entries. The parser still reads the older, larger shape.
+  entries. The parser still reads the older, larger shapes.
 - The reader is given the capabilities (name, one-line purpose, argument names, which are never copied), the
   known capability gaps (so a need comes back in the same words), the running plan and the recent turns, all
-  as data with no hint about wording.
+  as data with no hint about wording. Outside research each thing is given once, the stable parts first and
+  the recent turns and the message last (`core/appraisal.py::reader_context`, `_reader_input`,
+  [Round H4](docs/development/round-h4-speed.md)); research keeps its earlier input byte for byte.
 - An unobtainable reading is plain conversation with `provenance: unavailable` in the debug and turn
   records, never a local substitute, and causes no contagion. Contagion is proportional to the reading's
   tone intensity; a missing tone is no tone. The message reaches the reader as JSON data, never as prompt text.
@@ -197,7 +201,13 @@ it speaks of its own principles are its own choice.
   independent of how the request is rated, reluctance falling with assertiveness and curiosity, a task
   counting as asked in full. No counter, quota, cooldown or timer. Talk (conversation components only) pays for
   uncertainty by its value to the person and earns `COMPANY` from attachment, warmth, bonding and the absence of
-  injury and grievance; tasks, roles and grievance pricing are untouched by it.
+  injury and grievance; tasks, roles and grievance pricing are untouched by it. In `willingness-1.13`
+  ([Round H4](docs/development/round-h4-talk.md), ordinary mode) a subject of its own records the parts it is
+  about (`fits`: the reading's refs for a part, or a quoted topic and a record key backing each other), and
+  one about none of them pays `subject_price`'s change price instead of the floor affiliation opens; care and
+  curiosity are read from every setting that holds them. Interest in the person (`take_interest`, not a
+  subject of its own) is worth what is still unknown of them (earlier conversations, attitude, fading as it
+  is taken in a conversation), offered when there is talk of theirs to follow up.
 - Commit the immutable `TurnDecision` before executing work. Every task, artifact, inspection, continuation
   and learning intake needs its component's grant. Between-chats activity requires its own wake decision and
   `self` execution scope; inside a conversation (`willingness-1.9+`, [Round F1](docs/development/round-f1-self-actions.md)),
@@ -208,14 +218,17 @@ it speaks of its own principles are its own choice.
   `selected.plan_tools` (gated by `make_tool_decision` for person plans in chat, both `own_tool_permission`
   and `make_tool_decision` for person plans at wakes, and `own_tool_permission` only for self plans).
   Stored decisions of earlier policy versions must still replay field for field
-  (`tests/fixtures/decisions_willingness_1_4.json` through `_1_10.json`); a turn's seed keeps its label (`SEED_LABEL`).
+  (`tests/fixtures/decisions_willingness_1_4.json` through `_1_12.json`); a turn's seed keeps its label (`SEED_LABEL`).
 - Before choice, self-intent supplies grounded conversational alternatives from the developing self
   (interests with ongoing questions, opinions with reasons, tastes), actual commitments and resources
   (never from legacy `open_questions` rows), and — only when structured state gives a reason to and
   outside research mode — at most one optional concrete tool step (`kind="act"`, `ACTION_PROPOSAL_CALLS = 1`,
   proposed from state as data with no recommendation or examples, priced identically for curiosity, care,
-  or grievance with its registry effort and risk scaled by `self:drives:caution` (`-risk * (0.2 + 0.8 * caution)`)). Shared appraisal can estimate
-  disagreement, deferral, redirection and closure; it cannot select them. Willingness jointly prices request
+  or grievance with its registry effort and risk scaled by `self:drives:caution` (`-risk * (0.2 + 0.8 * caution)`);
+  its deadline is at least `OPTIONAL_TIMEOUT_SECONDS` or twice expression's latency, never a share of the
+  request timeout). Shared appraisal can estimate
+  disagreement, deferral, redirection and closure (outside research the reader is asked for only these,
+  `READER_PROPOSAL_KINDS`; the rest are built from the retained self); it cannot select them. Willingness jointly prices request
   grants and one optional self intention. No initiative or refusal quotas, no prescribed beats, no appended
   tails; conversational self intentions other than a selected `act` grant no tools; closing without an invitation
   is valid. Only delivered pursuits
@@ -356,7 +369,15 @@ it speaks of its own principles are its own choice.
   as history for the owner's Life History page, and research mode keeps its isolated pre-B1 behavior in
   `runtime/research_life_history.py`. A document's text
   reaches digestion as data, never as prompt instructions. Ordinary episodes consolidate in disjoint small
-  batches after delivery using remaining optional inference, without ending the chat; pending evidence survives
+  batches after delivery using remaining optional inference, without ending the chat; in a session the turn's
+  development step (chosen when it runs), a waiting session's digestion and the skill-use question run after
+  the reply is handed over, at a quiet moment (no turn of that person in progress), with the calls the turn left
+  on a backend of their own (`_after_reply_backend`), never holding the person's lock across a model call
+  (`CognitivePipeline.work_pending_development`), and are applied under the lock afterwards
+  (`apply_pending_development`); a turn that starts meanwhile goes on with the self as it stands and never
+  waits for them. Session end, idle digestion, own-life activity, offers and study reads complete them first
+  (`complete_pending_development`); close applies what was worked and drops the rest, a memory wipe drops
+  them; a pipeline on its own and research do them in the turn; pending evidence survives
   restart and session end does not duplicate it; silence defers optional digestion. Without a model's digest
   an experience stays undigested: a document is recorded and marked, and an episode or shared text waits whole (in the
   session while it runs, at most sixteen turns, older ones handed on; in `pending_development` otherwise), is
@@ -429,8 +450,9 @@ a made decision); having done something only makes it worth less, and that fades
   and scrutiny get no contribution from hindsight. The Study log and its development view show the facts and
   their effects. See [Round G3](docs/development/round-g3-lookback.md) for the numbers. Earlier policies replay
   under their own versions, and research keeps its earlier wake options and tables.
-- It does not wake while someone is talking to it, while the character is archived, replaced or restored, or
-  without a model. A wake's selected `pursue`, `continue_plan`, or `start_plan` is the separate decision
+- It does not wake while someone is talking to it, while the character is archived, replaced or restored,
+  without a model, or before setup is marked complete unless the character has lived
+  (`interface/character_state.py::life_may_start`, in the web server and the console runtime; saving setup's completion starts it without a restart). A wake's selected `pursue`, `continue_plan`, or `start_plan` is the separate decision
   between-chats activity needs and opens an execution scope of purpose `self` (`core/grants.py`); inside
   a conversation, only a selected `act` intention (for its single committed tool step) or a selected
   `continue_plan` / `start_plan` intention (bounded to `selected.plan_tools`) opens a `self` execution
@@ -451,7 +473,8 @@ a made decision); having done something only makes it worth less, and that fades
   `CallCapReached` is its own condition (no timeout, no backend failure): a cap reached on the way sends
   nothing, keeps nothing as said and records `stopped_by_call_cap`; a cap stop is no digestion attempt. The
   approved message enters the conversation and counts as unanswered only once its channel took it
-  (`settle_own_message`: history and unanswered count only after delivery); otherwise it is `not_delivered`
+  (`settle_own_message`: history and unanswered count only after delivery; in ordinary mode the history entry is
+  marked `own_message` and `unanswered` for every prompt, `core/conversation_marks.py`); otherwise it is `not_delivered`
   with the reason. Channels report delivery truthfully (`runtime/own_life.py::Channel`, `NotDelivered`); only a
   running channel makes a person reachable. Web delivery is the inbox (`GET /chat/inbox`, `POST
   /chat/inbox/ack`; delivered when the page acknowledges it, and only a person's own messages can be).
@@ -510,7 +533,11 @@ a made decision); having done something only makes it worth less, and that fades
   about what was executed (receipts are the only evidence), keep the controls private, no unsolicited sexual
   attention. A chosen lie (`mislead`) is the decision (not optional `"may"` wording): misled components carry
   `truth_concealed: true` and minimal subject keys (`concealing`, never withheld values), with no sentence
-  prescribing how a lie should sound. The reading's `language` travels with the decision as data (`message_language`). Outside research
+  prescribing how a lie should sound. The reading's `language` travels with the decision as data (`message_language`), and outside research so
+  does a reply-length wish the reading found in this message (`reply_length`) when nothing was declined.
+  Outside research the writer's prompt gives what stays the same first and the turn's controls after the
+  contract (a `## ` header must follow the contract so `hidden_instructions` ends there), and the review input
+  gives `hidden_instructions` first. Outside research
   mode, `core/dual_process/generator.py` withholds what the writer should not go against, strictly by
   structure: the `description` of a declined reply-only task (`work_withheld: true` remains with id, kind and
   decision so the decline can still be acknowledged); on a `hold_back` or `mislead` turn, the person's wording

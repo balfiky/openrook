@@ -91,6 +91,7 @@ def consider_offer(pipeline: Any, user_id: str, offer_id: int, *, relationship: 
         return {"offer_id": offer_id, "decided": "unavailable", "reason": "research" if config else "no_config"}
     pipeline.complete_pending_thought()
     pipeline.complete_pending_lie_capture()
+    pipeline.complete_pending_development()
     pipeline._ensure_bound_user(user_id)
     with LifeHistoryStore(config) as store:
         offer = store.get_offer(offer_id, with_text=False)

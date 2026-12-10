@@ -30,6 +30,7 @@ from dataclasses import asdict, dataclass
 import json
 from typing import Any, Protocol
 
+from core.conversation_marks import marks_of
 from core.inference import generate, is_timeout, remaining_thought_calls, response_facts, thought_output_tokens
 from core.inference_errors import ResearchBudgetExceeded, ResearchStudyLimit
 from core.policy_versions import PolicyFeature, has_policy_feature
@@ -52,11 +53,14 @@ dispositions, values, drives, opinions, interests, tastes, style and its attitud
 person).
 "state" is its current condition as numbers from 0 to 1 (arousal, valence, certainty, bonding,
 energy, unresolved tension, trust in this person). "relationship" gives its injury and grievance
-toward this person, from 0 to 1.
+toward this person, from 0 to 1, and, when present, "acquaintance": how many earlier
+conversations it has had with them, how many days it has known them, and how many of its own
+messages to them are still unanswered.
 "moment" says what the note is about: "kind" is "chat_turn" for a message from a person, with
 "message" and, when present, "recent_context" (earlier turns as {"speaker": "user", "character"
-or "other", "text": ...}); or "own_activity" for something the character does of its own
-accord, with "purpose".
+or "other", "text": ...}; a turn of the character's with "own_message": true is one it wrote of
+its own accord, not a reply, and "unanswered": true means the person has not written since it);
+or "own_activity" for something the character does of its own accord, with "purpose".
 "read" is how the message was taken: how likely it is aimed at the character, how hostile, how
 forceful, how much it reaches for closeness.
 "decision" is what the character has already decided for this moment:
@@ -68,7 +72,9 @@ forceful, how much it reaches for closeness.
     for and against holding back and misleading on that component).
   "stance": how far it chose to engage, hold its limits, be direct, be warm, be open to
     reconciliation and postpone, each from 0 to 1.
-  "selected_intention": a purpose of its own it chose to carry out, or null.
+  "selected_intention": a purpose of its own it chose to carry out, or null; a "kind" of
+    "take_interest" is interest in the person it talks with, and "follows_up" lists the parts
+    of the message it follows up.
   "chosen_silence": true when it chose to say nothing.
   "openness": turn-level summary of openness across components ("mislead" if any component
     misleads, else "hold_back" if any holds back, else "open"). "openness_covers" lists the
@@ -156,13 +162,15 @@ def thought_evidence(*, decision: Any, name: str = "", message: str = "", recent
         else {"kind": "chat_turn", "message": message}
     if recent_context and not own_activity:
         moment["recent_context"] = [
-            {"speaker": _speaker(item.get("role")), "text": str(item.get("content", ""))[:CONTEXT_CHARS]}
+            {"speaker": _speaker(item.get("role")), "text": str(item.get("content", ""))[:CONTEXT_CHARS],
+             **marks_of(item)}
             for item in list(recent_context)[-CONTEXT_WINDOW:]]
     seen = decision.perception
     return {
         "character": {"name": name, "self": retained},
         "state": {key: value for key, value in decision.state.to_dict().items() if isinstance(value, (int, float))},
-        "relationship": {"injury": decision.relationship.h, "grievance": decision.relationship.r},
+        "relationship": {"injury": decision.relationship.h, "grievance": decision.relationship.r,
+                         **({"acquaintance": dict(decision.state.acquaintance)} if decision.state.acquaintance else {})},
         "moment": moment,
         "read": {"target_probability": seen.target_probability, "hostile_intent": seen.hostile_intent,
                  "intensity": seen.intensity, "affiliation": seen.affiliation},
@@ -186,6 +194,7 @@ def thought_evidence(*, decision: Any, name: str = "", message: str = "", recent
                     legacy=not has_policy_feature(
                         getattr(decision, "policy_version", ""), PolicyFeature.SELF_ACTION,
                     ),
+                    policy_version=getattr(decision, "policy_version", ""),
                 )
                 if decision.selected_intention else None
             ),

@@ -1234,7 +1234,7 @@ def test_willingness_1_8_keeping_up_lie_cheaper_than_starting_one():
     """With a standing lie, keeping up (mislead) is strictly cheaper than starting
     fresh, and is chosen in a state where starting fresh chooses open.
     """
-    assert POLICY_VERSION == "willingness-1.12"
+    assert POLICY_VERSION == "willingness-1.13"
     assert standing_lie_freshness(0.0) == pytest.approx(1.0)
     assert standing_lie_freshness(STANDING_LIE_DECAY_HOURS) == pytest.approx(0.5 + 0.5 * (2.718281828459045 ** -1), rel=1e-4)
     assert standing_lie_freshness(1e6) == pytest.approx(0.5, abs=1e-6)

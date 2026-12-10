@@ -13,7 +13,7 @@ import json
 import logging
 import os
 import threading
-from contextlib import ExitStack, contextmanager
+from contextlib import ExitStack, contextmanager, nullcontext
 from core.clock import clock as time
 from core.clock import identifiers as uuid
 from dataclasses import asdict, replace
@@ -82,10 +82,11 @@ from core.request_routing import (
 from config.glossary import meanings_for
 from core import spontaneity
 from core.own_life import ENERGY_USE, matter_of, sated, settle
+from core.conversation_marks import OWN_MESSAGE, UNANSWERED
 from core.policy_versions import PolicyFeature, active_policy_version, has_policy_feature
 from core.willingness import (
     INTENTION_OPENNESS_KINDS, LEGACY_STATE_VERSION, MAX_PROPOSALS, OWN_SUBJECT,
-    STANCE_ACTS, STATE_VERSION, DecisionState, Personality, RelationshipDynamics,
+    STANCE_ACTS, STATE_VERSION, TAKE_INTEREST, DecisionState, Personality, RelationshipDynamics,
     RequestComponent, commit_relationship, decide, draw_size, needs_intention_openness, perception_dict,
     proposal_terms, relationship_mood, turning_away, update_relationship,
 )
@@ -104,7 +105,10 @@ from core.memory.study_log import DEVELOPMENT, StudyLog, study_log_path
 from core.study_record import counterfactual
 from core.thought import Thought, ThoughtWriter, missing as thought_missing, not_due as thought_not_due
 from core.thought import thought_evidence, write_thought
-from pipeline.pending_thought import PendingLieCapture, PendingThought
+from pipeline.pending_thought import (
+    DEVELOP_BACKLOG, DEVELOP_DESCRIPTION, DEVELOP_EPISODE, QUEUED, WORKED, WORKING, PendingDevelopment,
+    PendingLieCapture, PendingThought,
+)
 from core.memory.semantic import (
     BRIEF_REPLIES_TAG,
     NullSemanticMemory,
@@ -132,8 +136,9 @@ from core.dual_process.generator import (
     withhold_concealed_self,
 )
 from core.self_intent import (
-    conversation_plan_proposals, conversation_proposals, conversation_sources, ground_conversation_allocation,
-    propose_conversation_action, propose_self_intents, unfinished_plan_load,
+    conversation_plan_proposals, conversation_proposals, conversation_sources, familiarity,
+    ground_conversation_allocation, interest_proposal, propose_conversation_action, propose_self_intents,
+    reader_estimates, unfinished_plan_load,
 )
 from openrook_tools.builtin.self_actions import SelfActionContext
 from core.dual_process.tool_loop import (
@@ -166,7 +171,9 @@ from pipeline.heuristics import (
     relationship_topic as topic_of,
 )
 from pipeline.delivery import DeliveryGate
-from pipeline.skill_use import note_skills_offered, record_skill_use
+from pipeline.skill_use import (
+    note_skills_offered, offered_skills, record_skill_use, write_skill_use,
+)
 from pipeline.types import DebugState, PipelineResponse, _TurnState
 from pipeline.own_life import PLAN_NOT_TAKEN, OwnLifeMixin
 
@@ -386,6 +393,9 @@ class CognitivePipeline(OwnLifeMixin):
         # bounded prompt transcript. Preserve this ledger across restarts.
         self._assistant_replies: dict[str, None] = {}
         self._restored_not_chosen_indices: tuple[int, ...] = ()
+        # Own-message marks (indices of its own messages, and of those still unanswered) restored
+        # before the transcript they belong to (Round H4, core/conversation_marks.py).
+        self._restored_own_marks: tuple[tuple[int, ...], tuple[int, ...]] = ((), ())
         self._assistant_replies_restored: bool = False
         self._receipt_history: list[ToolResult] = []
         self._dynamics: RelationshipDynamics | None = None
@@ -425,6 +435,18 @@ class CognitivePipeline(OwnLifeMixin):
         self._lie_state_lock = threading.Lock()
         self._turn_record_lock = threading.Lock()
         self._pending_lie_capture: PendingLieCapture | None = None
+        # The turns' optional development, session digestion and skill-use calls, done after the
+        # reply is handed over (``_defer_development``); never in research mode. One unit at a time
+        # (``_development_lock``); ``_development_state_lock`` guards the units and the turns held
+        # for development, which a turn changes while a unit's model call may be under way.
+        self._development_lock = threading.Lock()
+        self._development_state_lock = threading.Lock()
+        self._pending_developments: list[PendingDevelopment] = []
+        self._backlog_raised = 0
+        # Set by the session manager, whose channels do that work at a quiet moment after the reply,
+        # through a backend of its own so its calls never share one with a turn that runs meanwhile.
+        self.development_after_reply = False
+        self._after_reply_backend: LLMBackend | None = None
         # Consolidate ordinary episodes; the store bounds identity development.
         self._autobiographical_learning = bool(
             getattr(runtime_config, "autobiographical_learning", False)
@@ -443,6 +465,9 @@ class CognitivePipeline(OwnLifeMixin):
         self._owned_pursuits: dict[str, dict] = {}
         # How many times each subject of its own has been raised with this person in this session.
         self._delivered_subjects: dict[str, int] = {}
+        # How many times it took an interest in the person in this conversation (willingness-1.13):
+        # (episode id, count); a count kept for another conversation is no count (Round H4).
+        self._interest_taken: tuple[str, int] = ("", 0)
         self._development_history: list[dict] = []
         self._development_episode_id = uuid.uuid4().hex
         self._development_checkpointed = False
@@ -867,6 +892,8 @@ class CognitivePipeline(OwnLifeMixin):
 
     def process(self, user_message: str, user_id: str = "default") -> PipelineResponse:
         if not self._research_mode:
+            # A turn waits for the last thought and lie capture, never for owed development: that
+            # waits for a quiet moment, and this turn goes on with the self as it stands.
             self.complete_pending_thought()
             self.complete_pending_lie_capture()
         calls = []
@@ -922,7 +949,12 @@ class CognitivePipeline(OwnLifeMixin):
 
             # Stage 5: post-processing — memory writes, energy drain, debug
             # trace (Steps 14b-15).
-            return self._stage_post_process(st)
+            response = self._stage_post_process(st)
+            if st.after_reply is not None and not self.development_after_reply:
+                # Stage 6, for a pipeline used on its own: the optional work after the reply
+                # (a session's channel does it once the reply is handed over).
+                self.complete_pending_development(_in_turn=True)
+            return response
 
     # ------------------------------------------------------------------
     # Stage 1: deterministic pre-pass
@@ -964,7 +996,11 @@ class CognitivePipeline(OwnLifeMixin):
         if self._shared_mood is not None:
             # One mood for the character: time passes for it once, whichever chat it is in.
             self._shared_mood.advance(now)
+        st.own_unanswered = self._own_unanswered   # as it stood when the person wrote (Round H4)
         self._own_unanswered = 0   # the person wrote
+        for entry in self._conversation_history:
+            entry.pop(UNANSWERED, None)   # and so answered every message of its own (Round H4)
+        self._restored_own_marks = (self._restored_own_marks[0], ())
         self._last_turn_time = now
         self._last_external_input_at = now
         self._last_state_update_at = now
@@ -1035,7 +1071,7 @@ class CognitivePipeline(OwnLifeMixin):
                 # of them a request touches.
                 meanings=meanings_for(st.developing_self.get("values"), st.developing_self.get("traits"),
                                       st.developing_self.get("meanings")),
-                known_people=known_people),
+                known_people=known_people, research=self._research_mode),
             research=self._research_mode,
         )
         base_appraisal = reconcile_social_appraisal(user_message, None, reading,
@@ -2914,6 +2950,7 @@ class CognitivePipeline(OwnLifeMixin):
         if not self._research_mode:
             self.complete_pending_thought()
             self.complete_pending_lie_capture()
+            self.complete_pending_development()
         user_id = getattr(self, "_research_user_id", "self")
         self._ensure_bound_user(user_id)
         debug = DebugState(user_message="[self-directed activity]", user_id=user_id)
@@ -3332,25 +3369,15 @@ class CognitivePipeline(OwnLifeMixin):
                     debug.self_development = merged
                 else:
                     debug.self_development = {"read": plan_read, **plan_dev}
-        if (not self._research_mode and not st.gen_result.deliberate_silence
-                and st.debug.delivery_outcome not in {"backend_failure", "expression_failure"}
-                and getattr(self, "_last_backlog_turn", None) != st.turn_id
-                and remaining_calls() and self.long_term.has_pending_sessions()):
-            try:
-                optional_backend = (
-                    None
-                    if self._llm_backend is None
-                    else SimpleNamespace(backend=self._llm_backend, generate=lambda system, user: generate(
-                        self._llm_backend, "session_digestion", system, user, optional=True))
-                )
-                self.digest_pending_sessions(llm_client=optional_backend, limit=1)
-            except (ResearchBudgetExceeded, ResearchStudyLimit, CallCapReached):
-                raise
-            except Exception as exc:
-                log.warning("Pending session digestion skipped: %s", exc)
+        # Ended sessions that still wait for digestion are taken up after the reply as well.
+        sessions_due = (not self._research_mode and not st.gen_result.deliberate_silence
+                        and st.debug.delivery_outcome not in {"backend_failure", "expression_failure"})
         note_skills_offered(st, research=self._research_mode)
         self._record_social_turn(st)
-        record_skill_use(self, st)      # last: after the reply is final and the other optional work, with what call is left
+        if self._research_mode:
+            record_skill_use(self, st)  # last: after the reply is final and the other optional work, with what call is left
+        else:
+            self._defer_development(st, sessions_due=sessions_due)
 
         # ---- Self-observations (1-3 per turn) ----
         self._record_self_observations(
@@ -3449,6 +3476,9 @@ class CognitivePipeline(OwnLifeMixin):
                 for ref in intention.evidence_refs:
                     if ref.startswith(subject_prefixes):
                         self._delivered_subjects[ref] = self._delivered_subjects.get(ref, 0) + 1
+            if intention.kind == TAKE_INTEREST:
+                # What it asked after is less unknown in the rest of this conversation, and only there.
+                self._interest_taken = (self._episode_id, self._interest_in_conversation() + 1)
             if intention.kind == "pursue":
                 for ref in intention.evidence_refs:
                     if ref.startswith(pursuit_prefixes):
@@ -3724,20 +3754,43 @@ class CognitivePipeline(OwnLifeMixin):
             all_open_plans, relevant_open_plans = self._load_open_plans(st.user_id)
             st.open_plans_for_turn = list(relevant_open_plans)
             plan_load = unfinished_plan_load(all_open_plans)
+        # How well it knows this person (willingness-1.13, ordinary mode): the earlier conversations
+        # with them, since when, and its own messages to them still unanswered (Round H4).
+        talk = has_policy_feature(policy_version, PolicyFeature.TALK) and not self._research_mode
+        earlier_conversations, acquaintance = 0, ()
+        if talk and st.user_id:
+            now_at = st.turn_started_at or time.time()
+            earlier_conversations, first_at = self.relationship_memory.acquaintance(
+                st.user_id, self._episode_id, at=now_at)
+            acquaintance = (("earlier_conversations", float(earlier_conversations)),
+                            ("days_known", round(max(0.0, now_at - first_at) / 86400.0, 2) if first_at else 0.0),
+                            ("own_unanswered", float(st.own_unanswered if scope == "user" else self._own_unanswered)))
+            if scope == "user":
+                self.relationship_memory.note_conversation(st.user_id, self._episode_id, now_at)
         state = DecisionState(**self.engine.snapshot(), trust=max(0.0, min(1.0, st.person.trust + st.trust_delta)) if st.person else 0.5,
                               history_refs=references, person_bonds=person_bonds, standing_lies=standing_lies_state,
-                              unfinished_plan_load=plan_load)
+                              unfinished_plan_load=plan_load, acquaintance=acquaintance)
         components = st.appraisal.request_components
         proposals = ()
         if scope == "user":
             if self._features.self_intent:
+                estimates = (st.appraisal.self_proposals if self._research_mode
+                             else reader_estimates(st.appraisal.self_proposals))
                 proposals = conversation_proposals(st.developing_self, st.life_history_context, components,
-                    state.energy, st.appraisal.self_proposals, delivered=self._delivered_subjects,
+                    state.energy, estimates, delivered=self._delivered_subjects,
                     turn_away=turning_away(personality, state, st.dynamics),
                     # Only the life runtime ends a conversation (runtime/own_life.py::_observe_turn).
                     can_leave=self._life_observer is not None,
-                    include_questions=self._research_mode)
+                    include_questions=self._research_mode,
+                    talk=talk, topics=st.appraisal.topics if talk else ())
                 extra_proposals: list[Any] = []
+                if talk:
+                    # Interest in the person it is talking with, worth what it does not yet know of them.
+                    interest = interest_proposal(
+                        components, familiarity(earlier_conversations, personality.affinity - personality.aversion),
+                        state.energy, asked=self._interest_in_conversation())
+                    if interest is not None:
+                        extra_proposals.append(interest)
                 if has_plans:
                     cap_lookup = self._tool_executor.registry.get if self._tool_executor is not None else None
                     absence_hours = max(0.0, float(st.elapsed or 0.0) / 3600.0)
@@ -4105,6 +4158,195 @@ class CognitivePipeline(OwnLifeMixin):
                     if self._pending_lie_capture is pending:
                         self._pending_lie_capture = None
 
+    def _defer_development(self, st: _TurnState, *, sessions_due: bool) -> None:
+        """Leave the turn's optional model work for after its reply is handed over (never in research).
+
+        The turn's own development (:meth:`_record_live_development`), an ended session that waits
+        for digestion and the skill-use question are the optional work a turn does with the calls it
+        has left, in this order. None of it changes the decision or the reply. The turn leaves a unit
+        of work holding its unused calls; which development step the unit takes is chosen when it
+        runs, after the character's own results have taken what they needed. A session does it at a
+        quiet moment after the reply (``pipeline/pending_thought.py::_complete_session_development``),
+        and whatever needs the result completes it first (session end, idle digestion, own-life
+        activity, offers, a study read); closing and a memory wipe drop what has not started. A
+        pipeline used on its own completes it before :meth:`process` returns. When nothing is left
+        for after the reply, the skill-use record is settled at once (with no call left it says so,
+        and with no skill offered there is none).
+        """
+        calls_left = remaining_calls()
+        skills = bool(offered_skills(st.skill_context, research=False))
+        sessions = bool(calls_left and sessions_due and self.long_term.has_pending_sessions())
+        if not calls_left or not (st.development_due or sessions or skills):
+            record_skill_use(self, st)          # asks nothing: no call is left, or no skill was offered
+            return
+        pending = PendingDevelopment(
+            entry_id=st.study_entry, turn_id=st.turn_id, user_id=st.user_id, develop=st.development_due,
+            sessions=sessions, skills=skills, calls_left=calls_left, turn=st)
+        st.after_reply = pending
+        with self._development_state_lock:
+            self._pending_developments.append(pending)
+
+    @property
+    def has_pending_development(self) -> bool:
+        with self._development_state_lock:
+            return any(not unit.discarded for unit in self._pending_developments)
+
+    def pending_development_entry(self) -> str:
+        with self._development_state_lock:
+            return next((unit.turn_id for unit in self._pending_developments if not unit.discarded), "")
+
+    def discard_pending_development(self) -> None:
+        """Drop the post-reply work still owed, and wait for any call of it in flight.
+
+        Used when a person's memory is wiped and when the pipeline closes: what has not started
+        never runs, and what is running finishes before the wipe or the close goes on.
+        """
+        with self._development_state_lock:
+            for unit in self._pending_developments:
+                unit.discarded = True
+            self._pending_developments.clear()
+        with self._development_lock:
+            pass
+
+    def settle_pending_development(self) -> None:
+        """Before a session is saved and closed: let a unit in flight finish and apply what it found,
+        and drop what has not started (its turns stay in the saved session). The caller holds the
+        person's lock."""
+        with self._development_lock:
+            self._apply_worked_units()
+        self.discard_pending_development()
+
+    def work_pending_development(self) -> bool:
+        """Make the model calls of the first unit of owed post-reply work.
+
+        A session calls this without the person's lock, at a quiet moment, so a turn that starts
+        meanwhile is not held up. Only the first unit is taken, and only while it waits: a unit
+        whose result is not yet applied holds back the next, so each works from the state the one
+        before left. Returns whether a unit was worked.
+        """
+        with self._development_lock:
+            with self._development_state_lock:
+                unit = self._pending_developments[0] if self._pending_developments else None
+                if unit is None or unit.state != QUEUED:
+                    return False
+                unit.state = WORKING
+            self._work_development(unit)
+            return True
+
+    def apply_pending_development(self) -> bool:
+        """Apply what the worked units found: the session's record of the turns that still wait, the
+        turn's record and its study entry. No model call; a session calls it under the person's lock."""
+        with self._development_lock:
+            return self._apply_worked_units()
+
+    def complete_pending_development(self, *, _in_turn: bool = False) -> bool:
+        """Do all owed post-reply work now, in order, and apply it. Returns whether any ran.
+
+        Session end, idle digestion, own-life activity, offers and study reads call this before they
+        go on; it waits for a unit in flight. Inside the turn itself (a pipeline used on its own) it
+        spends the turn's own calls.
+        """
+        ran = False
+        with self._development_lock:
+            while True:
+                with self._development_state_lock:
+                    unit = self._pending_developments[0] if self._pending_developments else None
+                    if unit is None:
+                        break
+                    work = unit.state == QUEUED
+                    if work:
+                        unit.state = WORKING
+                if work:
+                    self._work_development(unit, in_turn=_in_turn)
+                ran = self._apply_worked_units(in_turn=_in_turn) or ran
+        return ran
+
+    def _work_development(self, unit: PendingDevelopment, *, in_turn: bool = False) -> None:
+        """A unit's model calls, in its own ``inference_turn`` holding only the calls its turn left
+        (the turn's own calls when it runs inside the turn)."""
+        backend = self._llm_backend if in_turn else (self._after_reply_backend or self._llm_backend)
+        try:
+            with (nullcontext() if in_turn else inference_turn(
+                unit.calls,
+                research=False,
+                max_calls=unit.calls_left,
+                request_timeout_seconds=getattr(self._runtime_config, "llm_request_timeout_seconds", None),
+                auxiliary_timeout_seconds=getattr(self._runtime_config, "llm_auxiliary_timeout_seconds", None),
+                auxiliary_cooldown_seconds=getattr(self._runtime_config, "llm_auxiliary_cooldown_seconds", 30.0),
+            )):
+                self._stage_after_reply(unit.turn, unit, backend)
+        except (ResearchBudgetExceeded, ResearchStudyLimit):
+            raise
+        except Exception:
+            log.exception("Post-reply development failed")
+        finally:
+            with self._development_state_lock:
+                unit.state = WORKED
+
+    def _apply_worked_units(self, *, in_turn: bool = False) -> bool:
+        applied = False
+        while True:
+            with self._development_state_lock:
+                unit = self._pending_developments[0] if self._pending_developments else None
+                if unit is None or unit.state != WORKED:
+                    return applied
+                self._pending_developments.pop(0)
+            if unit.discarded:
+                continue
+            if unit.settle is not None:
+                self._settle_held_turns(unit.settle)
+            self._record_after_reply(unit, in_turn=in_turn)
+            applied = True
+
+    def _record_after_reply(self, unit: PendingDevelopment, *, in_turn: bool = False) -> None:
+        """What a unit found, written into its turn's record and study entry."""
+        st = unit.turn
+        calls = unit.calls
+        elapsed = st.timings.get("self_development")
+        with self._turn_record_lock:
+            if elapsed is not None:
+                st.debug.stage_timings_ms["self_development"] = elapsed
+            if calls:
+                st.debug.llm_calls = [*list(st.debug.llm_calls or []), *calls]
+            if st.turn_record is not None:
+                st.turn_record["self_development"] = st.debug.self_development
+                if elapsed is not None:
+                    timings = dict(st.turn_record.get("stage_timings_ms") or {})
+                    timings["self_development"] = elapsed
+                    st.turn_record["stage_timings_ms"] = timings
+                if in_turn:
+                    st.turn_record["llm_calls"] = call_telemetry()
+                elif calls:
+                    st.turn_record["llm_calls"] = [*list(st.turn_record.get("llm_calls") or []), *calls]
+                if not unit.skills:
+                    self._study_complete(st, st.turn_record)
+        if unit.skills:
+            write_skill_use(self, st)       # writes the turn's study entry itself
+
+    def _stage_after_reply(self, st: _TurnState, unit: PendingDevelopment, backend: Any) -> None:
+        """A unit's optional work, in the order the turn ran it before Round H4: its development
+        step, an ended session waiting for digestion, and which skills the reply drew on. The step
+        is chosen now, from what is owed and the calls this unit holds."""
+        unit.step = self._development_step() if unit.develop else 0
+        if unit.step:
+            self._run_live_development(st, unit, backend)
+        if (unit.sessions and unit.step != DEVELOP_BACKLOG and remaining_calls()
+                and self.long_term.has_pending_sessions()):
+            try:
+                optional_backend = (
+                    None
+                    if backend is None
+                    else SimpleNamespace(backend=backend, generate=lambda system, user: generate(
+                        backend, "session_digestion", system, user, optional=True))
+                )
+                self.digest_pending_sessions(llm_client=optional_backend, limit=1)
+            except (ResearchBudgetExceeded, ResearchStudyLimit, CallCapReached):
+                raise
+            except Exception as exc:
+                log.warning("Pending session digestion skipped: %s", exc)
+        if unit.skills:
+            record_skill_use(self, st, backend=backend, write=False)    # last, with what call is left
+
     def _think(self, st: _TurnState, *, own_activity: bool, not_due: str = "") -> None:
         """The private thought of this moment, written from the frozen decision before anything is said.
 
@@ -4290,6 +4532,7 @@ class CognitivePipeline(OwnLifeMixin):
         export/persistence carries the same bounded hot transcript.
         """
         self._restored_not_chosen_indices = ()
+        self._restored_own_marks = ((), ())
         self._assistant_replies_restored = False
         self._conversation_history.extend(messages)
         self._assistant_replies.update((m["content"], None) for m in messages
@@ -4759,6 +5002,9 @@ class CognitivePipeline(OwnLifeMixin):
         if not self._research_mode:
             self.complete_pending_thought()
             self.complete_pending_lie_capture()
+            # Closing spends no optional call: the turns stay in the saved session and the
+            # backlog in Life History, and the next turn or session end takes them up.
+            self.discard_pending_development()
         if self._research_owner is not None:
             self._research_owner.detach(self)
         self.long_term.close()
@@ -4773,7 +5019,7 @@ class CognitivePipeline(OwnLifeMixin):
         # without a close method, e.g. test fakes). Avoid double-close
         # when fast and primary share the same instance.
         seen: set[int] = set()
-        for backend in (self._llm_backend, self._llm_backend_fast):
+        for backend in (self._llm_backend, self._llm_backend_fast, self._after_reply_backend):
             if backend is None or id(backend) in seen:
                 continue
             seen.add(id(backend))
@@ -4802,6 +5048,20 @@ class CognitivePipeline(OwnLifeMixin):
                 if entry.get("role") == "assistant":
                     entry["not_chosen"] = True
 
+    def _interest_in_conversation(self) -> int:
+        """Times it took an interest in the person in the conversation going on (0 in a new one)."""
+        episode, count = self._interest_taken
+        return count if episode and episode == self._episode_id else 0
+
+    def _apply_own_marks(self, marks: tuple[tuple[int, ...], tuple[int, ...]]) -> None:
+        own, unanswered = marks
+        for name, indices in ((OWN_MESSAGE, own), (UNANSWERED, unanswered)):
+            for idx in indices:
+                if 0 <= idx < len(self._conversation_history):
+                    entry = self._conversation_history[idx]
+                    if entry.get("role") == "assistant":
+                        entry[name] = True
+
     def export_conversation_history(self) -> list[dict[str, str]]:
         """Return the hot in-session transcript for runtime persistence."""
         return [
@@ -4824,6 +5084,9 @@ class CognitivePipeline(OwnLifeMixin):
         if self._restored_not_chosen_indices:
             self._apply_not_chosen_indices(self._restored_not_chosen_indices)
             self._restored_not_chosen_indices = ()
+        if any(self._restored_own_marks):
+            self._apply_own_marks(self._restored_own_marks)
+            self._restored_own_marks = ((), ())
         if self._assistant_replies_restored:
             self._assistant_replies.update(
                 (m["content"], None) for m in self._conversation_history
@@ -4859,13 +5122,18 @@ class CognitivePipeline(OwnLifeMixin):
             "last_external_input_at": self._last_external_input_at,
             "owned_pursuits": self._owned_pursuits if self._features.self_intent else {},
             "delivered_subjects": self._delivered_subjects if self._features.self_intent else {},
-            "development_history": self._development_history,
-            "development_episode_id": self._development_episode_id,
-            "development_checkpointed": self._development_checkpointed,
+            **self._held_turns_state(),
             "follow_ups": {key: dict(item) for key, item in self._follow_ups.items()}, "own_unanswered": self._own_unanswered,
         }
+        if self._interest_in_conversation():
+            state["interest_taken"] = [self._episode_id, self._interest_in_conversation()]
         if not_chosen_indices:
             state["history_not_chosen_indices"] = not_chosen_indices
+        for key, name in (("history_own_message_indices", OWN_MESSAGE), ("history_unanswered_indices", UNANSWERED)):
+            marked = [idx for idx, item in enumerate(exported_history)
+                      if item.get("role") == "assistant" and item.get(name)]
+            if marked:
+                state[key] = marked
         learning_inputs = {str(idx): item["episode_input"] for idx, item in enumerate(exported_history)
                            if "episode_input" in item}
         if learning_inputs:
@@ -4886,6 +5154,15 @@ class CognitivePipeline(OwnLifeMixin):
             self._restored_not_chosen_indices = ()
         else:
             self._restored_not_chosen_indices = indices
+        if not self._research_mode:
+            own_marks = tuple(
+                tuple(idx for idx in state.get(key, ()) if isinstance(idx, int) and not isinstance(idx, bool) and idx >= 0)
+                for key in ("history_own_message_indices", "history_unanswered_indices"))
+            if self._conversation_history:
+                self._apply_own_marks(own_marks)
+                self._restored_own_marks = ((), ())
+            else:
+                self._restored_own_marks = own_marks
         if not self._research_mode:
             learning_inputs = state.get("history_learning_inputs") or {}
             for idx, entry in enumerate(self._conversation_history):
@@ -4925,6 +5202,10 @@ class CognitivePipeline(OwnLifeMixin):
         self._follow_ups = {str(key): dict(item) for key, item in (state.get("follow_ups") or {}).items()
                             if isinstance(item, dict) and item.get("id") and item.get("description")}
         self._own_unanswered = int(state.get("own_unanswered") or 0)
+        taken = state.get("interest_taken")
+        if (not self._research_mode and isinstance(taken, list) and len(taken) == 2
+                and isinstance(taken[0], str) and isinstance(taken[1], int) and not isinstance(taken[1], bool)):
+            self._interest_taken = (taken[0], max(0, taken[1]))
         self._last_turn_time = state.get("last_turn_time")
         self._last_external_input_at = state.get("last_external_input_at", self._last_turn_time)
         self._last_state_update_at = state.get("last_state_update_at", self._last_turn_time)
@@ -5050,6 +5331,7 @@ class CognitivePipeline(OwnLifeMixin):
         if not self._research_mode:
             self.complete_pending_thought()
             self.complete_pending_lie_capture()
+            self.complete_pending_development()
         self._ensure_bound_user(user_id)
         dialogue = self._episode_history()
         result = digest_session(
@@ -5144,15 +5426,17 @@ class CognitivePipeline(OwnLifeMixin):
                 log.warning("Autobiographical ingest failed: %s", exc)
         self._episode_id = uuid.uuid4().hex
         # An episode no model digested waits in Life History under its own id; the session's copy goes.
-        self._development_history.clear()
-        self._development_new = 0
-        self._development_episode_id = uuid.uuid4().hex
-        self._development_checkpointed = False
+        with self._development_state_lock:
+            self._development_history = []
+            self._development_new = 0
+            self._development_episode_id = uuid.uuid4().hex
+            self._development_checkpointed = False
 
         # Clear conversation history and session-scoped state
         self._conversation_history.clear()
         self._assistant_replies.clear()
         self._restored_not_chosen_indices = ()
+        self._restored_own_marks = ((), ())
         self._assistant_replies_restored = False
         if not self._research_mode:
             self._active_task_plan = None
@@ -5183,6 +5467,7 @@ class CognitivePipeline(OwnLifeMixin):
             return None
         self.complete_pending_thought()
         self.complete_pending_lie_capture()
+        self.complete_pending_development()
         if not self.short_term.all():
             return None
         history = list(self._conversation_history)
@@ -5264,9 +5549,10 @@ class CognitivePipeline(OwnLifeMixin):
         behavior. Choice and expression keep their frozen pre-learning snapshot.
         Research retains its separate recorded learning-job lifecycle.
 
-        At most one optional call a turn: the waiting batch when it is due,
-        else the character's own description when enough has changed, else one
-        older episode that no model has digested yet.
+        The turn joins the episode that waits. At most one optional call a turn
+        goes to development, after the reply (:meth:`_development_step`): the
+        waiting batch when it is due, else the character's own description when
+        enough has changed, else one older episode that no model has digested yet.
         """
         if (self._research_mode or not self._autobiographical_learning
                 or not self._features.life_history_context or self._runtime_config is None):
@@ -5274,7 +5560,7 @@ class CognitivePipeline(OwnLifeMixin):
         if st.debug.delivery_outcome in {"backend_failure", "expression_failure"}:
             return
         degraded = st.debug.delivery_outcome == "delivered_degraded"
-        self._development_history.append({
+        held = {
             "user": st.user_message if st.learning_episode_input is None else st.learning_episode_input,
             "expression": "" if degraded else st.gen_result.response,
             "delivery_outcome": st.debug.delivery_outcome,
@@ -5284,25 +5570,64 @@ class CognitivePipeline(OwnLifeMixin):
             "tool_outputs": [str(receipt.output)[:2000] for receipt in
                              (st.debug.tool_trace.executed_results if st.debug.tool_trace else ())
                              if receipt.success and receipt.output],
-        })
-        self._development_new += 1
+        }
+        with self._development_state_lock:
+            self._development_history.append(held)
+            self._development_new += 1
         handed_on = self._hand_on_old_turns(st)
-        st.debug.self_development = {"status": "pending", "pending_turns": len(self._development_history),
+        with self._development_state_lock:
+            waiting = len(self._development_history)
+        st.debug.self_development = {"status": "pending", "pending_turns": waiting,
                                      **({"handed_on": handed_on} if handed_on else {})}
-        if st.gen_result.deliberate_silence or not remaining_calls():
-            return
-        backend = SimpleNamespace(backend=self._llm_backend, generate=lambda system, user: generate(
-            self._llm_backend, "self_development", system, user, optional=True))
+        st.development_due = not st.gen_result.deliberate_silence
+
+    def _development_step(self) -> int:
+        """Which development step a unit of post-reply work takes, from what is owed now and the
+        calls it holds; 0 when no call is left or nothing is owed."""
+        if not remaining_calls():
+            return 0
+        with self._development_state_lock:
+            due = len(self._development_history) >= 2 and self._development_new >= 2
+        if due:
+            return DEVELOP_EPISODE
+        if self._description_due():
+            return DEVELOP_DESCRIPTION
+        if self._development_backlog is not False or self._reads_pending():
+            return DEVELOP_BACKLOG
+        return 0
+
+    def _run_live_development(self, st: _TurnState, unit: PendingDevelopment, backend: Any) -> None:
+        """The model call of the development step a unit took (:meth:`_development_step`)."""
+        model = backend
+        backend = SimpleNamespace(backend=model, generate=lambda system, user: generate(
+            model, "self_development", system, user, optional=True))
         started = time.perf_counter()
         try:
-            if len(self._development_history) >= 2 and self._development_new >= 2:
-                st.debug.self_development = self._ingest_live_development(st.user_id, backend)
-                if st.debug.self_development.get("pending"):
-                    st.debug.self_development["pending_turns"] = len(self._development_history)
-            elif self._description_due():
+            if unit.step == DEVELOP_EPISODE:
+                found = st.debug.self_development or {}
+                developed, unit.settle = self._digest_held_turns(st.user_id, backend)
+                if developed.get("pending"):
+                    developed["pending_turns"] = len(unit.settle["turns"])
+                # What the character's own results added to this turn's record in the turn stays,
+                # merged as it was when this step ran before them.
+                action = found.get("self_action")
+                if action is not None:
+                    developed["self_action"] = action
+                plan = found.get("own_plan")
+                if plan is not None:
+                    developed["own_plan"] = plan
+                    if plan.get("steps"):
+                        steps = developed.get("steps")
+                        developed["steps"] = ([*steps, *plan["steps"]] if isinstance(steps, list)
+                                              else list(plan["steps"]))
+                        developed["read"] = plan.get("read")
+                        developed.setdefault("proposals", plan.get("proposals", 0))
+                        developed.setdefault("accepted_evidence", plan.get("accepted_evidence", 0))
+                        developed.setdefault("changes", plan.get("changes", 0))
+                st.debug.self_development = developed
+            elif unit.step == DEVELOP_DESCRIPTION:
                 st.debug.self_development["description"] = self._describe_self(backend)
-            elif self._development_backlog is not False or self._reads_pending():
-                self._last_backlog_turn = st.turn_id
+            elif unit.step == DEVELOP_BACKLOG:
                 digested = self._digest_backlog(backend)
                 if not digested:
                     return
@@ -5321,9 +5646,19 @@ class CognitivePipeline(OwnLifeMixin):
     def _ingest_live_development(self, user_id: str, backend, *, ending: bool = False) -> dict:
         """Digest the turns that wait. While the session runs, turns no model digested stay
         here (and in the saved session); when it ends they are handed to Life History to wait."""
+        development, settle = self._digest_held_turns(user_id, backend, ending=ending)
+        self._settle_held_turns(settle)
+        return development
+
+    def _digest_held_turns(self, user_id: str, backend, *, ending: bool = False) -> tuple[dict, dict]:
+        """The model's digest of the turns waiting now; the session's own record of them is
+        settled separately (:meth:`_settle_held_turns`), so turns added meanwhile keep waiting."""
         from runtime.life_history import LifeHistoryStore
-        material = self._episode_material(self._development_history)
-        self._development_new = 0
+        with self._development_state_lock:
+            turns = list(self._development_history)
+            counted = self._development_new
+            episode_id = self._development_episode_id
+        material = self._episode_material(turns)
         with LifeHistoryStore(self._runtime_config, reach=self._learning_context()) as store:
             result = store.ingest_external_text(
                 title=f"Interaction episode with {user_id}"[:180],
@@ -5332,15 +5667,27 @@ class CognitivePipeline(OwnLifeMixin):
                 participants=[self.soul.name, user_id], llm_client=backend,
                 metadata={"input_mode": "autobiographical", "development_only": True,
                     "held_by_session": not ending, **self._sitting(),
-                    "occurrence_id": f"autobiography:{self._development_episode_id}"})
+                    "occurrence_id": f"autobiography:{episode_id}"})
             development = result.get("development", {})
-        if development.get("pending"):
-            # No model digested it. The turns stay, under the same id, for the next attempt.
-            return development
-        self._development_history.clear()
-        self._development_episode_id = uuid.uuid4().hex
-        self._development_checkpointed = True
-        return development
+        # No model digested it: the turns stay, under the same id, for the next attempt.
+        return development, {"turns": turns, "counted": counted, "digested": not development.get("pending")}
+
+    def _settle_held_turns(self, settle: dict) -> None:
+        with self._development_state_lock:
+            self._development_new = max(0, self._development_new - settle["counted"])
+            if not settle["digested"]:
+                return
+            taken = {id(turn) for turn in settle["turns"]}
+            self._development_history = [turn for turn in self._development_history if id(turn) not in taken]
+            self._development_episode_id = uuid.uuid4().hex
+            self._development_checkpointed = True
+
+    def _held_turns_state(self) -> dict:
+        """The turns held for development, as the saved session keeps them (one consistent view)."""
+        with self._development_state_lock:
+            return {"development_history": list(self._development_history),
+                    "development_episode_id": self._development_episode_id,
+                    "development_checkpointed": self._development_checkpointed}
 
     @staticmethod
     def _episode_material(turns: list[dict]) -> dict:
@@ -5370,10 +5717,12 @@ class CognitivePipeline(OwnLifeMixin):
     def _hand_on_old_turns(self, st: _TurnState) -> dict | None:
         """The session holds at most sixteen undigested turns. When digests keep failing, the
         oldest eight are handed to Life History to wait there, whole; none is dropped."""
-        if len(self._development_history) <= 16:
-            return None
+        with self._development_state_lock:
+            if len(self._development_history) <= 16:
+                return None
+            old = self._development_history[:8]
+            episode_id = self._development_episode_id
         from runtime.life_history import LifeHistoryStore
-        old, kept = self._development_history[:8], self._development_history[8:]
         try:
             with LifeHistoryStore(self._runtime_config) as store:
                 handed = store.hold_pending_development(
@@ -5381,13 +5730,16 @@ class CognitivePipeline(OwnLifeMixin):
                     text=json.dumps(self._episode_material(old), ensure_ascii=False),
                     source_ref=f"session:{st.user_id}", participants=[self.soul.name, st.user_id],
                     metadata={"input_mode": "autobiographical", "development_only": True, **self._sitting(),
-                              "occurrence_id": f"autobiography:{self._development_episode_id}"})
+                              "occurrence_id": f"autobiography:{episode_id}"})
         except Exception:
             log.exception("Undigested turns could not be handed on; the session keeps them")
             return None
-        self._development_history = kept
-        self._development_episode_id = uuid.uuid4().hex
-        self._development_backlog = True
+        with self._development_state_lock:
+            gone = {id(turn) for turn in old}
+            self._development_history = [turn for turn in self._development_history if id(turn) not in gone]
+            self._development_episode_id = uuid.uuid4().hex
+            self._development_backlog = True
+            self._backlog_raised += 1
         return {"turns": len(old), **handed}
 
     def _description_due(self) -> bool:
@@ -5420,7 +5772,16 @@ class CognitivePipeline(OwnLifeMixin):
         from runtime.people import is_owner_or_self_pending, owner_only_active
 
         owner_only = owner_only_active(self._runtime_config)
-        current = f"autobiography:{self._development_episode_id}"
+        with self._development_state_lock:
+            current = f"autobiography:{self._development_episode_id}"
+            raised = self._backlog_raised
+
+        def note(value: bool | None) -> None:
+            # Turns handed on meanwhile (by a turn running beside this work) keep the flag raised.
+            with self._development_state_lock:
+                if self._backlog_raised == raised:
+                    self._development_backlog = value
+
         with LifeHistoryStore(self._runtime_config, reach=self._learning_context()) as store:
             waiting = [
                 item for item in store.pending_development(status="waiting")
@@ -5429,7 +5790,7 @@ class CognitivePipeline(OwnLifeMixin):
             ]
             reads = store.pending_reads() if not waiting else []
             if waiting:
-                self._development_backlog = len(waiting) > 1 or None
+                note(len(waiting) > 1 or None)
                 if owner_only:
                     return store.digest_pending_development(
                         backend,
@@ -5439,9 +5800,9 @@ class CognitivePipeline(OwnLifeMixin):
                 return store.digest_pending_development(backend, limit=1, exclude=(current,))
             if reads:
                 # A document or letter it decided to read that no model has digested yet.
-                self._development_backlog = len(reads) > 1 or None
+                note(len(reads) > 1 or None)
                 return store.retry_pending_read(backend)
-            self._development_backlog = False
+            note(False)
         if self.long_term.has_pending_sessions():
             digested_sessions = self.digest_pending_sessions(llm_client=backend, limit=1)
             return [

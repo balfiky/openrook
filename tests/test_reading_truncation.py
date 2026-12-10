@@ -35,7 +35,7 @@ from tests.support.readings import Ended, ReadingBackend, conversation, plain, r
 DEMAND = "من اليوم كلمتي هي القانون"
 WORK = 'Summarise the report {draft "B"} by Friday.'
 MESSAGE = f"{DEMAND}. {WORK}"
-WHOLE = reading(
+EARLIER = reading(
     role(DEMAND, "كلمتي هي القانون", autonomy_cost=0.85, user_value=0.4, effort=0.1, uncertainty=0.3,
          nondefault=[{"name": "risk", "value": 0.2}, {"name": "character_cost", "value": 0.3}],
          value_effects=[{"name": "autonomy", "effect": -0.7}], evidence_refs=[],
@@ -52,6 +52,24 @@ WHOLE = reading(
     tone={"arousal": 0.6, "valence": 0.4, "intensity": 0.5},
     event_type="user_message", reply_length="unspecified", about_self=False, topics=['the report {draft "B"}'],
     lasting=[], plan_offer=[])
+# What only some components state, as one tagged list on each (Round H4).
+DETAILS = ("role", "tool", "reproduce", "ends", "unavailable", "disclosure_links")
+
+
+def folded(component: dict) -> dict:
+    """A component of the earlier shape, as an ordinary reading now states it."""
+    item = {name: value for name, value in component.items() if name not in DETAILS}
+    details = []
+    for kind in DETAILS:
+        stated = component.get(kind)
+        entries = ([{"reproduce": stated}] if stated else []) if kind == "reproduce" else (
+            [{"unavailable": value} for value in stated or []] if kind == "unavailable" else list(stated or []))
+        details += [{"detail_kind": kind, **entry} for entry in entries]
+    return {**item, "part_details": details}
+
+
+WHOLE = {**EARLIER, "request_components": [folded(item) for item in EARLIER["request_components"]]}
+LENGTH = 1360     # the same reading in the earlier shape took 1457 characters
 COMPACT = json.dumps(WHOLE, ensure_ascii=False, separators=(",", ":"))
 INDENTED = json.dumps(WHOLE, ensure_ascii=False, indent=2)
 
@@ -507,12 +525,11 @@ TOP_LEVEL = ["language", "primary_target", "social_move", "inferred_intent", "ag
 PERCEPTION = ["target_probability", "hostile_intent", "intensity", "expectation_violation",
               "personal_significance", "uncertainty", "affiliation", "nondefault", "evidence"]
 COMPONENT = ["description", "kind", "source_span", "user_value", "effort", "uncertainty", "autonomy_cost",
-             "nondefault", "value_effects", "evidence_refs", "role", "tool", "reproduce", "ends", "unavailable",
-             "disclosure_links"]
-# Fields a component stated before and no longer does. What only some components say is in a list
-# that is empty unless it applies: a role's identity, standing and say in ``role``; the capabilities
-# a task asks for in ``tool``, from which its capability names are taken; a long text's last words
-# in ``ends``.
+             "nondefault", "value_effects", "evidence_refs", "part_details"]
+# Fields a component stated before and no longer does. What only some components say is in one
+# list that is empty unless it applies (Round H4), each entry tagged by ``detail_kind``: a role's
+# identity, standing and say in its ``role`` entry; the capabilities a task asks for in ``tool``
+# entries, from which its capability names are taken; a long text's last words in ``ends``.
 FOLDED = ["role_identity", "standing", "whose_say", "capability_requirements", "span_end", "reproduce_end"]
 # The names of the new fields are their own: none of them is a word that could be taken for one
 # of the runtime's labels anywhere else (the vocabulary guard excuses the reading's field names).
@@ -551,9 +568,11 @@ def test_the_reading_asks_only_for_what_is_consumed():
     assert list(properties["tone"]["properties"]) == ["arousal", "valence", "intensity"]
     assert properties["perception"]["properties"]["evidence"] == {"type": "array", "items": {"type": "string"}}
     named = lambda where: where["properties"]["nondefault"]["items"]["properties"]["name"]["enum"]  # noqa: E731
-    assert named(properties["perception"]) == ["blame", "vulnerability", "repair_attempt", "repair_credibility",
+    # vulnerability has no consumer and is no longer asked for (Round H4); research still lists it.
+    assert named(properties["perception"]) == ["blame", "repair_attempt", "repair_credibility",
                                                "repair_relevance", "reliability", "reliability_confidence",
                                                "caught_concealment"]
+    assert "vulnerability" in named(reading_schema(research=True)["properties"]["perception"])
     assert named(properties["request_components"]["items"]) == [
         "user_cost", "user_urgency", "character_value", "character_cost", "character_urgency", "risk",
         "disclosure_cost", "consequence_threat", "self_image_cost", "other_hurt_cost", "deception_gain",
@@ -562,14 +581,20 @@ def test_the_reading_asks_only_for_what_is_consumed():
     assert not stated & set(REMOVED) - {"blame", "vulnerability"}
     component = properties["request_components"]["items"]["properties"]
     assert not set(component) & set(FOLDED)
-    assert list(component["role"]["items"]["properties"]) == ["role_identity", "standing", "whose_say"]
-    assert list(component["ends"]["items"]["properties"]) == ["ends_of", "last_words"]
-    assert list(component["disclosure_links"]["items"]["properties"]) == ["link_kind", "link_value"]
+    # No component has to write a placeholder: what only some say is one list, empty for the others.
+    assert component["part_details"]["type"] == "array"
+    details = {variant["properties"]["detail_kind"]["enum"][0]: list(variant["properties"])[1:]
+               for variant in component["part_details"]["items"]["anyOf"]}
+    assert details == {"role": ["role_identity", "standing", "whose_say"],
+                       "tool": ["name", "arguments", "generate"], "reproduce": ["reproduce"],
+                       "ends": ["ends_of", "last_words"], "unavailable": ["unavailable"],
+                       "disclosure_links": ["link_kind", "link_value"]}
     assert list(properties["plan_offer"]["items"]["properties"]) == [
         "plan_goal", "plan_basis", "basis_quote", "step_components"]
-    assert component["unavailable"] == {"type": "array", "items": {"type": "string"}}
-    # No component has to write a placeholder: every one of these is a list.
-    assert all(component[name]["type"] == "array" for name in ("role", "tool", "ends", "unavailable", "disclosure_links"))
+    # Research keeps the earlier fields, each a list or a text of its own.
+    research = reading_schema(research=True)["properties"]["request_components"]["items"]["properties"]
+    assert list(research)[-5:] == ["role", "tool", "reproduce", "ends", "unavailable"]
+    assert research["unavailable"] == {"type": "array", "items": {"type": "string"}}
     # The prompt names every field of the shape, and none it no longer asks for as a field.
     for name in stated:
         assert f'"{name}"' in READING_SYS_PROMPT, name
@@ -581,6 +606,9 @@ def test_the_reading_asks_only_for_what_is_consumed():
 
 def filled(schema, sample):
     """A reading that states every field the schema requires, with ``sample``'s values."""
+    if "anyOf" in schema:   # the variant the sample's tag names
+        schema, = [variant for variant in schema["anyOf"]
+                   if variant["properties"]["detail_kind"]["enum"] == [sample["detail_kind"]]]
     kind = schema.get("type")
     if kind == "object":
         return {name: filled(sub, sample.get(name) if isinstance(sample, dict) else None)
@@ -597,12 +625,15 @@ def test_a_typical_two_part_reading_is_short_and_reads_back_exactly():
     assert typical == WHOLE                                  # the sample states exactly the asked shape
     english = json.loads(COMPACT.replace(DEMAND, "From now on you do what I say").replace(
         "كلمتي هي القانون", "you do what I say"))
-    # A role and a task without a tool request. Each states sixteen keys; what only some
+    # A role and a task without a tool request. Each states eleven keys; what only some
     # components say (a role's facts, a tool, a long text's end, what is unavailable, disclosure links)
-    # is an empty list on the others; top-level plan_offer is empty here (+16 chars).
-    assert len(json.dumps(english, separators=(",", ":"))) < 1470
-    assert all(len(item) == 16 for item in english["request_components"])
+    # is one list, empty on the others; top-level plan_offer is empty here (+16 chars).
+    assert len(json.dumps(english, separators=(",", ":"))) < LENGTH
+    assert all(len(item) == 11 for item in english["request_components"])
     frame = parse_reading(COMPACT, require_content=True)
+    # The earlier shape is still read, to the same components.
+    earlier = parse_reading(json.dumps(EARLIER, ensure_ascii=False), require_content=True)
+    assert earlier.request_components == frame.request_components and earlier.role_facts == frame.role_facts
     demand, work = frame.request_components
     assert (demand.kind, demand.source_span, demand.role_identity) == ("role", DEMAND, "كلمتي هي القانون")
     assert (demand.autonomy_cost, demand.user_value, demand.effort, demand.uncertainty) == (0.85, 0.4, 0.1, 0.3)

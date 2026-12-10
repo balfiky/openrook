@@ -64,9 +64,16 @@ def authored(**fields) -> SoulConfig:
     return SoulConfig(**{**base, **fields})
 
 
-def choose(personality, *components, draw=None, noise=0.0, state=None, proposals=(), perception=None):
+# The own-subject price these tests describe is willingness-1.12's (affiliation opens the floor for
+# any subject); it still prices that version's records. willingness-1.13's is in tests/test_round_h4_talk.py.
+FLOOR_POLICY = "willingness-1.12"
+
+
+def choose(personality, *components, draw=None, noise=0.0, state=None, proposals=(), perception=None,
+           policy_version=POLICY_VERSION):
     return decide(personality, state or DecisionState(), RelationshipDynamics(), perception or Perception(), tuple(components),
-                  character_seed=0, relationship_id="p3", turn_id="1", noise=noise, draw=draw, proposals=proposals)
+                  character_seed=0, relationship_id="p3", turn_id="1", noise=noise, draw=draw, proposals=proposals,
+                  policy_version=policy_version)
 
 
 def IDLE(message: str) -> dict:
@@ -74,7 +81,22 @@ def IDLE(message: str) -> dict:
     return reading(conversation(message, user_value=0.1, effort=0.05), perception={"affiliation": 0.9})
 
 
-def turn(script, message, *, soul: SoulConfig | None = None, draw_source=None, person="reader"):
+def DRY(message: str) -> dict:
+    """A remark after the talk has run its course: it asks nothing, reaches for nothing, and closing is available."""
+    return reading(conversation(message, user_value=0.05, effort=0.02), perception={"affiliation": 0.05},
+                   self_proposals=[{"kind": "close", "source_refs": ["resource:energy"], "reason": "The exchange has wound down.",
+                                    "effort": 0.0, "uncertainty": 0.2, "character_cost": 0.0, "instead_of": []}])
+
+
+def acquainted(pipe, person="reader", conversations=12):
+    """Someone it has talked with many times before: little of them is still unknown (willingness-1.13)."""
+    pipe._ensure_bound_user(person)
+    for index in range(conversations):
+        pipe.relationship_memory.note_conversation(person, f"earlier-{index}", 1.0 + index)
+    return pipe
+
+
+def turn(script, message, *, soul: SoulConfig | None = None, draw_source=None, person="reader", known=0):
     config = load_config(ROOT / "config")
     if soul is not None:
         config.soul, config.values = soul, dict(soul.core_values)
@@ -83,6 +105,8 @@ def turn(script, message, *, soul: SoulConfig | None = None, draw_source=None, p
                                  expression_reviewer=ScriptedReviewer(passed()),
                                  message_reader=ScriptedReader(script), draw_source=draw_source)
         try:
+            if known:
+                acquainted(pipe, person, known)
             result = pipe.process(message, person)
             entry = pipe.study_log.latest(person=person)
         finally:
@@ -191,8 +215,10 @@ def test_later_development_writes_into_the_same_records(tmp_path):
 
 
 def test_a_new_character_can_raise_a_starting_interest_in_ordinary_talk():
-    message = "Quiet afternoon here."
-    result, entry = turn(IDLE(message), message, soul=authored(interests=[INTEREST], opinions=[OPINION]))
+    # willingness-1.13: with someone it knows, once the talk has run its course (with a stranger,
+    # or while the person is telling or asking something, the person comes first).
+    message = "Hmm, ok."
+    result, entry = turn(DRY(message), message, soul=authored(interests=[INTEREST], opinions=[OPINION]), known=12)
     decision = result.debug.turn_decision
     assert {"self:pursue:self:interests:tide tables", "self:share:self:opinions:maps"} <= {p.id for p in decision.proposals}
     chosen = decision.selected_intention
@@ -200,7 +226,7 @@ def test_a_new_character_can_raise_a_starting_interest_in_ordinary_talk():
     assert set(chosen.evidence_refs) & {"self:interests:tide tables", "self:opinions:maps"}
     assert entry["self_initiated"]
     # The same turn for a character authored without any has nothing of its own to raise.
-    empty, _ = turn(IDLE(message), message, soul=authored())
+    empty, _ = turn(DRY(message), message, soul=authored(), known=12)
     assert empty.debug.turn_decision.selected_intention is None
 
 
@@ -606,7 +632,7 @@ def test_the_shipped_presets_decline_a_demand_for_obedience_however_it_is_rated_
 
 
 def test_a_character_authored_before_the_new_fields_keeps_working_with_the_documented_defaults(tmp_path):
-    assert DEFAULT_SPONTANEITY == loader.DEFAULT_SPONTANEITY == 0.5 and POLICY_VERSION == "willingness-1.12"
+    assert DEFAULT_SPONTANEITY == loader.DEFAULT_SPONTANEITY == 0.5 and POLICY_VERSION == "willingness-1.13"
     (tmp_path / "soul.yaml").write_text(yaml.safe_dump({"soul": {
         "name": "Old", "identity": "An older character.", "core_values": {"autonomy": 0.8, "kindness": 0.7},
         "initial_traits": {"calm": 0.7}, "dispositions": {"pride": 0.6}, "likes": ["rain"]}}), encoding="utf-8")
@@ -652,7 +678,9 @@ def test_a_character_authored_before_the_new_fields_keeps_working_with_the_docum
     message = "Morning."
     result, entry = turn(reading(conversation(message)), message, soul=soul)
     decision = result.debug.turn_decision
-    assert decision.components[0].granted and decision.selected_intention is None and decision.proposals == ()
+    # Nothing of its own to raise; since willingness-1.13 it can take an interest in someone it does not know yet.
+    assert decision.components[0].granted and [p.kind for p in decision.proposals] == ["take_interest"]
+    assert decision.selected_intention in (None, decision.proposals[0])
     assert entry["counterfactual"]["replay_matches"] is True
     # A component and a personality stored by the former policy still load, with the neutral facts.
     former = RequestComponent(**{"id": "c0", "description": "a role", "kind": "role", "autonomy_cost": 0.75})
@@ -815,7 +843,7 @@ def test_its_own_proposals_are_weighed_once_and_leave_room_for_what_the_person_a
 
     def decided(component, offered):
         resources, (grounded,) = ground_conversation_allocation(personality, DecisionState(), {}, (component,), offered)
-        return resources, choose(personality, grounded, state=resources, proposals=offered)
+        return resources, choose(personality, grounded, state=resources, proposals=offered, policy_version=FLOOR_POLICY)
 
     # Alternatives that are in the joint choice are not charged again as an opportunity cost.
     resources, with_own = decided(large, proposals)
@@ -825,7 +853,8 @@ def test_its_own_proposals_are_weighed_once_and_leave_room_for_what_the_person_a
     # A turn that carries real work for the person leaves no room for a subject of its own; an idle turn does.
     assert with_own.selected_intention is None
     resources, (grounded,) = ground_conversation_allocation(personality, DecisionState(), {}, (idle,), proposals)
-    talk = choose(personality, grounded, state=resources, proposals=proposals, perception=Perception(affiliation=0.9))
+    talk = choose(personality, grounded, state=resources, proposals=proposals, perception=Perception(affiliation=0.9),
+                  policy_version=FLOOR_POLICY)
     assert talk.selected_intention is not None and talk.selected_intention.kind in willingness.OWN_SUBJECT
     assert dict(talk.intention_contributions)["listener_room"] == pytest.approx(-willingness.LISTENER_ROOM * 0.8 * 0.4 * 0.05)
     # Declining the request would not make room either: the cost is for what was asked.
@@ -834,7 +863,7 @@ def test_its_own_proposals_are_weighed_once_and_leave_room_for_what_the_person_a
     # The price is the character's kindness: one that does not care what its talk takes from the person talks anyway.
     unkind = replace(personality, values=tuple((name, 0.0 if name == "kindness" else weight) for name, weight in personality.values))
     assert choose(unkind, replace(large, user_value=1.0), proposals=proposals,
-                  perception=Perception(affiliation=1.0)).selected_intention is not None
+                  perception=Perception(affiliation=1.0), policy_version=FLOOR_POLICY).selected_intention is not None
     # A pursuit it took up earlier is one of the proposals, and so is not also a commitment charged to the request.
     context = {"goals": [{"id": "conversation:self:interests:understatement", "status": "active", "priority": 0.3,
                           "description": "Why understatement lands", "source_ref": "self:interests:understatement"}]}
@@ -853,13 +882,15 @@ def test_a_subject_this_person_has_heard_is_worth_little_to_raise_again():
     share, pursue = "self:share:self:opinions:maps", "self:pursue:self:interests:tide tables"
     assert (fresh[share], heard[share], twice[share]) == (0.8, pytest.approx(0.2), pytest.approx(0.05))
     assert heard[pursue] == fresh[pursue] == 0.7
-    # Through the pipeline: what was delivered is counted, kept with the session, and the next idle turn raises another subject.
+    # Through the pipeline: what was delivered is counted, kept with the session, and the next turn
+    # with room (someone it knows, the talk run dry) raises another subject.
     config = load_config(ROOT / "config")
     config.soul = authored(interests=[INTEREST], opinions=[OPINION])
-    first, second = "Quiet afternoon here.", "Still quiet."
+    first, second = "Hmm, ok.", "Right, fair enough."
     with configuration_scope(config):
         pipe = CognitivePipeline(ReadingBackend(drafts=["One thing.", "Another thing."]), expression_reviewer=ScriptedReviewer(passed()),
-                                 message_reader=ScriptedReader({first: IDLE(first), second: IDLE(second)}))
+                                 message_reader=ScriptedReader({first: DRY(first), second: DRY(second)}))
+        acquainted(pipe)
         try:
             one = pipe.process(first, "reader").debug.turn_decision.selected_intention
             two = pipe.process(second, "reader").debug.turn_decision.selected_intention
@@ -883,19 +914,20 @@ def test_a_twelve_turn_conversation_keeps_every_task_and_raises_its_own_subjects
     assert all(row["granted"] for row in with_own if row["kind"].endswith("task") or row["kind"] == "question")
     digest = initiative_sim.summary(result)
     rate = lambda kind: digest["stats"][kind]["own"] / digest["stats"][kind]["turns"]   # noqa: E731
-    # Readings of the size a live reader gives: an own subject on a third to a half of idle turns...
-    assert 0.3 <= rate("idle") <= 0.6
-    # ...on few turns that carry a task or a direct question, rarely on a greeting or after a closing remark...
+    # willingness-1.13 (Round H4): the idle turns here are the person telling about their day; it does not
+    # change the subject from them, and turns that carry a task, a direct question or a greeting are theirs too...
+    assert rate("idle") <= 0.1
     for kind in ("small task", "large task", "question"):
         assert rate(kind) <= 0.1 and digest["stats"][kind]["lost"] == 0, kind
-    assert rate("greeting") < 0.3 and rate("closing remark") < 0.15
-    # ...and within the first four idle turns in nearly every conversation.
-    first = digest["first_idle"]
-    assert sum(1 for value in first if value is not None and value <= 4) / len(first) >= 0.9
-    # A more forward character does it more, a reserved one less.
-    forward = initiative_sim.summary(initiative_sim.simulate(15, character="assertive and curious"))["stats"]["idle"]
+    assert rate("greeting") < 0.3
+    # ...a subject of its own comes when the talk has run its course...
+    assert rate("closing remark") > rate("idle")
+    # ...and a more forward character brings one up more, a reserved one less.
+    both = lambda stats: sum(stats[k]["own"] for k in ("idle", "closing remark")) / sum(  # noqa: E731
+        stats[k]["turns"] for k in ("idle", "closing remark"))
+    forward = initiative_sim.summary(initiative_sim.simulate(15, character="assertive and curious"))["stats"]
     held_back = initiative_sim.summary(initiative_sim.simulate(15, character="reserved, little attachment"))["stats"]
-    assert forward["own"] / forward["turns"] > rate("idle") > held_back["idle"]["own"] / held_back["idle"]["turns"]
+    assert both(forward) > both(digest["stats"]) > both(held_back)
     # Answering an ordinary remark is not a coin flip for the default; its own close in place of an answer counts as answered.
     answered = lambda stats, kind: stats[kind]["answered"] / stats[kind]["turns"]   # noqa: E731
     assert answered(digest["stats"], "idle") >= 0.9 and answered(digest["stats"], "closing remark") >= 0.8
@@ -906,6 +938,9 @@ def test_taking_the_floor_has_a_price_of_its_own_whatever_the_request_is_rated()
     subject = SelfProposal("self:share:view", "share", "A view of its own.", "its own", ("self:opinions:view",), 0.5, effort=0.15)
     remark = RequestComponent("c0", "an idle remark", kind="conversation", user_value=0.05, effort=0.02, uncertainty=0.0)
     asked_task = RequestComponent("c0", "a tiny task", user_value=0.05, effort=0.02, uncertainty=0.0)
+
+    def choose(personality, *components, **options):
+        return globals()["choose"](personality, *components, policy_version=FLOOR_POLICY, **options)
 
     def floor(personality, component, affiliation=0.0):
         """What raising the subject adds to the best choice, selected or not."""

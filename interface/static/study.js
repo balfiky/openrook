@@ -625,8 +625,18 @@ function renderDetail(entry) {
   inside.append(block("What it decided, per request", (decision.components || []).length ? components : el("span", "muted", "No requests this turn.")));
   const choice = [];
   if (decision.chosen_silence) choice.push("It chose silence.");
-  if (decision.selected_intention) choice.push("It chose to " + decision.selected_intention.kind + ": " + (decision.selected_intention.content || decision.selected_intention.reason || ""));
+  const intention = decision.selected_intention;
+  if (intention && intention.kind === "take_interest") {
+    // Interest in the person (Round H4): not a subject of its own.
+    const followed = (intention.follows_up || []).join(", ");
+    choice.push("It took an interest in the person" + (followed ? " (following up " + followed + ")" : "")
+      + "; familiarity " + number(intention.familiarity || 0) + ".");
+  } else if (intention) {
+    choice.push("It chose to " + intention.kind + ": " + (intention.content || intention.reason || ""));
+  }
   if (choice.length) inside.append(block("Its own choice", el("div", "study-text", choice.join(" "))));
+  const known = decision.state && Array.isArray(decision.state.acquaintance) ? Object.fromEntries(decision.state.acquaintance) : null;
+  if (known && Object.keys(known).length) inside.append(block("How well it knows them", pairs(known, Object.keys(known))));
   if (decision.stance) inside.append(block("Stance", pairs(decision.stance, Object.keys(decision.stance))));
 
   if (counter && counter.available) {

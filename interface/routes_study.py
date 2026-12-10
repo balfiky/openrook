@@ -41,16 +41,20 @@ def _flush_session_thought(session) -> None:
         return
     need_thought = bool(getattr(pipeline, "has_pending_thought", False))
     need_lies = bool(getattr(pipeline, "has_pending_lie_capture", False))
-    if not need_thought and not need_lies:
+    need_development = bool(getattr(pipeline, "has_pending_development", False))
+    if not need_thought and not need_lies and not need_development:
         return
     complete = getattr(pipeline, "complete_pending_thought", None)
     complete_lies = getattr(pipeline, "complete_pending_lie_capture", None)
+    complete_development = getattr(pipeline, "complete_pending_development", None)
     mark_session_work_started(session)
     try:
         if need_thought and callable(complete):
             complete()
         if need_lies and callable(complete_lies):
             complete_lies()
+        if need_development and callable(complete_development):
+            complete_development()
     finally:
         mark_session_work_finished(session)
 
@@ -65,6 +69,9 @@ def _flush_pending_thoughts(session_key: str | None = None) -> None:
         complete_lies = getattr(override, "complete_pending_lie_capture", None)
         if callable(complete_lies):
             complete_lies()
+        complete_development = getattr(override, "complete_pending_development", None)
+        if callable(complete_development):
+            complete_development()
         return
     manager = api_mod._session_manager
     if manager is None:
@@ -389,6 +396,9 @@ def study_last_turn(user_id: str = "default", chat_id: str = "default", platform
         complete_lies = getattr(pipeline, "complete_pending_lie_capture", None)
         if callable(complete_lies):
             complete_lies()
+        complete_development = getattr(pipeline, "complete_pending_development", None)
+        if callable(complete_development):
+            complete_development()
     else:
         from runtime.people import session_key_for
 

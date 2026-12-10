@@ -256,6 +256,11 @@ class _TurnState:
     pending_thought: Any = None
     # Deferred post-reply lie capture awaiting completion after the reply is sent.
     pending_lie_capture: Any = None
+    # Whether this turn joined the episode held for development, so a development step may follow
+    # its reply (chosen then: ``CognitivePipeline._development_step``).
+    development_due: bool = False
+    # The optional work this turn left for after its reply (``pipeline.pending_thought.PendingDevelopment``).
+    after_reply: Any = None
     # Standing lies of this person structurally matched to this turn's components.
     matched_lies: dict[str, list[Any]] = field(default_factory=dict)
     standing_lies: list[dict[str, Any]] = field(default_factory=list)
@@ -278,6 +283,8 @@ class _TurnState:
     timings: dict[str, float] = field(default_factory=dict)
     t_total: float = 0.0
     turn_started_at: float = 0.0
+    # Its own messages to this person still unanswered when the person wrote this turn (Round H4).
+    own_unanswered: int = 0
     person: PersonProfile | None = None
     detected: DetectedEmotion | None = None
     life_history_context: dict[str, Any] = field(default_factory=dict)

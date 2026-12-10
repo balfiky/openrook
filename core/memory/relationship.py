@@ -108,6 +108,12 @@ class NullRelationshipMemory:
     def count_open_loops(self, source_person: str = "") -> int:
         return 0
 
+    def note_conversation(self, *_args, **_kwargs) -> None:
+        return None
+
+    def acquaintance(self, *_args, **_kwargs) -> tuple[int, float | None]:
+        return 0, None
+
     def close(self) -> None:
         return None
 
@@ -616,6 +622,60 @@ class RelationshipMemory:
                 "SELECT COUNT(*) AS c FROM open_loops WHERE status = 'open'"
             ).fetchone()
         return int(row["c"])
+
+    def note_conversation(self, source_person: str, episode_id: str, at: float) -> None:
+        """Record that a conversation with this person is going on (its first turn starts it).
+
+        The conversations the character has had with a person, one row per conversation (an
+        episode, from its first turn to its end), never per turn (Round H4). They say how long
+        and how often it has known the person; archived and wiped with this memory. The table is
+        made by the first conversation recorded, so research, which records none, has none.
+        """
+        if not source_person or not episode_id:
+            return
+        with self._lock, self._conn:
+            self._conn.execute("""CREATE TABLE IF NOT EXISTS conversations (
+                episode_id TEXT PRIMARY KEY, source_person TEXT NOT NULL,
+                started_at REAL NOT NULL, last_at REAL NOT NULL, turns INTEGER NOT NULL DEFAULT 1)""")
+            self._conn.execute(
+                "INSERT INTO conversations (episode_id, source_person, started_at, last_at) VALUES (?, ?, ?, ?)"
+                " ON CONFLICT(episode_id) DO UPDATE SET last_at = excluded.last_at, turns = turns + 1",
+                (episode_id, source_person, at, at))
+
+    def acquaintance(self, source_person: str, episode_id: str = "",
+                     at: float | None = None) -> tuple[int, float | None]:
+        """How many earlier conversations there were with this person, and when it first knew them.
+
+        Earlier means every recorded conversation but ``episode_id`` (the one going on), and the
+        conversations had before any was recorded (a person known before Round H4). Those are
+        read from the person's profile, which has kept, from the start, when it first met them
+        and how many turns they have had: the turns not in a recorded conversation, but never
+        more than one for each day it had known them before the first recorded conversation
+        (or before ``at``, when none is recorded), counting the day they met. A conversation
+        holds at least one turn, and the days bound a long talk on a single day. The first time
+        is the earliest recorded conversation, or the person's profile when that is older.
+        """
+        with self._lock:
+            try:
+                earlier, recorded_turns, first = self._conn.execute(
+                    "SELECT COALESCE(SUM(episode_id != ?), 0), COALESCE(SUM(turns), 0), MIN(started_at)"
+                    " FROM conversations WHERE source_person = ?", (episode_id, source_person)).fetchone()
+            except sqlite3.OperationalError:   # no conversation recorded yet
+                earlier, recorded_turns, first = 0, 0, None
+            try:
+                profile = self._conn.execute(
+                    "SELECT created_at, interaction_count FROM person_profiles WHERE person_id = ?",
+                    (source_person,)).fetchone()
+            except sqlite3.OperationalError:
+                profile = None
+        met = profile["created_at"] if profile is not None else None
+        before = 0
+        if isinstance(met, (int, float)) and profile["interaction_count"]:
+            until = first if isinstance(first, (int, float)) else (time.time() if at is None else at)
+            days = 1 + int(max(0.0, until - met) // 86400)
+            before = min(max(0, int(profile["interaction_count"]) - int(recorded_turns)), days)
+        times = [value for value in (first, met) if isinstance(value, (int, float))]
+        return int(earlier) + before, (min(times) if times else None)
 
     def close(self) -> None:
         self._conn.close()

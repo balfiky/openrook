@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import threading
 from concurrent.futures import Executor
 from contextlib import suppress
 from functools import partial
@@ -107,6 +108,7 @@ class UserSession:
         self._drained.set()
         self._executor = executor
         self._user_lock = user_lock
+        self._save_lock = threading.Lock()
         self.last_debug: DebugState | None = None
         self.turn_index: int = 0
         self.pending_learning_intake: PendingLearningIntake | None = None
@@ -156,6 +158,14 @@ class UserSession:
 
     def _save_and_close(self) -> None:
         """Synchronous: persist hot state/transcript and close without digestion."""
+        settle = getattr(self.pipeline, "settle_pending_development", None)
+        if callable(settle):
+            try:
+                # Post-reply development in flight finishes and is applied first, so the saved
+                # session holds no turn a model already digested; what has not started is dropped.
+                settle()
+            except Exception:
+                log.exception("Error settling post-reply development for %s", self.session_key)
         try:
             self._save_hot_state()
         except Exception:
@@ -166,27 +176,31 @@ class UserSession:
             log.exception("Error closing pipeline for %s", self.session_key)
 
     def _save_hot_state(self) -> None:
-        state = self.pipeline.engine.export_state()
-        save_engine_state(
-            self.state_path,
-            state["modulator_snapshot"],
-            unresolved_items=state["unresolved_items"],
-            extra_state=self._session_extra_state(),
-        )
-        save_conversation_history(
-            self.history_path,
-            self.pipeline.export_conversation_history(),
-        )
+        # One save at a time: a save after a turn and one after post-reply development can
+        # overlap, and the one written last must be the later state.
+        with self._save_lock:
+            state = self.pipeline.engine.export_state()
+            save_engine_state(
+                self.state_path,
+                state["modulator_snapshot"],
+                unresolved_items=state["unresolved_items"],
+                extra_state=self._session_extra_state(),
+            )
+            save_conversation_history(
+                self.history_path,
+                self.pipeline.export_conversation_history(),
+            )
 
     def save_state(self) -> None:
         """Save current engine state without ending the session."""
-        state = self.pipeline.engine.export_state()
-        save_engine_state(
-            self.state_path,
-            state["modulator_snapshot"],
-            unresolved_items=state["unresolved_items"],
-            extra_state=self._session_extra_state(),
-        )
+        with self._save_lock:
+            state = self.pipeline.engine.export_state()
+            save_engine_state(
+                self.state_path,
+                state["modulator_snapshot"],
+                unresolved_items=state["unresolved_items"],
+                extra_state=self._session_extra_state(),
+            )
 
     def _session_extra_state(self) -> dict[str, object]:
         exporter = getattr(self.pipeline, "export_session_state", None)

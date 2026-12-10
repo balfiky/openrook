@@ -6,6 +6,7 @@ import asyncio
 import logging
 import select
 import sys
+from contextlib import contextmanager
 
 from interface.notices import empty_kind_for_error, status_notice_for
 from pipeline.pending_thought import schedule_session_thought
@@ -21,6 +22,21 @@ QUIT_COMMANDS = frozenset(("/quit", "/exit", "exit", "quit"))
 # How often the read loop wakes to check ``_running``. Low enough that SIGINT
 # and ``/quit`` feel instant, high enough that idle CPU use is negligible.
 _POLL_INTERVAL = 0.2
+# The console's typing sign: shown on a terminal while a turn runs, erased before the reply.
+_THINKING_SIGN = "…"
+
+
+@contextmanager
+def _thinking_sign():
+    """Show the typing sign on a terminal while a turn runs and erase it before anything is printed."""
+    shown = bool(getattr(sys.stdout, "isatty", lambda: False)())
+    if shown:
+        print(_THINKING_SIGN, end="", flush=True)
+    try:
+        yield
+    finally:
+        if shown:
+            print("\r" + " " * len(_THINKING_SIGN) + "\r", end="", flush=True)
 
 
 class ConsoleChannel:
@@ -82,9 +98,10 @@ class ConsoleChannel:
                 self._manager.config, self._platform, self._user_id, self._chat_id,
             )
             try:
-                response = await self._manager.handle_message(
-                    self._platform, self._user_id, self._chat_id, text,
-                )
+                with _thinking_sign():
+                    response = await self._manager.handle_message(
+                        self._platform, self._user_id, self._chat_id, text,
+                    )
                 if response:
                     print(f"OpenRook: {response}", flush=True)
             except Exception as exc:

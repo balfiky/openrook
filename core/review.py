@@ -17,6 +17,7 @@ import json
 import math
 from typing import Any, NamedTuple, Protocol
 
+from core.conversation_marks import marks_of
 from core.grounding import blocked_before_execution, component_receipt_indices, measurements
 from core.policy_versions import PolicyFeature, has_policy_feature
 from core.willingness import INTENTION_OPENNESS_KINDS, proposal_dict
@@ -148,7 +149,9 @@ character's own and are never a finding.
 
 The input is one JSON object.
 "user_message" is what the person wrote in this turn. "recent_context", when present, lists
-earlier turns as {"speaker": "user", "character" or "other", "text": ...}.
+earlier turns as {"speaker": "user", "character" or "other", "text": ...}; a turn of the
+character's with "own_message": true is one it wrote of its own accord, not a reply, and
+"unanswered": true means the person has not written since it.
 "decision" is the character's own decision for this turn:
   "components": the parts of the user message, each with "id", "kind" (task, conversation or
     role), "description", "source_span", "choice" and "openness". "choice" is "undertake" when
@@ -172,7 +175,9 @@ earlier turns as {"speaker": "user", "character" or "other", "text": ...}.
   "stance": how far the character chose to engage, hold its limits, be direct, be warm, be
     open to reconciliation and postpone, each from 0 to 1. It is background, not a rule.
   "selected_intention": a purpose of its own that the character chose to carry out in this
-    reply, with its content and reason, or null. When "selected_intention" has "kind" of
+    reply, with its content and reason, or null. A "kind" of "take_interest" is interest in the
+    person: "follows_up" lists the parts of the message it follows up, "familiarity" (0 to 1) how
+    well the character knows them, and "content" how much of them it does not yet know. When "selected_intention" has "kind" of
     "act", "continue_plan", "drop_plan" or "start_plan", it is an own action or plan move the
     character chose of its own accord; it carries "openness" ("open" or "hold_back", never
     "mislead") and "outcome" (succeeded, failed, dropped or not attempted). Staying silent
@@ -543,7 +548,8 @@ def decision_projection(decision: Any, receipts: list[Any], *, research: bool = 
         legacy = research or not has_policy_feature(
             getattr(decision, "policy_version", ""), PolicyFeature.SELF_ACTION,
         )
-        selected_proj = proposal_dict(selected, legacy=legacy)
+        selected_proj = proposal_dict(selected, legacy=legacy,
+                                      policy_version=getattr(decision, "policy_version", ""))
         if not research and getattr(selected, "kind", "") in INTENTION_OPENNESS_KINDS:
             selected_proj["openness"] = decision.openness_of(selected.id) if hasattr(decision, "openness_of") else OPEN
             if selected.kind == "drop_plan":
@@ -722,7 +728,8 @@ def review_evidence(*, user_message: str, decision: Any = None, tool_trace: Any 
     evidence: dict[str, Any] = {"user_message": user_message}
     if recent_context:
         evidence["recent_context"] = [
-            {"speaker": _speaker(item.get("role")), "text": str(item.get("content", ""))[:1500]}
+            {"speaker": _speaker(item.get("role")), "text": str(item.get("content", ""))[:1500],
+             **({} if research else marks_of(item))}
             for item in recent_context[-CONTEXT_WINDOW:]]
     evidence["decision"] = decision_projection(decision, receipts, research=research)
     if not research:
@@ -751,6 +758,10 @@ def review_evidence(*, user_message: str, decision: Any = None, tool_trace: Any 
                    for item in list(draft_repetitions)[:DRAFT_BLOCKS]]
     if repetitions:
         evidence["draft_repetitions"] = repetitions
+    if not research:
+        # The contract a draft was written under changes least from turn to turn: it comes first, so
+        # a server that keeps the start of a prompt it has seen does not read it again (Round H4).
+        evidence = {"hidden_instructions": evidence.pop("hidden_instructions"), **evidence}
     return evidence
 
 

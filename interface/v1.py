@@ -1001,6 +1001,10 @@ def _discard_pipeline_undigested(session: Any) -> None:
     discard_lies = getattr(pipeline, "discard_pending_lie_capture", None)
     if callable(discard_lies):
         discard_lies()
+    # Post-reply development that has not started never runs; one in flight finishes first.
+    discard_development = getattr(pipeline, "discard_pending_development", None)
+    if callable(discard_development):
+        discard_development()
     short_term = getattr(pipeline, "short_term", None)
     if short_term is not None and callable(getattr(short_term, "clear", None)):
         short_term.clear()

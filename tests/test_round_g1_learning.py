@@ -423,6 +423,8 @@ async def test_document_and_pursuit_share_live_mood_and_survive_restart(tmp_path
             session = restored.active_sessions["web:alice:chat"]
             assert session.last_debug.turn_decision.state.arousal == pytest.approx(expected)
             await restored.handle_message("web", "alice", "chat", "The early entry has a date.")
+            # The episode is digested after the reply is handed over (Round H4).
+            assert restored.active_sessions["web:alice:chat"].pipeline.complete_pending_development()
             with LifeHistoryStore(cfg) as store:
                 conversation = store.learning_cycles()[0]
             assert conversation["mood"]["tone"] == TONE

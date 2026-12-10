@@ -63,13 +63,15 @@ def note_skills_offered(st: Any, *, research: bool = False) -> None:
                               "status": "unknown", "reason": "not_asked"}
 
 
-def record_skill_use(pipeline: Any, st: Any) -> None:
+def record_skill_use(pipeline: Any, st: Any, *, backend: Any = None, write: bool = True) -> None:
     """Add which skills in the prompt the reply drew on to the turn's study entry.
 
     It runs after the reply is final and after the other optional work of the turn, with whatever
-    call is left, and it never raises. It is not free: the turn does not return until it has
-    finished, like that other optional work, and it is skipped when no call is left. The record
-    then says why it was not asked.
+    call is left, and it never raises. In a session the question is put to ``backend`` after the
+    reply has been handed over, with that other optional work (``CognitivePipeline._defer_development``),
+    and ``write=False`` leaves the record for ``write_skill_use`` when that work is applied; a
+    pipeline used on its own does not return until it has finished. It is skipped when no call is
+    left. The record then says why it was not asked.
     """
     offered = offered_skills(st.skill_context, research=bool(pipeline._research_mode))
     if not offered:
@@ -86,7 +88,7 @@ def record_skill_use(pipeline: Any, st: Any) -> None:
         record["reason"] = "no_call_left"
     else:
         try:
-            answer = generate(pipeline._llm_backend, "skill_use", SKILL_USE_PROMPT,
+            answer = generate(pipeline._llm_backend if backend is None else backend, "skill_use", SKILL_USE_PROMPT,
                               json.dumps({"offered": offered, "reply": response}, ensure_ascii=False), optional=True)
         except (ResearchBudgetExceeded, ResearchStudyLimit):
             raise
@@ -98,6 +100,14 @@ def record_skill_use(pipeline: Any, st: Any) -> None:
                 record["reason"] = "unusable_answer"
             else:
                 record.update(used=used, status="recorded", reason="")
+    if write:
+        write_skill_use(pipeline, st)
+
+
+def write_skill_use(pipeline: Any, st: Any) -> None:
+    """Write the skill-use record into the turn's record and its study entry (no model call)."""
+    if not offered_skills(st.skill_context, research=bool(pipeline._research_mode)):
+        return
     if st.turn_record is not None:
-        st.turn_record["skills"] = dict(record)
+        st.turn_record["skills"] = dict(st.debug.skill_use)
         pipeline._complete_turn_entry(st)

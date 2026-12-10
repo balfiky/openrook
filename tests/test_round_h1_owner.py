@@ -1467,6 +1467,8 @@ def test_finding2_leftover_digest_backlog_skips_non_owner_when_owner_only_on(tmp
         asyncio.run(mgr_on.handle_message("web", "b1", "tab-1", "first owner turn"))
         owner_sess = mgr_on.active_sessions["telegram:100:owner"]
         assert owner_sess.last_debug is not None
+        # The backlog is digested after the reply is handed over (Round H4).
+        assert owner_sess.pipeline.complete_pending_development()
         backlog = (owner_sess.last_debug.self_development or {}).get("backlog") or []
         assert len(backlog) == 1
         assert backlog[0]["title"] == "Owner waiting episode"
@@ -1493,6 +1495,7 @@ def test_finding2_leftover_digest_backlog_skips_non_owner_when_owner_only_on(tmp
         asyncio.run(mgr_off.handle_message("web", "other", "tab-2", "turn with owner only off"))
         other_sess = mgr_off.active_sessions["web:other:tab-2"]
         assert other_sess.last_debug is not None
+        assert other_sess.pipeline.complete_pending_development()
         backlog_off = (other_sess.last_debug.self_development or {}).get("backlog") or []
         assert len(backlog_off) == 1
         assert backlog_off[0]["title"] == "Stranger waiting episode"

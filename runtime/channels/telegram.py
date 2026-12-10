@@ -312,9 +312,12 @@ class TelegramChannel:
             response = await self._manager.handle_message(
                 "telegram", user_id, str(chat_id), text,
             )
+            # The typing sign stops before anything is sent, so it never shows after the reply.
+            await self._stop_typing(typing_task)
             if response:
                 await self._client.send_message(chat_id, response)
         except Exception as exc:
+            await self._stop_typing(typing_task)
             diagnosis = diagnose_llm_error(exc, self._manager.config)
             empty_kind = empty_kind_for_error(exc, has_backend_diagnosis=diagnosis is not None)
             if empty_kind == EMPTY_EXPRESSION_FAILURE:
@@ -331,12 +334,19 @@ class TelegramChannel:
                 message = "[error] Something went wrong."
             await self._client.send_message(chat_id, message)
         finally:
+            await self._stop_typing(typing_task)
             await schedule_session_thought(self._manager, session_key)
-            typing_task.cancel()
-            try:
-                await typing_task
-            except asyncio.CancelledError:
-                pass
+
+    @staticmethod
+    async def _stop_typing(typing_task: asyncio.Task) -> None:
+        """Cancel the typing loop and wait until it has stopped; safe to call more than once."""
+        if typing_task.done():
+            return
+        typing_task.cancel()
+        try:
+            await typing_task
+        except asyncio.CancelledError:
+            pass
 
     async def _typing_loop(self, chat_id: int) -> None:
         """Send typing indicators every 4 s until cancelled."""

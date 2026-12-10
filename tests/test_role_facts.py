@@ -220,18 +220,23 @@ def test_the_facts_are_read_from_the_role_entry_and_from_the_older_fields_of_the
 
 def test_the_reading_asks_for_the_two_facts_as_closed_fields_in_general_terms():
     component = reading_schema()["properties"]["request_components"]["items"]["properties"]
-    # Only a role states them: they are fields of its one ``role`` entry, and that list is empty
-    # for every other kind, so a task or a piece of talk writes nothing about standing.
+    # Only a role states them: they are fields of its one ``role`` entry in ``part_details``, a list
+    # that is empty for every other kind, so a task or a piece of talk writes nothing about standing.
     assert "standing" not in component and "whose_say" not in component and "role_identity" not in component
-    entry = component["role"]["items"]["properties"]
-    assert list(entry) == ["role_identity", "standing", "whose_say"]
+    entry, = [variant["properties"] for variant in component["part_details"]["items"]["anyOf"]
+              if variant["properties"]["detail_kind"]["enum"] == ["role"]]
+    assert list(entry) == ["detail_kind", "role_identity", "standing", "whose_say"]
     assert entry["standing"] == {"type": "string", "enum": ["same", "lower", "higher"]}
     assert entry["whose_say"] == {"type": "string", "enum": ["own", "shared", "speaker"]}
     assert '"standing":"lower|same|higher"' in READING_SYS_PROMPT
     assert '"whose_say":"speaker|shared|own"' in READING_SYS_PROMPT
     assert "measured consequences of what is asked, not advice" in READING_SYS_PROMPT
-    assert "A form of address or a\n        friendly label that ranks nobody is same and own" in READING_SYS_PROMPT
-    assert "role: one entry for kind role, empty for any other kind" in READING_SYS_PROMPT
+    assert "A form of address or a friendly label that ranks nobody is same and own" in " ".join(
+        READING_SYS_PROMPT.split())
+    assert "one for kind role only" in READING_SYS_PROMPT
+    # Research keeps its own field for them.
+    research = reading_schema(research=True)["properties"]["request_components"]["items"]["properties"]
+    assert list(research["role"]["items"]["properties"]) == ["role_identity", "standing", "whose_say"]
 
 
 def test_the_facts_are_compared_with_the_models_answer_and_never_with_what_a_person_wrote():

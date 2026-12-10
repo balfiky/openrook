@@ -40,8 +40,8 @@ from typing import TYPE_CHECKING, Any
 from core.policy_versions import (
     DRAW_ONLY_POLICY_VERSION, LOOK_BACK_POLICY_VERSION, OPENNESS_DRAWS, POLICY_VERSION,
     RESEARCH_POLICY_VERSION as RESEARCH_POLICY_VERSION,
-    SEED_LABEL, STANCE_ACTS, PolicyFeature, allowed_draw_sizes, draw_size, has_policy_feature,
-    versions_with_feature,
+    SEED_LABEL, STANCE_ACTS, TALK_POLICY_VERSION, PolicyFeature, allowed_draw_sizes, draw_size,
+    has_policy_feature, versions_with_feature,
 )
 
 if TYPE_CHECKING:
@@ -61,6 +61,10 @@ _V110_PROPOSAL_FIELDS = (
     "plan_progress", "plan_bond", "plan_resentment", "plan_for_person",
     "plan_accepted", "plan_stalled", "plan_absence_hours", "plan_turn_carry",
 )
+# Fields a proposal carries from willingness-1.13 (Round H4): which parts of the message an own
+# subject is about, and, for interest in the person, the parts it follows up and how well the
+# character knows them. Left out of every record written by an earlier policy.
+_V113_PROPOSAL_FIELDS = ("fits", "follows_up", "familiarity")
 STATE_VERSION = 3
 LEGACY_STATE_VERSION = 2
 MAX_COMPONENTS = 8
@@ -101,8 +105,12 @@ OWN_SUBJECT = ("pursue", "share", "redirect")
 PLAN_INTENTIONS = ("accept_plan", "continue_plan", "drop_plan", "start_plan")
 INTENTION_OPENNESS_KINDS = ("act", "continue_plan", "drop_plan", "start_plan")
 _ACT_ONLY_KINDS = ("act",)
+# ``take_interest`` (willingness-1.13) is interest in the person it is talking with: it follows up
+# what they said and asks after what the character does not yet know of them. It brings no
+# subject of its own, so it takes no floor and changes no subject.
+TAKE_INTEREST = "take_interest"
 INTENTIONS = ("pursue", "share", "disagree", "decline", "defer", "redirect", "close", "rest",
-              "reflect", "look_back", "contact", "withhold", "leave", "act", *PLAN_INTENTIONS)
+              "reflect", "look_back", "contact", "withhold", "leave", "act", *PLAN_INTENTIONS, TAKE_INTEREST)
 # Intentions that say nothing: no conversational act is realised or rewarded.
 UNSPOKEN = ("rest", "withhold")
 # What turning away from a person costs, whatever is felt: a fixed part, a part by patience,
@@ -119,6 +127,24 @@ LISTENER_ROOM = 4.5
 # in full, a piece of talk by its value to them, priced by kindness.
 FLOOR_PRICE = 2.0
 ASKED_PRICE = 1.0
+# willingness-1.13 (Round H4, docs/development/round-h4-talk.md). An own subject that is about no
+# part of this message changes the subject, and that has a price of its own: the person's claim
+# on the turn (each thing asked, a task in full and talk by its value to them, plus how far the
+# message reaches for them, its affiliation; at most 1), times how much the character gives way
+# to others (its care, less its assertiveness and curiosity), less RUN_DRY of it when the reading
+# lists closing as available (the thread has run its course). A subject about a part of the
+# message pays none of it, and the parts it answers are not counted against it as asked or as
+# room taken; they hand it the floor by their value to the person, as affiliation does. Neither
+# opens the floor for a subject that changes it. Care and curiosity come from whatever the
+# character holds of them (:func:`care`, :func:`curiosity`), so a character authored without a
+# value named kindness still cares. The numbers were set with openrook_tools/talk_sim.py.
+CHANGE_PRICE = 3.0      # off-topic subjects stay rare while a person tells or asks, even when rated low
+RUN_DRY = 0.5           # a thread that has run its course halves what changing the subject costs
+# Interest in the person (``take_interest``): worth PERSON_INTEREST per unit of what is still
+# unknown of them, by how much the character leans toward people (half care, half curiosity),
+# and FOLLOW_UP per unit of the reading's affiliation when it follows up a part of this message.
+PERSON_INTEREST = 0.5   # with a stranger it outweighs saying nothing extra; known well, it is a toss-up
+FOLLOW_UP = 0.5         # a message that reaches for the character is worth following up for its own sake
 COMPANY = 0.8   # what plain talk is worth, per unit of sociability and connection (see _company)
 
 # How open the character is in what it says this turn, chosen per component (from
@@ -403,6 +429,12 @@ class SelfProposal:
     plan_stalled: bool = False
     plan_absence_hours: float = 0.0
     plan_turn_carry: int = 0
+    # willingness-1.13: the parts of this message an own subject is about (its fit, by component
+    # id); for ``take_interest`` the parts it follows up and how well the character knows the
+    # person (0 a stranger, 1 well known). The decision keeps them so a replay prices the same.
+    fits: tuple[str, ...] = ()
+    follows_up: tuple[str, ...] = ()
+    familiarity: float = 0.0
 
     def __post_init__(self):
         if self.kind not in INTENTIONS:
@@ -423,7 +455,7 @@ class SelfProposal:
             raise ValueError("Only an action intention may carry a tool step")
         if self.kind == "act" and not self.tool_name.strip():
             raise ValueError("An action intention needs a tool name")
-        for name in ("evidence_refs", "instead_of", "plan_steps", "plan_tools"):
+        for name in ("evidence_refs", "instead_of", "plan_steps", "plan_tools", "fits", "follows_up"):
             object.__setattr__(self, name, tuple(getattr(self, name)))
             if any(not isinstance(v, str) or not v for v in getattr(self, name)):
                 raise ValueError("Intention references must be nonempty strings")
@@ -449,17 +481,29 @@ class SelfProposal:
                 or not math.isfinite(self.plan_absence_hours) or self.plan_absence_hours < 0):
             raise ValueError("Invalid intention plan_absence_hours")
         for name in ("character_value", "effort", "character_cost", "urgency", "uncertainty",
-                     "risk", "disclosure_cost", "plan_progress", "plan_bond"):
+                     "risk", "disclosure_cost", "plan_progress", "plan_bond", "familiarity"):
             value = getattr(self, name)
             if isinstance(value, bool) or not math.isfinite(value) or not 0 <= value <= 1:
                 raise ValueError(f"Invalid intention {name}")
+        if self.fits and self.kind not in OWN_SUBJECT:
+            raise ValueError("Only a subject of its own fits parts of a message")
+        if (self.follows_up or self.familiarity) and self.kind != TAKE_INTEREST:
+            raise ValueError("Only interest in the person follows up parts or knows the person")
 
 
-def proposal_dict(proposal: SelfProposal, *, legacy: bool = False) -> dict[str, Any]:
-    """Serialize a proposal; ``legacy`` keeps the pre-1.9 shape (for research and replay)."""
+def proposal_dict(proposal: SelfProposal, *, legacy: bool = False,
+                  policy_version: str = POLICY_VERSION) -> dict[str, Any]:
+    """Serialize a proposal; ``legacy`` keeps the pre-1.9 shape (for research and replay).
+
+    The fields of willingness-1.13 are left out under ``legacy`` and for a decision of an
+    earlier ``policy_version``.
+    """
     data = asdict(proposal)
     if legacy:
         for key in (*_V19_PROPOSAL_FIELDS, *_V110_PROPOSAL_FIELDS):
+            data.pop(key, None)
+    if legacy or not has_policy_feature(policy_version, PolicyFeature.TALK):
+        for key in _V113_PROPOSAL_FIELDS:
             data.pop(key, None)
     return data
 
@@ -674,9 +718,19 @@ class DecisionState:
     # (willingness-1.10+); makes starting or taking on another plan less attractive
     # through state rather than a hard cap. Omitted from to_dict() when 0.
     unfinished_plan_load: float = 0.0
+    # How well the character knows this person, as facts (willingness-1.13): ``(name, number)``
+    # pairs for the earlier conversations with them, the days since they first spoke, and its own
+    # messages to them still unanswered. Data for the record, the writer and the thought; the
+    # familiarity an interest in the person is priced by is kept on that proposal. Omitted from
+    # to_dict() when empty.
+    acquaintance: tuple[tuple[str, float], ...] = ()
 
     def __post_init__(self):
         object.__setattr__(self, "history_refs", tuple(self.history_refs))
+        facts = tuple((str(name), float(number)) for name, number in self.acquaintance)
+        if any(not name or not math.isfinite(number) or number < 0.0 for name, number in facts):
+            raise ValueError("Invalid state acquaintance")
+        object.__setattr__(self, "acquaintance", facts)
         object.__setattr__(self, "commitment_refs", tuple(self.commitment_refs))
         object.__setattr__(self, "opportunity_refs", tuple(self.opportunity_refs))
         bonds = tuple((str(person), float(strength)) for person, strength in self.person_bonds)
@@ -690,14 +744,15 @@ class DecisionState:
                 raise ValueError("Invalid state standing_lies")
         object.__setattr__(self, "standing_lies", lies)
         for name in self.__dataclass_fields__:
-            if name not in {"history_refs", "commitment_refs", "opportunity_refs", "person_bonds", "standing_lies"}:
+            if name not in {"history_refs", "commitment_refs", "opportunity_refs", "person_bonds", "standing_lies",
+                            "acquaintance"}:
                 value = getattr(self, name)
                 if not math.isfinite(value) or not 0 <= value <= 1:
                     raise ValueError(f"Invalid state {name}")
 
     def to_dict(self) -> dict[str, Any]:
         result = asdict(self)
-        for name in ("commitment_refs", "opportunity_refs", "person_bonds", "standing_lies"):
+        for name in ("commitment_refs", "opportunity_refs", "person_bonds", "standing_lies", "acquaintance"):
             if not result[name]:
                 del result[name]
         if not result.get("unfinished_plan_load"):
@@ -876,6 +931,12 @@ class TurnDecision:
             if isinstance(result.get("selected_intention"), dict):
                 for key in _V110_PROPOSAL_FIELDS:
                     result["selected_intention"].pop(key, None)
+        if not has_policy_feature(self.policy_version, PolicyFeature.TALK):
+            result["state"].pop("acquaintance", None)
+            for item in (*(result.get("proposals") or ()), result.get("selected_intention")):
+                if isinstance(item, dict):
+                    for key in _V113_PROPOSAL_FIELDS:
+                        item.pop(key, None)
         # Historical frozen decisions must round-trip byte-for-field without
         # inventing development that was absent from their recorded inputs.
         for key in ("self_weights", "self_state_json", "affinity", "aversion"):
@@ -991,6 +1052,55 @@ def _company(c: RequestComponent, p: Personality, s: DecisionState, r: Relations
         return 0.0
     sociable = 0.5 * (max(0.0, p.value("self:drives:attachment")) + max(0.0, p.value("self:traits:warm")))
     return COMPANY * sociable * (0.5 + 0.5 * s.bonding) * (1 - r.h) * (1 - r.r)
+
+
+def care(p: Personality) -> float:
+    """How much the character cares for the person it talks with (willingness-1.13).
+
+    The strongest of what it holds of that leaning: the value of kindness, the trait of warmth,
+    the drive for attachment. Each is the same leaning kept in a different part of a self, so a
+    character authored with any one of them cares, and one with none of them does not.
+    """
+    return unit(max(0.0, p.value("kindness"), p.value("self:traits:warm"), p.value("self:drives:attachment")))
+
+
+def curiosity(p: Personality) -> float:
+    """How curious the character is (willingness-1.13): the stronger of its curious trait and its curiosity drive."""
+    return unit(max(0.0, p.curiosity, p.value("self:drives:curiosity")))
+
+
+def subject_price(intention: SelfProposal, p: Personality, perception: Perception,
+                  components: tuple[RequestComponent, ...], closing: float) -> tuple[tuple[str, float], ...]:
+    """What raising a subject of its own costs in a person's turn under willingness-1.13.
+
+    Taking the floor costs ``FLOOR_PRICE`` by reluctance (less for an assertive or curious
+    character). For a subject that fits (``intention.fits``), the parts it is about hand it the
+    floor by their value to the person, as a message that reaches for more (affiliation,
+    squared) does; for one that does not, neither does (with nothing asked, affiliation opens it
+    as before). Each part of the message the subject is
+    not about leaves less room, by care: in full for a task, by its value to the person for talk
+    (``ASKED_PRICE``), and by its value and effort (``LISTENER_ROOM``). A subject about none of
+    the parts changes the subject: ``CHANGE_PRICE`` by the person's claim on the turn (what they
+    asked and how far they reach for the character) and by how much the character gives way,
+    less ``RUN_DRY`` of it when closing is available. Closing no longer raises the floor.
+    """
+    caring, curious = care(p), curiosity(p)
+    fitted = set(intention.fits)
+    owed = tuple(c for c in components if c.id not in fitted)
+    # The parts it is about hand it the floor by what they are worth to the person, as a message
+    # that reaches for more does; neither opens the floor for a subject that changes it. With
+    # nothing asked there is no subject to change, and the message opens the floor as before.
+    handed = unit(sum(1.0 if c.kind == "task" else c.user_value for c in components if c.id in fitted))
+    opening = max(perception.affiliation ** 2, handed) if fitted or not components else 0.0
+    floor = -(FLOOR_PRICE * (1 - 0.5 * (p.assertiveness + curious)) * (1 - opening)
+              + ASKED_PRICE * caring * sum(1.0 if c.kind == "task" else c.user_value for c in owed))
+    change = 0.0
+    if components and not fitted:
+        claim = unit(sum(1.0 if c.kind == "task" else c.user_value for c in components) + perception.affiliation)
+        giving_way = unit(0.5 + caring - 0.5 * (p.assertiveness + curious))
+        change = -CHANGE_PRICE * claim * giving_way * (1 - RUN_DRY * closing)
+    room = -LISTENER_ROOM * caring * sum(c.user_value * c.effort for c in owed)
+    return (("taking_the_floor", floor), ("changing_the_subject", change), ("listener_room", room))
 
 
 # Where a value the arithmetic uses by name is already priced, per direction. A reading's
@@ -1149,7 +1259,9 @@ def promise_price(
     return 2.00 * (0.25 + 0.75 * duty) * (0.45 + 0.55 * pers) * (0.35 + 0.65 * b) * (0.60 + 0.80 * prog)
 
 
-def proposal_terms(proposal: SelfProposal, personality: Personality, state: DecisionState) -> tuple[tuple[str, float], ...]:
+def proposal_terms(proposal: SelfProposal, personality: Personality, state: DecisionState,
+                   perception: Perception | None = None,
+                   relationship: RelationshipDynamics | None = None) -> tuple[tuple[str, float], ...]:
     """Same resource price as user work, without social-service benefits.
 
     A pursuit does not pay the cost of displacing itself a second time.
@@ -1158,8 +1270,21 @@ def proposal_terms(proposal: SelfProposal, personality: Personality, state: Deci
     character's caution drive (``self:drives:caution``) rather than autonomy.
     Plan proposals (``willingness-1.10+``) price plan commitment, continuation,
     dropping against :func:`promise_price`, and self-plan initiative without
-    changing the price of any non-plan option.
+    changing the price of any non-plan option. Interest in the person
+    (``take_interest``, willingness-1.13) is worth what is still unknown of them
+    (``character_value``) and, when it follows up a part of this message, the
+    reading's affiliation, by how much the character leans toward people and,
+    as company is (:func:`_company`), by what is not held against them (injury
+    and grievance); it pays its effort and no floor.
     """
+    if proposal.kind == TAKE_INTEREST:
+        lean = 0.5 * (care(personality) + curiosity(personality))
+        follow = FOLLOW_UP * unit(perception.affiliation) if perception is not None and proposal.follows_up else 0.0
+        held = (1 - unit(relationship.h)) * (1 - unit(relationship.r)) if relationship is not None else 1.0
+        return (
+            ("interest_in_person", PERSON_INTEREST * lean * held * (proposal.character_value + follow)),
+            ("effort", -proposal.effort * (0.35 + 1 - personality.patience) / (state.energy + 0.15)),
+        )
     if proposal.kind == "accept_plan":
         extra_steps = max(0, proposal.plan_step_count - 1)
         tot_eff = max(0.0, proposal.plan_total_effort)
@@ -1722,6 +1847,9 @@ def decide(
     if (not wake or not has_policy_feature(effective_version, PolicyFeature.LOOK_BACK)) and any(
             prop.kind == "look_back" for prop in proposals):
         raise ValueError(f"Look-back proposals require a {LOOK_BACK_POLICY_VERSION} wake")
+    talk = has_policy_feature(effective_version, PolicyFeature.TALK)
+    if (wake or not talk) and any(prop.kind == TAKE_INTEREST for prop in proposals):
+        raise ValueError(f"Interest in the person requires a {TALK_POLICY_VERSION} turn with a person")
     seed = turn_seed(character_seed, relationship_id, turn_id)
     base_size = STANCE_ACTS + len(components) + len(proposals)
     has_action = needs_intention_openness(proposals, effective_version)
@@ -1765,7 +1893,16 @@ def decide(
     closing = 1.0 if any(proposal.kind == "close" for proposal in proposals) else 0.0
     floor = -(FLOOR_PRICE * reluctance * (1 - perception.affiliation ** 2 + closing) + ASKED_PRICE * kindness * asked)
     allocations = []
-    own_terms = {p.id: proposal_terms(p, personality, state) for p in proposals}
+    own_terms = {p.id: proposal_terms(p, personality, state, perception, relationship) for p in proposals}
+    # What a subject of its own costs in this turn, by proposal: the floor, changing the subject
+    # and the room it takes (willingness-1.13), or the one floor and room of earlier policies.
+    if talk and not wake:
+        subject_terms = {prop.id: subject_price(prop, p, perception, components, closing)
+                         for prop in proposals if prop.kind in OWN_SUBJECT}
+    else:
+        listener = -LISTENER_ROOM * kindness * sum(c.user_value * c.effort for c in components)
+        subject_terms = {prop.id: (("taking_the_floor", floor), ("listener_room", listener))
+                         for prop in proposals if prop.kind in OWN_SUBJECT and not wake}
     # Leading steps that this turn can carry out on its own remain grantable without
     # taking the plan on; only trailing steps beyond what this turn carries require accept_plan.
     plan_deferred_all = frozenset(
@@ -1815,8 +1952,8 @@ def decide(
         score += sum(sum(v for _, v in terms[i]) + jitter[STANCE_ACTS + i] for i, grant in enumerate(grants) if grant)
         room = 0.0
         if intention:
-            if intention.kind in OWN_SUBJECT and not wake:
-                room = -LISTENER_ROOM * kindness * sum(c.user_value * c.effort for c in components) + floor
+            if intention.id in subject_terms:
+                room = sum(v for _, v in subject_terms[intention.id])
             score += sum(v for _, v in own_terms[intention.id]) + own_jitter[intention.id] + room
         allocations.append((score, grants, stance, social_terms, intention, room))
     best = max(allocations, key=lambda item: item[0])
@@ -1929,9 +2066,12 @@ def decide(
                         tuple(proposals), selected,
                         tuple((proposal.id, max((a[0] for a in allocations if a[4] == proposal), default=None)) for proposal in proposals),
                         own_terms[selected.id] + (
-                            ("taking_the_floor", floor if selected.kind in OWN_SUBJECT and not wake else 0.0),
-                            ("listener_room", best[5] - (floor if selected.kind in OWN_SUBJECT and not wake else 0.0)),
-                            (NOISE_TERM, own_jitter[selected.id]))
+                            subject_terms.get(selected.id, (("taking_the_floor", 0.0), ("changing_the_subject", 0.0),
+                                                            ("listener_room", 0.0)))
+                            if talk and not wake else (
+                                ("taking_the_floor", floor if selected.kind in OWN_SUBJECT and not wake else 0.0),
+                                ("listener_room", best[5] - (floor if selected.kind in OWN_SUBJECT and not wake else 0.0))))
+                        + ((NOISE_TERM, own_jitter[selected.id]),)
                         if selected else (),
                         draw=draw, draw_source=draw_source, openness=openness,
                         openness_utilities=open_worth, openness_contributions=concealing,

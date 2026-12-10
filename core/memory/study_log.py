@@ -27,6 +27,7 @@ from typing import Any, Iterable
 from core.clock import clock as time
 from core.clock import identifiers as uuid
 from core.review import FIXED_LIMIT_CODES, REVERSAL_CODES, UNAVAILABLE, UNREVIEWED
+from core.willingness import TAKE_INTEREST
 from core.schema import ensure_schema_version
 
 log = logging.getLogger("openrook.study_log")
@@ -156,8 +157,9 @@ def _flags(decision: dict) -> tuple[bool, bool]:
     # A moment of its own in which it did nothing or only rested started nothing either.
     own = decision.get("scope") == "self" and (bool(decision.get("components")) or bool(
         intention and intention.get("kind") != "rest"))
+    # Interest in the person it talks with brings no subject of its own either (Round H4).
     self_initiated = own or (decision.get("scope") != "self" and bool(
-        intention and intention.get("kind") not in ("close", "leave", "withhold")))
+        intention and intention.get("kind") not in ("close", "leave", "withhold", TAKE_INTEREST)))
     return declined, self_initiated
 
 

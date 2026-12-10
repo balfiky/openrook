@@ -80,7 +80,11 @@ class OpenRookApp:
         # The character's own life (the normal app), or the research activity loop.
         proactive_task: asyncio.Task | None = None
         if getattr(self.session_manager, "_life", None) is not None:
-            self.session_manager.start_background()
+            from interface.character_state import life_may_start
+
+            # A character born while setup is unfinished does not start its own life (Round H4).
+            if life_may_start(self.config):
+                self.session_manager.start_background()
         elif self.config.proactive_enabled:
             proactive_task = asyncio.create_task(
                 self.session_manager.run_proactive_loop()

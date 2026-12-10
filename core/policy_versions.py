@@ -15,6 +15,7 @@ class PolicyFeature(Enum):
     RESEARCH = auto()
     DRAW_ONLY_REPLAY = auto()               # The historical target for replay without openness.
     DRAW_ONLY_WITHOUT_OPENNESS = auto()     # Use the draw-only policy when openness is disabled.
+    TALK = auto()                           # Subject fit, the price of changing the subject, interest in the person.
 
 
 _TURN_OPENNESS = frozenset({PolicyFeature.KEEPS_DRAW, PolicyFeature.CHOSE_OPENNESS})
@@ -33,6 +34,7 @@ POLICY_VERSIONS = {
     "willingness-1.10": _PLANS,
     "willingness-1.11": _PLANS | {PolicyFeature.DRAW_ONLY_WITHOUT_OPENNESS},
     "willingness-1.12": _PLANS | {PolicyFeature.DRAW_ONLY_WITHOUT_OPENNESS, PolicyFeature.LOOK_BACK},
+    "willingness-1.13": _PLANS | {PolicyFeature.DRAW_ONLY_WITHOUT_OPENNESS, PolicyFeature.LOOK_BACK, PolicyFeature.TALK},
 }
 
 
@@ -48,6 +50,7 @@ def versions_with_feature(feature: PolicyFeature) -> tuple[str, ...]:
 POLICY_VERSION = next(reversed(POLICY_VERSIONS))
 RESEARCH_POLICY_VERSION = versions_with_feature(PolicyFeature.RESEARCH)[0]
 LOOK_BACK_POLICY_VERSION = versions_with_feature(PolicyFeature.LOOK_BACK)[0]
+TALK_POLICY_VERSION = versions_with_feature(PolicyFeature.TALK)[0]
 DRAW_ONLY_POLICY_VERSION = versions_with_feature(PolicyFeature.DRAW_ONLY_REPLAY)[0]
 # Seeds keep the original draw-only label across all policy versions.
 SEED_LABEL = DRAW_ONLY_POLICY_VERSION

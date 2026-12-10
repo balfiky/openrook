@@ -584,6 +584,12 @@ class SessionManager:
             runtime_config=self.config,
             features=self._features,
         )
+        # Channels hand the reply over first; the turn's optional development work follows at a
+        # quiet moment (pipeline/pending_thought.py::schedule_session_thought), with its own backend
+        # so its calls never share one with a turn that runs meanwhile.
+        pipeline.development_after_reply = not self.config.research_mode
+        if pipeline.development_after_reply and self._backend_factory:
+            pipeline._after_reply_backend = LazyLLMBackend(self._create_backend)
 
         # Restore per-session engine state from disk if present. Fall back to the
         # legacy per-user path so older runtime state still restores once. A damaged

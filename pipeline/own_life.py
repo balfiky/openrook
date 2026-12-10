@@ -35,6 +35,7 @@ from core.action_variables import derive_action_variables
 from core.affect import resolve_affect
 from core.clock import clock as time
 from core.clock import identifiers as uuid
+from core.conversation_marks import OWN_MESSAGE, UNANSWERED
 from core.dual_process.generator import prompt_memory_context
 from core.dual_process.tool_loop import _refusal_receipt, continue_plan, plan_step_gate
 from core.grants import execution_scope, plan_step_operands
@@ -469,6 +470,7 @@ class OwnLifeMixin:
         """Decide what to do with this moment and write the private thought. Nothing is carried out yet."""
         self.complete_pending_thought()
         self.complete_pending_lie_capture()
+        self.complete_pending_development()
         user_id = self._bound_user_id or "self"
         self._ensure_bound_user(user_id)
         debug = DebugState(user_message="[own moment]", user_id=user_id)
@@ -725,6 +727,7 @@ class OwnLifeMixin:
         """Carry out a chosen reflection: backlog digestion, due self-description, or thinking over state."""
         self.complete_pending_thought()
         self.complete_pending_lie_capture()
+        self.complete_pending_development()
         config = self._runtime_config
         if not self.can_reflect():
             return {"status": "unavailable", "reason": "no life history"}
@@ -877,6 +880,7 @@ class OwnLifeMixin:
 
     def reflect_on_held(self, user_id: str) -> dict:
         """Digest the turns this conversation still holds undigested (its person is not talking now)."""
+        self.complete_pending_development()
         if (self._research_mode or not self._autobiographical_learning or not self._development_history
                 or self._runtime_config is None):
             return {"status": "nothing_waiting"}
@@ -1488,6 +1492,7 @@ class OwnLifeMixin:
         """
         self.complete_pending_thought()
         self.complete_pending_lie_capture()
+        self.complete_pending_development()
         refused = call_cap_refusals()
         self._pending_own_message = None
         self._ensure_bound_user(user_id)
@@ -1594,6 +1599,10 @@ class OwnLifeMixin:
             entry = {"role": "assistant", "content": response.response}
             if not chosen_delivery:
                 entry["not_chosen"] = True
+            if not self._research_mode:
+                # Its own message, not a reply: it is marked as its own and unanswered until the
+                # person writes, for every prompt that reads the conversation (Round H4).
+                entry.update({OWN_MESSAGE: True, UNANSWERED: True})
             self._append_conversation_history(entry)
             self._own_unanswered += 1
             if chosen_delivery:

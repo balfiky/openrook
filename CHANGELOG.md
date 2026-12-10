@@ -4,6 +4,57 @@ All notable changes to OpenRook are documented here.
 
 ## Unreleased — OpenRook and experience-grounded autonomy
 
+### Round H4 — Talk that fits (`willingness-1.13`)
+
+- Price a subject of its own by whether it fits the turn: `core/self_intent.py::subject_parts`
+  records the parts it is about (`fits`, stored for replay); `core/willingness.py::subject_price`
+  charges one about none of them for changing the subject (`CHANGE_PRICE`, less when the talk has
+  run dry, `RUN_DRY`), and affiliation opens the floor only for one that fits. Care and curiosity
+  come from every setting that holds them (`care`, `curiosity`). A pursuit of this conversation is
+  raised through its subject's own proposal; a goal the reading names, by any of its names, fits.
+- Add interest in the person (`take_interest`): worth what is still unknown of them
+  (`familiarity`, from earlier conversations in a new per-person `conversations` table, read for
+  people known before this round from their profile's turns and days, and the attitude held),
+  fading as it is taken in a conversation and starting again in the next; known to the writer,
+  review, thought and Study page.
+- Give the writer, thought and decision record acquaintance facts (earlier conversations, days
+  known, own messages unanswered when the person wrote), and mark its own messages `own_message`/`unanswered` in the
+  history for the reader, writer, review and thought (kept in session state by index).
+- Start its own life only once setup is complete (or it has lived), in the web server and the
+  console runtime alike, and at once when setup is saved as complete. `openrook_tools/talk_sim.py` and `docs/development/round-h4-talk.md` hold
+  the simulation table.
+
+### Round H4 (stream S) — The wait before the reply
+
+- Run a turn's optional model work after the reply is handed over: the development step, a
+  waiting session's digestion and the skill-use question become a unit of work holding the calls
+  the turn had left (`CognitivePipeline._defer_development`); its development step is chosen when it
+  runs, and with no call left nothing is deferred. In a session it runs at a quiet moment from the
+  same channel hook as the private thought: its model calls are made without the person's lock, on
+  a backend of its own (`work_pending_development`), and the result is applied under the lock
+  afterwards (`apply_pending_development`). The person's next turn does not wait for it and goes on
+  with the self as it stands. Session end, idle digestion, own-life activity, offers and study reads
+  complete it first; close applies what was worked and drops the rest; a memory wipe drops it. A
+  pipeline used on its own still finishes it before `process` returns. Research is unchanged.
+- Give the reader each thing once, stable parts first and the message last
+  (`core/appraisal.py::reader_context`, `_reader_input`): about half the input it had.
+  Ask an ordinary reader only for the `disagree`, `defer`, `redirect` and `close` estimates
+  (`core/self_intent.py::READER_PROPOSAL_KINDS`, `reader_estimates`), and no longer for
+  `vulnerability`, which nothing decides with. Research prompts, schemas and input are byte-identical.
+- Hand a reply-length wish the reading found in this very message to the writer of the same turn
+  when nothing was declined (`core/dual_process/generator.py::reply_length_wish`), and describe a
+  wish about how replies are written as a conversation component in the reader's component kinds.
+- Fold what only some request components state (`role`, `tool`, `reproduce`, `ends`, `unavailable`,
+  `disclosure_links`) into one tagged list in an ordinary reading (`part_details`, by `detail_kind`);
+  the parser still reads the earlier shape, and research keeps it.
+- Give the writer's prompt what stays the same first and the turn's controls after the contract, and
+  the review input its contract first, outside research.
+- Bound the pre-decision action proposal's deadline (`core/inference.py::_optional_timeout`,
+  `before_reply`); stop Telegram's typing sign before the reply is sent; show one on a console
+  terminal.
+- Add `openrook_tools/turn_bench.py`, which times a conversation call by call on a scratch copy.
+  See `docs/development/round-h4-speed.md`.
+
 ### Round H3 — No lost or doubled work
 
 - Give every stored plan one holder at a time: `plans` gains `holder` and `version`

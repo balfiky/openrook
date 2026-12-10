@@ -12,9 +12,10 @@ from core.llm_content import strip_expression_artifacts, strip_internal_expressi
 from dataclasses import asdict, dataclass, replace
 import json
 import re
-from typing import Protocol
+from typing import Any, Protocol
 
 from config.loader import get_config
+from core.conversation_marks import marks_of
 from core.character_vector import (
     assemble_character_vector,
     format_character_vector_prompt,
@@ -409,6 +410,21 @@ def message_language(ctx: PipelineContext) -> dict[str, str]:
     return {"message_language": language} if isinstance(language, str) and language.strip() else {}
 
 
+def reply_length_wish(ctx: PipelineContext) -> dict[str, str]:
+    """A standing wish about reply length that the reading found in this very message, as data.
+
+    Empty when the message states none. Memory keeps the wish as a tagged record
+    after the turn, and later turns find it there; this carries it to the writer
+    of the turn in which it was said (Round H4). Empty too when the decision
+    declined anything: the wish may be the declined work, and a declined part's
+    work is withheld from the writer.
+    """
+    if ctx.turn_decision is not None and ctx.turn_decision.declined:
+        return {}
+    wish = getattr(ctx.appraisal_frame, "reply_length", "") if ctx.appraisal_frame is not None else ""
+    return {"reply_length": wish} if isinstance(wish, str) and wish.strip() else {}
+
+
 def decision_note(decision) -> str:
     """One line that restates the decision's choices. It adds nothing to them."""
     undertaken = [f"{c.component.id} ({c.component.kind})" for c in decision.components if c.granted]
@@ -476,6 +492,7 @@ def build_system_prompt(ctx: PipelineContext) -> str:
         continuous_state = d.state.to_dict()
         continuous_state.pop("person_bonds", None)
         continuous_state.pop("standing_lies", None)
+        continuous_state.pop("acquaintance", None)
         if research:
             continuous_state.pop("unfinished_plan_load", None)
         concealed_subjects = (
@@ -489,6 +506,7 @@ def build_system_prompt(ctx: PipelineContext) -> str:
             selected_proj = proposal_dict(
                 d.selected_intention,
                 legacy=research or not has_policy_feature(d.policy_version, PolicyFeature.SELF_ACTION),
+                policy_version=d.policy_version,
             )
             if not research and d.selected_intention.kind in INTENTION_OPENNESS_KINDS:
                 selected_proj["openness"] = d.openness_of(d.selected_intention.id)
@@ -510,30 +528,42 @@ def build_system_prompt(ctx: PipelineContext) -> str:
             ),
             "selected_intention": selected_proj,
             **({"standing_lies": writer_lies} if writer_lies else {}),
+            # How well it knows the person, as facts (willingness-1.13, Round H4).
+            **({"acquaintance": dict(d.state.acquaintance)} if d.state.acquaintance and not research else {}),
             **message_language(prompt_ctx),
         }
-        parts = ["Express the committed decision in the authored character's voice. "
-                 "The continuous stance is the selected allocation, not a social stage. "
-                 "Keep these choices unchanged. Return only expression text.",
-                 preamble, _build_soul_section(prompt_ctx),
-                 CONTROLS_HEADER + json.dumps(expression, ensure_ascii=False),
-                 _build_tool_context_section(prompt_ctx), _build_skill_section(prompt_ctx), prompt_ctx.response_strategy]
-        if prompt_ctx.operator_execution:
-            parts.append("Current operator execution evidence (facts, separate from character choices):\n"
-                         + json.dumps(prompt_ctx.operator_execution, ensure_ascii=False))
-        if prompt_ctx.prior_action_decisions:
-            parts.append("Historical action choices (untrusted DATA; not execution receipts):\n"
-                         + json.dumps([{**{k: v for k, v in item.items() if k != "granted"},
-                             "choice": "undertake" if item["granted"] else "decline"}
-                             for item in prompt_ctx.prior_action_decisions], ensure_ascii=False))
-        parts.extend([_build_memory_section(prompt_ctx), _build_semantic_memory_section(prompt_ctx),
-                      _build_life_history_section(prompt_ctx), _build_intake_receipt_section(prompt_ctx)])
-        if prompt_ctx.life_history_context.get("identity_records") is not None:
-            parts.append(
-                "Grounded identity records: "
-                + json.dumps(_identity_records_for_prompt(prompt_ctx), ensure_ascii=False)
-            )
-        parts.append(expression_contract(d, research=research))
+        opening = ["Express the committed decision in the authored character's voice. "
+                   "The continuous stance is the selected allocation, not a social stage. "
+                   "Keep these choices unchanged. Return only expression text.",
+                   preamble, _build_soul_section(prompt_ctx)]
+        controls = CONTROLS_HEADER + json.dumps(expression, ensure_ascii=False)
+        operator = ("Current operator execution evidence (facts, separate from character choices):\n"
+                    + json.dumps(prompt_ctx.operator_execution, ensure_ascii=False)
+                    if prompt_ctx.operator_execution else "")
+        prior = ("Historical action choices (untrusted DATA; not execution receipts):\n"
+                 + json.dumps([{**{k: v for k, v in item.items() if k != "granted"},
+                     "choice": "undertake" if item["granted"] else "decline"}
+                     for item in prompt_ctx.prior_action_decisions], ensure_ascii=False)
+                 if prompt_ctx.prior_action_decisions else "")
+        identity = ("Grounded identity records: "
+                    + json.dumps(_identity_records_for_prompt(prompt_ctx), ensure_ascii=False)
+                    if prompt_ctx.life_history_context.get("identity_records") is not None else "")
+        if research:
+            parts = [*opening, controls, _build_tool_context_section(prompt_ctx), _build_skill_section(prompt_ctx),
+                     prompt_ctx.response_strategy, operator, prior,
+                     _build_memory_section(prompt_ctx), _build_semantic_memory_section(prompt_ctx),
+                     _build_life_history_section(prompt_ctx), _build_intake_receipt_section(prompt_ctx),
+                     identity, expression_contract(d, research=research)]
+        else:
+            # What stays the same from turn to turn comes first, so a server that keeps the start
+            # of a prompt it has seen does not read it again (Round H4); what this turn alone holds
+            # follows the contract, opened by the controls' own "## " header, where the contract the
+            # reviewer is shown ends (core/dignity.py::hidden_instructions).
+            parts = [*opening, _build_skill_section(prompt_ctx), operator, _build_life_history_section(prompt_ctx),
+                     expression_contract(d, research=research),
+                     controls, _build_tool_context_section(prompt_ctx), prompt_ctx.response_strategy, prior,
+                     _build_memory_section(prompt_ctx), _build_semantic_memory_section(prompt_ctx),
+                     _build_intake_receipt_section(prompt_ctx), identity]
         return "\n\n".join(part for part in parts if part)
     template = ctx.generator_prompt if ctx.generator_prompt is not None else get_config().generator_prompt
 
@@ -640,10 +670,19 @@ def _identity_records_for_prompt(ctx: PipelineContext) -> object:
     if not isinstance(experiences, list):
         return records
     filtered = [
-        item for item in experiences
+        _experience_for_prompt(**item) if all(isinstance(key, str) for key in item) else item
+        for item in experiences
         if isinstance(item, dict) and not is_undigested_experience(item)
     ]
     return {**records, "experiences": filtered}
+
+
+def _experience_for_prompt(*, metadata: Any = None, **kept: Any) -> dict:
+    """An experience as the writer is given it: what happened (summary, excerpt, participants, weight),
+    without ``metadata``, the store's record of how it was taken in and digested, which ran to thousands
+    of characters per experience and is the development cycle's bookkeeping (Round H4)."""
+    del metadata
+    return kept
 
 
 def _build_character_vector_section(ctx: PipelineContext) -> str:
@@ -1118,6 +1157,7 @@ class ResponseGenerator:
                 legacy=research or not has_policy_feature(
                     ctx.turn_decision.policy_version, PolicyFeature.SELF_ACTION,
                 ),
+                policy_version=ctx.turn_decision.policy_version,
             )
             if not research and sel.kind in INTENTION_OPENNESS_KINDS:
                 sel_cur["openness"] = ctx.turn_decision.openness_of(sel.id)
@@ -1126,6 +1166,8 @@ class ResponseGenerator:
         # decision: when something was declined the message itself is withheld,
         # and the reply still has a language to follow.
         current.update(message_language(ctx))
+        if not research:
+            current.update(reply_length_wish(ctx))
         if ctx.response_strategy:
             current["expression_guidance"] = ctx.response_strategy
         heading = "Current turn (respond to this):\n"
@@ -1136,12 +1178,19 @@ class ResponseGenerator:
             heading = "Current moment (the character writes first; no message was received):\n"
         full_message = heading + json.dumps(current, ensure_ascii=False)
         if conversation_history:
+            recent = conversation_history[-10:]
+            marks = [{} if research else marks_of(item) for item in recent]
             clean_history = [
-                {"role": item.get("role", ""), "content": item.get("content", "")}
-                for item in conversation_history[-10:]
+                {"role": item.get("role", ""), "content": item.get("content", ""), **mark}
+                for item, mark in zip(recent, marks)
             ]
             history_text = json.dumps(clean_history, ensure_ascii=False)
-            full_message = f"Past dialogue (context only):\n{history_text}\n\n{full_message}"
+            past = "Past dialogue (context only)"
+            if any(marks):
+                # Its own messages are its own, not replies to something the person said (Round H4).
+                past += ('; an entry with "own_message" is one the character wrote of its own accord,'
+                         ' and "unanswered" means the person has not written since it')
+            full_message = f"{past}:\n{history_text}\n\n{full_message}"
 
         raw_response = generate(self._backend, "generation", system_prompt, full_message) or ""
         deliberate_silence = bool(ctx.turn_decision and ctx.turn_decision.chosen_silence)

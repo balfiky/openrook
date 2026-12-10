@@ -911,7 +911,7 @@ def test_policy_replay_simulation_and_research_mode_parity(tmp_path):
     from core.review import review_evidence, reviewer_input
     from runtime.debug.api import _debug_to_dict
 
-    assert POLICY_VERSION == "willingness-1.12"
+    assert POLICY_VERSION == "willingness-1.13"
     assert RESEARCH_POLICY_VERSION == "willingness-1.6"
     for fname, version in (
         ("decisions_willingness_1_4.json", "willingness-1.4"),

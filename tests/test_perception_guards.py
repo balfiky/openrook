@@ -25,11 +25,12 @@ scenario-wording guard to every runtime module.
 
 What the trace covers, exactly
 ------------------------------
-The traced stages are ``_stage_pre_pass``, ``_stage_deliberation`` and
-``_stage_post_process``: reading the message, holding the reading to the text,
-committing the decision, carrying out what it granted up to the point where a
-granted operation is handed to its executor, and everything the turn records
-once the reply is delivered. Together with the reply guard's stages
+The traced stages are ``_stage_pre_pass``, ``_stage_deliberation``,
+``_stage_post_process`` and ``_stage_after_reply``: reading the message, holding
+the reading to the text, committing the decision, carrying out what it granted
+up to the point where a granted operation is handed to its executor, everything
+the turn records once the reply is delivered, and the optional work it leaves
+for after the reply (development, a waiting session, skill use; Round H4). Together with the reply guard's stages
 (``_stage_generate``, ``_stage_self_check``) that is every stage of a turn.
 
 The other entry points take no message from a person. ``process_autonomous``
@@ -66,6 +67,7 @@ from openrook_tools.native_orchestrator import NativeToolCallRunner
 from openrook_tools.registry import ToolRegistry
 from openrook_tools.roleplay_eval import scenarios
 from pipeline import CognitivePipeline
+from pipeline.pending_thought import drain_pending_thoughts, schedule_session_thought
 from runtime.config import RuntimeConfig
 from runtime.sessions.manager import SessionManager
 from tests.support import digests
@@ -92,7 +94,7 @@ PRE_PASS_METHODS = (
 )
 PERCEPTION_STAGE = (pipeline_core.default_message_reader, *PRE_PASS_METHODS)
 # The stages of a turn traced here: perception and the carrying out of grants.
-TRACED_STAGES = ("_stage_pre_pass", "_stage_deliberation", "_stage_post_process")
+TRACED_STAGES = ("_stage_pre_pass", "_stage_deliberation", "_stage_post_process", "_stage_after_reply")
 # Modules that hold a reading to the message and route requests. They hold no vocabulary either.
 ROUTING_MODULES = ("core/request_routing.py", "core/task_planning.py", "core/artifact_writer.py",
                    "core/system_inspection.py", "core/request_actions.py", "pipeline/heuristics.py")
@@ -290,9 +292,9 @@ def traced_turns(tmp_path) -> guard.TextTrace:
     originals = {name: getattr(CognitivePipeline, name) for name in TRACED_STAGES}
 
     def wrap(original):
-        def traced(self, st):
+        def traced(self, st, *rest):     # the after-reply stage also takes its unit and backend
             with trace:
-                return original(self, st)
+                return original(self, st, *rest)
         return traced
 
     for name, original in originals.items():
@@ -305,6 +307,14 @@ def traced_turns(tmp_path) -> guard.TextTrace:
             return session_end(self, user_id)
 
     CognitivePipeline.end_session = traced_end
+    # What a turn's after-reply work found is applied to its record and the session later, at a quiet moment.
+    apply_after_reply = CognitivePipeline._apply_worked_units
+
+    def traced_apply(self, **options):
+        with trace:
+            return apply_after_reply(self, **options)
+
+    CognitivePipeline._apply_worked_units = traced_apply
     try:
         pipe = CognitivePipeline(ReadingBackend())
         pipe.process(MESSAGE, "guard")
@@ -379,16 +389,22 @@ def traced_turns(tmp_path) -> guard.TextTrace:
         runtime = SessionManager(RuntimeConfig(data_dir=str(tmp_path)), backend_factory=lambda: DigestingBackend(
             session_reading, drafts=[f"Reply number {index}." for index in range(8)]))
 
+        async def turn(text):
+            # As a channel does: the reply first, then the work after it, done before the person answers.
+            await runtime.handle_message("web", "guard", "chat", text)
+            await schedule_session_thought(runtime, "web:guard:chat")
+            await drain_pending_thoughts()
+
         async def through_the_runtime():
             try:
-                await runtime.handle_message("web", "guard", "chat", MESSAGE)
-                await runtime.handle_message("web", "guard", "chat", learning_message)
+                await turn(MESSAGE)
+                await turn(learning_message)
                 receipt, = runtime.active_sessions["web:guard:chat"].last_debug.tool_trace.executed_results
                 assert receipt.tool_name == "learning.intake" and receipt.metadata["intake_status"] == "taken_up"
                 payload = runtime._life.store.get_learning_payload(receipt.metadata["plan_id"])
                 assert MARKER in payload.request.inline_text
                 # A third turn, so that the session ends with a turn its digestion has not seen yet.
-                await runtime.handle_message("web", "guard", "chat", MESSAGE + " Once more.")
+                await turn(MESSAGE + " Once more.")
                 await runtime.evict_session("web:guard:chat")
             finally:
                 await runtime.shutdown()
@@ -396,6 +412,7 @@ def traced_turns(tmp_path) -> guard.TextTrace:
         asyncio.run(through_the_runtime())
     finally:
         CognitivePipeline.end_session = session_end
+        CognitivePipeline._apply_worked_units = apply_after_reply
         for name, original in originals.items():
             setattr(CognitivePipeline, name, original)
     return trace
@@ -403,7 +420,15 @@ def traced_turns(tmp_path) -> guard.TextTrace:
 
 @pytest.fixture(scope="module")
 def reached(tmp_path_factory) -> guard.TextTrace:
-    return traced_turns(tmp_path_factory.mktemp("guard"))
+    # Like every pipeline in a test, the traced turns draw zeros (tests/conftest.py::_no_random_element).
+    # A module fixture is set up before that function fixture applies, so it is applied here as well:
+    # otherwise which intention a turn selects, and so which functions the text reaches, is left to chance.
+    from core import spontaneity
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(spontaneity, "fresh_draw", lambda size: (0.0,) * size)
+        patch.setattr(spontaneity, "SOURCE", "test-zeros")
+        return traced_turns(tmp_path_factory.mktemp("guard"))
 
 
 def test_every_function_the_text_reaches_is_clean_or_named_as_pending(reached):

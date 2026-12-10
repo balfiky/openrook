@@ -197,8 +197,9 @@ Updated in follow-up task B2: enabling a skill follows the same offer lifecycle 
 - The turn record in the study log has `skills: {offered, used, status, reason}` over only the skills that were
   actually in the reply prompt. Which of those skills the reply drew on is read by one optional call
   (`pipeline/skill_use.py`) made last: after the reply is final, after the other optional after-reply work, and
-  only if a call is left. It is not free, because the turn returns only when it finishes, like the other optional
-  work; it then rewrites the entry. If it is not asked or fails, `used` is null and `reason` says why.
+  only if a call is left. In a session it runs after the reply has been handed over, with that other work
+  ([Round H4](round-h4-speed.md)); a pipeline used on its own returns only when it finishes. It then rewrites
+  the entry. If it is not asked or fails, `used` is null and `reason` says why.
   `migrate_skill_to_life`, the `operator_directive` source and its larger weight are removed: no source gets a
   privileged weight. Tool hints on a skill still grant no tool permissions.
 

@@ -48,6 +48,15 @@ none of it is on the path from the message to the decision and its execution.
    `message`, `recent_context`, `observation_context`, and `previous_answer_rejected` on a
    retry. Whatever a person types stays inside a JSON string, so it cannot open a section, add
    context, or pose as the runtime's feedback.
+   - In an ordinary turn ([Round H4](round-h4-speed.md)) the object opens with
+     `observation_context`, then `recent_context`, then `message`: what changes least comes
+     first, so a server's prompt cache keeps it from turn to turn. Inside it, each thing is given
+     once and in this order: `authored_values`, `dispositions`, `meanings`,
+     `available_capabilities`, `current_self` (without the store's bookkeeping), `identity`
+     (without a second copy of the developing self, the drive descriptions, the message and
+     counts; the grounded change record stays), `known_people`, `conversation_sources` (a source that is a record of
+     `current_self` keeps only its strength and leaning), `state` (numbers to two decimals),
+     `running_plan`, `known_gaps`. Research keeps the earlier object and order.
    - `observation_context.available_capabilities` lists what the character can reach, each as
      `{name, purpose, arguments, optional_arguments, produced_arguments}`: the capability's
      one-line purpose and its argument names. `produced_arguments` are required arguments
@@ -406,16 +415,22 @@ servers, which means every property is required and no other is allowed
 - **Numbers that are almost always 0 are not fields.** A reading lists the ones that differ,
   by name, in `nondefault`: `[{"name": "risk", "value": 0.2}]`, usually `[]`. This is the
   one way to make a number optional that a strict schema allows.
-- **What only some components say is a list that is empty for the others.** The same device
-  as `nondefault`, and no component has to write a placeholder:
+- **What only some components say is one list that is empty for the others.** The same device
+  as `nondefault`, and no component has to write a placeholder. In an ordinary reading
+  ([Round H4](round-h4-speed.md)) it is `part_details`, whose entries say by `detail_kind` which
+  of the following they are (a strict schema's `anyOf` of one object per kind); a part that
+  states none of them writes `"part_details":[]` instead of six empty fields. Research keeps
+  each as a field of its own, and the parser reads both shapes (`core/appraisal.py::_unfolded`):
   - `role`: one entry for a role, `{"role_identity", "standing", "whose_say"}`. A task or a
-    piece of conversation writes `[]` and nothing about standing.
+    piece of conversation states none and nothing about standing.
   - `tool`: one entry for each capability a task asks for,
     `{"name", "arguments": [{"name", "value", "end"}], "generate": [names]}`. The component's
     capability names are taken from these entries; there is no second field for them.
+  - `reproduce`: the text a task asks to be given back word for word, `{"reproduce"}`.
   - `ends`: the last words of a long `source_span` or of a long text to give back,
     `{"ends_of", "last_words"}`.
-  - `unavailable`: what the work needs that nothing offered does.
+  - `unavailable`: what the work needs that nothing offered does, `{"unavailable"}`.
+  - `disclosure_links`: one link of an openness fact, `{"link_kind", "link_value"}`.
 - **Long text is never copied whole.** It is given by its first and last words (point 4).
 - **New field names are their own.** The vocabulary guard excuses the reading's field names
   wherever they appear in the runtime, so a field is not given a name that is an ordinary
@@ -446,7 +461,10 @@ numbers off their default), written compactly:
 A component states fifteen keys (nineteen after fix round 1). Round 2 folded six fields into
 lists that are empty unless they apply: `role_identity`, `standing` and `whose_say` into `role`;
 `capability_requirements` into `tool`; `span_end` and `reproduce_end` into `ends`. On the
-reading above that is 138 characters fewer, with everything round 1 added still stated.
+reading above that is 138 characters fewer, with everything round 1 added still stated. Round H4
+folded those lists, `reproduce` and `disclosure_links` into `part_details`: a component states
+eleven keys, and the reading of `tests/test_reading_truncation.py` takes 1,346 characters instead
+of 1,457.
 
 **The request around it**, in characters:
 
@@ -479,12 +497,13 @@ the older paragraphs (value effects, apologies, tone) are as they were, and the 
 | `perception.uncertainty` | `update_relationship` (repair, goodwill), bonding, the expression prompt |
 | `perception.affiliation` | `update_relationship` (goodwill), bonding; affect, through the frame |
 | `perception.nondefault`: `blame` | Affect |
-| … `vulnerability` | The persona and channel debug views, the explanation (display only) |
+| … `vulnerability` (research only since Round H4) | The persona and channel debug views, the explanation (display only) |
 | … `repair_attempt`, `repair_credibility`, `repair_relevance` | `update_relationship`; `decide` (the forgiveness term) |
 | … `reliability`, `reliability_confidence` | `update_relationship` (trust) |
 | … `caught_concealment` (`willingness-1.7`, non-research) | `update_relationship` (raises continuous per-person `scrutiny`; never touches trust). Requires a verbatim quotation in `perception.evidence`; unquoted, rejected/withdrawn and recorded |
 | `perception.evidence` | The quotation check for hostility, repair, and `caught_concealment`; the relationship's evidence references |
 | Component `description`, `kind`, `source_span` | The decision, the role quotation check, expression, operand grounding |
+| Component `part_details` (ordinary readings, Round H4) | Nothing of its own: each entry is read as the field its `detail_kind` names (`role`, `tool`, `reproduce`, `ends`, `unavailable`, `disclosure_links`, the rows here), which research readings state as fields |
 | Component `role` (a role only): `role_identity` | The role quotation check; the decision and the reviewer |
 | … `standing`, `whose_say` | `core/willingness.py::_component_terms`, which prices them (point 4); the turn's record of each role |
 | Component `ends` | The last words of a long `source_span` (the component's span is then the message's own text between them: where an operand may stand; learning material) or of a long text to give back |
@@ -501,11 +520,11 @@ the older paragraphs (value effects, apologies, tone) are as they were, and the 
 | Component `evidence_refs` | `_component_terms` (competing interests and commitments); `core/self_intent.py` |
 | `tone.arousal`, `valence`, `intensity` | Contagion; self-observation (`valence`) |
 | `event_type` | Event classification |
-| `reply_length` | The standing reply-length wish and its memory record |
+| `reply_length` | The standing reply-length wish and its memory record; outside research, the writer of the same turn as data (`reply_length` beside `message_language`, Round H4) |
 | `about_self` | Whether identity records are loaded for the turn |
 | `topics` | The relationship topic under which memory is looked up and filed |
 | `lasting` | The preference and decision records memory keeps for the turn (`core/memory/semantic.py::derive_semantic_entries`) |
-| `self_proposals` (only when requested): all seven fields | `core/self_intent.py::conversation_proposals` |
+| `self_proposals` (only when requested): all seven fields | `core/self_intent.py::conversation_proposals`. An ordinary reader is asked only for `disagree`, `defer`, `redirect` and `close` (`READER_PROPOSAL_KINDS`, Round H4); the other kinds are built from the retained self, and an estimate of one is kept in the reading but not used (`reader_estimates`). Research keeps all eight |
 | `plan_offer` (`willingness-1.10`, non-research): `[{plan_goal, plan_basis, basis_quote, step_components}]` | `core/self_intent.py::conversation_plan_proposals`, `core/willingness.py::decide` (`accept_plan`), and `pipeline/core.py::_execute_accepted_plan`; `basis_quote` must quote the message verbatim (`backs_claim`), otherwise rejected/withdrawn (`reading:plan_offer_unquoted`). Empty list unless a multi-step offer applies; ignored in research mode |
 
 **No longer asked for**
@@ -518,6 +537,7 @@ the older paragraphs (value effects, apologies, tone) are as they were, and the 
 | `affiliation_bid` | A second copy of `perception.affiliation` | The perception's |
 | `event_intensity` | A third intensity | `perception.intensity` |
 | Top-level `blame`, `vulnerability` | Rarely anything but 0 | Listed in `perception.nondefault`, else 0 |
+| `perception.nondefault` `vulnerability` (ordinary turns, Round H4) | Display only; nothing decides with it | Read when an answer states it, else 0 |
 | `perception.repair_loop_id` | Stored with the repair record; nothing reads it | empty |
 | Evidence `ref`, `confidence`, `source` | The reference is generated, the confidence is read by nothing, the source was always overwritten | generated, 0.5, `model` |
 | Component `confidence` | Validated and read by nothing | 0.5 |

@@ -374,6 +374,7 @@
   "assertiveness",
   "bluntness",
   "calm",
+  "changing_the_subject",
   "continue_plan",
   "curiosity",
   "drop_plan",
@@ -420,6 +421,26 @@
   "stake",
   "survival"
  ],
+ "core/willingness.py::proposal_dict": [
+  "familiarity",
+  "fits",
+  "follows_up",
+  "plan_absence_hours",
+  "plan_accepted",
+  "plan_bond",
+  "plan_for_person",
+  "plan_id",
+  "plan_progress",
+  "plan_resentment",
+  "plan_stalled",
+  "plan_step_count",
+  "plan_steps",
+  "plan_tools",
+  "plan_total_effort",
+  "plan_turn_carry",
+  "tool_arguments",
+  "tool_name"
+ ],
  "core/willingness.py::proposal_terms": [
   "absence_relief",
   "accept_plan",
@@ -427,6 +448,7 @@
   "continue_plan",
   "drop_plan",
   "interaction_cost",
+  "interest_in_person",
   "load_relief",
   "plan_effort",
   "plan_follow_through",
@@ -441,6 +463,11 @@
   "start_plan",
   "unfinished_plans",
   "waning_interest"
+ ],
+ "core/willingness.py::subject_price": [
+  "changing_the_subject",
+  "listener_room",
+  "taking_the_floor"
  ],
  "openrook_tools/executor.py::ToolExecutor.execute": [
   "fs.",
@@ -508,9 +535,12 @@
  "pipeline/core.py::CognitivePipeline._commit_turn_decision": [
   "act",
   "committed_before_execution",
+  "days_known",
   "decision",
+  "earlier_conversations",
   "goal",
   "input",
+  "own_unanswered",
   "stage"
  ],
  "pipeline/core.py::CognitivePipeline._episode_material": [

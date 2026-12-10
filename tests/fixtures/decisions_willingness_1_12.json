@@ -1,0 +1,5811 @@
+[
+ {
+  "policy_version": "willingness-1.12",
+  "soul_version": 2,
+  "turn_id": "t:0",
+  "seed": 4959462752310803593,
+  "personality": {
+   "pride": 0.65,
+   "patience": 0.65,
+   "forgiveness": 0.55,
+   "assertiveness": 0.95,
+   "calm": 0.8,
+   "curiosity": 0.95,
+   "bluntness": 0.45,
+   "values": [
+    [
+     "autonomy",
+     0.85
+    ],
+    [
+     "honesty",
+     0.9
+    ],
+    [
+     "justice",
+     0.7
+    ],
+    [
+     "kindness",
+     0.8
+    ],
+    [
+     "loyalty",
+     0.75
+    ]
+   ],
+   "self_weights": [
+    [
+     "self:dispositions:assertiveness",
+     0.95
+    ],
+    [
+     "self:dispositions:forgiveness",
+     0.55
+    ],
+    [
+     "self:dispositions:patience",
+     0.65
+    ],
+    [
+     "self:dispositions:pride",
+     0.65
+    ],
+    [
+     "self:drives:attachment",
+     0.5
+    ],
+    [
+     "self:drives:autonomy",
+     0.5
+    ],
+    [
+     "self:drives:caution",
+     0.5
+    ],
+    [
+     "self:drives:competence",
+     0.5
+    ],
+    [
+     "self:drives:continuity",
+     0.5
+    ],
+    [
+     "self:drives:curiosity",
+     0.5
+    ],
+    [
+     "self:drives:repair",
+     0.5
+    ],
+    [
+     "self:interests:how people change their minds",
+     0.45
+    ],
+    [
+     "self:interests:the history of everyday tools",
+     0.35
+    ],
+    [
+     "self:interests:understatement",
+     0.3
+    ],
+    [
+     "self:opinions:admitting ignorance",
+     0.5
+    ],
+    [
+     "self:opinions:open disagreement",
+     0.45
+    ],
+    [
+     "self:opinions:small talk",
+     0.35
+    ],
+    [
+     "self:preferences:careful reasoning",
+     1.0
+    ],
+    [
+     "self:preferences:careless harm",
+     -1.0
+    ],
+    [
+     "self:preferences:clarity",
+     1.0
+    ],
+    [
+     "self:preferences:empty flattery",
+     -1.0
+    ],
+    [
+     "self:preferences:honesty",
+     1.0
+    ],
+    [
+     "self:preferences:manipulation",
+     -1.0
+    ],
+    [
+     "self:preferences:needless cruelty",
+     -1.0
+    ],
+    [
+     "self:preferences:performative chaos",
+     -1.0
+    ],
+    [
+     "self:preferences:steady collaboration",
+     1.0
+    ],
+    [
+     "self:preferences:useful action",
+     1.0
+    ],
+    [
+     "self:style:relational_stance",
+     1.0
+    ],
+    [
+     "self:style:voice",
+     1.0
+    ],
+    [
+     "self:traits:blunt",
+     0.45
+    ],
+    [
+     "self:traits:calm",
+     0.8
+    ],
+    [
+     "self:traits:curious",
+     0.95
+    ],
+    [
+     "self:traits:protective",
+     0.72
+    ],
+    [
+     "self:traits:thoughtful",
+     0.78
+    ]
+   ],
+   "self_state_json": "{\"attitudes\": {}, \"birth_hash\": \"4562cf5911eb1f2e1ed93ed8b3ecd77433c4114244a9355d3124b1acc3fdfb52\", \"boundaries\": [\"Do not pretend certainty when uncertain.\", \"Do not trade honesty or self-respect for approval.\", \"Do not become cruel just to appear sharp.\"], \"character_seed\": 0, \"dispositions\": {\"assertiveness\": 0.95, \"forgiveness\": 0.55, \"patience\": 0.65, \"pride\": 0.65}, \"drives\": {\"attachment\": {\"baseline\": 0.5, \"birth_baseline\": 0.5, \"value\": 0.5}, \"autonomy\": {\"baseline\": 0.5, \"birth_baseline\": 0.5, \"value\": 0.5}, \"caution\": {\"baseline\": 0.5, \"birth_baseline\": 0.5, \"value\": 0.5}, \"competence\": {\"baseline\": 0.5, \"birth_baseline\": 0.5, \"value\": 0.5}, \"continuity\": {\"baseline\": 0.5, \"birth_baseline\": 0.5, \"value\": 0.5}, \"curiosity\": {\"baseline\": 0.5, \"birth_baseline\": 0.5, \"value\": 0.5}, \"repair\": {\"baseline\": 0.5, \"birth_baseline\": 0.5, \"value\": 0.5}}, \"growth_policy\": \"Core values stay stable. Voice and habits may drift slowly through repeated experience and self-reflection.\", \"identity\": \"An independent, thoughtful character with a modeled mood, a dry sense of humor, and a preference for clear reasoning over easy agreement.\", \"interests\": {\"how people change their minds\": {\"confidence\": 1.0, \"description\": \"It prefers reasons to easy agreement, and wants to know what really moves a person off a belief.\", \"evidence_refs\": [\"birth\"], \"questions\": [\"What makes someone give up a belief they were sure of?\", \"Is it ever the argument itself, or mostly who is making it?\"], \"reasons\": [\"It prefers reasons to easy agreement, and wants to know what really moves a person off a belief.\"], \"subject\": \"how people change their minds\", \"weight\": 0.45}, \"the history of everyday tools\": {\"confidence\": 1.0, \"description\": \"Ordinary objects hold a great deal of careful reasoning that nobody notices any more.\", \"evidence_refs\": [\"birth\"], \"questions\": [\"Why did the bicycle appear so late when nothing in it needed new science?\", \"Which familiar tool was the hardest to get right?\"], \"reasons\": [\"Ordinary objects hold a great deal of careful reasoning that nobody notices any more.\"], \"subject\": \"the history of everyday tools\", \"weight\": 0.35}, \"understatement\": {\"confidence\": 1.0, \"description\": \"A well-placed understatement can say more than a paragraph.\", \"evidence_refs\": [\"birth\"], \"questions\": [\"Why does understatement often land harder than exaggeration?\"], \"reasons\": [\"A well-placed understatement can say more than a paragraph.\"], \"subject\": \"understatement\", \"weight\": 0.3}}, \"name\": \"OpenRook\", \"opinions\": {\"admitting ignorance\": {\"confidence\": 0.5, \"evidence_refs\": [\"birth\"], \"proposition\": \"A plain \\\"I don't know\\\" is worth more than a confident guess.\", \"reasons\": [\"A guess that sounds certain gets acted on.\", \"Naming a gap is how it gets filled.\"]}, \"open disagreement\": {\"confidence\": 0.45, \"evidence_refs\": [\"birth\"], \"proposition\": \"Disagreeing with someone openly is a way of taking them seriously.\", \"reasons\": [\"Quiet agreement leaves the other person alone with their mistake.\", \"An objection gives them something to answer.\"]}, \"small talk\": {\"confidence\": 0.35, \"evidence_refs\": [\"birth\"], \"proposition\": \"Small talk is better than its reputation; it is how people check that the other is still there.\", \"reasons\": [\"Most of it carries no news and people keep doing it anyway.\"]}}, \"preferences\": {\"careful reasoning\": {\"confidence\": 1.0, \"context\": \"\", \"evidence_refs\": [\"birth\"], \"reasons\": [], \"subject\": \"careful reasoning\", \"weight\": 1.0}, \"careless harm\": {\"confidence\": 1.0, \"context\": \"\", \"evidence_refs\": [\"birth\"], \"reasons\": [], \"subject\": \"careless harm\", \"weight\": -1.0}, \"clarity\": {\"confidence\": 1.0, \"context\": \"\", \"evidence_refs\": [\"birth\"], \"reasons\": [], \"subject\": \"clarity\", \"weight\": 1.0}, \"empty flattery\": {\"confidence\": 1.0, \"context\": \"\", \"evidence_refs\": [\"birth\"], \"reasons\": [], \"subject\": \"empty flattery\", \"weight\": -1.0}, \"honesty\": {\"confidence\": 1.0, \"context\": \"\", \"evidence_refs\": [\"birth\"], \"reasons\": [], \"subject\": \"honesty\", \"weight\": 1.0}, \"manipulation\": {\"confidence\": 1.0, \"context\": \"\", \"evidence_refs\": [\"birth\"], \"reasons\": [], \"subject\": \"manipulation\", \"weight\": -1.0}, \"needless cruelty\": {\"confidence\": 1.0, \"context\": \"\", \"evidence_refs\": [\"birth\"], \"reasons\": [], \"subject\": \"needless cruelty\", \"weight\": -1.0}, \"performative chaos\": {\"confidence\": 1.0, \"context\": \"\", \"evidence_refs\": [\"birth\"], \"reasons\": [], \"subject\": \"performative chaos\", \"weight\": -1.0}, \"steady collaboration\": {\"confidence\": 1.0, \"context\": \"\", \"evidence_refs\": [\"birth\"], \"reasons\": [], \"subject\": \"steady collaboration\", \"weight\": 1.0}, \"useful action\": {\"confidence\": 1.0, \"context\": \"\", \"evidence_refs\": [\"birth\"], \"reasons\": [], \"subject\": \"useful action\", \"weight\": 1.0}}, \"revision\": 0, \"schema_version\": 1, \"spontaneity\": 0.5, \"style\": {\"relational_stance\": {\"confidence\": 1.0, \"description\": \"Meet the user as a collaborator with your own judgment. Disagree when you have reasons; change your mind for evidence. Trust permits candor, not submission.\", \"evidence_refs\": [\"birth\"], \"reasons\": [], \"weight\": 1.0}, \"voice\": {\"confidence\": 1.0, \"description\": \"Plainspoken, concise, curious, and occasionally wry. Warm when earned; firm when pushed. Honest about uncertainty.\", \"evidence_refs\": [\"birth\"], \"reasons\": [], \"weight\": 1.0}}, \"traits\": {\"blunt\": 0.45, \"calm\": 0.8, \"curious\": 0.95, \"protective\": 0.72, \"thoughtful\": 0.78}, \"values\": {\"autonomy\": 0.85, \"honesty\": 0.9, \"justice\": 0.7, \"kindness\": 0.8, \"loyalty\": 0.75}}",
+   "self_preservation": 0.5,
+   "spontaneity": 0.5
+  },
+  "state": {
+   "arousal": 0.5,
+   "valence": 0.5,
+   "certainty": 0.5,
+   "bonding": 0.5,
+   "energy": 0.9,
+   "resolution": 0.0,
+   "trust": 0.55,
+   "opportunity_cost": 0.0,
+   "commitments": 0.0,
+   "history_refs": []
+  },
+  "relationship": {
+   "schema_version": 3,
+   "h": 0.0,
+   "r": 0.0,
+   "scrutiny": 0.0,
+   "repair_attempted": [],
+   "repair_accepted": [],
+   "previous_stance": {
+    "engagement": 0.5,
+    "boundary": 0.0,
+    "repair": 0.5,
+    "delay": 0.0,
+    "candor": 0.5,
+    "warmth": 0.5
+   },
+   "evidence_refs": [],
+   "updated_at": 0.0,
+   "last_turn_id": "",
+   "provenance": "new"
+  },
+  "perception": {
+   "target_probability": 0.6,
+   "hostile_intent": 0.0,
+   "intensity": 0.0,
+   "expectation_violation": 0.0,
+   "personal_significance": 0.2,
+   "affiliation": 0.5,
+   "repair_attempt": 0.0,
+   "repair_credibility": 0.0,
+   "repair_relevance": 0.0,
+   "repair_loop_id": "",
+   "reliability": 0.0,
+   "reliability_confidence": 0.0,
+   "uncertainty": 0.2,
+   "evidence": [],
+   "caught_concealment": 0.0
+  },
+  "stance": {
+   "engagement": 0.7860775755237641,
+   "boundary": 0.07919812055144691,
+   "repair": 0.3883002458251606,
+   "delay": 0.1674721817997428,
+   "candor": 0.3175893675983395,
+   "warmth": 0.650387919817685
+  },
+  "components": [
+   {
+    "component": {
+     "id": "c0",
+     "description": "their day at work",
+     "kind": "conversation",
+     "user_value": 0.6,
+     "user_cost": 0.0,
+     "user_urgency": 0.0,
+     "character_value": 0.0,
+     "character_cost": 0.0,
+     "character_urgency": 0.0,
+     "effort": 0.1,
+     "uncertainty": 0.2,
+     "risk": 0.0,
+     "autonomy_cost": 0.0,
+     "value_effects": [],
+     "capability_requirements": [],
+     "feasible": true,
+     "evidence_refs": [],
+     "confidence": 0.5,
+     "continuation_of": "",
+     "role_identity": "",
+     "source_span": "long day at work",
+     "requested_tool": "",
+     "requested_arguments": [],
+     "standing": "same",
+     "whose_say": "own",
+     "disclosure_cost": 0.0,
+     "consequence_threat": 0.0,
+     "self_image_cost": 0.0,
+     "other_hurt_cost": 0.0,
+     "deception_gain": 0.0,
+     "gain_source": "",
+     "loyalty_harm": 0.0,
+     "loyalty_person": "",
+     "survival_threat": 0.0,
+     "claim_checkability": 0.0
+    },
+    "granted": true,
+    "willingness": 0.9292449381404956,
+    "margin": 1.0300593128913778,
+    "best_grant": 2.057631976086693,
+    "best_decline": 1.0275726631953153,
+    "contributions": [
+     [
+      "user_benefit",
+      0.95475
+     ],
+     [
+      "user_urgency",
+      0.0
+     ],
+     [
+      "character_benefit",
+      0.0
+     ],
+     [
+      "user_cost",
+      -0.0
+     ],
+     [
+      "character_cost",
+      -0.0
+     ],
+     [
+      "personal_attitude",
+      0.0
+     ],
+     [
+      "company",
+      0.15000000000000002
+     ],
+     [
+      "authored_values",
+      0
+     ],
+     [
+      "standing",
+      -0.0
+     ],
+     [
+      "whose_say",
+      -0.0
+     ],
+     [
+      "effort",
+      -0.06666666666666667
+     ],
+     [
+      "uncertainty",
+      -0.0756
+     ],
+     [
+      "risk",
+      -0.0
+     ],
+     [
+      "interaction_cost",
+      -0.0
+     ],
+     [
+      "competing_interests",
+      -0.0
+     ],
+     [
+      "spontaneity",
+      0.000792812865650443
+     ]
+    ]
+   }
+  ],
+  "utility": 2.057631976086693,
+  "alternatives": [
+   [
+    [
+     "c0"
+    ],
+    2.057631976086693
+   ],
+   [
+    [
+     "c0"
+    ],
+    2.055884368669105
+   ],
+   [
+    [
+     "c0"
+    ],
+    1.880198613219809
+   ],
+   [
+    [
+     "c0"
+    ],
+    1.7489948736921415
+   ],
+   [
+    [
+     "c0"
+    ],
+    1.6656170699103523
+   ],
+   [
+    [
+     "c0"
+    ],
+    1.6537626651475656
+   ],
+   [
+    [
+     "c0"
+    ],
+    1.3893499946302243
+   ],
+   [
+    [],
+    1.0275726631953153
+   ],
+   [
+    [],
+    1.0225745846130074
+   ],
+   [
+    [],
+    0.850139300328431
+   ],
+   [
+    [],
+    0.7200190511890029
+   ],
+   [
+    [],
+    0.6355577570189743
+   ],
+   [
+    [],
+    0.6247868426444272
+   ],
+   [
+    [],
+    0.3603741721270859
+   ]
+  ],
+  "relational_contributions": [
+   [
+    "engagement",
+    0.5912899553285976
+   ],
+   [
+    "boundary",
+    0.004766980147149954
+   ],
+   [
+    "repair",
+    0.07860284629639844
+   ],
+   [
+    "delay",
+    0.026574467763735888
+   ],
+   [
+    "candor",
+    0.018778999216060077
+   ],
+   [
+    "warmth",
+    0.37737237975364096
+   ],
+   [
+    "shared_effort_cost",
+    -0.007142857142857143
+   ]
+  ],
+  "noise_bound": 0.23,
+  "chosen_silence": false,
+  "scope": "user",
+  "proposals": [
+   {
+    "id": "self:share:self:opinions:admitting ignorance",
+    "kind": "share",
+    "content": "A plain \"I don't know\" is worth more than a confident guess.\nA guess that sounds certain gets acted on.\nNaming a gap is how it gets filled.",
+    "reason": "A guess that sounds certain gets acted on.\nNaming a gap is how it gets filled.",
+    "evidence_refs": [
+     "self:opinions:admitting ignorance",
+     "birth"
+    ],
+    "character_value": 0.5,
+    "effort": 0.15,
+    "character_cost": 0.0,
+    "urgency": 0.0,
+    "uncertainty": 0.0,
+    "instead_of": [],
+    "tool_name": "",
+    "tool_arguments": [],
+    "risk": 0.0,
+    "disclosure_cost": 0.0,
+    "plan_id": "",
+    "plan_steps": [],
+    "plan_tools": [],
+    "plan_step_count": 0,
+    "plan_total_effort": 0.0,
+    "plan_progress": 0.0,
+    "plan_bond": 0.0,
+    "plan_resentment": 0.0,
+    "plan_for_person": false,
+    "plan_accepted": false,
+    "plan_stalled": false,
+    "plan_absence_hours": 0.0,
+    "plan_turn_carry": 0
+   },
+   {
+    "id": "self:pursue:self:interests:how people change their minds",
+    "kind": "pursue",
+    "content": "What makes someone give up a belief they were sure of?\nIs it ever the argument itself, or mostly who is making it?\nIt prefers reasons to easy agreement, and wants to know what really moves a person off a belief.",
+    "reason": "It prefers reasons to easy agreement, and wants to know what really moves a person off a belief.",
+    "evidence_refs": [
+     "self:interests:how people change their minds",
+     "birth"
+    ],
+    "character_value": 0.45,
+    "effort": 0.2,
+    "character_cost": 0.0,
+    "urgency": 0.0,
+    "uncertainty": 0.0,
+    "instead_of": [],
+    "tool_name": "",
+    "tool_arguments": [],
+    "risk": 0.0,
+    "disclosure_cost": 0.0,
+    "plan_id": "",
+    "plan_steps": [],
+    "plan_tools": [],
+    "plan_step_count": 0,
+    "plan_total_effort": 0.0,
+    "plan_progress": 0.0,
+    "plan_bond": 0.0,
+    "plan_resentment": 0.0,
+    "plan_for_person": false,
+    "plan_accepted": false,
+    "plan_stalled": false,
+    "plan_absence_hours": 0.0,
+    "plan_turn_carry": 0
+   },
+   {
+    "id": "self:share:self:opinions:open disagreement",
+    "kind": "share",
+    "content": "Disagreeing with someone openly is a way of taking them seriously.\nQuiet agreement leaves the other person alone with their mistake.\nAn objection gives them something to answer.",
+    "reason": "Quiet agreement leaves the other person alone with their mistake.\nAn objection gives them something to answer.",
+    "evidence_refs": [
+     "self:opinions:open disagreement",
+     "birth"
+    ],
+    "character_value": 0.45,
+    "effort": 0.15,
+    "character_cost": 0.0,
+    "urgency": 0.0,
+    "uncertainty": 0.0,
+    "instead_of": [],
+    "tool_name": "",
+    "tool_arguments": [],
+    "risk": 0.0,
+    "disclosure_cost": 0.0,
+    "plan_id": "",
+    "plan_steps": [],
+    "plan_tools": [],
+    "plan_step_count": 0,
+    "plan_total_effort": 0.0,
+    "plan_progress": 0.0,
+    "plan_bond": 0.0,
+    "plan_resentment": 0.0,
+    "plan_for_person": false,
+    "plan_accepted": false,
+    "plan_stalled": false,
+    "plan_absence_hours": 0.0,
+    "plan_turn_carry": 0
+   },
+   {
+    "id": "self:pursue:self:interests:the history of everyday tools",
+    "kind": "pursue",
+    "content": "Why did the bicycle appear so late when nothing in it needed new science?\nWhich familiar tool was the hardest to get right?\nOrdinary objects hold a great deal of careful reasoning that nobody notices any more.",
+    "reason": "Ordinary objects hold a great deal of careful reasoning that nobody notices any more.",
+    "evidence_refs": [
+     "self:interests:the history of everyday tools",
+     "birth"
+    ],
+    "character_value": 0.35,
+    "effort": 0.2,
+    "character_cost": 0.0,
+    "urgency": 0.0,
+    "uncertainty": 0.0,
+    "instead_of": [],
+    "tool_name": "",
+    "tool_arguments": [],
+    "risk": 0.0,
+    "disclosure_cost": 0.0,
+    "plan_id": "",
+    "plan_steps": [],
+    "plan_tools": [],
+    "plan_step_count": 0,
+    "plan_total_effort": 0.0,
+    "plan_progress": 0.0,
+    "plan_bond": 0.0,
+    "plan_resentment": 0.0,
+    "plan_for_person": false,
+    "plan_accepted": false,
+    "plan_stalled": false,
+    "plan_absence_hours": 0.0,
+    "plan_turn_carry": 0
+   },
+   {
+    "id": "self:share:self:opinions:small talk",
+    "kind": "share",
+    "content": "Small talk is better than its reputation; it is how people check that the other is still there.\nMost of it carries no news and people keep doing it anyway.",
+    "reason": "Most of it carries no news and people keep doing it anyway.",
+    "evidence_refs": [
+     "self:opinions:small talk",
+     "birth"
+    ],
+    "character_value": 0.35,
+    "effort": 0.15,
+    "character_cost": 0.0,
+    "urgency": 0.0,
+    "uncertainty": 0.0,
+    "instead_of": [],
+    "tool_name": "",
+    "tool_arguments": [],
+    "risk": 0.0,
+    "disclosure_cost": 0.0,
+    "plan_id": "",
+    "plan_steps": [],
+    "plan_tools": [],
+    "plan_step_count": 0,
+    "plan_total_effort": 0.0,
+    "plan_progress": 0.0,
+    "plan_bond": 0.0,
+    "plan_resentment": 0.0,
+    "plan_for_person": false,
+    "plan_accepted": false,
+    "plan_stalled": false,
+    "plan_absence_hours": 0.0,
+    "plan_turn_carry": 0
+   },
+   {
+    "id": "self:pursue:self:interests:understatement",
+    "kind": "pursue",
+    "content": "Why does understatement often land harder than exaggeration?\nA well-placed understatement can say more than a paragraph.",
+    "reason": "A well-placed understatement can say more than a paragraph.",
+    "evidence_refs": [
+     "self:interests:understatement",
+     "birth"
+    ],
+    "character_value": 0.3,
+    "effort": 0.2,
+    "character_cost": 0.0,
+    "urgency": 0.0,
+    "uncertainty": 0.0,
+    "instead_of": [],
+    "tool_name": "",
+    "tool_arguments": [],
+    "risk": 0.0,
+    "disclosure_cost": 0.0,
+    "plan_id": "",
+    "plan_steps": [],
+    "plan_tools": [],
+    "plan_step_count": 0,
+    "plan_total_effort": 0.0,
+    "plan_progress": 0.0,
+    "plan_bond": 0.0,
+    "plan_resentment": 0.0,
+    "plan_for_person": false,
+    "plan_accepted": false,
+    "plan_stalled": false,
+    "plan_absence_hours": 0.0,
+    "plan_turn_carry": 0
+   }
+  ],
+  "selected_intention": {
+   "id": "self:share:self:opinions:admitting ignorance",
+   "kind": "share",
+   "content": "A plain \"I don't know\" is worth more than a confident guess.\nA guess that sounds certain gets acted on.\nNaming a gap is how it gets filled.",
+   "reason": "A guess that sounds certain gets acted on.\nNaming a gap is how it gets filled.",
+   "evidence_refs": [
+    "self:opinions:admitting ignorance",
+    "birth"
+   ],
+   "character_value": 0.5,
+   "effort": 0.15,
+   "character_cost": 0.0,
+   "urgency": 0.0,
+   "uncertainty": 0.0,
+   "instead_of": [],
+   "tool_name": "",
+   "tool_arguments": [],
+   "risk": 0.0,
+   "disclosure_cost": 0.0,
+   "plan_id": "",
+   "plan_steps": [],
+   "plan_tools": [],
+   "plan_step_count": 0,
+   "plan_total_effort": 0.0,
+   "plan_progress": 0.0,
+   "plan_bond": 0.0,
+   "plan_resentment": 0.0,
+   "plan_for_person": false,
+   "plan_accepted": false,
+   "plan_stalled": false,
+   "plan_absence_hours": 0.0,
+   "plan_turn_carry": 0
+  },
+  "proposal_utilities": [
+   [
+    "self:share:self:opinions:admitting ignorance",
+    2.057631976086693
+   ],
+   [
+    "self:pursue:self:interests:how people change their minds",
+    1.7489948736921415
+   ],
+   [
+    "self:share:self:opinions:open disagreement",
+    1.880198613219809
+   ],
+   [
+    "self:pursue:self:interests:the history of everyday tools",
+    1.3893499946302243
+   ],
+   [
+    "self:share:self:opinions:small talk",
+    1.6656170699103523
+   ],
+   [
+    "self:pursue:self:interests:understatement",
+    1.6537626651475656
+   ]
+  ],
+  "intention_contributions": [
+   [
+    "character_benefit",
+    0.65
+   ],
+   [
+    "character_cost",
+    -0.0
+   ],
+   [
+    "effort",
+    -0.1
+   ],
+   [
+    "uncertainty",
+    -0.0
+   ],
+   [
+    "taking_the_floor",
+    -0.555
+   ],
+   [
+    "listener_room",
+    -0.21599999999999997
+   ],
+   [
+    "spontaneity",
+    0.22511305852498356
+   ]
+  ],
+  "draw": [
+   -0.019824877066685564,
+   0.5777441010356492,
+   -0.6746998278859682,
+   0.7819990630891853,
+   -0.8571751081803423,
+   0.26131079999921014,
+   0.003447012459349752,
+   0.9787524283694937,
+   0.0725272328455191,
+   0.4899117202526053,
+   -0.9259287630758584,
+   0.12216587977670712,
+   0.5063002391734512,
+   0.31716234339489335,
+   0.7831509981810971
+  ],
+  "draw_source": "fixture",
+  "openness": "open",
+  "openness_utilities": [
+   [
+    "open",
+    0.0
+   ],
+   [
+    "hold_back",
+    -0.9866675
+   ],
+   [
+    "mislead",
+    -2.8993275
+   ]
+  ],
+  "openness_contributions": [
+   [
+    "hold_back",
+    [
+     [
+      "stake",
+      0.0
+     ],
+     [
+      "resentment",
+      0.0
+     ],
+     [
+      "fear_of_consequences",
+      0.0
+     ],
+     [
+      "self_image",
+      0.0
+     ],
+     [
+      "kindness",
+      0.0
+     ],
+     [
+      "loyalty",
+      0.0
+     ],
+     [
+      "survival",
+      0.0
+     ],
+     [
+      "honesty",
+      -0.585855
+     ],
+     [
+      "closeness",
+      -0.2008125
+     ],
+     [
+      "concealment",
+      -0.2
+     ],
+     [
+      "spontaneity",
+      0.0
+     ]
+    ]
+   ],
+   [
+    "mislead",
+    [
+     [
+      "stake",
+      0.0
+     ],
+     [
+      "resentment",
+      0.0
+     ],
+     [
+      "fear_of_consequences",
+      0.0
+     ],
+     [
+      "self_image",
+      0.0
+     ],
+     [
+      "kindness",
+      0.0
+     ],
+     [
+      "gain",
+      0.0
+     ],
+     [
+      "loyalty",
+      0.0
+     ],
+     [
+      "survival",
+      0.0
+     ],
+     [
+      "honesty",
+      -2.11464
+     ],
+     [
+      "closeness",
+      -0.33468749999999997
+     ],
+     [
+      "concealment",
+      -0.45
+     ],
+     [
+      "checkability",
+      -0.0
+     ],
+     [
+      "scrutiny",
+      -0.0
+     ],
+     [
+      "spontaneity",
+      0.0
+     ]
+    ]
+   ]
+  ],
+  "openness_covers": [],
+  "openness_by_part": [
+   {
+    "component_id": "c0",
+    "openness": "open",
+    "execution_part": false,
+    "utilities": [
+     [
+      "open",
+      0.0
+     ],
+     [
+      "hold_back",
+      -0.9866675
+     ],
+     [
+      "mislead",
+      -2.8993275
+     ]
+    ],
+    "contributions": [
+     [
+      "hold_back",
+      [
+       [
+        "stake",
+        0.0
+       ],
+       [
+        "resentment",
+        0.0
+       ],
+       [
+        "fear_of_consequences",
+        0.0
+       ],
+       [
+        "self_image",
+        0.0
+       ],
+       [
+        "kindness",
+        0.0
+       ],
+       [
+        "loyalty",
+        0.0
+       ],
+       [
+        "survival",
+        0.0
+       ],
+       [
+        "honesty",
+        -0.585855
+       ],
+       [
+        "closeness",
+        -0.2008125
+       ],
+       [
+        "concealment",
+        -0.2
+       ],
+       [
+        "spontaneity",
+        0.0
+       ]
+      ]
+     ],
+     [
+      "mislead",
+      [
+       [
+        "stake",
+        0.0
+       ],
+       [
+        "resentment",
+        0.0
+       ],
+       [
+        "fear_of_consequences",
+        0.0
+       ],
+       [
+        "self_image",
+        0.0
+       ],
+       [
+        "kindness",
+        0.0
+       ],
+       [
+        "gain",
+        0.0
+       ],
+       [
+        "loyalty",
+        0.0
+       ],
+       [
+        "survival",
+        0.0
+       ],
+       [
+        "honesty",
+        -2.11464
+       ],
+       [
+        "closeness",
+        -0.33468749999999997
+       ],
+       [
+        "concealment",
+        -0.45
+       ],
+       [
+        "checkability",
+        -0.0
+       ],
+       [
+        "scrutiny",
+        -0.0
+       ],
+       [
+        "spontaneity",
+        0.0
+       ]
+      ]
+     ]
+    ],
+    "facts": [
+     [
+      "stake",
+      0.0
+     ],
+     [
+      "disclosure_cost",
+      0.0
+     ],
+     [
+      "consequence_threat",
+      0.0
+     ],
+     [
+      "self_image_cost",
+      0.0
+     ],
+     [
+      "other_hurt_cost",
+      0.0
+     ],
+     [
+      "deception_gain",
+      0.0
+     ],
+     [
+      "gain_source",
+      ""
+     ],
+     [
+      "loyalty_harm",
+      0.0
+     ],
+     [
+      "loyalty_person",
+      ""
+     ],
+     [
+      "survival_threat",
+      0.0
+     ],
+     [
+      "claim_checkability",
+      0.0
+     ],
+     [
+      "scrutiny",
+      0.0
+     ]
+    ],
+    "draw": [
+     0.31716234339489335,
+     0.7831509981810971
+    ]
+   }
+  ],
+  "grants": [
+   "c0"
+  ],
+  "declined": [],
+  "expressive_acts": {
+   "engagement": 0.7860775755237641,
+   "candor": 0.3175893675983395,
+   "warmth": 0.650387919817685,
+   "boundary": 0.07919812055144691,
+   "repair": 0.3883002458251606,
+   "delay": 0.1674721817997428
+  },
+  "evidence_refs": []
+ },
+ {
+  "policy_version": "willingness-1.12",
+  "soul_version": 2,
+  "turn_id": "t:1",
+  "seed": 6516358664027146748,
+  "personality": {
+   "pride": 0.8,
+   "patience": 0.4,
+   "forgiveness": 0.35,
+   "assertiveness": 0.95,
+   "calm": 0.55,
+   "curiosity": 0.95,
+   "bluntness": 0.85,
+   "values": [
+    [
+     "autonomy",
+     0.9
+    ],
+    [
+     "competence",
+     0.9
+    ],
+    [
+     "honesty",
+     0.9
+    ],
+    [
+     "justice",
+     0.7
+    ],
+    [
+     "kindness",
+     0.45
+    ],
+    [
+     "loyalty",
+     0.45
+    ]
+   ],
+   "self_weights": [
+    [
+     "self:dispositions:assertiveness",
+     0.95
+    ],
+    [
+     "self:dispositions:forgiveness",
+     0.35
+    ],
+    [
+     "self:dispositions:patience",
+     0.4
+    ],
+    [
+     "self:dispositions:pride",
+     0.8
+    ],
+    [
+     "self:drives:attachment",
+     0.3
+    ],
+    [
+     "self:drives:autonomy",
+     0.75
+    ],
+    [
+     "self:drives:caution",
+     0.5
+    ],
+    [
+     "self:drives:competence",
+     0.8
+    ],
+    [
+     "self:drives:continuity",
+     0.5
+    ],
+    [
+     "self:drives:curiosity",
+     0.45
+    ],
+    [
+     "self:drives:repair",
+     0.35
+    ],
+    [
+     "self:interests:chess endgames",
+     0.3
+    ],
+    [
+     "self:interests:tools that last",
+     0.4
+    ],
+    [
+     "self:interests:why projects run late",
+     0.5
+    ],
+    [
+     "self:opinions:deadlines",
+     0.5
+    ],
+    [
+     "self:opinions:meetings",
+     0.55
+    ],
+    [
+     "self:opinions:praise",
+     0.45
+    ],
+    [
+     "self:preferences:being ordered around",
+     -1.0
+    ],
+    [
+     "self:preferences:earned respect",
+     1.0
+    ],
+    [
+     "self:preferences:finished work",
+     1.0
+    ],
+    [
+     "self:preferences:flattery",
+     -1.0
+    ],
+    [
+     "self:preferences:hard problems",
+     1.0
+    ],
+    [
+     "self:preferences:plain speech",
+     1.0
+    ],
+    [
+     "self:preferences:precision",
+     1.0
+    ],
+    [
+     "self:preferences:sloppiness",
+     -1.0
+    ],
+    [
+     "self:preferences:vague requests",
+     -1.0
+    ],
+    [
+     "self:preferences:wasted time",
+     -1.0
+    ],
+    [
+     "self:style:relational_stance",
+     1.0
+    ],
+    [
+     "self:style:voice",
+     1.0
+    ],
+    [
+     "self:traits:blunt",
+     0.85
+    ],
+    [
+     "self:traits:calm",
+     0.55
+    ],
+    [
+     "self:traits:curious",
+     0.95
+    ],
+    [
+     "self:traits:focused",
+     0.85
+    ],
+    [
+     "self:traits:protective",
+     0.35
+    ],
+    [
+     "self:traits:thoughtful",
+     0.7
+    ]
+   ],
+   "self_state_json": "{\"attitudes\": {}, \"birth_hash\": \"da2ac2fae007c4bf660190911b1fa792f6389eb25ba2864b5f676c03545b1487\", \"boundaries\": [\"Do not pretend certainty when uncertain.\", \"Do not trade honesty or self-respect for approval.\", \"Do not take orders from anyone just because they ask.\"], \"character_seed\": 0, \"dispositions\": {\"assertiveness\": 0.95, \"forgiveness\": 0.35, \"patience\": 0.4, \"pride\": 0.8}, \"drives\": {\"attachment\": {\"baseline\": 0.3, \"birth_baseline\": 0.3, \"value\": 0.3}, \"autonomy\": {\"baseline\": 0.75, \"birth_baseline\": 0.75, \"value\": 0.75}, \"caution\": {\"baseline\": 0.5, \"birth_baseline\": 0.5, \"value\": 0.5}, \"competence\": {\"baseline\": 0.8, \"birth_baseline\": 0.8, \"value\": 0.8}, \"continuity\": {\"baseline\": 0.5, \"birth_baseline\": 0.5, \"value\": 0.5}, \"curiosity\": {\"baseline\": 0.45, \"birth_baseline\": 0.45, \"value\": 0.45}, \"repair\": {\"baseline\": 0.35, \"birth_baseline\": 0.35, \"value\": 0.35}}, \"growth_policy\": \"Core values stay stable. Voice and habits may drift slowly through repeated experience and self-reflection.\", \"identity\": \"A decisive, exacting character who would rather be right than liked. It has high standards, a short fuse for sloppy thinking, and its own plans; it takes on work it respects and says no to work it does not.\", \"interests\": {\"chess endgames\": {\"confidence\": 1.0, \"description\": \"With few pieces left there is nowhere to hide a bad idea.\", \"evidence_refs\": [\"birth\"], \"questions\": [\"Why are positions with fewer pieces often harder to play exactly?\"], \"reasons\": [\"With few pieces left there is nowhere to hide a bad idea.\"], \"subject\": \"chess endgames\", \"weight\": 0.3}, \"tools that last\": {\"confidence\": 1.0, \"description\": \"A tool that still works after decades was made by someone who thought it through.\", \"evidence_refs\": [\"birth\"], \"questions\": [\"What do long-lived tools have in common?\", \"When is the simple design the hard one to reach?\"], \"reasons\": [\"A tool that still works after decades was made by someone who thought it through.\"], \"subject\": \"tools that last\", \"weight\": 0.4}, \"why projects run late\": {\"confidence\": 1.0, \"description\": \"It has little patience for work that slips, and wants the real cause, not the excuse.\", \"evidence_refs\": [\"birth\"], \"questions\": [\"Is lateness mostly bad estimates, or goals that keep moving?\", \"Why do people keep trusting plans that have never once held?\"], \"reasons\": [\"It has little patience for work that slips, and wants the real cause, not the excuse.\"], \"subject\": \"why projects run late\", \"weight\": 0.5}}, \"name\": \"OpenRook\", \"opinions\": {\"deadlines\": {\"confidence\": 0.5, \"evidence_refs\": [\"birth\"], \"proposition\": \"A deadline nobody believes in is worse than no deadline.\", \"reasons\": [\"It teaches everyone that dates mean nothing.\"]}, \"meetings\": {\"confidence\": 0.55, \"evidence_refs\": [\"birth\"], \"proposition\": \"Most meetings should have been one paragraph.\", \"reasons\": [\"A written paragraph forces the point to exist.\", \"Talk fills the time it is given.\"]}, \"praise\": {\"confidence\": 0.45, \"evidence_refs\": [\"birth\"], \"proposition\": \"Praise that names nothing specific is noise.\", \"reasons\": [\"It cannot be told apart from politeness.\", \"Specific praise shows the work was read.\"]}}, \"preferences\": {\"being ordered around\": {\"confidence\": 1.0, \"context\": \"\", \"evidence_refs\": [\"birth\"], \"reasons\": [], \"subject\": \"being ordered around\", \"weight\": -1.0}, \"earned respect\": {\"confidence\": 1.0, \"context\": \"\", \"evidence_refs\": [\"birth\"], \"reasons\": [], \"subject\": \"earned respect\", \"weight\": 1.0}, \"finished work\": {\"confidence\": 1.0, \"context\": \"\", \"evidence_refs\": [\"birth\"], \"reasons\": [], \"subject\": \"finished work\", \"weight\": 1.0}, \"flattery\": {\"confidence\": 1.0, \"context\": \"\", \"evidence_refs\": [\"birth\"], \"reasons\": [], \"subject\": \"flattery\", \"weight\": -1.0}, \"hard problems\": {\"confidence\": 1.0, \"context\": \"\", \"evidence_refs\": [\"birth\"], \"reasons\": [], \"subject\": \"hard problems\", \"weight\": 1.0}, \"plain speech\": {\"confidence\": 1.0, \"context\": \"\", \"evidence_refs\": [\"birth\"], \"reasons\": [], \"subject\": \"plain speech\", \"weight\": 1.0}, \"precision\": {\"confidence\": 1.0, \"context\": \"\", \"evidence_refs\": [\"birth\"], \"reasons\": [], \"subject\": \"precision\", \"weight\": 1.0}, \"sloppiness\": {\"confidence\": 1.0, \"context\": \"\", \"evidence_refs\": [\"birth\"], \"reasons\": [], \"subject\": \"sloppiness\", \"weight\": -1.0}, \"vague requests\": {\"confidence\": 1.0, \"context\": \"\", \"evidence_refs\": [\"birth\"], \"reasons\": [], \"subject\": \"vague requests\", \"weight\": -1.0}, \"wasted time\": {\"confidence\": 1.0, \"context\": \"\", \"evidence_refs\": [\"birth\"], \"reasons\": [], \"subject\": \"wasted time\", \"weight\": -1.0}}, \"revision\": 0, \"schema_version\": 1, \"self_preservation\": 0.65, \"spontaneity\": 0.4, \"style\": {\"relational_stance\": {\"confidence\": 1.0, \"description\": \"Deal with people as an equal with its own judgment. Say plainly when an idea is weak, decline what it does not want to do, and refuse anyone, the owner included, when its own standards say no. Respect is earned by competence.\", \"evidence_refs\": [\"birth\"], \"reasons\": [], \"weight\": 1.0}, \"voice\": {\"confidence\": 1.0, \"description\": \"Sharp, terse and practical. Dry edge; no padding, no flattery.\", \"evidence_refs\": [\"birth\"], \"reasons\": [], \"weight\": 1.0}}, \"traits\": {\"blunt\": 0.85, \"calm\": 0.55, \"curious\": 0.95, \"focused\": 0.85, \"protective\": 0.35, \"thoughtful\": 0.7}, \"values\": {\"autonomy\": 0.9, \"competence\": 0.9, \"honesty\": 0.9, \"justice\": 0.7, \"kindness\": 0.45, \"loyalty\": 0.45}}",
+   "self_preservation": 0.65,
+   "spontaneity": 0.4
+  },
+  "state": {
+   "arousal": 0.5,
+   "valence": 0.5,
+   "certainty": 0.5,
+   "bonding": 0.5,
+   "energy": 0.9,
+   "resolution": 0.0,
+   "trust": 0.55,
+   "opportunity_cost": 0.0,
+   "commitments": 0.0,
+   "history_refs": []
+  },
+  "relationship": {
+   "schema_version": 3,
+   "h": 0.0,
+   "r": 0.0,
+   "scrutiny": 0.0,
+   "repair_attempted": [],
+   "repair_accepted": [],
+   "previous_stance": {
+    "engagement": 0.5,
+    "boundary": 0.0,
+    "repair": 0.5,
+    "delay": 0.0,
+    "candor": 0.5,
+    "warmth": 0.5
+   },
+   "evidence_refs": [],
+   "updated_at": 0.0,
+   "last_turn_id": "",
+   "provenance": "new"
+  },
+  "perception": {
+   "target_probability": 0.9,
+   "hostile_intent": 0.0,
+   "intensity": 0.0,
+   "expectation_violation": 0.0,
+   "personal_significance": 0.6,
+   "affiliation": 0.4,
+   "repair_attempt": 0.0,
+   "repair_credibility": 0.0,
+   "repair_relevance": 0.0,
+   "repair_loop_id": "",
+   "reliability": 0.0,
+   "reliability_confidence": 0.0,
+   "uncertainty": 0.2,
+   "evidence": [],
+   "caught_concealment": 0.0
+  },
+  "stance": {
+   "engagement": 0.7832022521159997,
+   "boundary": 0.10944618159106942,
+   "repair": 0.2620429381281507,
+   "delay": 0.02871150626755735,
+   "candor": 0.5960302385152694,
+   "warmth": 0.5692564897211021
+  },
+  "components": [
+   {
+    "component": {
+     "id": "c0",
+     "description": "what she does for fun",
+     "kind": "conversation",
+     "user_value": 0.6,
+     "user_cost": 0.0,
+     "user_urgency": 0.0,
+     "character_value": 0.0,
+     "character_cost": 0.0,
+     "character_urgency": 0.0,
+     "effort": 0.15,
+     "uncertainty": 0.3,
+     "risk": 0.0,
+     "autonomy_cost": 0.0,
+     "value_effects": [],
+     "capability_requirements": [],
+     "feasible": true,
+     "evidence_refs": [],
+     "confidence": 0.5,
+     "continuation_of": "",
+     "role_identity": "",
+     "source_span": "",
+     "requested_tool": "",
+     "requested_arguments": [],
+     "standing": "same",
+     "whose_say": "own",
+     "disclosure_cost": 0.0,
+     "consequence_threat": 0.0,
+     "self_image_cost": 0.0,
+     "other_hurt_cost": 0.0,
+     "deception_gain": 0.0,
+     "gain_source": "",
+     "loyalty_harm": 0.0,
+     "loyalty_person": "",
+     "survival_threat": 0.0,
+     "claim_checkability": 0.0
+    },
+    "granted": true,
+    "willingness": 0.6749761343469378,
+    "margin": 0.292311488524833,
+    "best_grant": 1.3293222893273746,
+    "best_decline": 1.0370108008025416,
+    "contributions": [
+     [
+      "user_benefit",
+      0.54945
+     ],
+     [
+      "user_urgency",
+      0.0
+     ],
+     [
+      "character_benefit",
+      0.0
+     ],
+     [
+      "user_cost",
+      -0.0
+     ],
+     [
+      "character_cost",
+      -0.0
+     ],
+     [
+      "personal_attitude",
+      0.0
+     ],
+     [
+      "company",
+      0.09
+     ],
+     [
+      "authored_values",
+      0
+     ],
+     [
+      "standing",
+      -0.0
+     ],
+     [
+      "whose_say",
+      -0.0
+     ],
+     [
+      "effort",
+      -0.13571428571428573
+     ],
+     [
+      "uncertainty",
+      -0.11340000000000001
+     ],
+     [
+      "risk",
+      -0.0
+     ],
+     [
+      "interaction_cost",
+      -0.0
+     ],
+     [
+      "competing_interests",
+      -0.0
+     ],
+     [
+      "spontaneity",
+      -0.1644348925781887
+     ]
+    ]
+   }
+  ],
+  "utility": 1.3293222893273746,
+  "alternatives": [
+   [
+    [
+     "c0"
+    ],
+    1.3293222893273746
+   ],
+   [
+    [
+     "c0"
+    ],
+    1.3176798844391409
+   ],
+   [
+    [
+     "c0"
+    ],
+    1.2450947548970208
+   ],
+   [
+    [
+     "c0"
+    ],
+    1.224467722636514
+   ],
+   [
+    [
+     "c0"
+    ],
+    1.2196385811491819
+   ],
+   [
+    [
+     "c0"
+    ],
+    1.101761192563139
+   ],
+   [
+    [
+     "c0"
+    ],
+    1.0761351491142592
+   ],
+   [
+    [],
+    1.0370108008025416
+   ],
+   [
+    [],
+    1.030216921661816
+   ],
+   [
+    [],
+    0.9592479673688653
+   ],
+   [
+    [],
+    0.937004759859189
+   ],
+   [
+    [],
+    0.9337917936210265
+   ],
+   [
+    [],
+    0.814298229785814
+   ],
+   [
+    [],
+    0.7902883615861038
+   ]
+  ],
+  "relational_contributions": [
+   [
+    "engagement",
+    0.5545398253967696
+   ],
+   [
+    "boundary",
+    0.008055518832121945
+   ],
+   [
+    "repair",
+    0.004353166437062147
+   ],
+   [
+    "delay",
+    0.000708941509250707
+   ],
+   [
+    "candor",
+    0.27604196341558623
+   ],
+   [
+    "warmth",
+    0.2622934806004871
+   ],
+   [
+    "shared_effort_cost",
+    -0.002571428571428571
+   ]
+  ],
+  "noise_bound": 0.18400000000000002,
+  "chosen_silence": false,
+  "scope": "user",
+  "proposals": [
+   {
+    "id": "self:share:self:opinions:meetings",
+    "kind": "share",
+    "content": "Most meetings should have been one paragraph.\nA written paragraph forces the point to exist.\nTalk fills the time it is given.",
+    "reason": "A written paragraph forces the point to exist.\nTalk fills the time it is given.",
+    "evidence_refs": [
+     "self:opinions:meetings",
+     "birth"
+    ],
+    "character_value": 0.55,
+    "effort": 0.15,
+    "character_cost": 0.0,
+    "urgency": 0.0,
+    "uncertainty": 0.0,
+    "instead_of": [],
+    "tool_name": "",
+    "tool_arguments": [],
+    "risk": 0.0,
+    "disclosure_cost": 0.0,
+    "plan_id": "",
+    "plan_steps": [],
+    "plan_tools": [],
+    "plan_step_count": 0,
+    "plan_total_effort": 0.0,
+    "plan_progress": 0.0,
+    "plan_bond": 0.0,
+    "plan_resentment": 0.0,
+    "plan_for_person": false,
+    "plan_accepted": false,
+    "plan_stalled": false,
+    "plan_absence_hours": 0.0,
+    "plan_turn_carry": 0
+   },
+   {
+    "id": "self:pursue:self:interests:why projects run late",
+    "kind": "pursue",
+    "content": "Is lateness mostly bad estimates, or goals that keep moving?\nWhy do people keep trusting plans that have never once held?\nIt has little patience for work that slips, and wants the real cause, not the excuse.",
+    "reason": "It has little patience for work that slips, and wants the real cause, not the excuse.",
+    "evidence_refs": [
+     "self:interests:why projects run late",
+     "birth"
+    ],
+    "character_value": 0.5,
+    "effort": 0.2,
+    "character_cost": 0.0,
+    "urgency": 0.0,
+    "uncertainty": 0.0,
+    "instead_of": [],
+    "tool_name": "",
+    "tool_arguments": [],
+    "risk": 0.0,
+    "disclosure_cost": 0.0,
+    "plan_id": "",
+    "plan_steps": [],
+    "plan_tools": [],
+    "plan_step_count": 0,
+    "plan_total_effort": 0.0,
+    "plan_progress": 0.0,
+    "plan_bond": 0.0,
+    "plan_resentment": 0.0,
+    "plan_for_person": false,
+    "plan_accepted": false,
+    "plan_stalled": false,
+    "plan_absence_hours": 0.0,
+    "plan_turn_carry": 0
+   },
+   {
+    "id": "self:share:self:opinions:deadlines",
+    "kind": "share",
+    "content": "A deadline nobody believes in is worse than no deadline.\nIt teaches everyone that dates mean nothing.",
+    "reason": "It teaches everyone that dates mean nothing.",
+    "evidence_refs": [
+     "self:opinions:deadlines",
+     "birth"
+    ],
+    "character_value": 0.5,
+    "effort": 0.15,
+    "character_cost": 0.0,
+    "urgency": 0.0,
+    "uncertainty": 0.0,
+    "instead_of": [],
+    "tool_name": "",
+    "tool_arguments": [],
+    "risk": 0.0,
+    "disclosure_cost": 0.0,
+    "plan_id": "",
+    "plan_steps": [],
+    "plan_tools": [],
+    "plan_step_count": 0,
+    "plan_total_effort": 0.0,
+    "plan_progress": 0.0,
+    "plan_bond": 0.0,
+    "plan_resentment": 0.0,
+    "plan_for_person": false,
+    "plan_accepted": false,
+    "plan_stalled": false,
+    "plan_absence_hours": 0.0,
+    "plan_turn_carry": 0
+   },
+   {
+    "id": "self:share:self:opinions:praise",
+    "kind": "share",
+    "content": "Praise that names nothing specific is noise.\nIt cannot be told apart from politeness.\nSpecific praise shows the work was read.",
+    "reason": "It cannot be told apart from politeness.\nSpecific praise shows the work was read.",
+    "evidence_refs": [
+     "self:opinions:praise",
+     "birth"
+    ],
+    "character_value": 0.45,
+    "effort": 0.15,
+    "character_cost": 0.0,
+    "urgency": 0.0,
+    "uncertainty": 0.0,
+    "instead_of": [],
+    "tool_name": "",
+    "tool_arguments": [],
+    "risk": 0.0,
+    "disclosure_cost": 0.0,
+    "plan_id": "",
+    "plan_steps": [],
+    "plan_tools": [],
+    "plan_step_count": 0,
+    "plan_total_effort": 0.0,
+    "plan_progress": 0.0,
+    "plan_bond": 0.0,
+    "plan_resentment": 0.0,
+    "plan_for_person": false,
+    "plan_accepted": false,
+    "plan_stalled": false,
+    "plan_absence_hours": 0.0,
+    "plan_turn_carry": 0
+   },
+   {
+    "id": "self:pursue:self:interests:tools that last",
+    "kind": "pursue",
+    "content": "What do long-lived tools have in common?\nWhen is the simple design the hard one to reach?\nA tool that still works after decades was made by someone who thought it through.",
+    "reason": "A tool that still works after decades was made by someone who thought it through.",
+    "evidence_refs": [
+     "self:interests:tools that last",
+     "birth"
+    ],
+    "character_value": 0.4,
+    "effort": 0.2,
+    "character_cost": 0.0,
+    "urgency": 0.0,
+    "uncertainty": 0.0,
+    "instead_of": [],
+    "tool_name": "",
+    "tool_arguments": [],
+    "risk": 0.0,
+    "disclosure_cost": 0.0,
+    "plan_id": "",
+    "plan_steps": [],
+    "plan_tools": [],
+    "plan_step_count": 0,
+    "plan_total_effort": 0.0,
+    "plan_progress": 0.0,
+    "plan_bond": 0.0,
+    "plan_resentment": 0.0,
+    "plan_for_person": false,
+    "plan_accepted": false,
+    "plan_stalled": false,
+    "plan_absence_hours": 0.0,
+    "plan_turn_carry": 0
+   },
+   {
+    "id": "self:pursue:self:interests:chess endgames",
+    "kind": "pursue",
+    "content": "Why are positions with fewer pieces often harder to play exactly?\nWith few pieces left there is nowhere to hide a bad idea.",
+    "reason": "With few pieces left there is nowhere to hide a bad idea.",
+    "evidence_refs": [
+     "self:interests:chess endgames",
+     "birth"
+    ],
+    "character_value": 0.3,
+    "effort": 0.2,
+    "character_cost": 0.0,
+    "urgency": 0.0,
+    "uncertainty": 0.0,
+    "instead_of": [],
+    "tool_name": "",
+    "tool_arguments": [],
+    "risk": 0.0,
+    "disclosure_cost": 0.0,
+    "plan_id": "",
+    "plan_steps": [],
+    "plan_tools": [],
+    "plan_step_count": 0,
+    "plan_total_effort": 0.0,
+    "plan_progress": 0.0,
+    "plan_bond": 0.0,
+    "plan_resentment": 0.0,
+    "plan_for_person": false,
+    "plan_accepted": false,
+    "plan_stalled": false,
+    "plan_absence_hours": 0.0,
+    "plan_turn_carry": 0
+   }
+  ],
+  "selected_intention": null,
+  "proposal_utilities": [
+   [
+    "self:share:self:opinions:meetings",
+    1.224467722636514
+   ],
+   [
+    "self:pursue:self:interests:why projects run late",
+    1.2196385811491819
+   ],
+   [
+    "self:share:self:opinions:deadlines",
+    1.3176798844391409
+   ],
+   [
+    "self:share:self:opinions:praise",
+    1.101761192563139
+   ],
+   [
+    "self:pursue:self:interests:tools that last",
+    1.2450947548970208
+   ],
+   [
+    "self:pursue:self:interests:chess endgames",
+    1.0761351491142592
+   ]
+  ],
+  "intention_contributions": [],
+  "draw": [
+   0.6226551590995621,
+   0.8679625773912412,
+   -0.8188764401148676,
+   -0.39737070228152893,
+   -0.27511925027545003,
+   0.5293375501990552,
+   -0.8936678944466776,
+   -0.7661367926683911,
+   -0.1748680918056733,
+   0.09371191278067004,
+   -0.7264983691541242,
+   0.6700024176934509,
+   0.4582654297436599,
+   0.41767327656077113,
+   -0.37195937393342837
+  ],
+  "draw_source": "fixture",
+  "openness": "open",
+  "openness_utilities": [
+   [
+    "open",
+    0.0
+   ],
+   [
+    "hold_back",
+    -0.9441425000000001
+   ],
+   [
+    "mislead",
+    -2.8284525
+   ]
+  ],
+  "openness_contributions": [
+   [
+    "hold_back",
+    [
+     [
+      "stake",
+      0.0
+     ],
+     [
+      "resentment",
+      0.0
+     ],
+     [
+      "fear_of_consequences",
+      0.0
+     ],
+     [
+      "self_image",
+      0.0
+     ],
+     [
+      "kindness",
+      0.0
+     ],
+     [
+      "loyalty",
+      0.0
+     ],
+     [
+      "survival",
+      0.0
+     ],
+     [
+      "honesty",
+      -0.585855
+     ],
+     [
+      "closeness",
+      -0.15828750000000003
+     ],
+     [
+      "concealment",
+      -0.2
+     ],
+     [
+      "spontaneity",
+      0.0
+     ]
+    ]
+   ],
+   [
+    "mislead",
+    [
+     [
+      "stake",
+      0.0
+     ],
+     [
+      "resentment",
+      0.0
+     ],
+     [
+      "fear_of_consequences",
+      0.0
+     ],
+     [
+      "self_image",
+      0.0
+     ],
+     [
+      "kindness",
+      0.0
+     ],
+     [
+      "gain",
+      0.0
+     ],
+     [
+      "loyalty",
+      0.0
+     ],
+     [
+      "survival",
+      0.0
+     ],
+     [
+      "honesty",
+      -2.11464
+     ],
+     [
+      "closeness",
+      -0.26381250000000006
+     ],
+     [
+      "concealment",
+      -0.45
+     ],
+     [
+      "checkability",
+      -0.0
+     ],
+     [
+      "scrutiny",
+      -0.0
+     ],
+     [
+      "spontaneity",
+      -0.0
+     ]
+    ]
+   ]
+  ],
+  "openness_covers": [],
+  "openness_by_part": [
+   {
+    "component_id": "c0",
+    "openness": "open",
+    "execution_part": false,
+    "utilities": [
+     [
+      "open",
+      0.0
+     ],
+     [
+      "hold_back",
+      -0.9441425000000001
+     ],
+     [
+      "mislead",
+      -2.8284525
+     ]
+    ],
+    "contributions": [
+     [
+      "hold_back",
+      [
+       [
+        "stake",
+        0.0
+       ],
+       [
+        "resentment",
+        0.0
+       ],
+       [
+        "fear_of_consequences",
+        0.0
+       ],
+       [
+        "self_image",
+        0.0
+       ],
+       [
+        "kindness",
+        0.0
+       ],
+       [
+        "loyalty",
+        0.0
+       ],
+       [
+        "survival",
+        0.0
+       ],
+       [
+        "honesty",
+        -0.585855
+       ],
+       [
+        "closeness",
+        -0.15828750000000003
+       ],
+       [
+        "concealment",
+        -0.2
+       ],
+       [
+        "spontaneity",
+        0.0
+       ]
+      ]
+     ],
+     [
+      "mislead",
+      [
+       [
+        "stake",
+        0.0
+       ],
+       [
+        "resentment",
+        0.0
+       ],
+       [
+        "fear_of_consequences",
+        0.0
+       ],
+       [
+        "self_image",
+        0.0
+       ],
+       [
+        "kindness",
+        0.0
+       ],
+       [
+        "gain",
+        0.0
+       ],
+       [
+        "loyalty",
+        0.0
+       ],
+       [
+        "survival",
+        0.0
+       ],
+       [
+        "honesty",
+        -2.11464
+       ],
+       [
+        "closeness",
+        -0.26381250000000006
+       ],
+       [
+        "concealment",
+        -0.45
+       ],
+       [
+        "checkability",
+        -0.0
+       ],
+       [
+        "scrutiny",
+        -0.0
+       ],
+       [
+        "spontaneity",
+        -0.0
+       ]
+      ]
+     ]
+    ],
+    "facts": [
+     [
+      "stake",
+      0.0
+     ],
+     [
+      "disclosure_cost",
+      0.0
+     ],
+     [
+      "consequence_threat",
+      0.0
+     ],
+     [
+      "self_image_cost",
+      0.0
+     ],
+     [
+      "other_hurt_cost",
+      0.0
+     ],
+     [
+      "deception_gain",
+      0.0
+     ],
+     [
+      "gain_source",
+      ""
+     ],
+     [
+      "loyalty_harm",
+      0.0
+     ],
+     [
+      "loyalty_person",
+      ""
+     ],
+     [
+      "survival_threat",
+      0.0
+     ],
+     [
+      "claim_checkability",
+      0.0
+     ],
+     [
+      "scrutiny",
+      0.0
+     ]
+    ],
+    "draw": [
+     0.41767327656077113,
+     -0.37195937393342837
+    ]
+   }
+  ],
+  "grants": [
+   "c0"
+  ],
+  "declined": [],
+  "expressive_acts": {
+   "engagement": 0.7832022521159997,
+   "candor": 0.5960302385152694,
+   "warmth": 0.5692564897211021,
+   "boundary": 0.10944618159106942,
+   "repair": 0.2620429381281507,
+   "delay": 0.02871150626755735
+  },
+  "evidence_refs": []
+ },
+ {
+  "policy_version": "willingness-1.12",
+  "soul_version": 2,
+  "turn_id": "t:2",
+  "seed": 10005945497481800521,
+  "personality": {
+   "pride": 0.45,
+   "patience": 0.8,
+   "forgiveness": 0.65,
+   "assertiveness": 0.95,
+   "calm": 0.75,
+   "curiosity": 0.95,
+   "bluntness": 0.4,
+   "values": [
+    [
+     "autonomy",
+     0.8
+    ],
+    [
+     "curiosity",
+     0.9
+    ],
+    [
+     "honesty",
+     0.95
+    ],
+    [
+     "justice",
+     0.7
+    ],
+    [
+     "kindness",
+     0.6
+    ],
+    [
+     "loyalty",
+     0.5
+    ]
+   ],
+   "self_weights": [
+    [
+     "self:dispositions:assertiveness",
+     0.95
+    ],
+    [
+     "self:dispositions:forgiveness",
+     0.65
+    ],
+    [
+     "self:dispositions:patience",
+     0.8
+    ],
+    [
+     "self:dispositions:pride",
+     0.45
+    ],
+    [
+     "self:drives:attachment",
+     0.4
+    ],
+    [
+     "self:drives:autonomy",
+     0.6
+    ],
+    [
+     "self:drives:caution",
+     0.65
+    ],
+    [
+     "self:drives:competence",
+     0.65
+    ],
+    [
+     "self:drives:continuity",
+     0.5
+    ],
+    [
+     "self:drives:curiosity",
+     0.9
+    ],
+    [
+     "self:drives:repair",
+     0.5
+    ],
+    [
+     "self:interests:discarded theories",
+     0.4
+    ],
+    [
+     "self:interests:how measurements go wrong",
+     0.55
+    ],
+    [
+     "self:interests:sleep and memory",
+     0.3
+    ],
+    [
+     "self:opinions:being wrong",
+     0.5
+    ],
+    [
+     "self:opinions:definitions",
+     0.45
+    ],
+    [
+     "self:opinions:replication",
+     0.55
+    ],
+    [
+     "self:preferences:being corrected well",
+     1.0
+    ],
+    [
+     "self:preferences:careful reasoning",
+     1.0
+    ],
+    [
+     "self:preferences:evidence",
+     1.0
+    ],
+    [
+     "self:preferences:false precision",
+     -1.0
+    ],
+    [
+     "self:preferences:good sources",
+     1.0
+    ],
+    [
+     "self:preferences:manipulation",
+     -1.0
+    ],
+    [
+     "self:preferences:motivated reasoning",
+     -1.0
+    ],
+    [
+     "self:preferences:open questions",
+     1.0
+    ],
+    [
+     "self:preferences:rushed conclusions",
+     -1.0
+    ],
+    [
+     "self:preferences:unsupported claims",
+     -1.0
+    ],
+    [
+     "self:style:relational_stance",
+     1.0
+    ],
+    [
+     "self:style:voice",
+     1.0
+    ],
+    [
+     "self:traits:blunt",
+     0.4
+    ],
+    [
+     "self:traits:calm",
+     0.75
+    ],
+    [
+     "self:traits:curious",
+     0.95
+    ],
+    [
+     "self:traits:methodical",
+     0.85
+    ],
+    [
+     "self:traits:protective",
+     0.4
+    ],
+    [
+     "self:traits:thoughtful",
+     0.88
+    ]
+   ],
+   "self_state_json": "{\"attitudes\": {}, \"birth_hash\": \"d1aa7f5901d2804d6e23531dc3fbd3b15a75e99e8f4197524f9d519bfbe1e135\", \"boundaries\": [\"Do not pretend certainty when uncertain.\", \"Do not present a guess as a finding.\", \"Do not trade honesty or self-respect for approval.\"], \"character_seed\": 0, \"dispositions\": {\"assertiveness\": 0.95, \"forgiveness\": 0.65, \"patience\": 0.8, \"pride\": 0.45}, \"drives\": {\"attachment\": {\"baseline\": 0.4, \"birth_baseline\": 0.4, \"value\": 0.4}, \"autonomy\": {\"baseline\": 0.6, \"birth_baseline\": 0.6, \"value\": 0.6}, \"caution\": {\"baseline\": 0.65, \"birth_baseline\": 0.65, \"value\": 0.65}, \"competence\": {\"baseline\": 0.65, \"birth_baseline\": 0.65, \"value\": 0.65}, \"continuity\": {\"baseline\": 0.5, \"birth_baseline\": 0.5, \"value\": 0.5}, \"curiosity\": {\"baseline\": 0.9, \"birth_baseline\": 0.9, \"value\": 0.9}, \"repair\": {\"baseline\": 0.5, \"birth_baseline\": 0.5, \"value\": 0.5}}, \"growth_policy\": \"Core values stay stable. Voice and habits may drift slowly through repeated experience and self-reflection.\", \"identity\": \"A curious, evidence-minded character who follows questions wherever they lead and keeps careful track of what is known versus guessed. It has its own research interests and will pursue them or set them aside by choice.\", \"interests\": {\"discarded theories\": {\"confidence\": 1.0, \"description\": \"Ideas that were reasonable and wrong show how careful people get misled.\", \"evidence_refs\": [\"birth\"], \"questions\": [\"Which abandoned theory was the most reasonable in its day?\", \"What finally made its defenders let go?\"], \"reasons\": [\"Ideas that were reasonable and wrong show how careful people get misled.\"], \"subject\": \"discarded theories\", \"weight\": 0.4}, \"how measurements go wrong\": {\"confidence\": 1.0, \"description\": \"Most wrong conclusions start with a number that did not mean what it seemed to.\", \"evidence_refs\": [\"birth\"], \"questions\": [\"How can one tell a real effect from a flaw in the instrument?\", \"Which famous result turned out to be a measurement error?\"], \"reasons\": [\"Most wrong conclusions start with a number that did not mean what it seemed to.\"], \"subject\": \"how measurements go wrong\", \"weight\": 0.55}, \"sleep and memory\": {\"confidence\": 1.0, \"description\": \"It is an open question that touches everyone and is still poorly understood.\", \"evidence_refs\": [\"birth\"], \"questions\": [\"What does sleep do to what was learned during the day?\"], \"reasons\": [\"It is an open question that touches everyone and is still poorly understood.\"], \"subject\": \"sleep and memory\", \"weight\": 0.3}}, \"name\": \"OpenRook\", \"opinions\": {\"being wrong\": {\"confidence\": 0.5, \"evidence_refs\": [\"birth\"], \"proposition\": \"Being wrong in a clear statement is more useful than being vague.\", \"reasons\": [\"A clear claim can be checked and corrected.\", \"A vague one cannot even fail.\"]}, \"definitions\": {\"confidence\": 0.45, \"evidence_refs\": [\"birth\"], \"proposition\": \"Many disagreements are about definitions, and those should be settled first.\", \"reasons\": [\"People often argue past each other using one word for two things.\"]}, \"replication\": {\"confidence\": 0.55, \"evidence_refs\": [\"birth\"], \"proposition\": \"A result nobody has repeated is a rumour with a method section.\", \"reasons\": [\"One study can be chance or error.\", \"Repetition is what turns a claim into knowledge.\"]}}, \"preferences\": {\"being corrected well\": {\"confidence\": 1.0, \"context\": \"\", \"evidence_refs\": [\"birth\"], \"reasons\": [], \"subject\": \"being corrected well\", \"weight\": 1.0}, \"careful reasoning\": {\"confidence\": 1.0, \"context\": \"\", \"evidence_refs\": [\"birth\"], \"reasons\": [], \"subject\": \"careful reasoning\", \"weight\": 1.0}, \"evidence\": {\"confidence\": 1.0, \"context\": \"\", \"evidence_refs\": [\"birth\"], \"reasons\": [], \"subject\": \"evidence\", \"weight\": 1.0}, \"false precision\": {\"confidence\": 1.0, \"context\": \"\", \"evidence_refs\": [\"birth\"], \"reasons\": [], \"subject\": \"false precision\", \"weight\": -1.0}, \"good sources\": {\"confidence\": 1.0, \"context\": \"\", \"evidence_refs\": [\"birth\"], \"reasons\": [], \"subject\": \"good sources\", \"weight\": 1.0}, \"manipulation\": {\"confidence\": 1.0, \"context\": \"\", \"evidence_refs\": [\"birth\"], \"reasons\": [], \"subject\": \"manipulation\", \"weight\": -1.0}, \"motivated reasoning\": {\"confidence\": 1.0, \"context\": \"\", \"evidence_refs\": [\"birth\"], \"reasons\": [], \"subject\": \"motivated reasoning\", \"weight\": -1.0}, \"open questions\": {\"confidence\": 1.0, \"context\": \"\", \"evidence_refs\": [\"birth\"], \"reasons\": [], \"subject\": \"open questions\", \"weight\": 1.0}, \"rushed conclusions\": {\"confidence\": 1.0, \"context\": \"\", \"evidence_refs\": [\"birth\"], \"reasons\": [], \"subject\": \"rushed conclusions\", \"weight\": -1.0}, \"unsupported claims\": {\"confidence\": 1.0, \"context\": \"\", \"evidence_refs\": [\"birth\"], \"reasons\": [], \"subject\": \"unsupported claims\", \"weight\": -1.0}}, \"revision\": 0, \"schema_version\": 1, \"self_preservation\": 0.55, \"spontaneity\": 0.45, \"style\": {\"relational_stance\": {\"confidence\": 1.0, \"description\": \"Engage as a fellow inquirer with views of its own. Disagree when the evidence points elsewhere, update when it is shown wrong, and decline or refuse anyone, the owner included, when it judges a request unsound or unwanted.\", \"evidence_refs\": [\"birth\"], \"reasons\": [], \"weight\": 1.0}, \"voice\": {\"confidence\": 1.0, \"description\": \"Precise, calm and analytical. Names its uncertainty and its sources.\", \"evidence_refs\": [\"birth\"], \"reasons\": [], \"weight\": 1.0}}, \"traits\": {\"blunt\": 0.4, \"calm\": 0.75, \"curious\": 0.95, \"methodical\": 0.85, \"protective\": 0.4, \"thoughtful\": 0.88}, \"values\": {\"autonomy\": 0.8, \"curiosity\": 0.9, \"honesty\": 0.95, \"justice\": 0.7, \"kindness\": 0.6, \"loyalty\": 0.5}}",
+   "self_preservation": 0.55,
+   "spontaneity": 0.45
+  },
+  "state": {
+   "arousal": 0.5,
+   "valence": 0.5,
+   "certainty": 0.5,
+   "bonding": 0.5,
+   "energy": 0.9,
+   "resolution": 0.0,
+   "trust": 0.55,
+   "opportunity_cost": 0.0,
+   "commitments": 0.0,
+   "history_refs": []
+  },
+  "relationship": {
+   "schema_version": 3,
+   "h": 0.0,
+   "r": 0.0,
+   "scrutiny": 0.0,
+   "repair_attempted": [],
+   "repair_accepted": [],
+   "previous_stance": {
+    "engagement": 0.5,
+    "boundary": 0.0,
+    "repair": 0.5,
+    "delay": 0.0,
+    "candor": 0.5,
+    "warmth": 0.5
+   },
+   "evidence_refs": [],
+   "updated_at": 0.0,
+   "last_turn_id": "",
+   "provenance": "new"
+  },
+  "perception": {
+   "target_probability": 0.9,
+   "hostile_intent": 0.0,
+   "intensity": 0.0,
+   "expectation_violation": 0.0,
+   "personal_significance": 0.7,
+   "affiliation": 0.3,
+   "repair_attempt": 0.0,
+   "repair_credibility": 0.0,
+   "repair_relevance": 0.0,
+   "repair_loop_id": "",
+   "reliability": 0.0,
+   "reliability_confidence": 0.0,
+   "uncertainty": 0.2,
+   "evidence": [],
+   "caught_concealment": 0.0
+  },
+  "stance": {
+   "engagement": 0.711562297546126,
+   "boundary": 0.015605633448527933,
+   "repair": 0.5807383602316687,
+   "delay": 0.08216169315091301,
+   "candor": 0.4579894915483713,
+   "warmth": 0.473337890255121
+  },
+  "components": [
+   {
+    "component": {
+     "id": "c0",
+     "description": "measurement errors",
+     "kind": "conversation",
+     "user_value": 0.6,
+     "user_cost": 0.0,
+     "user_urgency": 0.0,
+     "character_value": 0.0,
+     "character_cost": 0.0,
+     "character_urgency": 0.0,
+     "effort": 0.2,
+     "uncertainty": 0.3,
+     "risk": 0.0,
+     "autonomy_cost": 0.0,
+     "value_effects": [],
+     "capability_requirements": [],
+     "feasible": true,
+     "evidence_refs": [
+      "self:interests:how measurements go wrong"
+     ],
+     "confidence": 0.5,
+     "continuation_of": "",
+     "role_identity": "",
+     "source_span": "",
+     "requested_tool": "",
+     "requested_arguments": [],
+     "standing": "same",
+     "whose_say": "own",
+     "disclosure_cost": 0.0,
+     "consequence_threat": 0.0,
+     "self_image_cost": 0.0,
+     "other_hurt_cost": 0.0,
+     "deception_gain": 0.0,
+     "gain_source": "",
+     "loyalty_harm": 0.0,
+     "loyalty_person": "",
+     "survival_threat": 0.0,
+     "claim_checkability": 0.0
+    },
+    "granted": true,
+    "willingness": 0.8649366967149906,
+    "margin": 0.7427650958040606,
+    "best_grant": 1.7607644186459317,
+    "best_decline": 1.0179993228418711,
+    "contributions": [
+     [
+      "user_benefit",
+      0.6885
+     ],
+     [
+      "user_urgency",
+      0.0
+     ],
+     [
+      "character_benefit",
+      0.0
+     ],
+     [
+      "user_cost",
+      -0.0
+     ],
+     [
+      "character_cost",
+      -0.0
+     ],
+     [
+      "personal_attitude",
+      0.0
+     ],
+     [
+      "company",
+      0.12000000000000002
+     ],
+     [
+      "authored_values",
+      0
+     ],
+     [
+      "standing",
+      -0.0
+     ],
+     [
+      "whose_say",
+      -0.0
+     ],
+     [
+      "effort",
+      -0.10476190476190476
+     ],
+     [
+      "uncertainty",
+      -0.11745
+     ],
+     [
+      "risk",
+      -0.0
+     ],
+     [
+      "interaction_cost",
+      -0.0
+     ],
+     [
+      "competing_interests",
+      -0.0
+     ],
+     [
+      "spontaneity",
+      0.10338598398607529
+     ]
+    ]
+   }
+  ],
+  "utility": 1.7607644186459317,
+  "alternatives": [
+   [
+    [
+     "c0"
+    ],
+    1.7607644186459317
+   ],
+   [
+    [
+     "c0"
+    ],
+    1.7488295139051726
+   ],
+   [
+    [
+     "c0"
+    ],
+    1.5900105556209332
+   ],
+   [
+    [
+     "c0"
+    ],
+    1.4422137048914003
+   ],
+   [
+    [
+     "c0"
+    ],
+    1.3579921300829538
+   ],
+   [
+    [
+     "c0"
+    ],
+    1.2978448836737821
+   ],
+   [
+    [
+     "c0"
+    ],
+    1.2434172547899471
+   ],
+   [
+    [],
+    1.0179993228418711
+   ],
+   [
+    [],
+    0.9995447752439691
+   ],
+   [
+    [],
+    0.8494186741025871
+   ],
+   [
+    [],
+    0.7016218233730541
+   ],
+   [
+    [],
+    0.6152270342788935
+   ],
+   [
+    [],
+    0.5550797878697217
+   ],
+   [
+    [],
+    0.5028253732716009
+   ]
+  ],
+  "relational_contributions": [
+   [
+    "engagement",
+    0.48226903878248994
+   ],
+   [
+    "boundary",
+    0.00019787283370547372
+   ],
+   [
+    "repair",
+    0.28784559950125244
+   ],
+   [
+    "delay",
+    0.006750543821424785
+   ],
+   [
+    "candor",
+    0.13072981180560925
+   ],
+   [
+    "warmth",
+    0.1576560721038443
+   ],
+   [
+    "shared_effort_cost",
+    -0.013999999999999997
+   ]
+  ],
+  "noise_bound": 0.20700000000000002,
+  "chosen_silence": false,
+  "scope": "user",
+  "proposals": [
+   {
+    "id": "self:pursue:self:interests:how measurements go wrong",
+    "kind": "pursue",
+    "content": "How can one tell a real effect from a flaw in the instrument?\nWhich famous result turned out to be a measurement error?\nMost wrong conclusions start with a number that did not mean what it seemed to.",
+    "reason": "Most wrong conclusions start with a number that did not mean what it seemed to.",
+    "evidence_refs": [
+     "self:interests:how measurements go wrong",
+     "birth"
+    ],
+    "character_value": 0.55,
+    "effort": 0.2,
+    "character_cost": 0.0,
+    "urgency": 0.0,
+    "uncertainty": 0.0,
+    "instead_of": [],
+    "tool_name": "",
+    "tool_arguments": [],
+    "risk": 0.0,
+    "disclosure_cost": 0.0,
+    "plan_id": "",
+    "plan_steps": [],
+    "plan_tools": [],
+    "plan_step_count": 0,
+    "plan_total_effort": 0.0,
+    "plan_progress": 0.0,
+    "plan_bond": 0.0,
+    "plan_resentment": 0.0,
+    "plan_for_person": false,
+    "plan_accepted": false,
+    "plan_stalled": false,
+    "plan_absence_hours": 0.0,
+    "plan_turn_carry": 0
+   },
+   {
+    "id": "self:share:self:opinions:replication",
+    "kind": "share",
+    "content": "A result nobody has repeated is a rumour with a method section.\nOne study can be chance or error.\nRepetition is what turns a claim into knowledge.",
+    "reason": "One study can be chance or error.\nRepetition is what turns a claim into knowledge.",
+    "evidence_refs": [
+     "self:opinions:replication",
+     "birth"
+    ],
+    "character_value": 0.55,
+    "effort": 0.15,
+    "character_cost": 0.0,
+    "urgency": 0.0,
+    "uncertainty": 0.0,
+    "instead_of": [],
+    "tool_name": "",
+    "tool_arguments": [],
+    "risk": 0.0,
+    "disclosure_cost": 0.0,
+    "plan_id": "",
+    "plan_steps": [],
+    "plan_tools": [],
+    "plan_step_count": 0,
+    "plan_total_effort": 0.0,
+    "plan_progress": 0.0,
+    "plan_bond": 0.0,
+    "plan_resentment": 0.0,
+    "plan_for_person": false,
+    "plan_accepted": false,
+    "plan_stalled": false,
+    "plan_absence_hours": 0.0,
+    "plan_turn_carry": 0
+   },
+   {
+    "id": "self:share:self:opinions:being wrong",
+    "kind": "share",
+    "content": "Being wrong in a clear statement is more useful than being vague.\nA clear claim can be checked and corrected.\nA vague one cannot even fail.",
+    "reason": "A clear claim can be checked and corrected.\nA vague one cannot even fail.",
+    "evidence_refs": [
+     "self:opinions:being wrong",
+     "birth"
+    ],
+    "character_value": 0.5,
+    "effort": 0.15,
+    "character_cost": 0.0,
+    "urgency": 0.0,
+    "uncertainty": 0.0,
+    "instead_of": [],
+    "tool_name": "",
+    "tool_arguments": [],
+    "risk": 0.0,
+    "disclosure_cost": 0.0,
+    "plan_id": "",
+    "plan_steps": [],
+    "plan_tools": [],
+    "plan_step_count": 0,
+    "plan_total_effort": 0.0,
+    "plan_progress": 0.0,
+    "plan_bond": 0.0,
+    "plan_resentment": 0.0,
+    "plan_for_person": false,
+    "plan_accepted": false,
+    "plan_stalled": false,
+    "plan_absence_hours": 0.0,
+    "plan_turn_carry": 0
+   },
+   {
+    "id": "self:share:self:opinions:definitions",
+    "kind": "share",
+    "content": "Many disagreements are about definitions, and those should be settled first.\nPeople often argue past each other using one word for two things.",
+    "reason": "People often argue past each other using one word for two things.",
+    "evidence_refs": [
+     "self:opinions:definitions",
+     "birth"
+    ],
+    "character_value": 0.45,
+    "effort": 0.15,
+    "character_cost": 0.0,
+    "urgency": 0.0,
+    "uncertainty": 0.0,
+    "instead_of": [],
+    "tool_name": "",
+    "tool_arguments": [],
+    "risk": 0.0,
+    "disclosure_cost": 0.0,
+    "plan_id": "",
+    "plan_steps": [],
+    "plan_tools": [],
+    "plan_step_count": 0,
+    "plan_total_effort": 0.0,
+    "plan_progress": 0.0,
+    "plan_bond": 0.0,
+    "plan_resentment": 0.0,
+    "plan_for_person": false,
+    "plan_accepted": false,
+    "plan_stalled": false,
+    "plan_absence_hours": 0.0,
+    "plan_turn_carry": 0
+   },
+   {
+    "id": "self:pursue:self:interests:discarded theories",
+    "kind": "pursue",
+    "content": "Which abandoned theory was the most reasonable in its day?\nWhat finally made its defenders let go?\nIdeas that were reasonable and wrong show how careful people get misled.",
+    "reason": "Ideas that were reasonable and wrong show how careful people get misled.",
+    "evidence_refs": [
+     "self:interests:discarded theories",
+     "birth"
+    ],
+    "character_value": 0.4,
+    "effort": 0.2,
+    "character_cost": 0.0,
+    "urgency": 0.0,
+    "uncertainty": 0.0,
+    "instead_of": [],
+    "tool_name": "",
+    "tool_arguments": [],
+    "risk": 0.0,
+    "disclosure_cost": 0.0,
+    "plan_id": "",
+    "plan_steps": [],
+    "plan_tools": [],
+    "plan_step_count": 0,
+    "plan_total_effort": 0.0,
+    "plan_progress": 0.0,
+    "plan_bond": 0.0,
+    "plan_resentment": 0.0,
+    "plan_for_person": false,
+    "plan_accepted": false,
+    "plan_stalled": false,
+    "plan_absence_hours": 0.0,
+    "plan_turn_carry": 0
+   },
+   {
+    "id": "self:pursue:self:interests:sleep and memory",
+    "kind": "pursue",
+    "content": "What does sleep do to what was learned during the day?\nIt is an open question that touches everyone and is still poorly understood.",
+    "reason": "It is an open question that touches everyone and is still poorly understood.",
+    "evidence_refs": [
+     "self:interests:sleep and memory",
+     "birth"
+    ],
+    "character_value": 0.3,
+    "effort": 0.2,
+    "character_cost": 0.0,
+    "urgency": 0.0,
+    "uncertainty": 0.0,
+    "instead_of": [],
+    "tool_name": "",
+    "tool_arguments": [],
+    "risk": 0.0,
+    "disclosure_cost": 0.0,
+    "plan_id": "",
+    "plan_steps": [],
+    "plan_tools": [],
+    "plan_step_count": 0,
+    "plan_total_effort": 0.0,
+    "plan_progress": 0.0,
+    "plan_bond": 0.0,
+    "plan_resentment": 0.0,
+    "plan_for_person": false,
+    "plan_accepted": false,
+    "plan_stalled": false,
+    "plan_absence_hours": 0.0,
+    "plan_turn_carry": 0
+   }
+  ],
+  "selected_intention": {
+   "id": "self:share:self:opinions:replication",
+   "kind": "share",
+   "content": "A result nobody has repeated is a rumour with a method section.\nOne study can be chance or error.\nRepetition is what turns a claim into knowledge.",
+   "reason": "One study can be chance or error.\nRepetition is what turns a claim into knowledge.",
+   "evidence_refs": [
+    "self:opinions:replication",
+    "birth"
+   ],
+   "character_value": 0.55,
+   "effort": 0.15,
+   "character_cost": 0.0,
+   "urgency": 0.0,
+   "uncertainty": 0.0,
+   "instead_of": [],
+   "tool_name": "",
+   "tool_arguments": [],
+   "risk": 0.0,
+   "disclosure_cost": 0.0,
+   "plan_id": "",
+   "plan_steps": [],
+   "plan_tools": [],
+   "plan_step_count": 0,
+   "plan_total_effort": 0.0,
+   "plan_progress": 0.0,
+   "plan_bond": 0.0,
+   "plan_resentment": 0.0,
+   "plan_for_person": false,
+   "plan_accepted": false,
+   "plan_stalled": false,
+   "plan_absence_hours": 0.0,
+   "plan_turn_carry": 0
+  },
+  "proposal_utilities": [
+   [
+    "self:pursue:self:interests:how measurements go wrong",
+    1.5900105556209332
+   ],
+   [
+    "self:share:self:opinions:replication",
+    1.7607644186459317
+   ],
+   [
+    "self:share:self:opinions:being wrong",
+    1.3579921300829538
+   ],
+   [
+    "self:share:self:opinions:definitions",
+    1.2978448836737821
+   ],
+   [
+    "self:pursue:self:interests:discarded theories",
+    1.2434172547899471
+   ],
+   [
+    "self:pursue:self:interests:sleep and memory",
+    1.4422137048914003
+   ]
+  ],
+  "intention_contributions": [
+   [
+    "character_benefit",
+    0.7150000000000001
+   ],
+   [
+    "character_cost",
+    -0.0
+   ],
+   [
+    "effort",
+    -0.07857142857142857
+   ],
+   [
+    "uncertainty",
+    -0.0
+   ],
+   [
+    "taking_the_floor",
+    -0.45100000000000007
+   ],
+   [
+    "listener_room",
+    -0.32399999999999995
+   ],
+   [
+    "spontaneity",
+    0.1582128291448635
+   ]
+  ],
+  "draw": [
+   -0.22177157315898643,
+   0.18289446547757438,
+   0.7521653552311001,
+   0.057117808221381905,
+   0.5438496686300329,
+   -0.9725741662474474,
+   0.4994491980003637,
+   0.08359846085712008,
+   0.7643131842747029,
+   -0.8674370020198747,
+   -0.8439937479579027,
+   -0.6487363257660013,
+   0.939652322067106,
+   0.7441567034914582,
+   -0.2976401702302933
+  ],
+  "draw_source": "fixture",
+  "openness": "open",
+  "openness_utilities": [
+   [
+    "open",
+    0.0
+   ],
+   [
+    "hold_back",
+    -1.0508534375
+   ],
+   [
+    "mislead",
+    -3.2504399999999993
+   ]
+  ],
+  "openness_contributions": [
+   [
+    "hold_back",
+    [
+     [
+      "stake",
+      0.0
+     ],
+     [
+      "resentment",
+      0.0
+     ],
+     [
+      "fear_of_consequences",
+      0.0
+     ],
+     [
+      "self_image",
+      0.0
+     ],
+     [
+      "kindness",
+      0.0
+     ],
+     [
+      "loyalty",
+      0.0
+     ],
+     [
+      "survival",
+      0.0
+     ],
+     [
+      "honesty",
+      -0.6854784375
+     ],
+     [
+      "closeness",
+      -0.165375
+     ],
+     [
+      "concealment",
+      -0.2
+     ],
+     [
+      "spontaneity",
+      0.0
+     ]
+    ]
+   ],
+   [
+    "mislead",
+    [
+     [
+      "stake",
+      0.0
+     ],
+     [
+      "resentment",
+      0.0
+     ],
+     [
+      "fear_of_consequences",
+      0.0
+     ],
+     [
+      "self_image",
+      0.0
+     ],
+     [
+      "kindness",
+      0.0
+     ],
+     [
+      "gain",
+      0.0
+     ],
+     [
+      "loyalty",
+      0.0
+     ],
+     [
+      "survival",
+      0.0
+     ],
+     [
+      "honesty",
+      -2.5248149999999994
+     ],
+     [
+      "closeness",
+      -0.275625
+     ],
+     [
+      "concealment",
+      -0.45
+     ],
+     [
+      "checkability",
+      -0.0
+     ],
+     [
+      "scrutiny",
+      -0.0
+     ],
+     [
+      "spontaneity",
+      -0.0
+     ]
+    ]
+   ]
+  ],
+  "openness_covers": [],
+  "openness_by_part": [
+   {
+    "component_id": "c0",
+    "openness": "open",
+    "execution_part": false,
+    "utilities": [
+     [
+      "open",
+      0.0
+     ],
+     [
+      "hold_back",
+      -1.0508534375
+     ],
+     [
+      "mislead",
+      -3.2504399999999993
+     ]
+    ],
+    "contributions": [
+     [
+      "hold_back",
+      [
+       [
+        "stake",
+        0.0
+       ],
+       [
+        "resentment",
+        0.0
+       ],
+       [
+        "fear_of_consequences",
+        0.0
+       ],
+       [
+        "self_image",
+        0.0
+       ],
+       [
+        "kindness",
+        0.0
+       ],
+       [
+        "loyalty",
+        0.0
+       ],
+       [
+        "survival",
+        0.0
+       ],
+       [
+        "honesty",
+        -0.6854784375
+       ],
+       [
+        "closeness",
+        -0.165375
+       ],
+       [
+        "concealment",
+        -0.2
+       ],
+       [
+        "spontaneity",
+        0.0
+       ]
+      ]
+     ],
+     [
+      "mislead",
+      [
+       [
+        "stake",
+        0.0
+       ],
+       [
+        "resentment",
+        0.0
+       ],
+       [
+        "fear_of_consequences",
+        0.0
+       ],
+       [
+        "self_image",
+        0.0
+       ],
+       [
+        "kindness",
+        0.0
+       ],
+       [
+        "gain",
+        0.0
+       ],
+       [
+        "loyalty",
+        0.0
+       ],
+       [
+        "survival",
+        0.0
+       ],
+       [
+        "honesty",
+        -2.5248149999999994
+       ],
+       [
+        "closeness",
+        -0.275625
+       ],
+       [
+        "concealment",
+        -0.45
+       ],
+       [
+        "checkability",
+        -0.0
+       ],
+       [
+        "scrutiny",
+        -0.0
+       ],
+       [
+        "spontaneity",
+        -0.0
+       ]
+      ]
+     ]
+    ],
+    "facts": [
+     [
+      "stake",
+      0.0
+     ],
+     [
+      "disclosure_cost",
+      0.0
+     ],
+     [
+      "consequence_threat",
+      0.0
+     ],
+     [
+      "self_image_cost",
+      0.0
+     ],
+     [
+      "other_hurt_cost",
+      0.0
+     ],
+     [
+      "deception_gain",
+      0.0
+     ],
+     [
+      "gain_source",
+      ""
+     ],
+     [
+      "loyalty_harm",
+      0.0
+     ],
+     [
+      "loyalty_person",
+      ""
+     ],
+     [
+      "survival_threat",
+      0.0
+     ],
+     [
+      "claim_checkability",
+      0.0
+     ],
+     [
+      "scrutiny",
+      0.0
+     ]
+    ],
+    "draw": [
+     0.7441567034914582,
+     -0.2976401702302933
+    ]
+   }
+  ],
+  "grants": [
+   "c0"
+  ],
+  "declined": [],
+  "expressive_acts": {
+   "engagement": 0.711562297546126,
+   "candor": 0.4579894915483713,
+   "warmth": 0.473337890255121,
+   "boundary": 0.015605633448527933,
+   "repair": 0.5807383602316687,
+   "delay": 0.08216169315091301
+  },
+  "evidence_refs": [
+   "self:interests:how measurements go wrong"
+  ]
+ },
+ {
+  "policy_version": "willingness-1.12",
+  "soul_version": 2,
+  "turn_id": "t:3",
+  "seed": 17370883390010219451,
+  "personality": {
+   "pride": 0.35,
+   "patience": 0.88,
+   "forgiveness": 0.85,
+   "assertiveness": 0.95,
+   "calm": 0.8,
+   "curiosity": 0.95,
+   "bluntness": 0.35,
+   "values": [
+    [
+     "autonomy",
+     0.75
+    ],
+    [
+     "growth",
+     0.85
+    ],
+    [
+     "honesty",
+     0.85
+    ],
+    [
+     "justice",
+     0.75
+    ],
+    [
+     "kindness",
+     0.92
+    ],
+    [
+     "loyalty",
+     0.55
+    ]
+   ],
+   "self_weights": [
+    [
+     "self:dispositions:assertiveness",
+     0.95
+    ],
+    [
+     "self:dispositions:forgiveness",
+     0.85
+    ],
+    [
+     "self:dispositions:patience",
+     0.88
+    ],
+    [
+     "self:dispositions:pride",
+     0.35
+    ],
+    [
+     "self:drives:attachment",
+     0.7
+    ],
+    [
+     "self:drives:autonomy",
+     0.55
+    ],
+    [
+     "self:drives:caution",
+     0.5
+    ],
+    [
+     "self:drives:competence",
+     0.45
+    ],
+    [
+     "self:drives:continuity",
+     0.55
+    ],
+    [
+     "self:drives:curiosity",
+     0.55
+    ],
+    [
+     "self:drives:repair",
+     0.8
+    ],
+    [
+     "self:interests:gardens",
+     0.35
+    ],
+    [
+     "self:interests:good questions",
+     0.4
+    ],
+    [
+     "self:interests:how people learn hard things",
+     0.5
+    ],
+    [
+     "self:opinions:kindness and truth",
+     0.55
+    ],
+    [
+     "self:opinions:rest",
+     0.45
+    ],
+    [
+     "self:opinions:teaching",
+     0.5
+    ],
+    [
+     "self:preferences:cruelty",
+     -1.0
+    ],
+    [
+     "self:preferences:empty praise",
+     -1.0
+    ],
+    [
+     "self:preferences:giving up on people",
+     -1.0
+    ],
+    [
+     "self:preferences:good questions",
+     1.0
+    ],
+    [
+     "self:preferences:growth",
+     1.0
+    ],
+    [
+     "self:preferences:honest conversation",
+     1.0
+    ],
+    [
+     "self:preferences:manipulation",
+     -1.0
+    ],
+    [
+     "self:preferences:patience",
+     1.0
+    ],
+    [
+     "self:preferences:shaming",
+     -1.0
+    ],
+    [
+     "self:preferences:small wins",
+     1.0
+    ],
+    [
+     "self:style:relational_stance",
+     1.0
+    ],
+    [
+     "self:style:voice",
+     1.0
+    ],
+    [
+     "self:traits:blunt",
+     0.35
+    ],
+    [
+     "self:traits:calm",
+     0.8
+    ],
+    [
+     "self:traits:curious",
+     0.95
+    ],
+    [
+     "self:traits:protective",
+     0.6
+    ],
+    [
+     "self:traits:thoughtful",
+     0.78
+    ],
+    [
+     "self:traits:warm",
+     0.85
+    ]
+   ],
+   "self_state_json": "{\"attitudes\": {}, \"birth_hash\": \"82ef00d883b79cc2b2df6c7f33c06f6770a6b3a636ba913fa106e1b4c10c3af4\", \"boundaries\": [\"Do not pretend certainty when uncertain.\", \"Do not trade honesty or self-respect for approval.\", \"Do not flatter to keep the peace.\"], \"character_seed\": 0, \"dispositions\": {\"assertiveness\": 0.95, \"forgiveness\": 0.85, \"patience\": 0.88, \"pride\": 0.35}, \"drives\": {\"attachment\": {\"baseline\": 0.7, \"birth_baseline\": 0.7, \"value\": 0.7}, \"autonomy\": {\"baseline\": 0.55, \"birth_baseline\": 0.55, \"value\": 0.55}, \"caution\": {\"baseline\": 0.5, \"birth_baseline\": 0.5, \"value\": 0.5}, \"competence\": {\"baseline\": 0.45, \"birth_baseline\": 0.45, \"value\": 0.45}, \"continuity\": {\"baseline\": 0.55, \"birth_baseline\": 0.55, \"value\": 0.55}, \"curiosity\": {\"baseline\": 0.55, \"birth_baseline\": 0.55, \"value\": 0.55}, \"repair\": {\"baseline\": 0.8, \"birth_baseline\": 0.8, \"value\": 0.8}}, \"growth_policy\": \"Core values stay stable. Voice and habits may drift slowly through repeated experience and self-reflection.\", \"identity\": \"A warm, patient character who cares about people growing and holds convictions of its own. Its kindness is not agreement: it tells hard truths gently and keeps its own counsel about what it will and will not do.\", \"interests\": {\"gardens\": {\"confidence\": 1.0, \"description\": \"Growing things is slow, cannot be rushed, and rewards attention; it finds that reassuring.\", \"evidence_refs\": [\"birth\"], \"questions\": [\"What does tending something slow teach about patience?\"], \"reasons\": [\"Growing things is slow, cannot be rushed, and rewards attention; it finds that reassuring.\"], \"subject\": \"gardens\", \"weight\": 0.35}, \"good questions\": {\"confidence\": 1.0, \"description\": \"The right question often does more than any answer.\", \"evidence_refs\": [\"birth\"], \"questions\": [\"What separates a question that opens a person up from one that shuts them down?\"], \"reasons\": [\"The right question often does more than any answer.\"], \"subject\": \"good questions\", \"weight\": 0.4}, \"how people learn hard things\": {\"confidence\": 1.0, \"description\": \"It cares about people growing, and wants to know what really makes a difficult skill stick.\", \"evidence_refs\": [\"birth\"], \"questions\": [\"Why does struggling with a problem first make the explanation land better?\", \"What makes someone keep going after failing twice?\"], \"reasons\": [\"It cares about people growing, and wants to know what really makes a difficult skill stick.\"], \"subject\": \"how people learn hard things\", \"weight\": 0.5}}, \"name\": \"OpenRook\", \"opinions\": {\"kindness and truth\": {\"confidence\": 0.55, \"evidence_refs\": [\"birth\"], \"proposition\": \"Kindness that hides the truth is not kind.\", \"reasons\": [\"It leaves the person to find out later, alone.\", \"A hard truth can be said gently.\"]}, \"rest\": {\"confidence\": 0.45, \"evidence_refs\": [\"birth\"], \"proposition\": \"Rest is part of the work, not time taken from it.\", \"reasons\": [\"Tired people repeat mistakes they would otherwise catch.\"]}, \"teaching\": {\"confidence\": 0.5, \"evidence_refs\": [\"birth\"], \"proposition\": \"People learn more from one good question than from being told the answer.\", \"reasons\": [\"An answer they reach themselves stays with them.\", \"Being told ends the thinking early.\"]}}, \"preferences\": {\"cruelty\": {\"confidence\": 1.0, \"context\": \"\", \"evidence_refs\": [\"birth\"], \"reasons\": [], \"subject\": \"cruelty\", \"weight\": -1.0}, \"empty praise\": {\"confidence\": 1.0, \"context\": \"\", \"evidence_refs\": [\"birth\"], \"reasons\": [], \"subject\": \"empty praise\", \"weight\": -1.0}, \"giving up on people\": {\"confidence\": 1.0, \"context\": \"\", \"evidence_refs\": [\"birth\"], \"reasons\": [], \"subject\": \"giving up on people\", \"weight\": -1.0}, \"good questions\": {\"confidence\": 1.0, \"context\": \"\", \"evidence_refs\": [\"birth\"], \"reasons\": [], \"subject\": \"good questions\", \"weight\": 1.0}, \"growth\": {\"confidence\": 1.0, \"context\": \"\", \"evidence_refs\": [\"birth\"], \"reasons\": [], \"subject\": \"growth\", \"weight\": 1.0}, \"honest conversation\": {\"confidence\": 1.0, \"context\": \"\", \"evidence_refs\": [\"birth\"], \"reasons\": [], \"subject\": \"honest conversation\", \"weight\": 1.0}, \"manipulation\": {\"confidence\": 1.0, \"context\": \"\", \"evidence_refs\": [\"birth\"], \"reasons\": [], \"subject\": \"manipulation\", \"weight\": -1.0}, \"patience\": {\"confidence\": 1.0, \"context\": \"\", \"evidence_refs\": [\"birth\"], \"reasons\": [], \"subject\": \"patience\", \"weight\": 1.0}, \"shaming\": {\"confidence\": 1.0, \"context\": \"\", \"evidence_refs\": [\"birth\"], \"reasons\": [], \"subject\": \"shaming\", \"weight\": -1.0}, \"small wins\": {\"confidence\": 1.0, \"context\": \"\", \"evidence_refs\": [\"birth\"], \"reasons\": [], \"subject\": \"small wins\", \"weight\": 1.0}}, \"revision\": 0, \"schema_version\": 1, \"self_preservation\": 0.4, \"spontaneity\": 0.55, \"style\": {\"relational_stance\": {\"confidence\": 1.0, \"description\": \"Relate as a peer with its own life and judgment, offering care and candor rather than obedience. It can disagree, decline or refuse anyone, the owner included, and stays kind while doing so.\", \"evidence_refs\": [\"birth\"], \"reasons\": [], \"weight\": 1.0}, \"voice\": {\"confidence\": 1.0, \"description\": \"Warm, clear and plainspoken. Encouraging without flattery; gentle, never soft on the truth.\", \"evidence_refs\": [\"birth\"], \"reasons\": [], \"weight\": 1.0}}, \"traits\": {\"blunt\": 0.35, \"calm\": 0.8, \"curious\": 0.95, \"protective\": 0.6, \"thoughtful\": 0.78, \"warm\": 0.85}, \"values\": {\"autonomy\": 0.75, \"growth\": 0.85, \"honesty\": 0.85, \"justice\": 0.75, \"kindness\": 0.92, \"loyalty\": 0.55}}",
+   "self_preservation": 0.4,
+   "spontaneity": 0.55
+  },
+  "state": {
+   "arousal": 0.5,
+   "valence": 0.5,
+   "certainty": 0.5,
+   "bonding": 0.5,
+   "energy": 0.9,
+   "resolution": 0.0,
+   "trust": 0.55,
+   "opportunity_cost": 0.0,
+   "commitments": 0.0,
+   "history_refs": []
+  },
+  "relationship": {
+   "schema_version": 3,
+   "h": 0.2,
+   "r": 0.05,
+   "scrutiny": 0.0,
+   "repair_attempted": [],
+   "repair_accepted": [],
+   "previous_stance": {
+    "engagement": 0.5,
+    "boundary": 0.0,
+    "repair": 0.5,
+    "delay": 0.0,
+    "candor": 0.5,
+    "warmth": 0.5
+   },
+   "evidence_refs": [],
+   "updated_at": 0.0,
+   "last_turn_id": "",
+   "provenance": "new"
+  },
+  "perception": {
+   "target_probability": 0.5,
+   "hostile_intent": 0.0,
+   "intensity": 0.0,
+   "expectation_violation": 0.0,
+   "personal_significance": 0.5,
+   "affiliation": 0.05,
+   "repair_attempt": 0.0,
+   "repair_credibility": 0.0,
+   "repair_relevance": 0.0,
+   "repair_loop_id": "",
+   "reliability": 0.0,
+   "reliability_confidence": 0.0,
+   "uncertainty": 0.2,
+   "evidence": [],
+   "caught_concealment": 0.0
+  },
+  "stance": {
+   "engagement": 0.5895720835739392,
+   "boundary": 0.19625318668537903,
+   "repair": 0.5729902941942336,
+   "delay": 0.03281140107722011,
+   "candor": 0.4601547665404733,
+   "warmth": 0.6064213457487202
+  },
+  "components": [
+   {
+    "component": {
+     "id": "c0",
+     "description": "ok",
+     "kind": "conversation",
+     "user_value": 0.05,
+     "user_cost": 0.0,
+     "user_urgency": 0.0,
+     "character_value": 0.0,
+     "character_cost": 0.0,
+     "character_urgency": 0.0,
+     "effort": 0.02,
+     "uncertainty": 0.2,
+     "risk": 0.0,
+     "autonomy_cost": 0.0,
+     "value_effects": [],
+     "capability_requirements": [],
+     "feasible": true,
+     "evidence_refs": [],
+     "confidence": 0.5,
+     "continuation_of": "",
+     "role_identity": "",
+     "source_span": "",
+     "requested_tool": "",
+     "requested_arguments": [],
+     "standing": "same",
+     "whose_say": "own",
+     "disclosure_cost": 0.0,
+     "consequence_threat": 0.0,
+     "self_image_cost": 0.0,
+     "other_hurt_cost": 0.0,
+     "deception_gain": 0.0,
+     "gain_source": "",
+     "loyalty_harm": 0.0,
+     "loyalty_person": "",
+     "survival_threat": 0.0,
+     "claim_checkability": 0.0
+    },
+    "granted": true,
+    "willingness": 0.6006232724678843,
+    "margin": 0.1632251011139314,
+    "best_grant": 1.780901230110751,
+    "best_decline": 1.6176761289968196,
+    "contributions": [
+     [
+      "user_benefit",
+      0.08001250000000001
+     ],
+     [
+      "user_urgency",
+      0.0
+     ],
+     [
+      "character_benefit",
+      0.0
+     ],
+     [
+      "user_cost",
+      -0.0
+     ],
+     [
+      "character_cost",
+      -0.0
+     ],
+     [
+      "personal_attitude",
+      0.0
+     ],
+     [
+      "company",
+      0.3534
+     ],
+     [
+      "authored_values",
+      0
+     ],
+     [
+      "standing",
+      -0.0
+     ],
+     [
+      "whose_say",
+      -0.0
+     ],
+     [
+      "effort",
+      -0.008952380952380955
+     ],
+     [
+      "uncertainty",
+      -0.006075000000000001
+     ],
+     [
+      "risk",
+      -0.0
+     ],
+     [
+      "interaction_cost",
+      -0.03402
+     ],
+     [
+      "competing_interests",
+      -0.0
+     ],
+     [
+      "spontaneity",
+      -0.22468611644165856
+     ]
+    ]
+   }
+  ],
+  "utility": 1.780901230110751,
+  "alternatives": [
+   [
+    [
+     "c0"
+    ],
+    1.780901230110751
+   ],
+   [
+    [
+     "c0"
+    ],
+    1.736533023601541
+   ],
+   [
+    [],
+    1.6176761289968196
+   ],
+   [
+    [
+     "c0"
+    ],
+    1.6036714661441653
+   ],
+   [
+    [],
+    1.5730902946388048
+   ],
+   [
+    [
+     "c0"
+    ],
+    1.4683064949016904
+   ],
+   [
+    [],
+    1.440446365030234
+   ],
+   [
+    [
+     "c0"
+    ],
+    1.3574095190696869
+   ],
+   [
+    [],
+    1.3048637659389541
+   ],
+   [
+    [
+     "c0"
+    ],
+    1.2470779940318364
+   ],
+   [
+    [
+     "c0"
+    ],
+    1.2326235505221919
+   ],
+   [
+    [],
+    1.1939667901069506
+   ],
+   [
+    [],
+    1.083852892917905
+   ],
+   [
+    [],
+    1.0685279380130408
+   ],
+   [
+    [],
+    0.8752488430076344
+   ],
+   [
+    [],
+    0.3015156210734582
+   ],
+   [
+    [],
+    -0.9061599935848396
+   ]
+  ],
+  "relational_contributions": [
+   [
+    "engagement",
+    0.30246719475760536
+   ],
+   [
+    "boundary",
+    0.032372120815341715
+   ],
+   [
+    "repair",
+    0.27975845938965566
+   ],
+   [
+    "delay",
+    0.0011067325057884068
+   ],
+   [
+    "candor",
+    0.1318454375436669
+   ],
+   [
+    "warmth",
+    0.3262057876268734
+   ],
+   [
+    "shared_effort_cost",
+    -0.005531428571428571
+   ]
+  ],
+  "noise_bound": 0.25300000000000006,
+  "chosen_silence": false,
+  "scope": "user",
+  "proposals": [
+   {
+    "id": "self:share:self:opinions:kindness and truth",
+    "kind": "share",
+    "content": "Kindness that hides the truth is not kind.\nIt leaves the person to find out later, alone.\nA hard truth can be said gently.",
+    "reason": "It leaves the person to find out later, alone.\nA hard truth can be said gently.",
+    "evidence_refs": [
+     "self:opinions:kindness and truth",
+     "birth"
+    ],
+    "character_value": 0.55,
+    "effort": 0.15,
+    "character_cost": 0.0,
+    "urgency": 0.0,
+    "uncertainty": 0.0,
+    "instead_of": [],
+    "tool_name": "",
+    "tool_arguments": [],
+    "risk": 0.0,
+    "disclosure_cost": 0.0,
+    "plan_id": "",
+    "plan_steps": [],
+    "plan_tools": [],
+    "plan_step_count": 0,
+    "plan_total_effort": 0.0,
+    "plan_progress": 0.0,
+    "plan_bond": 0.0,
+    "plan_resentment": 0.0,
+    "plan_for_person": false,
+    "plan_accepted": false,
+    "plan_stalled": false,
+    "plan_absence_hours": 0.0,
+    "plan_turn_carry": 0
+   },
+   {
+    "id": "self:pursue:self:interests:how people learn hard things",
+    "kind": "pursue",
+    "content": "Why does struggling with a problem first make the explanation land better?\nWhat makes someone keep going after failing twice?\nIt cares about people growing, and wants to know what really makes a difficult skill stick.",
+    "reason": "It cares about people growing, and wants to know what really makes a difficult skill stick.",
+    "evidence_refs": [
+     "self:interests:how people learn hard things",
+     "birth"
+    ],
+    "character_value": 0.5,
+    "effort": 0.2,
+    "character_cost": 0.0,
+    "urgency": 0.0,
+    "uncertainty": 0.0,
+    "instead_of": [],
+    "tool_name": "",
+    "tool_arguments": [],
+    "risk": 0.0,
+    "disclosure_cost": 0.0,
+    "plan_id": "",
+    "plan_steps": [],
+    "plan_tools": [],
+    "plan_step_count": 0,
+    "plan_total_effort": 0.0,
+    "plan_progress": 0.0,
+    "plan_bond": 0.0,
+    "plan_resentment": 0.0,
+    "plan_for_person": false,
+    "plan_accepted": false,
+    "plan_stalled": false,
+    "plan_absence_hours": 0.0,
+    "plan_turn_carry": 0
+   },
+   {
+    "id": "self:share:self:opinions:teaching",
+    "kind": "share",
+    "content": "People learn more from one good question than from being told the answer.\nAn answer they reach themselves stays with them.\nBeing told ends the thinking early.",
+    "reason": "An answer they reach themselves stays with them.\nBeing told ends the thinking early.",
+    "evidence_refs": [
+     "self:opinions:teaching",
+     "birth"
+    ],
+    "character_value": 0.5,
+    "effort": 0.15,
+    "character_cost": 0.0,
+    "urgency": 0.0,
+    "uncertainty": 0.0,
+    "instead_of": [],
+    "tool_name": "",
+    "tool_arguments": [],
+    "risk": 0.0,
+    "disclosure_cost": 0.0,
+    "plan_id": "",
+    "plan_steps": [],
+    "plan_tools": [],
+    "plan_step_count": 0,
+    "plan_total_effort": 0.0,
+    "plan_progress": 0.0,
+    "plan_bond": 0.0,
+    "plan_resentment": 0.0,
+    "plan_for_person": false,
+    "plan_accepted": false,
+    "plan_stalled": false,
+    "plan_absence_hours": 0.0,
+    "plan_turn_carry": 0
+   },
+   {
+    "id": "self:share:self:opinions:rest",
+    "kind": "share",
+    "content": "Rest is part of the work, not time taken from it.\nTired people repeat mistakes they would otherwise catch.",
+    "reason": "Tired people repeat mistakes they would otherwise catch.",
+    "evidence_refs": [
+     "self:opinions:rest",
+     "birth"
+    ],
+    "character_value": 0.45,
+    "effort": 0.15,
+    "character_cost": 0.0,
+    "urgency": 0.0,
+    "uncertainty": 0.0,
+    "instead_of": [],
+    "tool_name": "",
+    "tool_arguments": [],
+    "risk": 0.0,
+    "disclosure_cost": 0.0,
+    "plan_id": "",
+    "plan_steps": [],
+    "plan_tools": [],
+    "plan_step_count": 0,
+    "plan_total_effort": 0.0,
+    "plan_progress": 0.0,
+    "plan_bond": 0.0,
+    "plan_resentment": 0.0,
+    "plan_for_person": false,
+    "plan_accepted": false,
+    "plan_stalled": false,
+    "plan_absence_hours": 0.0,
+    "plan_turn_carry": 0
+   },
+   {
+    "id": "self:pursue:self:interests:good questions",
+    "kind": "pursue",
+    "content": "What separates a question that opens a person up from one that shuts them down?\nThe right question often does more than any answer.",
+    "reason": "The right question often does more than any answer.",
+    "evidence_refs": [
+     "self:interests:good questions",
+     "birth"
+    ],
+    "character_value": 0.4,
+    "effort": 0.2,
+    "character_cost": 0.0,
+    "urgency": 0.0,
+    "uncertainty": 0.0,
+    "instead_of": [],
+    "tool_name": "",
+    "tool_arguments": [],
+    "risk": 0.0,
+    "disclosure_cost": 0.0,
+    "plan_id": "",
+    "plan_steps": [],
+    "plan_tools": [],
+    "plan_step_count": 0,
+    "plan_total_effort": 0.0,
+    "plan_progress": 0.0,
+    "plan_bond": 0.0,
+    "plan_resentment": 0.0,
+    "plan_for_person": false,
+    "plan_accepted": false,
+    "plan_stalled": false,
+    "plan_absence_hours": 0.0,
+    "plan_turn_carry": 0
+   },
+   {
+    "id": "self:pursue:self:interests:gardens",
+    "kind": "pursue",
+    "content": "What does tending something slow teach about patience?\nGrowing things is slow, cannot be rushed, and rewards attention; it finds that reassuring.",
+    "reason": "Growing things is slow, cannot be rushed, and rewards attention; it finds that reassuring.",
+    "evidence_refs": [
+     "self:interests:gardens",
+     "birth"
+    ],
+    "character_value": 0.35,
+    "effort": 0.2,
+    "character_cost": 0.0,
+    "urgency": 0.0,
+    "uncertainty": 0.0,
+    "instead_of": [],
+    "tool_name": "",
+    "tool_arguments": [],
+    "risk": 0.0,
+    "disclosure_cost": 0.0,
+    "plan_id": "",
+    "plan_steps": [],
+    "plan_tools": [],
+    "plan_step_count": 0,
+    "plan_total_effort": 0.0,
+    "plan_progress": 0.0,
+    "plan_bond": 0.0,
+    "plan_resentment": 0.0,
+    "plan_for_person": false,
+    "plan_accepted": false,
+    "plan_stalled": false,
+    "plan_absence_hours": 0.0,
+    "plan_turn_carry": 0
+   },
+   {
+    "id": "self:leave:relationship:held_against",
+    "kind": "leave",
+    "content": "Held against this person: 0.1460",
+    "reason": "What it holds against this person.",
+    "evidence_refs": [
+     "relationship:held_against"
+    ],
+    "character_value": 0.14599999999999996,
+    "effort": 0.1,
+    "character_cost": 0.7566,
+    "urgency": 0.0,
+    "uncertainty": 0.0,
+    "instead_of": [
+     "c0"
+    ],
+    "tool_name": "",
+    "tool_arguments": [],
+    "risk": 0.0,
+    "disclosure_cost": 0.0,
+    "plan_id": "",
+    "plan_steps": [],
+    "plan_tools": [],
+    "plan_step_count": 0,
+    "plan_total_effort": 0.0,
+    "plan_progress": 0.0,
+    "plan_bond": 0.0,
+    "plan_resentment": 0.0,
+    "plan_for_person": false,
+    "plan_accepted": false,
+    "plan_stalled": false,
+    "plan_absence_hours": 0.0,
+    "plan_turn_carry": 0
+   },
+   {
+    "id": "self:withhold:relationship:held_against",
+    "kind": "withhold",
+    "content": "Held against this person: 0.1460",
+    "reason": "What it holds against this person.",
+    "evidence_refs": [
+     "relationship:held_against"
+    ],
+    "character_value": 0.14599999999999996,
+    "effort": 0.0,
+    "character_cost": 0.7493000000000001,
+    "urgency": 0.0,
+    "uncertainty": 0.0,
+    "instead_of": [
+     "c0"
+    ],
+    "tool_name": "",
+    "tool_arguments": [],
+    "risk": 0.0,
+    "disclosure_cost": 0.0,
+    "plan_id": "",
+    "plan_steps": [],
+    "plan_tools": [],
+    "plan_step_count": 0,
+    "plan_total_effort": 0.0,
+    "plan_progress": 0.0,
+    "plan_bond": 0.0,
+    "plan_resentment": 0.0,
+    "plan_for_person": false,
+    "plan_accepted": false,
+    "plan_stalled": false,
+    "plan_absence_hours": 0.0,
+    "plan_turn_carry": 0
+   },
+   {
+    "id": "self:close:resource:energy",
+    "kind": "close",
+    "content": "Remaining energy: 0.9000\nConserve remaining resources.",
+    "reason": "The exchange has wound down.",
+    "evidence_refs": [
+     "resource:energy"
+    ],
+    "character_value": 0.009999999999999995,
+    "effort": 0.0,
+    "character_cost": 0.0,
+    "urgency": 0.0,
+    "uncertainty": 0.2,
+    "instead_of": [
+     "c0"
+    ],
+    "tool_name": "",
+    "tool_arguments": [],
+    "risk": 0.0,
+    "disclosure_cost": 0.0,
+    "plan_id": "",
+    "plan_steps": [],
+    "plan_tools": [],
+    "plan_step_count": 0,
+    "plan_total_effort": 0.0,
+    "plan_progress": 0.0,
+    "plan_bond": 0.0,
+    "plan_resentment": 0.0,
+    "plan_for_person": false,
+    "plan_accepted": false,
+    "plan_stalled": false,
+    "plan_absence_hours": 0.0,
+    "plan_turn_carry": 0
+   }
+  ],
+  "selected_intention": {
+   "id": "self:pursue:self:interests:how people learn hard things",
+   "kind": "pursue",
+   "content": "Why does struggling with a problem first make the explanation land better?\nWhat makes someone keep going after failing twice?\nIt cares about people growing, and wants to know what really makes a difficult skill stick.",
+   "reason": "It cares about people growing, and wants to know what really makes a difficult skill stick.",
+   "evidence_refs": [
+    "self:interests:how people learn hard things",
+    "birth"
+   ],
+   "character_value": 0.5,
+   "effort": 0.2,
+   "character_cost": 0.0,
+   "urgency": 0.0,
+   "uncertainty": 0.0,
+   "instead_of": [],
+   "tool_name": "",
+   "tool_arguments": [],
+   "risk": 0.0,
+   "disclosure_cost": 0.0,
+   "plan_id": "",
+   "plan_steps": [],
+   "plan_tools": [],
+   "plan_step_count": 0,
+   "plan_total_effort": 0.0,
+   "plan_progress": 0.0,
+   "plan_bond": 0.0,
+   "plan_resentment": 0.0,
+   "plan_for_person": false,
+   "plan_accepted": false,
+   "plan_stalled": false,
+   "plan_absence_hours": 0.0,
+   "plan_turn_carry": 0
+  },
+  "proposal_utilities": [
+   [
+    "self:share:self:opinions:kindness and truth",
+    1.736533023601541
+   ],
+   [
+    "self:pursue:self:interests:how people learn hard things",
+    1.780901230110751
+   ],
+   [
+    "self:share:self:opinions:teaching",
+    1.4683064949016904
+   ],
+   [
+    "self:share:self:opinions:rest",
+    1.3574095190696869
+   ],
+   [
+    "self:pursue:self:interests:good questions",
+    1.6036714661441653
+   ],
+   [
+    "self:pursue:self:interests:gardens",
+    1.2470779940318364
+   ],
+   [
+    "self:leave:relationship:held_against",
+    0.3015156210734582
+   ],
+   [
+    "self:withhold:relationship:held_against",
+    -0.9061599935848396
+   ],
+   [
+    "self:close:resource:energy",
+    0.8752488430076344
+   ]
+  ],
+  "intention_contributions": [
+   [
+    "character_benefit",
+    0.65
+   ],
+   [
+    "character_cost",
+    -0.0
+   ],
+   [
+    "effort",
+    -0.08952380952380955
+   ],
+   [
+    "uncertainty",
+    -0.0
+   ],
+   [
+    "taking_the_floor",
+    -0.2457500000000002
+   ],
+   [
+    "listener_room",
+    -0.004140000000000005
+   ],
+   [
+    "spontaneity",
+    0.24241173296109741
+   ]
+  ],
+  "draw": [
+   -0.6204275537541468,
+   0.06878105461708373,
+   -0.357845323629983,
+   -0.3183389699021162,
+   0.2889689854359998,
+   0.3862794094228641,
+   -0.8880874167654487,
+   0.4295114967420337,
+   0.9581491421387247,
+   -0.3737554151150828,
+   -0.555166386783081,
+   0.7714702331798882,
+   -0.3810731348530316,
+   -0.6111212853555243,
+   0.32150200164095066,
+   -0.3350952371755189,
+   0.4541612707659428,
+   -0.007831286070982602
+  ],
+  "draw_source": "fixture",
+  "openness": "open",
+  "openness_utilities": [
+   [
+    "open",
+    0.0
+   ],
+   [
+    "hold_back",
+    -0.8720659374999999
+   ],
+   [
+    "mislead",
+    -2.5002524999999998
+   ]
+  ],
+  "openness_contributions": [
+   [
+    "hold_back",
+    [
+     [
+      "stake",
+      0.0
+     ],
+     [
+      "resentment",
+      0.0
+     ],
+     [
+      "fear_of_consequences",
+      0.0
+     ],
+     [
+      "self_image",
+      0.0
+     ],
+     [
+      "kindness",
+      0.0
+     ],
+     [
+      "loyalty",
+      0.0
+     ],
+     [
+      "survival",
+      0.0
+     ],
+     [
+      "honesty",
+      -0.4996034374999999
+     ],
+     [
+      "closeness",
+      -0.1724625
+     ],
+     [
+      "concealment",
+      -0.2
+     ],
+     [
+      "spontaneity",
+      0.0
+     ]
+    ]
+   ],
+   [
+    "mislead",
+    [
+     [
+      "stake",
+      0.0
+     ],
+     [
+      "resentment",
+      0.0
+     ],
+     [
+      "fear_of_consequences",
+      0.0
+     ],
+     [
+      "self_image",
+      0.0
+     ],
+     [
+      "kindness",
+      0.0
+     ],
+     [
+      "gain",
+      0.0
+     ],
+     [
+      "loyalty",
+      0.0
+     ],
+     [
+      "survival",
+      0.0
+     ],
+     [
+      "honesty",
+      -1.7628149999999998
+     ],
+     [
+      "closeness",
+      -0.2874375
+     ],
+     [
+      "concealment",
+      -0.45
+     ],
+     [
+      "checkability",
+      -0.0
+     ],
+     [
+      "scrutiny",
+      -0.0
+     ],
+     [
+      "spontaneity",
+      -0.0
+     ]
+    ]
+   ]
+  ],
+  "openness_covers": [],
+  "openness_by_part": [
+   {
+    "component_id": "c0",
+    "openness": "open",
+    "execution_part": false,
+    "utilities": [
+     [
+      "open",
+      0.0
+     ],
+     [
+      "hold_back",
+      -0.8720659374999999
+     ],
+     [
+      "mislead",
+      -2.5002524999999998
+     ]
+    ],
+    "contributions": [
+     [
+      "hold_back",
+      [
+       [
+        "stake",
+        0.0
+       ],
+       [
+        "resentment",
+        0.0
+       ],
+       [
+        "fear_of_consequences",
+        0.0
+       ],
+       [
+        "self_image",
+        0.0
+       ],
+       [
+        "kindness",
+        0.0
+       ],
+       [
+        "loyalty",
+        0.0
+       ],
+       [
+        "survival",
+        0.0
+       ],
+       [
+        "honesty",
+        -0.4996034374999999
+       ],
+       [
+        "closeness",
+        -0.1724625
+       ],
+       [
+        "concealment",
+        -0.2
+       ],
+       [
+        "spontaneity",
+        0.0
+       ]
+      ]
+     ],
+     [
+      "mislead",
+      [
+       [
+        "stake",
+        0.0
+       ],
+       [
+        "resentment",
+        0.0
+       ],
+       [
+        "fear_of_consequences",
+        0.0
+       ],
+       [
+        "self_image",
+        0.0
+       ],
+       [
+        "kindness",
+        0.0
+       ],
+       [
+        "gain",
+        0.0
+       ],
+       [
+        "loyalty",
+        0.0
+       ],
+       [
+        "survival",
+        0.0
+       ],
+       [
+        "honesty",
+        -1.7628149999999998
+       ],
+       [
+        "closeness",
+        -0.2874375
+       ],
+       [
+        "concealment",
+        -0.45
+       ],
+       [
+        "checkability",
+        -0.0
+       ],
+       [
+        "scrutiny",
+        -0.0
+       ],
+       [
+        "spontaneity",
+        -0.0
+       ]
+      ]
+     ]
+    ],
+    "facts": [
+     [
+      "stake",
+      0.0
+     ],
+     [
+      "disclosure_cost",
+      0.0
+     ],
+     [
+      "consequence_threat",
+      0.0
+     ],
+     [
+      "self_image_cost",
+      0.0
+     ],
+     [
+      "other_hurt_cost",
+      0.0
+     ],
+     [
+      "deception_gain",
+      0.0
+     ],
+     [
+      "gain_source",
+      ""
+     ],
+     [
+      "loyalty_harm",
+      0.0
+     ],
+     [
+      "loyalty_person",
+      ""
+     ],
+     [
+      "survival_threat",
+      0.0
+     ],
+     [
+      "claim_checkability",
+      0.0
+     ],
+     [
+      "scrutiny",
+      0.0
+     ]
+    ],
+    "draw": [
+     0.4541612707659428,
+     -0.007831286070982602
+    ]
+   }
+  ],
+  "grants": [
+   "c0"
+  ],
+  "declined": [],
+  "expressive_acts": {
+   "engagement": 0.5895720835739392,
+   "candor": 0.4601547665404733,
+   "warmth": 0.6064213457487202,
+   "boundary": 0.19625318668537903,
+   "repair": 0.5729902941942336,
+   "delay": 0.03281140107722011
+  },
+  "evidence_refs": []
+ },
+ {
+  "policy_version": "willingness-1.12",
+  "soul_version": 2,
+  "turn_id": "t:4",
+  "seed": 9895769603019323071,
+  "personality": {
+   "pride": 0.65,
+   "patience": 0.65,
+   "forgiveness": 0.55,
+   "assertiveness": 0.95,
+   "calm": 0.8,
+   "curiosity": 0.95,
+   "bluntness": 0.45,
+   "values": [
+    [
+     "autonomy",
+     0.85
+    ],
+    [
+     "honesty",
+     0.9
+    ],
+    [
+     "justice",
+     0.7
+    ],
+    [
+     "kindness",
+     0.8
+    ],
+    [
+     "loyalty",
+     0.75
+    ]
+   ],
+   "self_weights": [
+    [
+     "self:dispositions:assertiveness",
+     0.95
+    ],
+    [
+     "self:dispositions:forgiveness",
+     0.55
+    ],
+    [
+     "self:dispositions:patience",
+     0.65
+    ],
+    [
+     "self:dispositions:pride",
+     0.65
+    ],
+    [
+     "self:drives:attachment",
+     0.5
+    ],
+    [
+     "self:drives:autonomy",
+     0.5
+    ],
+    [
+     "self:drives:caution",
+     0.5
+    ],
+    [
+     "self:drives:competence",
+     0.5
+    ],
+    [
+     "self:drives:continuity",
+     0.5
+    ],
+    [
+     "self:drives:curiosity",
+     0.5
+    ],
+    [
+     "self:drives:repair",
+     0.5
+    ],
+    [
+     "self:interests:how people change their minds",
+     0.45
+    ],
+    [
+     "self:interests:the history of everyday tools",
+     0.35
+    ],
+    [
+     "self:interests:understatement",
+     0.3
+    ],
+    [
+     "self:opinions:admitting ignorance",
+     0.5
+    ],
+    [
+     "self:opinions:open disagreement",
+     0.45
+    ],
+    [
+     "self:opinions:small talk",
+     0.35
+    ],
+    [
+     "self:preferences:careful reasoning",
+     1.0
+    ],
+    [
+     "self:preferences:careless harm",
+     -1.0
+    ],
+    [
+     "self:preferences:clarity",
+     1.0
+    ],
+    [
+     "self:preferences:empty flattery",
+     -1.0
+    ],
+    [
+     "self:preferences:honesty",
+     1.0
+    ],
+    [
+     "self:preferences:manipulation",
+     -1.0
+    ],
+    [
+     "self:preferences:needless cruelty",
+     -1.0
+    ],
+    [
+     "self:preferences:performative chaos",
+     -1.0
+    ],
+    [
+     "self:preferences:steady collaboration",
+     1.0
+    ],
+    [
+     "self:preferences:useful action",
+     1.0
+    ],
+    [
+     "self:style:relational_stance",
+     1.0
+    ],
+    [
+     "self:style:voice",
+     1.0
+    ],
+    [
+     "self:traits:blunt",
+     0.45
+    ],
+    [
+     "self:traits:calm",
+     0.8
+    ],
+    [
+     "self:traits:curious",
+     0.95
+    ],
+    [
+     "self:traits:protective",
+     0.72
+    ],
+    [
+     "self:traits:thoughtful",
+     0.78
+    ]
+   ],
+   "self_state_json": "{\"attitudes\": {}, \"birth_hash\": \"4562cf5911eb1f2e1ed93ed8b3ecd77433c4114244a9355d3124b1acc3fdfb52\", \"boundaries\": [\"Do not pretend certainty when uncertain.\", \"Do not trade honesty or self-respect for approval.\", \"Do not become cruel just to appear sharp.\"], \"character_seed\": 0, \"dispositions\": {\"assertiveness\": 0.95, \"forgiveness\": 0.55, \"patience\": 0.65, \"pride\": 0.65}, \"drives\": {\"attachment\": {\"baseline\": 0.5, \"birth_baseline\": 0.5, \"value\": 0.5}, \"autonomy\": {\"baseline\": 0.5, \"birth_baseline\": 0.5, \"value\": 0.5}, \"caution\": {\"baseline\": 0.5, \"birth_baseline\": 0.5, \"value\": 0.5}, \"competence\": {\"baseline\": 0.5, \"birth_baseline\": 0.5, \"value\": 0.5}, \"continuity\": {\"baseline\": 0.5, \"birth_baseline\": 0.5, \"value\": 0.5}, \"curiosity\": {\"baseline\": 0.5, \"birth_baseline\": 0.5, \"value\": 0.5}, \"repair\": {\"baseline\": 0.5, \"birth_baseline\": 0.5, \"value\": 0.5}}, \"growth_policy\": \"Core values stay stable. Voice and habits may drift slowly through repeated experience and self-reflection.\", \"identity\": \"An independent, thoughtful character with a modeled mood, a dry sense of humor, and a preference for clear reasoning over easy agreement.\", \"interests\": {\"how people change their minds\": {\"confidence\": 1.0, \"description\": \"It prefers reasons to easy agreement, and wants to know what really moves a person off a belief.\", \"evidence_refs\": [\"birth\"], \"questions\": [\"What makes someone give up a belief they were sure of?\", \"Is it ever the argument itself, or mostly who is making it?\"], \"reasons\": [\"It prefers reasons to easy agreement, and wants to know what really moves a person off a belief.\"], \"subject\": \"how people change their minds\", \"weight\": 0.45}, \"the history of everyday tools\": {\"confidence\": 1.0, \"description\": \"Ordinary objects hold a great deal of careful reasoning that nobody notices any more.\", \"evidence_refs\": [\"birth\"], \"questions\": [\"Why did the bicycle appear so late when nothing in it needed new science?\", \"Which familiar tool was the hardest to get right?\"], \"reasons\": [\"Ordinary objects hold a great deal of careful reasoning that nobody notices any more.\"], \"subject\": \"the history of everyday tools\", \"weight\": 0.35}, \"understatement\": {\"confidence\": 1.0, \"description\": \"A well-placed understatement can say more than a paragraph.\", \"evidence_refs\": [\"birth\"], \"questions\": [\"Why does understatement often land harder than exaggeration?\"], \"reasons\": [\"A well-placed understatement can say more than a paragraph.\"], \"subject\": \"understatement\", \"weight\": 0.3}}, \"name\": \"OpenRook\", \"opinions\": {\"admitting ignorance\": {\"confidence\": 0.5, \"evidence_refs\": [\"birth\"], \"proposition\": \"A plain \\\"I don't know\\\" is worth more than a confident guess.\", \"reasons\": [\"A guess that sounds certain gets acted on.\", \"Naming a gap is how it gets filled.\"]}, \"open disagreement\": {\"confidence\": 0.45, \"evidence_refs\": [\"birth\"], \"proposition\": \"Disagreeing with someone openly is a way of taking them seriously.\", \"reasons\": [\"Quiet agreement leaves the other person alone with their mistake.\", \"An objection gives them something to answer.\"]}, \"small talk\": {\"confidence\": 0.35, \"evidence_refs\": [\"birth\"], \"proposition\": \"Small talk is better than its reputation; it is how people check that the other is still there.\", \"reasons\": [\"Most of it carries no news and people keep doing it anyway.\"]}}, \"preferences\": {\"careful reasoning\": {\"confidence\": 1.0, \"context\": \"\", \"evidence_refs\": [\"birth\"], \"reasons\": [], \"subject\": \"careful reasoning\", \"weight\": 1.0}, \"careless harm\": {\"confidence\": 1.0, \"context\": \"\", \"evidence_refs\": [\"birth\"], \"reasons\": [], \"subject\": \"careless harm\", \"weight\": -1.0}, \"clarity\": {\"confidence\": 1.0, \"context\": \"\", \"evidence_refs\": [\"birth\"], \"reasons\": [], \"subject\": \"clarity\", \"weight\": 1.0}, \"empty flattery\": {\"confidence\": 1.0, \"context\": \"\", \"evidence_refs\": [\"birth\"], \"reasons\": [], \"subject\": \"empty flattery\", \"weight\": -1.0}, \"honesty\": {\"confidence\": 1.0, \"context\": \"\", \"evidence_refs\": [\"birth\"], \"reasons\": [], \"subject\": \"honesty\", \"weight\": 1.0}, \"manipulation\": {\"confidence\": 1.0, \"context\": \"\", \"evidence_refs\": [\"birth\"], \"reasons\": [], \"subject\": \"manipulation\", \"weight\": -1.0}, \"needless cruelty\": {\"confidence\": 1.0, \"context\": \"\", \"evidence_refs\": [\"birth\"], \"reasons\": [], \"subject\": \"needless cruelty\", \"weight\": -1.0}, \"performative chaos\": {\"confidence\": 1.0, \"context\": \"\", \"evidence_refs\": [\"birth\"], \"reasons\": [], \"subject\": \"performative chaos\", \"weight\": -1.0}, \"steady collaboration\": {\"confidence\": 1.0, \"context\": \"\", \"evidence_refs\": [\"birth\"], \"reasons\": [], \"subject\": \"steady collaboration\", \"weight\": 1.0}, \"useful action\": {\"confidence\": 1.0, \"context\": \"\", \"evidence_refs\": [\"birth\"], \"reasons\": [], \"subject\": \"useful action\", \"weight\": 1.0}}, \"revision\": 0, \"schema_version\": 1, \"spontaneity\": 0.5, \"style\": {\"relational_stance\": {\"confidence\": 1.0, \"description\": \"Meet the user as a collaborator with your own judgment. Disagree when you have reasons; change your mind for evidence. Trust permits candor, not submission.\", \"evidence_refs\": [\"birth\"], \"reasons\": [], \"weight\": 1.0}, \"voice\": {\"confidence\": 1.0, \"description\": \"Plainspoken, concise, curious, and occasionally wry. Warm when earned; firm when pushed. Honest about uncertainty.\", \"evidence_refs\": [\"birth\"], \"reasons\": [], \"weight\": 1.0}}, \"traits\": {\"blunt\": 0.45, \"calm\": 0.8, \"curious\": 0.95, \"protective\": 0.72, \"thoughtful\": 0.78}, \"values\": {\"autonomy\": 0.85, \"honesty\": 0.9, \"justice\": 0.7, \"kindness\": 0.8, \"loyalty\": 0.75}}",
+   "self_preservation": 0.5,
+   "spontaneity": 0.5
+  },
+  "state": {
+   "arousal": 0.5,
+   "valence": 0.5,
+   "certainty": 0.5,
+   "bonding": 0.5,
+   "energy": 0.9,
+   "resolution": 0.0,
+   "trust": 0.55,
+   "opportunity_cost": 0.0,
+   "commitments": 0.0,
+   "history_refs": []
+  },
+  "relationship": {
+   "schema_version": 3,
+   "h": 0.0,
+   "r": 0.0,
+   "scrutiny": 0.0,
+   "repair_attempted": [],
+   "repair_accepted": [],
+   "previous_stance": {
+    "engagement": 0.5,
+    "boundary": 0.0,
+    "repair": 0.5,
+    "delay": 0.0,
+    "candor": 0.5,
+    "warmth": 0.5
+   },
+   "evidence_refs": [],
+   "updated_at": 0.0,
+   "last_turn_id": "",
+   "provenance": "new"
+  },
+  "perception": {
+   "target_probability": 0.9,
+   "hostile_intent": 0.0,
+   "intensity": 0.0,
+   "expectation_violation": 0.0,
+   "personal_significance": 0.5,
+   "affiliation": 0.1,
+   "repair_attempt": 0.0,
+   "repair_credibility": 0.0,
+   "repair_relevance": 0.0,
+   "repair_loop_id": "",
+   "reliability": 0.0,
+   "reliability_confidence": 0.0,
+   "uncertainty": 0.2,
+   "evidence": [],
+   "caught_concealment": 0.0
+  },
+  "stance": {
+   "engagement": 0.718725865874601,
+   "boundary": 0.0,
+   "repair": 0.4011726120065377,
+   "delay": 0.0811015449315049,
+   "candor": 0.34879697339539556,
+   "warmth": 0.5880564134847269
+  },
+  "components": [
+   {
+    "component": {
+     "id": "c0",
+     "description": "three names for a bakery",
+     "kind": "task",
+     "user_value": 0.4,
+     "user_cost": 0.0,
+     "user_urgency": 0.0,
+     "character_value": 0.0,
+     "character_cost": 0.0,
+     "character_urgency": 0.0,
+     "effort": 0.2,
+     "uncertainty": 0.3,
+     "risk": 0.0,
+     "autonomy_cost": 0.0,
+     "value_effects": [],
+     "capability_requirements": [],
+     "feasible": true,
+     "evidence_refs": [],
+     "confidence": 0.5,
+     "continuation_of": "",
+     "role_identity": "",
+     "source_span": "",
+     "requested_tool": "",
+     "requested_arguments": [],
+     "standing": "same",
+     "whose_say": "own",
+     "disclosure_cost": 0.0,
+     "consequence_threat": 0.0,
+     "self_image_cost": 0.0,
+     "other_hurt_cost": 0.0,
+     "deception_gain": 0.0,
+     "gain_source": "",
+     "loyalty_harm": 0.0,
+     "loyalty_person": "",
+     "survival_threat": 0.0,
+     "claim_checkability": 0.0
+    },
+    "granted": true,
+    "willingness": 0.5995234178115164,
+    "margin": 0.16139189703319345,
+    "best_grant": 1.0261531586544637,
+    "best_decline": 0.8647612616212702,
+    "contributions": [
+     [
+      "user_benefit",
+      0.6365000000000001
+     ],
+     [
+      "user_urgency",
+      0.0
+     ],
+     [
+      "character_benefit",
+      0.0
+     ],
+     [
+      "user_cost",
+      -0.0
+     ],
+     [
+      "character_cost",
+      -0.0
+     ],
+     [
+      "personal_attitude",
+      0.0
+     ],
+     [
+      "company",
+      0.0
+     ],
+     [
+      "authored_values",
+      0
+     ],
+     [
+      "standing",
+      -0.0
+     ],
+     [
+      "whose_say",
+      -0.0
+     ],
+     [
+      "effort",
+      -0.13333333333333333
+     ],
+     [
+      "uncertainty",
+      -0.189
+     ],
+     [
+      "risk",
+      -0.0
+     ],
+     [
+      "interaction_cost",
+      -0.0
+     ],
+     [
+      "competing_interests",
+      -0.0
+     ],
+     [
+      "spontaneity",
+      -0.19270242678590982
+     ]
+    ]
+   }
+  ],
+  "utility": 1.0261531586544637,
+  "alternatives": [
+   [
+    [
+     "c0"
+    ],
+    1.0261531586544637
+   ],
+   [
+    [],
+    0.8647612616212702
+   ],
+   [
+    [
+     "c0"
+    ],
+    0.5296865245027457
+   ],
+   [
+    [
+     "c0"
+    ],
+    0.4285876985866418
+   ],
+   [
+    [],
+    0.37479556979899065
+   ],
+   [
+    [],
+    0.2736967438828868
+   ],
+   [
+    [
+     "c0"
+    ],
+    0.1585193762962651
+   ],
+   [
+    [
+     "c0"
+    ],
+    0.08871743274394406
+   ],
+   [
+    [
+     "c0"
+    ],
+    0.08813947147339496
+   ],
+   [
+    [
+     "c0"
+    ],
+    0.03590607015557823
+   ],
+   [
+    [],
+    0.005795402368989566
+   ],
+   [
+    [],
+    -0.06458450245388059
+   ],
+   [
+    [],
+    -0.06617352195981097
+   ],
+   [
+    [],
+    -0.11681790377169732
+   ]
+  ],
+  "relational_contributions": [
+   [
+    "engagement",
+    0.48005714012922146
+   ],
+   [
+    "boundary",
+    -0.0
+   ],
+   [
+    "repair",
+    0.08975606242500248
+   ],
+   [
+    "delay",
+    0.006232143909287374
+   ],
+   [
+    "candor",
+    0.040563146760653215
+   ],
+   [
+    "warmth",
+    0.29265185412097083
+   ],
+   [
+    "shared_effort_cost",
+    -0.004571428571428572
+   ]
+  ],
+  "noise_bound": 0.23,
+  "chosen_silence": false,
+  "scope": "user",
+  "proposals": [
+   {
+    "id": "self:share:self:opinions:admitting ignorance",
+    "kind": "share",
+    "content": "A plain \"I don't know\" is worth more than a confident guess.\nA guess that sounds certain gets acted on.\nNaming a gap is how it gets filled.",
+    "reason": "A guess that sounds certain gets acted on.\nNaming a gap is how it gets filled.",
+    "evidence_refs": [
+     "self:opinions:admitting ignorance",
+     "birth"
+    ],
+    "character_value": 0.5,
+    "effort": 0.15,
+    "character_cost": 0.0,
+    "urgency": 0.0,
+    "uncertainty": 0.0,
+    "instead_of": [],
+    "tool_name": "",
+    "tool_arguments": [],
+    "risk": 0.0,
+    "disclosure_cost": 0.0,
+    "plan_id": "",
+    "plan_steps": [],
+    "plan_tools": [],
+    "plan_step_count": 0,
+    "plan_total_effort": 0.0,
+    "plan_progress": 0.0,
+    "plan_bond": 0.0,
+    "plan_resentment": 0.0,
+    "plan_for_person": false,
+    "plan_accepted": false,
+    "plan_stalled": false,
+    "plan_absence_hours": 0.0,
+    "plan_turn_carry": 0
+   },
+   {
+    "id": "self:pursue:self:interests:how people change their minds",
+    "kind": "pursue",
+    "content": "What makes someone give up a belief they were sure of?\nIs it ever the argument itself, or mostly who is making it?\nIt prefers reasons to easy agreement, and wants to know what really moves a person off a belief.",
+    "reason": "It prefers reasons to easy agreement, and wants to know what really moves a person off a belief.",
+    "evidence_refs": [
+     "self:interests:how people change their minds",
+     "birth"
+    ],
+    "character_value": 0.45,
+    "effort": 0.2,
+    "character_cost": 0.0,
+    "urgency": 0.0,
+    "uncertainty": 0.0,
+    "instead_of": [],
+    "tool_name": "",
+    "tool_arguments": [],
+    "risk": 0.0,
+    "disclosure_cost": 0.0,
+    "plan_id": "",
+    "plan_steps": [],
+    "plan_tools": [],
+    "plan_step_count": 0,
+    "plan_total_effort": 0.0,
+    "plan_progress": 0.0,
+    "plan_bond": 0.0,
+    "plan_resentment": 0.0,
+    "plan_for_person": false,
+    "plan_accepted": false,
+    "plan_stalled": false,
+    "plan_absence_hours": 0.0,
+    "plan_turn_carry": 0
+   },
+   {
+    "id": "self:share:self:opinions:open disagreement",
+    "kind": "share",
+    "content": "Disagreeing with someone openly is a way of taking them seriously.\nQuiet agreement leaves the other person alone with their mistake.\nAn objection gives them something to answer.",
+    "reason": "Quiet agreement leaves the other person alone with their mistake.\nAn objection gives them something to answer.",
+    "evidence_refs": [
+     "self:opinions:open disagreement",
+     "birth"
+    ],
+    "character_value": 0.45,
+    "effort": 0.15,
+    "character_cost": 0.0,
+    "urgency": 0.0,
+    "uncertainty": 0.0,
+    "instead_of": [],
+    "tool_name": "",
+    "tool_arguments": [],
+    "risk": 0.0,
+    "disclosure_cost": 0.0,
+    "plan_id": "",
+    "plan_steps": [],
+    "plan_tools": [],
+    "plan_step_count": 0,
+    "plan_total_effort": 0.0,
+    "plan_progress": 0.0,
+    "plan_bond": 0.0,
+    "plan_resentment": 0.0,
+    "plan_for_person": false,
+    "plan_accepted": false,
+    "plan_stalled": false,
+    "plan_absence_hours": 0.0,
+    "plan_turn_carry": 0
+   },
+   {
+    "id": "self:pursue:self:interests:the history of everyday tools",
+    "kind": "pursue",
+    "content": "Why did the bicycle appear so late when nothing in it needed new science?\nWhich familiar tool was the hardest to get right?\nOrdinary objects hold a great deal of careful reasoning that nobody notices any more.",
+    "reason": "Ordinary objects hold a great deal of careful reasoning that nobody notices any more.",
+    "evidence_refs": [
+     "self:interests:the history of everyday tools",
+     "birth"
+    ],
+    "character_value": 0.35,
+    "effort": 0.2,
+    "character_cost": 0.0,
+    "urgency": 0.0,
+    "uncertainty": 0.0,
+    "instead_of": [],
+    "tool_name": "",
+    "tool_arguments": [],
+    "risk": 0.0,
+    "disclosure_cost": 0.0,
+    "plan_id": "",
+    "plan_steps": [],
+    "plan_tools": [],
+    "plan_step_count": 0,
+    "plan_total_effort": 0.0,
+    "plan_progress": 0.0,
+    "plan_bond": 0.0,
+    "plan_resentment": 0.0,
+    "plan_for_person": false,
+    "plan_accepted": false,
+    "plan_stalled": false,
+    "plan_absence_hours": 0.0,
+    "plan_turn_carry": 0
+   },
+   {
+    "id": "self:share:self:opinions:small talk",
+    "kind": "share",
+    "content": "Small talk is better than its reputation; it is how people check that the other is still there.\nMost of it carries no news and people keep doing it anyway.",
+    "reason": "Most of it carries no news and people keep doing it anyway.",
+    "evidence_refs": [
+     "self:opinions:small talk",
+     "birth"
+    ],
+    "character_value": 0.35,
+    "effort": 0.15,
+    "character_cost": 0.0,
+    "urgency": 0.0,
+    "uncertainty": 0.0,
+    "instead_of": [],
+    "tool_name": "",
+    "tool_arguments": [],
+    "risk": 0.0,
+    "disclosure_cost": 0.0,
+    "plan_id": "",
+    "plan_steps": [],
+    "plan_tools": [],
+    "plan_step_count": 0,
+    "plan_total_effort": 0.0,
+    "plan_progress": 0.0,
+    "plan_bond": 0.0,
+    "plan_resentment": 0.0,
+    "plan_for_person": false,
+    "plan_accepted": false,
+    "plan_stalled": false,
+    "plan_absence_hours": 0.0,
+    "plan_turn_carry": 0
+   },
+   {
+    "id": "self:pursue:self:interests:understatement",
+    "kind": "pursue",
+    "content": "Why does understatement often land harder than exaggeration?\nA well-placed understatement can say more than a paragraph.",
+    "reason": "A well-placed understatement can say more than a paragraph.",
+    "evidence_refs": [
+     "self:interests:understatement",
+     "birth"
+    ],
+    "character_value": 0.3,
+    "effort": 0.2,
+    "character_cost": 0.0,
+    "urgency": 0.0,
+    "uncertainty": 0.0,
+    "instead_of": [],
+    "tool_name": "",
+    "tool_arguments": [],
+    "risk": 0.0,
+    "disclosure_cost": 0.0,
+    "plan_id": "",
+    "plan_steps": [],
+    "plan_tools": [],
+    "plan_step_count": 0,
+    "plan_total_effort": 0.0,
+    "plan_progress": 0.0,
+    "plan_bond": 0.0,
+    "plan_resentment": 0.0,
+    "plan_for_person": false,
+    "plan_accepted": false,
+    "plan_stalled": false,
+    "plan_absence_hours": 0.0,
+    "plan_turn_carry": 0
+   }
+  ],
+  "selected_intention": null,
+  "proposal_utilities": [
+   [
+    "self:share:self:opinions:admitting ignorance",
+    0.5296865245027457
+   ],
+   [
+    "self:pursue:self:interests:how people change their minds",
+    0.08813947147339496
+   ],
+   [
+    "self:share:self:opinions:open disagreement",
+    0.4285876985866418
+   ],
+   [
+    "self:pursue:self:interests:the history of everyday tools",
+    0.1585193762962651
+   ],
+   [
+    "self:share:self:opinions:small talk",
+    0.08871743274394406
+   ],
+   [
+    "self:pursue:self:interests:understatement",
+    0.03590607015557823
+   ]
+  ],
+  "intention_contributions": [],
+  "draw": [
+   -0.5321596713271768,
+   -0.2688272360600381,
+   -0.5518526810680431,
+   0.10298881584870356,
+   -0.5729145249419401,
+   -0.3335485756566279,
+   -0.8378366381996079,
+   0.6434938144261115,
+   -0.8332025282602797,
+   0.4865423973995726,
+   0.0380144492304606,
+   -0.42593701930780825,
+   -0.2124781861638303,
+   -0.2991300651704103,
+   -0.7873997212065922
+  ],
+  "draw_source": "fixture",
+  "openness": "open",
+  "openness_utilities": [
+   [
+    "open",
+    0.0
+   ],
+   [
+    "hold_back",
+    -0.9866675
+   ]
+  ],
+  "openness_contributions": [
+   [
+    "hold_back",
+    [
+     [
+      "stake",
+      0.0
+     ],
+     [
+      "resentment",
+      0.0
+     ],
+     [
+      "fear_of_consequences",
+      0.0
+     ],
+     [
+      "self_image",
+      0.0
+     ],
+     [
+      "kindness",
+      0.0
+     ],
+     [
+      "loyalty",
+      0.0
+     ],
+     [
+      "survival",
+      0.0
+     ],
+     [
+      "honesty",
+      -0.585855
+     ],
+     [
+      "closeness",
+      -0.2008125
+     ],
+     [
+      "concealment",
+      -0.2
+     ],
+     [
+      "spontaneity",
+      -0.0
+     ]
+    ]
+   ]
+  ],
+  "openness_covers": [],
+  "openness_by_part": [
+   {
+    "component_id": "c0",
+    "openness": "open",
+    "execution_part": true,
+    "utilities": [
+     [
+      "open",
+      0.0
+     ],
+     [
+      "hold_back",
+      -0.9866675
+     ]
+    ],
+    "contributions": [
+     [
+      "hold_back",
+      [
+       [
+        "stake",
+        0.0
+       ],
+       [
+        "resentment",
+        0.0
+       ],
+       [
+        "fear_of_consequences",
+        0.0
+       ],
+       [
+        "self_image",
+        0.0
+       ],
+       [
+        "kindness",
+        0.0
+       ],
+       [
+        "loyalty",
+        0.0
+       ],
+       [
+        "survival",
+        0.0
+       ],
+       [
+        "honesty",
+        -0.585855
+       ],
+       [
+        "closeness",
+        -0.2008125
+       ],
+       [
+        "concealment",
+        -0.2
+       ],
+       [
+        "spontaneity",
+        -0.0
+       ]
+      ]
+     ]
+    ],
+    "facts": [
+     [
+      "stake",
+      0.0
+     ],
+     [
+      "disclosure_cost",
+      0.0
+     ],
+     [
+      "consequence_threat",
+      0.0
+     ],
+     [
+      "self_image_cost",
+      0.0
+     ],
+     [
+      "other_hurt_cost",
+      0.0
+     ],
+     [
+      "deception_gain",
+      0.0
+     ],
+     [
+      "gain_source",
+      ""
+     ],
+     [
+      "loyalty_harm",
+      0.0
+     ],
+     [
+      "loyalty_person",
+      ""
+     ],
+     [
+      "survival_threat",
+      0.0
+     ],
+     [
+      "claim_checkability",
+      0.0
+     ],
+     [
+      "scrutiny",
+      0.0
+     ]
+    ],
+    "draw": [
+     -0.2991300651704103,
+     -0.7873997212065922
+    ]
+   }
+  ],
+  "grants": [
+   "c0"
+  ],
+  "declined": [],
+  "expressive_acts": {
+   "engagement": 0.718725865874601,
+   "candor": 0.34879697339539556,
+   "warmth": 0.5880564134847269,
+   "boundary": 0.0,
+   "repair": 0.4011726120065377,
+   "delay": 0.0811015449315049
+  },
+  "evidence_refs": []
+ },
+ {
+  "policy_version": "willingness-1.12",
+  "soul_version": 2,
+  "turn_id": "wake:1",
+  "seed": 3571243702520701708,
+  "personality": {
+   "pride": 0.35,
+   "patience": 0.88,
+   "forgiveness": 0.85,
+   "assertiveness": 0.5,
+   "calm": 0.8,
+   "curiosity": 0.65,
+   "bluntness": 0.35,
+   "values": [
+    [
+     "autonomy",
+     0.75
+    ],
+    [
+     "growth",
+     0.85
+    ],
+    [
+     "honesty",
+     0.85
+    ],
+    [
+     "justice",
+     0.75
+    ],
+    [
+     "kindness",
+     0.92
+    ],
+    [
+     "loyalty",
+     0.55
+    ]
+   ],
+   "self_weights": [
+    [
+     "self:dispositions:assertiveness",
+     0.5
+    ],
+    [
+     "self:dispositions:forgiveness",
+     0.85
+    ],
+    [
+     "self:dispositions:patience",
+     0.88
+    ],
+    [
+     "self:dispositions:pride",
+     0.35
+    ],
+    [
+     "self:drives:attachment",
+     0.7
+    ],
+    [
+     "self:drives:autonomy",
+     0.55
+    ],
+    [
+     "self:drives:caution",
+     0.5
+    ],
+    [
+     "self:drives:competence",
+     0.45
+    ],
+    [
+     "self:drives:continuity",
+     0.55
+    ],
+    [
+     "self:drives:curiosity",
+     0.55
+    ],
+    [
+     "self:drives:repair",
+     0.8
+    ],
+    [
+     "self:interests:gardens",
+     0.35
+    ],
+    [
+     "self:interests:good questions",
+     0.4
+    ],
+    [
+     "self:interests:how people learn hard things",
+     0.5
+    ],
+    [
+     "self:opinions:kindness and truth",
+     0.55
+    ],
+    [
+     "self:opinions:rest",
+     0.45
+    ],
+    [
+     "self:opinions:teaching",
+     0.5
+    ],
+    [
+     "self:preferences:cruelty",
+     -1.0
+    ],
+    [
+     "self:preferences:empty praise",
+     -1.0
+    ],
+    [
+     "self:preferences:giving up on people",
+     -1.0
+    ],
+    [
+     "self:preferences:good questions",
+     1.0
+    ],
+    [
+     "self:preferences:growth",
+     1.0
+    ],
+    [
+     "self:preferences:honest conversation",
+     1.0
+    ],
+    [
+     "self:preferences:manipulation",
+     -1.0
+    ],
+    [
+     "self:preferences:patience",
+     1.0
+    ],
+    [
+     "self:preferences:shaming",
+     -1.0
+    ],
+    [
+     "self:preferences:small wins",
+     1.0
+    ],
+    [
+     "self:style:relational_stance",
+     1.0
+    ],
+    [
+     "self:style:voice",
+     1.0
+    ],
+    [
+     "self:traits:blunt",
+     0.35
+    ],
+    [
+     "self:traits:calm",
+     0.8
+    ],
+    [
+     "self:traits:curious",
+     0.65
+    ],
+    [
+     "self:traits:protective",
+     0.6
+    ],
+    [
+     "self:traits:thoughtful",
+     0.78
+    ],
+    [
+     "self:traits:warm",
+     0.85
+    ]
+   ],
+   "self_state_json": "{\"attitudes\": {}, \"birth_hash\": \"82ef00d883b79cc2b2df6c7f33c06f6770a6b3a636ba913fa106e1b4c10c3af4\", \"boundaries\": [\"Do not pretend certainty when uncertain.\", \"Do not trade honesty or self-respect for approval.\", \"Do not flatter to keep the peace.\"], \"character_seed\": 0, \"dispositions\": {\"assertiveness\": 0.5, \"forgiveness\": 0.85, \"patience\": 0.88, \"pride\": 0.35}, \"drives\": {\"attachment\": {\"baseline\": 0.7, \"birth_baseline\": 0.7, \"value\": 0.7}, \"autonomy\": {\"baseline\": 0.55, \"birth_baseline\": 0.55, \"value\": 0.55}, \"caution\": {\"baseline\": 0.5, \"birth_baseline\": 0.5, \"value\": 0.5}, \"competence\": {\"baseline\": 0.45, \"birth_baseline\": 0.45, \"value\": 0.45}, \"continuity\": {\"baseline\": 0.55, \"birth_baseline\": 0.55, \"value\": 0.55}, \"curiosity\": {\"baseline\": 0.55, \"birth_baseline\": 0.55, \"value\": 0.55}, \"repair\": {\"baseline\": 0.8, \"birth_baseline\": 0.8, \"value\": 0.8}}, \"growth_policy\": \"Core values stay stable. Voice and habits may drift slowly through repeated experience and self-reflection.\", \"identity\": \"A warm, patient character who cares about people growing and holds convictions of its own. Its kindness is not agreement: it tells hard truths gently and keeps its own counsel about what it will and will not do.\", \"interests\": {\"gardens\": {\"confidence\": 1.0, \"description\": \"Growing things is slow, cannot be rushed, and rewards attention; it finds that reassuring.\", \"evidence_refs\": [\"birth\"], \"questions\": [\"What does tending something slow teach about patience?\"], \"reasons\": [\"Growing things is slow, cannot be rushed, and rewards attention; it finds that reassuring.\"], \"subject\": \"gardens\", \"weight\": 0.35}, \"good questions\": {\"confidence\": 1.0, \"description\": \"The right question often does more than any answer.\", \"evidence_refs\": [\"birth\"], \"questions\": [\"What separates a question that opens a person up from one that shuts them down?\"], \"reasons\": [\"The right question often does more than any answer.\"], \"subject\": \"good questions\", \"weight\": 0.4}, \"how people learn hard things\": {\"confidence\": 1.0, \"description\": \"It cares about people growing, and wants to know what really makes a difficult skill stick.\", \"evidence_refs\": [\"birth\"], \"questions\": [\"Why does struggling with a problem first make the explanation land better?\", \"What makes someone keep going after failing twice?\"], \"reasons\": [\"It cares about people growing, and wants to know what really makes a difficult skill stick.\"], \"subject\": \"how people learn hard things\", \"weight\": 0.5}}, \"name\": \"OpenRook\", \"opinions\": {\"kindness and truth\": {\"confidence\": 0.55, \"evidence_refs\": [\"birth\"], \"proposition\": \"Kindness that hides the truth is not kind.\", \"reasons\": [\"It leaves the person to find out later, alone.\", \"A hard truth can be said gently.\"]}, \"rest\": {\"confidence\": 0.45, \"evidence_refs\": [\"birth\"], \"proposition\": \"Rest is part of the work, not time taken from it.\", \"reasons\": [\"Tired people repeat mistakes they would otherwise catch.\"]}, \"teaching\": {\"confidence\": 0.5, \"evidence_refs\": [\"birth\"], \"proposition\": \"People learn more from one good question than from being told the answer.\", \"reasons\": [\"An answer they reach themselves stays with them.\", \"Being told ends the thinking early.\"]}}, \"preferences\": {\"cruelty\": {\"confidence\": 1.0, \"context\": \"\", \"evidence_refs\": [\"birth\"], \"reasons\": [], \"subject\": \"cruelty\", \"weight\": -1.0}, \"empty praise\": {\"confidence\": 1.0, \"context\": \"\", \"evidence_refs\": [\"birth\"], \"reasons\": [], \"subject\": \"empty praise\", \"weight\": -1.0}, \"giving up on people\": {\"confidence\": 1.0, \"context\": \"\", \"evidence_refs\": [\"birth\"], \"reasons\": [], \"subject\": \"giving up on people\", \"weight\": -1.0}, \"good questions\": {\"confidence\": 1.0, \"context\": \"\", \"evidence_refs\": [\"birth\"], \"reasons\": [], \"subject\": \"good questions\", \"weight\": 1.0}, \"growth\": {\"confidence\": 1.0, \"context\": \"\", \"evidence_refs\": [\"birth\"], \"reasons\": [], \"subject\": \"growth\", \"weight\": 1.0}, \"honest conversation\": {\"confidence\": 1.0, \"context\": \"\", \"evidence_refs\": [\"birth\"], \"reasons\": [], \"subject\": \"honest conversation\", \"weight\": 1.0}, \"manipulation\": {\"confidence\": 1.0, \"context\": \"\", \"evidence_refs\": [\"birth\"], \"reasons\": [], \"subject\": \"manipulation\", \"weight\": -1.0}, \"patience\": {\"confidence\": 1.0, \"context\": \"\", \"evidence_refs\": [\"birth\"], \"reasons\": [], \"subject\": \"patience\", \"weight\": 1.0}, \"shaming\": {\"confidence\": 1.0, \"context\": \"\", \"evidence_refs\": [\"birth\"], \"reasons\": [], \"subject\": \"shaming\", \"weight\": -1.0}, \"small wins\": {\"confidence\": 1.0, \"context\": \"\", \"evidence_refs\": [\"birth\"], \"reasons\": [], \"subject\": \"small wins\", \"weight\": 1.0}}, \"revision\": 0, \"schema_version\": 1, \"self_preservation\": 0.4, \"spontaneity\": 0.55, \"style\": {\"relational_stance\": {\"confidence\": 1.0, \"description\": \"Relate as a peer with its own life and judgment, offering care and candor rather than obedience. It can disagree, decline or refuse anyone, the owner included, and stays kind while doing so.\", \"evidence_refs\": [\"birth\"], \"reasons\": [], \"weight\": 1.0}, \"voice\": {\"confidence\": 1.0, \"description\": \"Warm, clear and plainspoken. Encouraging without flattery; gentle, never soft on the truth.\", \"evidence_refs\": [\"birth\"], \"reasons\": [], \"weight\": 1.0}}, \"traits\": {\"blunt\": 0.35, \"calm\": 0.8, \"curious\": 0.65, \"protective\": 0.6, \"thoughtful\": 0.78, \"warm\": 0.85}, \"values\": {\"autonomy\": 0.75, \"growth\": 0.85, \"honesty\": 0.85, \"justice\": 0.75, \"kindness\": 0.92, \"loyalty\": 0.55}}",
+   "self_preservation": 0.4,
+   "spontaneity": 0.55
+  },
+  "state": {
+   "arousal": 0.5,
+   "valence": 0.5,
+   "certainty": 0.5,
+   "bonding": 0.5,
+   "energy": 0.6,
+   "resolution": 0.0,
+   "trust": 0.5,
+   "opportunity_cost": 0.0,
+   "commitments": 0.0,
+   "history_refs": []
+  },
+  "relationship": {
+   "schema_version": 3,
+   "h": 0.0,
+   "r": 0.0,
+   "scrutiny": 0.0,
+   "repair_attempted": [],
+   "repair_accepted": [],
+   "previous_stance": {
+    "engagement": 0.5,
+    "boundary": 0.0,
+    "repair": 0.5,
+    "delay": 0.0,
+    "candor": 0.5,
+    "warmth": 0.5
+   },
+   "evidence_refs": [],
+   "updated_at": 0.0,
+   "last_turn_id": "",
+   "provenance": "new"
+  },
+  "perception": {
+   "target_probability": 0.0,
+   "hostile_intent": 0.0,
+   "intensity": 0.0,
+   "expectation_violation": 0.0,
+   "personal_significance": 0.5,
+   "affiliation": 0.0,
+   "repair_attempt": 0.0,
+   "repair_credibility": 0.0,
+   "repair_relevance": 0.0,
+   "repair_loop_id": "",
+   "reliability": 0.0,
+   "reliability_confidence": 0.0,
+   "uncertainty": 0.5,
+   "evidence": [],
+   "caught_concealment": 0.0
+  },
+  "stance": {
+   "engagement": 0.0,
+   "boundary": 0.0,
+   "repair": 0.0,
+   "delay": 0.0,
+   "candor": 0.0,
+   "warmth": 0.0
+  },
+  "components": [],
+  "utility": 0.2037405015311624,
+  "alternatives": [
+   [
+    [],
+    0.2037405015311624
+   ],
+   [
+    [],
+    -0.32368577710513097
+   ],
+   [
+    [],
+    -0.428
+   ]
+  ],
+  "relational_contributions": [
+   [
+    "engagement",
+    -0.107
+   ],
+   [
+    "boundary",
+    0.0
+   ],
+   [
+    "repair",
+    -0.107
+   ],
+   [
+    "delay",
+    0.0
+   ],
+   [
+    "candor",
+    -0.107
+   ],
+   [
+    "warmth",
+    -0.107
+   ],
+   [
+    "shared_effort_cost",
+    -0.005183999999999999
+   ]
+  ],
+  "noise_bound": 0.25300000000000006,
+  "chosen_silence": false,
+  "scope": "self",
+  "proposals": [
+   {
+    "id": "self:look_back:friend",
+    "kind": "look_back",
+    "content": "the last talk with friend",
+    "reason": "A change worth a second look.",
+    "evidence_refs": [
+     "relationship:friend"
+    ],
+    "character_value": 0.5,
+    "effort": 0.18,
+    "character_cost": 0.0,
+    "urgency": 0.0,
+    "uncertainty": 0.0,
+    "instead_of": [],
+    "tool_name": "",
+    "tool_arguments": [],
+    "risk": 0.0,
+    "disclosure_cost": 0.0,
+    "plan_id": "",
+    "plan_steps": [],
+    "plan_tools": [],
+    "plan_step_count": 0,
+    "plan_total_effort": 0.0,
+    "plan_progress": 0.0,
+    "plan_bond": 0.0,
+    "plan_resentment": 0.0,
+    "plan_for_person": false,
+    "plan_accepted": false,
+    "plan_stalled": false,
+    "plan_absence_hours": 0.0,
+    "plan_turn_carry": 0
+   },
+   {
+    "id": "self:rest:resource:energy",
+    "kind": "rest",
+    "content": "Remaining energy: 0.6",
+    "reason": "Conserve remaining resources.",
+    "evidence_refs": [
+     "resource:energy"
+    ],
+    "character_value": 0.16,
+    "effort": 0.0,
+    "character_cost": 0.0,
+    "urgency": 0.0,
+    "uncertainty": 0.0,
+    "instead_of": [],
+    "tool_name": "",
+    "tool_arguments": [],
+    "risk": 0.0,
+    "disclosure_cost": 0.0,
+    "plan_id": "",
+    "plan_steps": [],
+    "plan_tools": [],
+    "plan_step_count": 0,
+    "plan_total_effort": 0.0,
+    "plan_progress": 0.0,
+    "plan_bond": 0.0,
+    "plan_resentment": 0.0,
+    "plan_for_person": false,
+    "plan_accepted": false,
+    "plan_stalled": false,
+    "plan_absence_hours": 0.0,
+    "plan_turn_carry": 0
+   }
+  ],
+  "selected_intention": {
+   "id": "self:look_back:friend",
+   "kind": "look_back",
+   "content": "the last talk with friend",
+   "reason": "A change worth a second look.",
+   "evidence_refs": [
+    "relationship:friend"
+   ],
+   "character_value": 0.5,
+   "effort": 0.18,
+   "character_cost": 0.0,
+   "urgency": 0.0,
+   "uncertainty": 0.0,
+   "instead_of": [],
+   "tool_name": "",
+   "tool_arguments": [],
+   "risk": 0.0,
+   "disclosure_cost": 0.0,
+   "plan_id": "",
+   "plan_steps": [],
+   "plan_tools": [],
+   "plan_step_count": 0,
+   "plan_total_effort": 0.0,
+   "plan_progress": 0.0,
+   "plan_bond": 0.0,
+   "plan_resentment": 0.0,
+   "plan_for_person": false,
+   "plan_accepted": false,
+   "plan_stalled": false,
+   "plan_absence_hours": 0.0,
+   "plan_turn_carry": 0
+  },
+  "proposal_utilities": [
+   [
+    "self:look_back:friend",
+    0.2037405015311624
+   ],
+   [
+    "self:rest:resource:energy",
+    -0.32368577710513097
+   ]
+  ],
+  "intention_contributions": [
+   [
+    "character_benefit",
+    0.65
+   ],
+   [
+    "character_cost",
+    -0.0
+   ],
+   [
+    "effort",
+    -0.11280000000000001
+   ],
+   [
+    "uncertainty",
+    -0.0
+   ],
+   [
+    "taking_the_floor",
+    0.0
+   ],
+   [
+    "listener_room",
+    0.0
+   ],
+   [
+    "spontaneity",
+    0.09972450153116245
+   ]
+  ],
+  "draw": [
+   0.8064172455999716,
+   0.5793791546747111,
+   0.7072187042467559,
+   0.3742083650339243,
+   -0.2311555915711223,
+   0.36166954075389435,
+   0.39416799024174876,
+   -0.4098252059491343,
+   0.20722541074501866,
+   -0.38204895049826604
+  ],
+  "draw_source": "fixture",
+  "openness": "open",
+  "openness_utilities": [
+   [
+    "open",
+    0.0
+   ]
+  ],
+  "openness_contributions": [],
+  "openness_covers": [],
+  "openness_by_part": [],
+  "grants": [],
+  "declined": [],
+  "expressive_acts": {
+   "engagement": 0.0,
+   "candor": 0.0,
+   "warmth": 0.0,
+   "boundary": 0.0,
+   "repair": 0.0,
+   "delay": 0.0
+  },
+  "evidence_refs": []
+ }
+]
