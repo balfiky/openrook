@@ -62,9 +62,11 @@ the model:
 - **Skills** — imported via paste / file / zip; skills declaring `applies_when`
   load when chat hints match, while enabled skills without it remain always-on.
   They are offered as know-how the character may use, and its use is recorded.
-- **Affective state** — six emotion modulators (arousal, valence,
-  certainty, bonding, energy, resolution) with deterministic decay,
-  driving appraisal and weighting memory retrieval.
+- **Affective state** — emotion modulators (arousal, valence, certainty,
+  bonding, resolution, and energy in research mode only) with deterministic
+  decay, driving appraisal and weighting memory retrieval. Where valence
+  rests, how far it swings and how fast it returns follow from the
+  character's own settings.
 - **Commitments and outcomes** — durable goals, revisions, action receipts,
   forecasts, learned procedures, and social expectations in research mode.
 
@@ -77,7 +79,7 @@ personality, mood, relationships, history and goals, with some spontaneity; noth
 about how it reacts is scripted, and no reply is replaced by a canned one. The owner
 is one influence among others: what the owner writes or uploads reaches it as
 experience it may take or leave. It develops over time. Between conversations it has a
-life of its own: it wakes at the owner's interval and decides whether to rest, reflect,
+life of its own: it wakes at the owner's interval and decides whether to do nothing, reflect,
 pursue something with its own tools or write to someone first. It may keep things to
 itself or say what is not so about itself, but never misreport work it did. What it
 truly thought and why it chose is recorded in an owner-only study log. The only fixed
@@ -95,9 +97,12 @@ consciousness.
 ## 2. Theory stance
 
 OpenRook takes engineering inspiration from PSI Theory (continuous
-modulators, energy as a resource, emergent behavior from variable
-configurations), ACT-R (memory weighted by recency, frequency, and
-context), and CLARION (bounded fast/slow deliberation).
+modulators, emergent behavior from variable configurations, and, in
+research mode only, energy as a resource), ACT-R (memory weighted by
+recency, frequency, and context), and CLARION (bounded fast/slow
+deliberation). A character's own mood follows the DynAffect account of
+mood, and the fading of a hurt what is known about how people forgive
+([Round M](development/round-m-mood.md)).
 
 It is explicitly **not** a faithful implementation of any of them. No
 formal PSI drive system, no ACT-R production rules, no learned implicit/
@@ -128,11 +133,13 @@ active-session debug state without creating sessions or changing cognition.
   <img src="diagrams/runtime-architecture-light.svg" alt="Clients and runtime hosts connect to the session and cognition core, model backend, policy-gated tools, and persistent stores." width="100%">
 </picture>
 
-The emotional state is a six-dimensional vector in [0, 1]: arousal,
-valence, certainty, bonding, energy, resolution. Each modulator has its
-own temporal behavior — arousal decays in roughly two minutes, valence
-over tens of minutes, bonding over days; energy drains with use and
-recovers with rest. State updates from several sources per turn:
+The emotional state is a vector in [0, 1]: arousal, valence, certainty,
+bonding, resolution and, in research mode only, energy. Each modulator
+has its own temporal behavior — arousal decays in roughly two minutes,
+valence over hours at the character's own pace, bonding over days.
+Energy drains with use and recovers with rest in research mode; in
+ordinary mode there is no reserve of it, and an effort weighs more the
+lower the mood is. State updates from several sources per turn:
 bounded contagion, a person-specific baseline shift, event-driven
 impulses from classified emotional events, and time-based decay toward
 baseline.

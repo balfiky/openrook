@@ -4,11 +4,11 @@ from __future__ import annotations
 
 from typing import Any
 
+from runtime.debug.mental_state import has_energy, modulator_names, resting_valence
 
-_MODULATORS = ("arousal", "valence", "certainty", "bonding", "energy", "resolution")
 
-
-def build_relationship_view(debug: Any, previous_debug: Any | None = None) -> dict[str, Any]:
+def build_relationship_view(debug: Any, previous_debug: Any | None = None, *,
+                            research_mode: bool = False) -> dict[str, Any]:
     """Return a stable JSON view of relationship state for UI/channel display.
 
     This function is deliberately read-only: it uses only the supplied debug
@@ -16,18 +16,22 @@ def build_relationship_view(debug: Any, previous_debug: Any | None = None) -> di
     """
     current_snapshot = _snapshot(debug)
     previous_snapshot = _snapshot(previous_debug) if previous_debug is not None else {}
+    modulators = {
+        name: {
+            "value": _round_or_default(current_snapshot.get(name), 0.0),
+            "delta": _delta(current_snapshot, previous_snapshot, name),
+        }
+        for name in modulator_names(has_energy(debug, research_mode=research_mode))
+    }
+    home = resting_valence(debug)
+    if home is not None:
+        modulators["valence"]["rests_at"] = round(home, 6)
 
     return {
         "emotion_label": str(getattr(debug, "emotion_label", "") or ""),
         "strategy": str(getattr(debug, "response_strategy", "") or ""),
         "strategy_reason": _strategy_reason(debug),
-        "modulators": {
-            name: {
-                "value": _round_or_default(current_snapshot.get(name), 0.0),
-                "delta": _delta(current_snapshot, previous_snapshot, name),
-            }
-            for name in _MODULATORS
-        },
+        "modulators": modulators,
         "trust": {
             "value": _round_or_default(_trust(debug), 0.0),
             "delta": _trust_delta(debug, previous_debug),

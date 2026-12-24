@@ -1353,7 +1353,6 @@ def test_python_clients_never_send_chat_key_to_owner_routes_without_owner_token(
     sdk.chat("hello")
     sdk.list_sessions()
     sdk.end_session()
-    sdk.rest_session()
     sdk.get_config()
     sdk.self_profile()
     sdk.list_tools()
@@ -1394,7 +1393,6 @@ def test_python_clients_never_send_chat_key_to_owner_routes_without_owner_token(
             await api.request("POST", "/chat", json={"message": "hi", "user_id": "u", "chat_id": "c"})
             await api.request("GET", "/admin/status")
             await api.request("POST", "/session/end", json={"user_id": "u", "chat_id": "c"})
-            await api.request("POST", "/rest", json={"hours": 1.0})
             await api.request("GET", "/v1/sessions")
         finally:
             await api.close()
@@ -1402,7 +1400,7 @@ def test_python_clients_never_send_chat_key_to_owner_routes_without_owner_token(
     asyncio.run(exercise_public())
     by_path = {path: auth for _method, path, auth in captured_public}
     assert by_path["/chat"] == "Bearer chat-only-key"
-    for owner_path in ("/study/last-turn", "/admin/status", "/session/end", "/rest", "/v1/sessions"):
+    for owner_path in ("/study/last-turn", "/admin/status", "/session/end", "/v1/sessions"):
         assert by_path[owner_path] is None, (owner_path, by_path[owner_path])
 
     # 3. heldout_eval.runner.call_server

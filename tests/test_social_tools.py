@@ -15,6 +15,7 @@ from pipeline import CognitivePipeline
 from runtime.config import RuntimeConfig
 from runtime.own_life import LifeStore
 from tests.policy_fakes import ExpressionBackend, frozen
+from tests.support.readings import reading, task, using
 
 
 @pytest.fixture
@@ -41,7 +42,7 @@ def executor():
 @pytest.mark.parametrize("tool", ["system.memory_usage", "shell.run_command", "fs.write_file", "self.note"])
 def test_declined_component_is_blocked_at_executor_even_without_arbiter(tool):
     ex = executor()
-    d = frozen(components=(RequestComponent("task", "expensive task", effort=1),), state=DecisionState(energy=0))
+    d = frozen(components=(RequestComponent("task", "expensive task", effort=1),), state=DecisionState(valence=0))
     with execution_scope(d, "task"):
         receipt = ex.execute(tool, {})
     assert not receipt.success and receipt.metadata["grant_denied"]
@@ -69,12 +70,12 @@ def test_operator_modes_remain_binding_after_character_grant(mode, category, exp
     d = frozen(components=(RequestComponent("task", "useful task", user_value=1, effort=0,
                                             capability_requirements=("fs.write_file",)),))
     intent = ToolIntent("fs.write_file", {}, "requested", "output", component_id="task")
-    result = make_tool_decision(intent, derive_action_variables(ModulatorState(energy=0)), category, 0,
+    result = make_tool_decision(intent, derive_action_variables(ModulatorState(valence=0)), category, 0,
                                 agency_decision=agency_summary(d), autonomy_level=mode)
     assert result.decision == expected
     # The character's grant covers the capability its task names, and nothing else, in every mode.
     other = ToolIntent("fs.delete_path", {}, "requested", "output", component_id="task")
-    refused = make_tool_decision(other, derive_action_variables(ModulatorState(energy=0)), category, 0,
+    refused = make_tool_decision(other, derive_action_variables(ModulatorState(valence=0)), category, 0,
                                  agency_decision=agency_summary(d), autonomy_level=mode)
     assert refused.decision == "refuse" and "outside the capabilities" in refused.rationale
 
@@ -98,9 +99,11 @@ def test_no_tool_router_or_artifact_generation_runs_for_declined_work(low_kindne
         def run_tool_loop(self, **kwargs):
             raise AssertionError("router was reached before grant")
     ex.set_tool_runner(Runner())
-    pipe = CognitivePipeline(ExpressionBackend(), tool_executor=ex)
-    pipe.engine.state.energy = 0
-    result = pipe.process("Write a complex file and save it as result.py")
+    request = "Write a complex file and save it as result.py"
+    pipe = CognitivePipeline(ExpressionBackend(appraisal=reading(task(
+        request, user_value=0.2, effort=0.9, tool=using("fs.write_file", path="result.py", generate=["content"])))), tool_executor=ex)
+    result = pipe.process(request)
+    assert result.debug.turn_decision.components[0].component.capability_requirements == ("fs.write_file",)
     assert not result.debug.turn_decision.grants
     assert not ex.calls
     pipe.close()
@@ -149,9 +152,10 @@ def test_declined_learning_never_reaches_a_runtime_component_handler(low_kindnes
     low_kindness.core_values["kindness"] = 0
     def handler(*args):
         raise AssertionError("learning ran without a grant")
-    pipe = CognitivePipeline(ExpressionBackend(), component_executor=handler)
-    pipe.engine.state.energy = 0
-    result = pipe.process("Learn from this material. " + "source " * 100)
+    request = "Learn from this material."
+    pipe = CognitivePipeline(ExpressionBackend(appraisal=reading(task(
+        request, user_value=0.2, effort=0.9, tool=using("learning.intake")))), component_executor=handler)
+    result = pipe.process(request + " " + "source " * 100)
     assert not result.debug.turn_decision.grants
     assert not (result.debug.tool_trace and result.debug.tool_trace.executed_results)
     pipe.close()

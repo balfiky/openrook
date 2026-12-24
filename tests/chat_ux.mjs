@@ -554,11 +554,9 @@ if (scenario === "history_auth_restore") {
   assert.equal(app.authHeaders({}, "/study/entries").Authorization, undefined);
   assert.equal(app.authHeaders({}, "/v1/sessions").Authorization, undefined);
   assert.equal(app.authHeaders({}, "/session/end").Authorization, undefined);
-  assert.equal(app.authHeaders({}, "/rest").Authorization, undefined);
   app.setOwnerToken("real-owner-token");
   assert.equal(app.authHeaders({}, "/admin/config").Authorization, "Bearer real-owner-token");
   assert.equal(app.authHeaders({}, "/session/end").Authorization, "Bearer real-owner-token");
-  assert.equal(app.authHeaders({}, "/rest").Authorization, "Bearer real-owner-token");
   assert.equal(app.authHeaders({}, "/chat").Authorization, "Bearer chat-only-token");
   assert.equal(app.authHeaders({}, "/session/history?user_id=a").Authorization, "Bearer chat-only-token");
 } else if (scenario === "drawer_open_wizard_on_lived_character_enters_replace_flow") {

@@ -18,6 +18,7 @@ from fastapi import Depends, FastAPI, Header, HTTPException, status
 
 from core.policy_versions import PolicyFeature, has_policy_feature
 from runtime.debug.explain import explain_turn
+from runtime.debug.mental_state import has_energy
 from runtime.debug.persona_view import build_persona_view
 from runtime.debug.relationship_view import build_relationship_view
 from runtime.security import tokens_equal
@@ -100,7 +101,8 @@ def create_debug_app(
             "user_id": session.user_id,
             "last_activity": session.last_activity,
             # Live modulator state
-            "modulators": engine.snapshot(),
+            "modulators": engine.mood(),
+            **({} if engine.mood_profile is None else {"mood_profile": engine.mood_profile.to_dict()}),
             "emotion_label": engine.to_emotion_label(),
             # Memory counts
             "memory": {
@@ -180,9 +182,14 @@ def _debug_to_dict(debug, *, research_mode: bool = False) -> dict:
     """Convert a DebugState to a JSON-serializable dict.
 
     Mirrors the field set from the v1/v2 debug dashboard so existing
-    tooling and inspection workflows keep working.
+    tooling and inspection workflows keep working. A moment without energy
+    (``has_energy``) names none, and carries the profile of its mood instead.
     """
     d: dict = {}
+    energy = has_energy(debug, research_mode=research_mode)
+
+    def kept(mood: dict) -> dict:
+        return mood if energy else {name: value for name, value in mood.items() if name != "energy"}
 
     # Basics
     d["user_message"] = debug.user_message
@@ -204,13 +211,15 @@ def _debug_to_dict(debug, *, research_mode: bool = False) -> dict:
     d["reading"] = dict(getattr(debug, "reading", None) or {})
 
     # Context switch
-    d["baseline_shift_applied"] = debug.baseline_shift_applied
+    d["baseline_shift_applied"] = kept(debug.baseline_shift_applied)
 
     # Event classification
     d["event_classified"] = debug.event_classified
     d["event_intensity"] = debug.event_intensity
     d["is_spike"] = debug.is_spike
-    d["modulator_snapshot"] = debug.modulator_snapshot
+    d["modulator_snapshot"] = kept(debug.modulator_snapshot)
+    if not energy:
+        d["mood_profile"] = dict(debug.mood_profile)
 
     # Memory retrieval
     d["retrieved_memories"] = [
@@ -232,9 +241,9 @@ def _debug_to_dict(debug, *, research_mode: bool = False) -> dict:
     life_influence = getattr(debug, "life_influence", None)
     d["life_influence"] = life_influence.to_dict() if life_influence else {}
     d["life_influence_effects"] = getattr(debug, "life_influence_effects", {}) or {}
-    d["explanation"] = explain_turn(debug)
-    d["relationship_view"] = build_relationship_view(debug)
-    d["persona_view"] = build_persona_view(debug)
+    d["explanation"] = explain_turn(debug, research_mode=research_mode)
+    d["relationship_view"] = build_relationship_view(debug, research_mode=research_mode)
+    d["persona_view"] = build_persona_view(debug, research_mode=research_mode)
     d["skill_context"] = getattr(debug, "skill_context", {}) or {}
     d["relationship_context"] = (
         debug.relationship_context.to_dict()
@@ -307,8 +316,9 @@ def _debug_to_dict(debug, *, research_mode: bool = False) -> dict:
     d["correction_note"] = debug.correction_note
     d["generation_attempts"] = debug.generation_attempts
 
-    # Energy
-    d["energy_after"] = debug.energy_after
+    # A research moment that measured none has 0.
+    if energy:
+        d["energy_after"] = 0.0 if research_mode and debug.energy_after is None else debug.energy_after
     d["emotion_label"] = debug.emotion_label
 
     # v2: Inner dialogue
@@ -392,7 +402,7 @@ def _debug_to_dict(debug, *, research_mode: bool = False) -> dict:
             "observations": [
                 {
                     "summary": o.summary,
-                    "emotional_delta": o.emotional_delta,
+                    "emotional_delta": kept(o.emotional_delta),
                     "certainty_delta": o.certainty_delta,
                     "resolution_delta": o.resolution_delta,
                     "self_observation": o.self_observation,

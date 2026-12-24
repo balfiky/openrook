@@ -292,13 +292,12 @@ class TestBuildSystemPrompt:
         prompt = build_system_prompt(ctx)
         assert "Trust dropped" in prompt
 
-    def test_behavioral_guidance_low_energy(self):
-        ctx = PipelineContext(
-            modulator_snapshot={"energy": 0.1, "valence": 0.5, "certainty": 0.5, "arousal": 0.5},
-        )
-        prompt = build_system_prompt(ctx)
-        assert "LOW on energy" not in prompt
-        assert "energy: 0.10" in prompt
+    def test_a_prompt_names_energy_in_research_mode_only(self):
+        mood = {"energy": 0.1, "valence": 0.5, "certainty": 0.5, "arousal": 0.5}
+        prompt = build_system_prompt(PipelineContext(modulator_snapshot=mood))
+        assert "valence: 0.50" in prompt and "energy" not in prompt.lower()
+        research = build_system_prompt(PipelineContext(modulator_snapshot=mood, research_mode=True))
+        assert "energy: 0.10" in research and "LOW on energy" not in research
 
     def test_behavioral_guidance_high_certainty(self):
         ctx = PipelineContext(

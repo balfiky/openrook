@@ -98,7 +98,7 @@ class TestCognitivePipeline:
         assert d.appraisal_frame is not None
         assert d.modulator_snapshot != {}
         assert d.event_classified != ""
-        assert d.energy_after > 0
+        assert d.energy_after is None      # it has no energy to report (willingness-1.14)
         assert d.emotion_label != ""
 
     @pytest.mark.keyword_reader
@@ -177,18 +177,24 @@ class TestCognitivePipeline:
         assert profile.reliability == 0.5
         assert result.debug.turn_decision.relationship.h > 0
 
-    def test_energy_drains_over_messages(self):
+    def test_talking_uses_nothing_up_except_in_research_mode(self):
         pipe = self._make_pipeline()
+        research = CognitivePipeline(llm_backend=MockLLMBackend(), runtime_config=RuntimeConfig(research_mode=True))
         initial_energy = pipe.engine.state.energy
+        assert research.engine.state.energy == initial_energy == 1.0
         for i in range(10):
             pipe.process(f"Message {i}", user_id="alice")
-        assert pipe.engine.state.energy < initial_energy
+            research.process(f"Message {i}", user_id="alice")
+        assert pipe.engine.state.energy == initial_energy
+        assert research.engine.state.energy < initial_energy
 
     def test_debug_snapshot_matches_final_engine_state(self):
         pipe = self._make_pipeline()
         result = pipe.process("Hello", user_id="alice")
-        assert result.debug.modulator_snapshot == pipe.engine.snapshot()
-        assert result.debug.energy_after == pytest.approx(pipe.engine.state.energy)
+        assert result.debug.modulator_snapshot == pipe.engine.mood()
+        assert result.debug.mood_profile == pipe.engine.mood_profile.to_dict()
+        research = CognitivePipeline(llm_backend=MockLLMBackend(), runtime_config=RuntimeConfig(research_mode=True))
+        assert research.process("Hello", user_id="alice").debug.energy_after == pytest.approx(research.engine.state.energy)
 
     def test_short_term_memory_grows(self):
         pipe = self._make_pipeline()
@@ -259,15 +265,21 @@ class TestCognitivePipeline:
         assert not pipe.relationship_memory.active_loops("alice")
         pipe.close()
 
-    def test_rest_recovers_energy(self):
-        pipe = self._make_pipeline()
+    def test_a_rest_lets_a_mood_pass_and_recovers_energy_in_research_mode(self):
+        research = CognitivePipeline(llm_backend=MockLLMBackend(), runtime_config=RuntimeConfig(research_mode=True))
         # Drain energy
         for i in range(20):
-            pipe.process(f"Intense message {i}", user_id="alice")
-        drained_energy = pipe.engine.state.energy
+            research.process(f"Intense message {i}", user_id="alice")
+        drained_energy = research.engine.state.energy
         # Rest for 5 hours
+        research.apply_rest(5.0)
+        assert research.engine.state.energy > drained_energy
+        pipe = self._make_pipeline()
+        pipe.process("Hello", user_id="alice")
+        pipe.engine.state.valence = 0.1
         pipe.apply_rest(5.0)
-        assert pipe.engine.state.energy > drained_energy
+        assert 0.2 < pipe.engine.state.valence < pipe.engine.mood_profile.home
+        assert pipe.engine.state.energy == 1.0
 
     def test_expression_contradiction_triggers_one_frozen_rewrite(self):
         from tests.policy_fakes import ExpressionBackend

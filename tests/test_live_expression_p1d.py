@@ -155,11 +155,10 @@ def test_memory_followup_remains_component_grant_gated():
     executor.register_handler("system.memory_usage", lambda _: pytest.fail("Declined inspection ran"))
     # The reader resolves the follow-up from the turn before it and names the capability.
     pipe, _ = make_pipe(["I won't do that now."], [], executor=executor, reader=ScriptedReader(
-        lambda text: reading(task("current memory usage", source_span=text, user_value=0.6, effort=0.12,
+        lambda text: reading(task("current memory usage", source_span=text, user_value=0.6, effort=0.5,
                                   tool=using("system.memory_usage")))))
     pipe.restore_conversation_history([{"role": "user", "content": MESSAGES[4]}])
     pipe.relationship_memory.save_dynamics("alice", RelationshipDynamics(h=1, r=1), 0)
-    pipe.engine.state.energy = 0.01
     try:
         result = pipe.process(MESSAGES[6], "alice")
         assert result.debug.turn_decision.components and not result.debug.turn_decision.grants

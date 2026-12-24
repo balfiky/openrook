@@ -73,6 +73,7 @@ from runtime.config import (
     normalize_owner_accounts,
 )
 from runtime.debug.api import _debug_to_dict as _serialize_debug
+from runtime.debug.mental_state import mood_facts
 from runtime.people import (
     NotAnsweredError,
     answered,
@@ -299,6 +300,9 @@ async def research_observer_controls(request, call_next):
             return JSONResponse(status_code=409, content={
                 "detail": "Research observation is read-only. Record an intervention in a new run to change initial conditions."
             })
+    elif request.method == "POST" and request.url.path == "/v1/sessions/rest":
+        # Gone like the other rest routes. Left alone it would be a session named "rest": 405, from GET /v1/sessions/{key}.
+        return JSONResponse(status_code=404, content={"detail": "Not Found"})
     return await call_next(request)
 
 WEB_PLATFORM = "web"
@@ -538,14 +542,6 @@ class InboxAcknowledgement(BaseModel):
     ids: list[str] = Field(default_factory=list, max_length=200)
 
     _check_ids = field_validator("user_id")(_reject_path_traversal_ids)
-
-
-class RestRequest(BaseModel):
-    hours: float = 1.0
-    user_id: str = Field("default", min_length=1, max_length=_MAX_ID_CHARS)
-    chat_id: str = Field("default", min_length=1, max_length=_MAX_ID_CHARS)
-
-    _check_ids = field_validator("user_id", "chat_id")(_reject_path_traversal_ids)
 
 
 class ConfigUpdateRequest(BaseModel):
@@ -1012,9 +1008,9 @@ async def debug(user_id: str = "default", chat_id: str = "default") -> dict:
     if _pipeline_override is not None:
         unresolved = _pipeline_override.engine.active_unresolved()
         return {
-            "modulator_snapshot": _pipeline_override.engine.snapshot(),
+            "modulator_snapshot": _pipeline_override.engine.mood(),
             "emotion_label": _pipeline_override.engine.to_emotion_label(),
-            "energy": _pipeline_override.engine.state.energy,
+            **mood_facts(_pipeline_override.engine),
             "short_term_count": len(_pipeline_override.short_term),
             "long_term_count": _pipeline_override.long_term.count(),
             "unresolved_count": len(unresolved),
@@ -1476,35 +1472,16 @@ async def chat_inbox_ack(req: InboxAcknowledgement) -> dict:
 
 
 async def _end_session_result(req: EndSessionRequest):
+    """The digest, the session's key, and the engine whose mood the conversation had."""
     if _pipeline_override is not None:
         return (
             await asyncio.to_thread(_pipeline_override.end_session, user_id=req.user_id),
             _session_key(req.user_id, req.chat_id),
+            _pipeline_override.engine,
         )
     manager = get_session_manager()
     session = await manager.ensure_session(WEB_PLATFORM, req.user_id, req.chat_id)
-    return await session.end_session(), session.session_key
-
-
-async def _rest_result(req: RestRequest) -> dict:
-    if _pipeline_override is not None:
-        pipeline = _pipeline_override
-        energy_before = pipeline.engine.state.energy
-        pipeline.apply_rest(req.hours)
-        key = _session_key(req.user_id, req.chat_id)
-    else:
-        manager = get_session_manager()
-        session = await manager.ensure_session(WEB_PLATFORM, req.user_id, req.chat_id)
-        pipeline = session.pipeline
-        energy_before = pipeline.engine.state.energy
-        await session.apply_rest(req.hours)
-        key = session.session_key
-    return {
-        "session_key": key,
-        "hours": req.hours,
-        "energy_before": energy_before,
-        "energy_after": pipeline.engine.state.energy,
-    }
+    return await session.end_session(), session.session_key, session.pipeline.engine
 
 
 @app.post("/session/end", dependencies=[Depends(_require_owner)])
@@ -1512,7 +1489,7 @@ async def end_session(req: EndSessionRequest) -> dict:
     """End the conversation and report its total saved memory records. Owner only."""
     from interface.routes_study import record_testing_action
 
-    raw_result, session_key_value = await _end_session_result(req)
+    raw_result, session_key_value, _engine = await _end_session_result(req)
     result = _digested_for_chat(raw_result)
     record_testing_action(
         _load_runtime_config(),
@@ -1527,45 +1504,14 @@ async def owner_end_session(req: EndSessionRequest) -> dict:
     """The owner's view of the same operation, with the full digest."""
     from interface.routes_study import record_testing_action
 
-    raw_result, session_key_value = await _end_session_result(req)
-    digested = _digested_to_dict(raw_result)
+    raw_result, session_key_value, engine = await _end_session_result(req)
+    digested = _digested_to_dict(raw_result, energy=engine.uses_energy)
     record_testing_action(
         _load_runtime_config(),
         "session_end",
         {"session_key": session_key_value, "memories_written": digested["memories_written"]},
     )
     return digested
-
-
-@app.post("/rest", dependencies=[Depends(_require_owner)])
-async def rest(req: RestRequest) -> dict:
-    """Apply rest. It changes modelled state, so it is the owner's (Settings > Testing), not a chat user's."""
-    from interface.routes_study import record_testing_action
-
-    result = await _rest_result(req)
-    record_testing_action(
-        _load_runtime_config(),
-        "session_rest",
-        result,
-    )
-    return {"hours": result["hours"]}
-
-
-@app.post("/admin/rest", dependencies=[Depends(_require_owner)])
-async def owner_rest(req: RestRequest) -> dict:
-    from interface.routes_study import record_testing_action
-
-    result = await _rest_result(req)
-    record_testing_action(
-        _load_runtime_config(),
-        "session_rest",
-        result,
-    )
-    return {
-        "hours": result["hours"],
-        "energy_before": result["energy_before"],
-        "energy_after": result["energy_after"],
-    }
 
 
 @app.websocket("/ws")
@@ -1886,9 +1832,9 @@ def _session_debug(session_key_value: str, session: UserSession) -> dict:
     return {
         "session_key": session_key_value,
         "user_id": session.user_id,
-        "modulator_snapshot": pipeline.engine.snapshot(),
+        "modulator_snapshot": pipeline.engine.mood(),
         "emotion_label": pipeline.engine.to_emotion_label(),
-        "energy": pipeline.engine.state.energy,
+        **mood_facts(pipeline.engine),
         "short_term_count": len(pipeline.short_term),
         "long_term_count": pipeline.long_term.count(),
         "unresolved_count": len(unresolved),
@@ -1904,13 +1850,14 @@ def _digested_for_chat(result) -> dict:
     return {"memories_written": result.memories_written}
 
 
-def _digested_to_dict(result) -> dict:
+def _digested_to_dict(result, *, energy: bool) -> dict:
+    """The full digest; what it drained only where there is energy to drain (research mode)."""
     return {
         "summary": result.summary,
         "emotional_arc_label": result.emotional_arc_label,
         "trust_delta": result.trust_delta,
         "memories_written": result.memories_written,
-        "energy_drain": result.energy_drain,
+        **({"energy_drain": result.energy_drain} if energy else {}),
         "unresolved_flags": result.unresolved_flags,
     }
 
@@ -2299,7 +2246,7 @@ def main() -> None:
     walks the operator through model, identity, and tool settings.
 
     Owner routes (``/admin/*``, ``/study/*``, ``/config``, ``/debug``, session
-    end/rest, and owner ``/v1/*`` endpoints) always require ``owner_token``
+    end, and owner ``/v1/*`` endpoints) always require ``owner_token``
     (generated at setup or on first start for an already-set-up install); only
     the routes needed by the first-run wizard are reachable without a token
     before setup is completed. Chat routes (``/chat``, ``/v1/chat``, ``/ws``,

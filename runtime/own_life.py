@@ -3,9 +3,8 @@
 ``OwnLife`` belongs to a ``SessionManager``. It does four things.
 
 * **One mood.** Every conversation's pipeline is given the same emotional
-  engine (:class:`SharedMood`), so mood and energy are the character's, not a
-  chat's. Time passes for it once. Activity uses energy; time restores it, and
-  restores it faster while the character rests. Nothing recharges at once.
+  engine (:class:`SharedMood`), so the mood is the character's, not a chat's.
+  Time passes for it once.
 * **The wake.** At the owner's interval it wakes the character, gathers its
   agenda (its own subjects, unfinished plans, matters left open with people,
   experience not yet digested, how it feels about each person) and lets the one
@@ -41,9 +40,9 @@ from core.clock import identifiers as uuid
 from core.emotional_engine import EmotionalEngine
 from core.inference import CallCapReached, call_gate, inference_turn
 from core.memory.relationship import RelationshipMemory
+from core.mood_profile import MoodProfile
 from core.own_life import (
-    BACKLOG, ENERGY_USE, LOOK_BACK, REST_RECOVERY, Matter, Person, latest_by_relationship, matter_of, sated, settle,
-    settled_dynamics,
+    BACKLOG, LOOK_BACK, Matter, Person, latest_by_relationship, matter_of, sated, settle, settled_dynamics,
 )
 from core.types import TaskPlan, TaskStatus, TaskStep, ToolObservation, ToolResult, UnresolvedItem
 from core.willingness import DecisionState, Personality, RelationshipDynamics
@@ -1036,45 +1035,55 @@ class LifeStore:
 
 
 class SharedMood:
-    """The character's one emotional engine and the one clock time passes on for it."""
+    """The character's one emotional engine and the one clock time passes on for it.
+
+    ``profile`` is the character's mood profile as it stands now (``core/mood_profile.py``). It is
+    given with whatever lets time pass and set first, so the time since the last update, a shutdown
+    included, is lived by this character's own resting mood and pace. A saved mood is
+    restored as it was left; the first :meth:`advance` lets the time it was away pass. One saved
+    before willingness-1.14 may say that the character was resting, which is not read any more.
+    """
 
     def __init__(self, store: LifeStore) -> None:
         self._store = store
         self._lock = threading.RLock()
         self.engine: EmotionalEngine | None = None
         self.updated_at: float | None = None
-        self.resting = False
         saved = store.get("mood")
         if saved:
             self.engine = EmotionalEngine()
             self.engine.restore(saved["modulator_snapshot"], unresolved_items=[
                 UnresolvedItem.from_dict(item) for item in saved.get("unresolved_items", [])])
             self.updated_at = saved.get("updated_at")
-            self.resting = bool(saved.get("resting"))
 
-    def adopt(self, engine: EmotionalEngine) -> EmotionalEngine:
-        """The engine every conversation uses. The first conversation of an older install brings its own along."""
+    def adopt(self, engine: EmotionalEngine, profile: MoodProfile | None = None) -> EmotionalEngine:
+        """The engine every conversation uses. The first conversation of an older install brings its own along.
+
+        A mood nobody has kept yet starts at rest. An engine that comes with a profile was started
+        there by its own conversation, or carries the mood that conversation was left in.
+        """
         with self._lock:
-            if self.engine is None:
+            unkept = self.engine is None
+            if unkept:
                 self.engine = engine
                 self.updated_at = time.time()
+            if profile is not None and self.engine.mood_profile is None:
+                self.engine.set_profile(profile, initialize_valence=unkept)
             return self.engine
 
-    def advance(self, now: float | None = None, *, talking: bool = True) -> float:
-        """Let the time since the last update pass, once. While it rests, energy comes back faster."""
+    def advance(self, now: float | None = None, *, profile: MoodProfile | None = None) -> float:
+        """Let the time since the last update pass, once."""
         with self._lock:
             now = time.time() if now is None else now
             if self.engine is None:
                 return 0.0
             elapsed = max(0.0, now - self.updated_at) if self.updated_at is not None else 0.0
-            if elapsed > 0:
-                with self.engine.lock:   # every conversation's turns change the same engine
+            with self.engine.lock:   # every conversation's turns change the same engine
+                if profile is not None:
+                    self.engine.set_profile(profile)
+                if elapsed > 0:
                     self.engine.decay(elapsed)
-                    if self.resting:
-                        self.engine._recover_energy(elapsed * (REST_RECOVERY - 1))
             self.updated_at = now
-            if talking:
-                self.resting = False   # a conversation ends the rest
             return elapsed
 
     def save(self) -> None:
@@ -1082,17 +1091,23 @@ class SharedMood:
             if self.engine is None:
                 return
             try:
-                self._store.put("mood", {**self.engine.export_state(), "updated_at": self.updated_at,
-                                         "resting": self.resting})
+                self._store.put("mood", {**self.engine.export_state(), "updated_at": self.updated_at})
             except Exception:
                 log.exception("Shared mood could not be saved")
 
-    def feel_reading(self, tone: dict, resonance: float) -> dict:
+    def develop(self, before: MoodProfile, after: MoodProfile) -> None:
+        """The character has changed: the time until now passes by the profile it had, the rest by the new one."""
+        with self._lock:
+            self.advance(profile=before)
+            self.engine.set_profile(after)
+            self.save()
+
+    def feel_reading(self, tone: dict, resonance: float, *, profile: MoodProfile | None = None) -> dict:
         """Let time pass on the shared clock, then feel and save what was read."""
         from runtime.learning_reach import move_mood
 
         with self._lock:
-            self.advance(talking=False)
+            self.advance(profile=profile)
             mood = move_mood(self.engine, tone, resonance)
             self.save()
             return mood
@@ -1126,7 +1141,7 @@ class OwnLife:
     # ------------------------------------------------------------------
 
     def attach(self, pipeline: Any, session_key: str, rel_key: str, user_id: str) -> None:
-        pipeline.engine = self.mood.adopt(pipeline.engine)
+        pipeline.engine = self.mood.adopt(pipeline.engine, pipeline.engine.mood_profile)
         pipeline._shared_mood = self.mood
         pipeline._own_life_store = self.store
         if session_key != LIFE_SESSION[0]:
@@ -1192,7 +1207,8 @@ class OwnLife:
         result: list[dict[str, Any]] = []
         for uid, record in capped:
             try:
-                dynamics = settle(RelationshipDynamics.from_dict(record.get("dynamics")), who, state, now)
+                dynamics = settle(RelationshipDynamics.from_dict(record.get("dynamics"), keep_version=True),
+                                  who, state, now)
             except (ValueError, TypeError):
                 dynamics = RelationshipDynamics()
             try:
@@ -1396,14 +1412,11 @@ class OwnLife:
     def _relationship_personality(self) -> Personality:
         """The developed personality used to settle relationship state at a wake."""
         from config.loader import get_config
-        from runtime.life_history import LifeHistoryStore, life_history_db_path
+        from runtime.life_history import current_self
 
         try:
-            if os.path.exists(life_history_db_path(self.config)):
-                with LifeHistoryStore(self.config, read_only=True) as history:
-                    state = history.effective_self()
-                return Personality.from_self(state)
-            return Personality.from_soul(get_config().soul)
+            state = current_self(self.config)
+            return Personality.from_soul(get_config().soul) if state is None else Personality.from_self(state)
         except Exception:
             return Personality()
 
@@ -1503,7 +1516,8 @@ class OwnLife:
         calls: list[dict] = []
 
         def begin():
-            self.mood.advance(now, talking=False)
+            # The profile first: the time since the last update passes as this character's own.
+            self.mood.advance(now, profile=pipeline.current_mood_profile())
             return pipeline.begin_wake(matters, people, taken_up=taken_up, plans=open_plans)
 
         try:
@@ -1532,8 +1546,6 @@ class OwnLife:
                     # Thinking over what it holds against one person is a record about that person.
                     reflected_rel = _rel_key_from_target(about[len("grievance:"):], self.config)
                 self.store.take_up(about, rel_key=reflected_rel)
-                if moment.record["reflection"].get("status") in {"digested", "described", "reflected"}:
-                    pipeline.charge(moment, ENERGY_USE * chosen.effort)
             elif action == LOOK_BACK:
                 person = next(person for person in moment.people if person.key == moment.target)
                 async with manager._get_or_create_user_lock(person.rel_key):
@@ -1597,7 +1609,6 @@ class OwnLife:
                 # A request on the way was refused by the cap, even where the work below went on
                 # without it: what the wake did was cut short by the cap, not by a failure.
                 moment.record["stopped"] = "call_cap"
-            self.mood.resting = action == "rest"
             pipeline._record_deferred_plans_wake(moment)
             moment.record["llm_calls"] = list(calls)
             moment.record["calls_left_this_hour"] = self.calls_left()
@@ -1725,8 +1736,6 @@ class OwnLife:
             return ""
         if not (plan and plan_attempted["done"] and chosen is not None and chosen.plan_id):
             self.store.take_up(matter_of(chosen), rel_key=record["rel_key"])
-        if chosen.kind == "contact":
-            self._life_pipeline().charge(moment, ENERGY_USE * chosen.effort)
         return response.response
 
     # ------------------------------------------------------------------

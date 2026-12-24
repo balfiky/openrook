@@ -86,6 +86,8 @@ the person, weighed, as company is, by what is not held against them:
                          * (unknown + FOLLOW_UP * affiliation)
     effort = -0.1 * (1.35 - patience) / (energy + 0.15)
 
+Since `willingness-1.14` this effort is priced by the mood instead of energy ([Round M](round-m-mood.md)).
+
 Earlier conversations are counted per conversation, never per turn, from a new
 `conversations` table in the person's relationship memory (one row per episode,
 archived and wiped with that memory). The study log is never read. It follows up
@@ -146,11 +148,13 @@ reading contract or of relationship pricing, which is the owner's call.
 
 ## Simulation
 
-`python3 -m openrook_tools.talk_sim --soul tests/fixtures/talk_trial_soul.yaml`
+`python3 -m openrook_tools.talk_sim --soul tests/fixtures/talk_trial_soul.yaml --policy willingness-1.13`
 (decision only, no model, 400 seeded draws per row at each character's own
 spontaneity). The trial character is a neutral copy of the trial's numbers. The
 last column is the same scene with someone unknown under `willingness-1.12`.
 `tests/test_round_h4_talk.py` checks that this table is what the tool prints.
+It is the table of the policy this round made. The one of the current policy, with the
+fifth preset, is in [Round M](round-m-mood.md#talk).
 
 | Character | Person | Scene | Off topic | On topic | Interest | Nothing | willingness-1.12 off / on |
 |---|---|---|---|---|---|---|---|

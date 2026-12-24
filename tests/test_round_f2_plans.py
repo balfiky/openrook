@@ -25,6 +25,7 @@ from core.grants import execution_denial, execution_scope
 from core.inference import ACTION_PROPOSAL_CALLS, inference_turn, remaining_action_proposal_calls
 from core.memory.study_log import StudyLog, study_log_path
 from core.own_life import decide_wake
+from core.policy_versions import PolicyFeature, has_policy_feature
 from core.review import decision_projection
 from core.self_intent import (
     ACTION_PROPOSAL_SYS_PROMPT,
@@ -911,7 +912,7 @@ def test_policy_replay_simulation_and_research_mode_parity(tmp_path):
     from core.review import review_evidence, reviewer_input
     from runtime.debug.api import _debug_to_dict
 
-    assert POLICY_VERSION == "willingness-1.13"
+    assert has_policy_feature(POLICY_VERSION, PolicyFeature.PLANS)
     assert RESEARCH_POLICY_VERSION == "willingness-1.6"
     for fname, version in (
         ("decisions_willingness_1_4.json", "willingness-1.4"),
@@ -929,11 +930,15 @@ def test_policy_replay_simulation_and_research_mode_parity(tmp_path):
             assert replayed.to_dict() == stored
             assert counterfactual(replayed)["replay_matches"] is True
 
-    # Offline simulation sanity across all 4 shipped presets.
-    for preset in plan_sim.PRESETS:
+    # Offline simulation sanity across the shipped presets. A depleted character put a plan off before
+    # willingness-1.14; one whose mood is low carries it on.
+    for preset in plan_sim.presets():
+        before = {r["state"]: r for r in plan_sim.simulate_person_plans(preset, trials=40, seed=20261204,
+                                                                       policy="willingness-1.13")}
+        assert before["on good terms"]["finished"] >= 90.0 and before["depleted"]["put_off"] >= 90.0
         rows = {r["state"]: r for r in plan_sim.simulate_person_plans(preset, trials=40, seed=20261204)}
         assert rows["on good terms"]["finished"] >= 90.0
-        assert rows["depleted"]["put_off"] >= 90.0
+        assert rows["low mood"]["finished"] >= 90.0 and all(row["put_off"] == 0.0 for row in rows.values())
         if preset in ("steady", "operator"):
             assert rows["mistreated after step 2"]["dropped"] > rows["on good terms"]["dropped"]
     own_res = {r["strength"]: r["started_pct"] for r in plan_sim.simulate_own_plans("researcher", trials=40, seed=20261205)}

@@ -177,7 +177,7 @@ async def test_only_an_accepted_view_change_with_a_stood_tie_becomes_a_matter(cf
 
 
 @pytest.mark.asyncio
-async def test_look_back_price_uses_step_bond_resentment_fading_satiation_and_energy(cfg, time_at):
+async def test_look_back_price_uses_step_bond_resentment_fading_satiation_and_mood(cfg, time_at):
     with configuration_scope(authored()):
         manager = SessionManager(cfg, backend_factory=Model)
         try:
@@ -187,7 +187,7 @@ async def test_look_back_price_uses_step_bond_resentment_fading_satiation_and_en
             pipe = wake_pipe(manager)
             matter, = pipe._look_back_matters((person,))
             assert matter.strength == abs(cycle["changes"][0]["size"])
-            mood = DecisionState(energy=1.0, bonding=0.8)
+            mood = DecisionState(bonding=0.8)
             me = pipe._load_life_history_context()["developing_self"]
             everyone = Personality.from_self(me)
 
@@ -201,12 +201,15 @@ async def test_look_back_price_uses_step_bond_resentment_fading_satiation_and_en
             held = Person(person.key, person.name, trust=0.1, dynamics=RelationshipDynamics(h=0.8, r=0.8))
             assert option(person=held).character_value > option(person=Person(person.key, person.name, trust=0.1)).character_value
             assert dict(proposal_terms(close, everyone, mood))["effort"] > dict(
-                proposal_terms(close, everyone, DecisionState(energy=0.3, bonding=0.8)))["effort"]
+                proposal_terms(close, everyone, DecisionState(valence=0.3, bonding=0.8)))["effort"]
             manager._life.store.take_up(matter.id, rel_key=PERSON)
             taken = manager._life.store.taken_up(NOW)
             assert option(taken=taken).character_value == pytest.approx(close.character_value / 2)
-            assert all(prop.kind != LOOK_BACK for prop in
-                       wake_options(me, (matter,), (person,), DecisionState(energy=0.17), tools=False))
+            # Before willingness-1.14 it needed the energy for it.
+            tired = DecisionState(energy=0.17, bonding=0.8)
+            assert option(state=tired) == close
+            assert all(prop.kind != LOOK_BACK for prop in wake_options(me, (matter,), (person,), tired, tools=False,
+                                                                       policy_version="willingness-1.13"))
             time_at[0] += 24 * 3600
             later, = pipe._look_back_matters((person,))
             assert later.strength == faded(matter.strength, 24 * 3600) < matter.strength
@@ -239,7 +242,7 @@ async def test_quoted_hindsight_reaches_relationship_and_mood_without_repair_or_
             assert all(fact["stood"] and fact["quotation"] == EXCERPT for fact in result["facts"])
             trace = study(cfg, "own_activity")[0]["record"]
             assert [call["phase"] for call in trace["llm_calls"]].count(LOOK_BACK) == 1
-            assert trace["energy_used"] == pytest.approx(0.045)
+            assert "energy_used" not in trace
             after, _ = pipe.relationship_memory.load_dynamics("alice")
             assert before.repair_attempted == after.repair_attempted
             assert before.scrutiny == after.scrutiny == result["before"]["scrutiny"] == result["after"]["scrutiny"]
@@ -307,7 +310,6 @@ async def test_incomplete_reading_moves_nothing_and_leaves_the_matter(cfg, failu
             result = study(cfg, LOOK_BACK)[0]["record"]["look_back"]
             assert result["reason"] == ("malformed_answer" if failure == "malformed_answer" else "cut_off")
             assert result["before"] == result["after"] and result["mood"]["before"] == result["mood"]["after"]
-            assert study(cfg, "own_activity")[0]["record"]["energy_used"] == 0
             assert pipe.relationship_memory.look_back_state("alice") == before
             assert pending(cfg) == [matter]
             assert manager._life.store.taken_up(NOW)[matter["id"]] == 1
@@ -471,7 +473,8 @@ def earlier_wake(version):
     state = DecisionState(energy=0.85, bonding=0.65, arousal=0.64)
     backlog = Matter("backlog:other", BACKLOG, "An undigested experience.", 1.0)
     person = Person("console:earlier:chat", "earlier", RelationshipDynamics(h=0.2, r=0.7), 0.7, reachable=False)
-    options = wake_options({}, (backlog,), (person,), state, tools=False, taken_up={backlog.id: 0.3})
+    options = wake_options({}, (backlog,), (person,), state, tools=False, taken_up={backlog.id: 0.3},
+                           policy_version=version)
     return decide_wake(Personality(), state, options, character_seed=72, turn_id="wake:8", policy_version=version)
 
 

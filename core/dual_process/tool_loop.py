@@ -342,7 +342,7 @@ def run_tool_loop(
     intent = requested_intent
 
     # 1. Action arbiter, with the action variables the character's state gives
-    base_vars = derive_action_variables(state, trust=trust)
+    base_vars = derive_action_variables(state, trust=trust, use_energy=getattr(engine, "uses_energy", True))
     capability = executor.registry.get(intent.tool_name)
     category = capability.category if capability else ToolCategory.READ_ONLY
     action_vars = _with_character_state(
@@ -514,7 +514,7 @@ def continue_plan(
     own-activity permission table) only.
     """
     trust = person.trust if person else 0.5
-    action_vars = derive_action_variables(state, trust=trust)
+    action_vars = derive_action_variables(state, trust=trust, use_energy=getattr(engine, "uses_energy", True))
     gate = plan_step_gate(
         action_vars, trust, agency_decision, autonomy_level,
         component_id=getattr(plan, "component_id", "") or "", step_denial=step_denial,

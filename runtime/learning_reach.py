@@ -75,9 +75,9 @@ def openness(p: Personality) -> float:
 
     ``0.35 * curiosity + 0.25 * (1 - pride) + 0.20 * curiosity drive + 0.20 * (1 - caution drive)``,
     with the trait ``curious`` and the disposition ``pride`` as authored and the drives as learned.
-    Shipped presets: Sharp operator 0.4500 (the most stubborn), Steady companion (and Custom,
-    which starts from it) 0.5500, Warm mentor 0.6000, Research partner 0.7095 (the most open): a
-    spread of 0.26, so the starting weights stand.
+    Shipped presets: Sharp operator 0.4500 (the most stubborn), Sensitive realist 0.5450, Steady
+    companion (and Custom, which starts from it) 0.5500, Warm mentor 0.6000, Research partner 0.7095
+    (the most open): a spread of 0.26, so the starting weights stand.
     ``compute_influence_weight`` separately uses the curiosity drive.
     """
     curiosity_drive = unit(max(0.0, p.value("self:drives:curiosity")))
@@ -237,12 +237,15 @@ def reading_weight(intensity: float, resonance: float) -> float:
 
 
 def move_mood(engine: EmotionalEngine, tone: dict, resonance: float) -> dict:
-    """Move the character's one mood by what it read, through the emotional engine, and say how."""
+    """Move the character's one mood by what it read, through the emotional engine, and say how.
+
+    The weight says nothing about the character's calm, so its own swing (``gain``) applies here.
+    """
     weight = reading_weight(tone["intensity"], resonance)
     with engine.lock:
-        before = engine.snapshot()
-        engine.apply_contagion(tone["arousal"], tone["valence"], weight)
-        after = engine.snapshot()
+        before = engine.mood()
+        engine.apply_contagion(tone["arousal"], tone["valence"], weight, gain=True)
+        after = engine.mood()
     return {"status": "moved", "tone": dict(tone), "resonance": unit(resonance),
             "weight": weight, "base": READING_MOOD_BASE, "scale": READING_MOOD_SCALE,
             "before": before, "after": after}

@@ -45,6 +45,8 @@ The promise price is the price of dropping the plan at the reported wake.
 | Research partner | Stranger | Studied | 1 | 0.4910 |
 | Warm mentor | Close person | Studied | 1 | 0.6289 |
 | Warm mentor | Stranger | Studied | 1 | 0.4708 |
+| Sensitive realist | Close person | Studied | 1 | 0.6000 |
+| Sensitive realist | Stranger | Studied | 1 | 0.4491 |
 | Custom | Close person | Studied | 1 | 0.6480 |
 | Custom | Stranger | Studied | 1 | 0.4850 |
 

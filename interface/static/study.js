@@ -1,7 +1,7 @@
 // Study page of the Settings workspace: the owner's view of what went on inside, turn by turn.
 // Record text is user and model text, so everything is written with textContent.
 import { readJsonResponse } from "/assets/lib/http.js";
-import { learningCycle, lookBack } from "/assets/learning-cycle.js";
+import { STANDING, learningCycle, lookBack, moodProfileChange } from "/assets/learning-cycle.js";
 
 const PAGE_SIZE = 40;
 const state = { entries: [], total: 0, selected: "", loaded: false, nextCursor: null };
@@ -455,6 +455,33 @@ function opennessPartsBlock(entry, decision, counter) {
   return block("How open it chose to be", ...children);
 }
 
+// What this moment did to its mood, beside where that mood rests, how far it swings and how fast it returns.
+function moodBlock(mood) {
+  const shown = { before: mood.valence_before, after: mood.valence_after, "rests at": mood.home,
+    swing: "\u00d7" + mood.gain.toFixed(2), "halfway back in": mood.half_life_hours.toFixed(1) + " h" };
+  return block("Mood", pairs(shown, Object.keys(shown)));
+}
+
+function standingBlock(standing) {
+  const shown = Object.fromEntries(Object.entries({ ...STANDING, scrutiny: "scrutiny" })
+    .map(([key, name]) => [name, standing[key]]));
+  return block("How things stood with them", pairs(shown, Object.keys(shown)));
+}
+
+// The people it knew at a wake, and how things stood with each.
+function peopleBlock(people) {
+  const table = el("table", "study-table");
+  for (const person of people) {
+    const standing = Object.entries(STANDING).filter(([key]) => typeof person[key] === "number")
+      .map(([key, name]) => name + " " + number(person[key]));
+    const row = el("tr");
+    row.append(el("th", "", person.name || person.key),
+      el("td", "", [...standing, "unanswered " + (person.unanswered ?? "-")].join(" \u00b7 ")));
+    table.append(row);
+  }
+  return block("The people it knew", table);
+}
+
 // What development did with each item a digest proposed: which record it said it was, and what became of it.
 function developmentBlock(development) {
   const parts = [];
@@ -478,6 +505,7 @@ function developmentBlock(development) {
     }
     parts.push(table);
   }
+  if (development.mood_profile) parts.push(el("div", "study-text", moodProfileChange(development.mood_profile)));
   if (development.description) {
     parts.push(el("div", "study-text", "Its own description: " + development.description.status
       + (development.description.reason ? " (" + String(development.description.reason).replaceAll("_", " ") + ")" : "")));
@@ -638,6 +666,9 @@ function renderDetail(entry) {
   const known = decision.state && Array.isArray(decision.state.acquaintance) ? Object.fromEntries(decision.state.acquaintance) : null;
   if (known && Object.keys(known).length) inside.append(block("How well it knows them", pairs(known, Object.keys(known))));
   if (decision.stance) inside.append(block("Stance", pairs(decision.stance, Object.keys(decision.stance))));
+  if (record.mood) inside.append(moodBlock(record.mood));
+  if (record.relationship_state) inside.append(standingBlock(record.relationship_state));
+  if (Array.isArray(record.people) && record.people.length) inside.append(peopleBlock(record.people));
 
   if (counter && counter.available) {
     const lines = [counter.noise_changed_outcome

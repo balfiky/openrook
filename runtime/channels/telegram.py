@@ -17,6 +17,9 @@ from runtime.debug.explain import explain_turn
 from runtime.debug.mental_state import (
     bar as _bar,
     health_label as _mental_health_label,
+    modulator_names,
+    resting_valence,
+    rests_at,
     stability_score as _mental_stability_score,
 )
 from runtime.debug.persona_view import build_persona_view
@@ -438,12 +441,9 @@ class TelegramChannel:
             await self._client.send_message(chat_id, "No active session.")
             return
 
-        snap = session.pipeline.engine.snapshot()
-        label = session.pipeline.engine.to_emotion_label()
-        lines = [f"Emotion: {label}"]
-        for mod, val in snap.items():
-            bar = "█" * int(val * 10) + "░" * (10 - int(val * 10))
-            lines.append(f"  {mod:11s} {bar} {val:.2f}")
+        engine = session.pipeline.engine
+        lines = [f"Emotion: {engine.to_emotion_label()}"]
+        lines += _mood_lines(engine.mood(), resting_valence(engine=engine))
         await self._client.send_message(chat_id, "\n".join(lines))
 
     async def _cmd_mental(self, user_id: str, chat_id: int) -> None:
@@ -452,24 +452,16 @@ class TelegramChannel:
             user_id,
             str(chat_id),
         )
-        snap = session.pipeline.engine.snapshot()
-        label = session.pipeline.engine.to_emotion_label()
-        active_loops = session.pipeline.engine.active_unresolved()
-        stability = _mental_stability_score(snap)
+        engine = session.pipeline.engine
+        snap, home = engine.mood(), resting_valence(engine=engine)
+        label = engine.to_emotion_label()
+        active_loops = engine.active_unresolved()
+        stability = _mental_stability_score(snap, home=home)
         lines = [
             f"Mental state: {label}",
             f"Mental health: {_mental_health_label(stability)} ({stability}/100)",
         ]
-        for mod in (
-            "arousal",
-            "valence",
-            "certainty",
-            "bonding",
-            "energy",
-            "resolution",
-        ):
-            val = snap.get(mod, 0.0)
-            lines.append(f"  {mod:11s} {_bar(val)} {val:.2f}")
+        lines += _mood_lines(snap, home)
         lines.append(f"Open loops: {len(active_loops)}")
 
         last_debug = session.last_debug
@@ -556,9 +548,12 @@ class TelegramChannel:
             return
 
         last_debug = session.last_debug
+        engine = session.pipeline.engine
+        home = resting_valence(engine=engine)
         lines = [
             f"Debug session: {session_key}",
-            f"Emotion: {session.pipeline.engine.to_emotion_label()}",
+            f"Emotion: {engine.to_emotion_label()}",
+            *([] if home is None else [f"Valence: {engine.mood()['valence']:.2f}{rests_at(home)}"]),
             f"Last turn: {'yes' if last_debug else 'none'}",
         ]
         if last_debug is not None:
@@ -579,8 +574,10 @@ class TelegramChannel:
             return
 
         last_debug = session.last_debug
-        snap = session.pipeline.engine.snapshot()
-        label = session.pipeline.engine.to_emotion_label()
+        engine = session.pipeline.engine
+        snap = engine.mood()
+        places = {"valence": rests_at(resting_valence(engine=engine))}
+        label = engine.to_emotion_label()
         strategy = getattr(last_debug, "response_strategy", "") if last_debug else ""
         open_loop_count = 0
         if last_debug is not None:
@@ -595,8 +592,8 @@ class TelegramChannel:
             lines.append(f"strategy: {strategy}")
         lines.append(
             " · ".join(
-                f"{mod} {snap.get(mod, 0.0):.2f}"
-                for mod in ("arousal", "valence", "bonding", "energy", "resolution")
+                f"{mod} {snap[mod]:.2f}{places.get(mod, '')}"
+                for mod in modulator_names("energy" in snap) if mod != "certainty"
             )
         )
         lines.append(f"open loops: {open_loop_count}")
@@ -754,6 +751,12 @@ _OWNER_COMMANDS = frozenset({"/debug", "/state", "/why", "/status", "/mental", "
                              "/loops", "/repair", "/new", "/reset"})
 
 
+def _mood_lines(mood: dict[str, float], home: float | None) -> list[str]:
+    """The mood as bars, with where it rests after the valence."""
+    return [f"  {name:11s} {_bar(mood[name])} {mood[name]:.2f}" + (rests_at(home) if name == "valence" else "")
+            for name in modulator_names("energy" in mood)]
+
+
 def _telegram_help_text(*, include_owner: bool = False) -> str:
     lines = [
         "Commands:",
@@ -811,11 +814,11 @@ def _format_persona_emotions(view: dict) -> str:
         f"confidence: {float(emotions.get('confidence') or 0.0):.2f}",
         "drivers: " + (", ".join(emotions.get("drivers") or []) or "balanced state"),
     ]
-    for name in ("arousal", "valence", "certainty", "bonding", "energy", "resolution"):
+    for name in modulator_names("energy" in mods):
         item = mods.get(name, {}) or {}
         lines.append(
             f"{name}: {float(item.get('value') or 0.0):.2f}"
-            f" ({item.get('level') or 'medium'})"
+            f" ({item.get('level') or 'medium'})" + rests_at(item.get("rests_at"))
         )
     return "\n".join(lines)
 

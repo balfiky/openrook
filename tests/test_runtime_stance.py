@@ -23,7 +23,7 @@ def test_default_seed_and_setup_agree_and_remain_owner_customizable():
 
 
 def test_all_presets_publish_valid_owner_editable_canonical_dispositions():
-    for name in ("steady", "operator", "researcher", "mentor"):
+    for name in ("steady", "operator", "researcher", "mentor", "melancholic"):
         preset = _identity_preset(name)
         soul = SoulConfig(**preset)
         assert set(soul.dispositions) == {"pride", "patience", "forgiveness", "assertiveness"}

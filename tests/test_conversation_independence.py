@@ -11,6 +11,7 @@ from core.appraisal import appraise_message_llm
 from core.dignity import review_response
 from core.dual_process.generator import build_system_prompt
 from core.pipeline_features import PipelineFeatures
+from core.policy_versions import POLICY_VERSION, TALK_POLICY_VERSION
 from core.self_intent import conversation_proposals, conversation_sources, ground_conversation_allocation
 from core.types import DetectedEmotion, PipelineContext
 from core.willingness import (
@@ -44,27 +45,37 @@ def retained(soul, strength=0.8):
     return state
 
 
-def choose(state, components=(), *, context=None, energy=1, estimates=(), agenda=True):
+# Before willingness-1.14 the character had an energy that ran out, and a rest for when it did.
+WITH_ENERGY = TALK_POLICY_VERSION
+
+
+def choose(state, components=(), *, context=None, energy=1, valence=0.5, estimates=(), agenda=True, policy=POLICY_VERSION):
     personality = Personality.from_self(state)
-    proposals = conversation_proposals(state, context or {}, components, energy, estimates) if agenda else ()
-    resources, components = ground_conversation_allocation(personality, DecisionState(energy=energy), context or {}, components, proposals)
+    proposals = conversation_proposals(state, context or {}, components, energy, estimates, valence=valence,
+                                       policy_version=policy) if agenda else ()
+    resources, components = ground_conversation_allocation(personality, DecisionState(energy=energy, valence=valence),
+                                                           context or {}, components, proposals, policy_version=policy)
     # The message is read as reaching for more (full affiliation), so taking the floor with a subject of
     # its own costs nothing here; what that costs otherwise is covered in tests/test_whole_personality.py.
     return decide(personality, resources, RelationshipDynamics(), Perception(affiliation=1.0), components,
-                  proposals=proposals, noise=0, character_seed=0, relationship_id="alice", turn_id="1")
+                  proposals=proposals, noise=0, character_seed=0, relationship_id="alice", turn_id="1", policy_version=policy)
 
 
-def test_proposals_cover_grounded_alternatives_without_granting_external_work(soul):
+@pytest.mark.parametrize(("policy", "spent", "ground", "beside"), [
+    (POLICY_VERSION, {"valence": 0.25}, "state:mood", set()),
+    (WITH_ENERGY, {"energy": 0.5}, "resource:energy", {"rest"}),
+])
+def test_proposals_cover_grounded_alternatives_without_granting_external_work(soul, policy, spent, ground, beside):
     state = retained(soul)
     request = RequestComponent("c0", "Write congratulatory slogans", effort=0.8,
                                evidence_refs=("self:preferences:empty flattery",))
     estimates = [dict(kind=kind, source_refs=[ref], reason="Allocate attention to this retained concern.", instead_of=["c0"])
                  for kind, ref in (("disagree", "self:opinions:scale"), ("defer", "self:interests:maps"),
-                                   ("redirect", "self:interests:maps"), ("close", "resource:energy"))]
-    proposals = conversation_proposals(state, {}, (request,), 0.5, estimates)
-    assert {p.kind for p in proposals} == {"pursue", "share", "disagree", "decline", "defer", "redirect", "close", "rest"}
-    assert all(p.evidence_refs and p.character_value > 0 for p in proposals)
-    result = choose(state, (request,), energy=0.5, estimates=estimates)
+                                   ("redirect", "self:interests:maps"), ("close", ground))]
+    result = choose(state, (request,), estimates=estimates, policy=policy, **spent)
+    assert {p.kind for p in result.proposals} == {"pursue", "share", "disagree", "decline", "defer", "redirect", "close"} | beside
+    assert all(p.evidence_refs and p.character_value > 0 for p in result.proposals)
+    assert next(p for p in result.proposals if p.kind == "close").evidence_refs == (ground,)
     assert result.selected_intention and not result.permits(result.selected_intention.id)
     assert result.components[0].component == replace(request, character_cost=1.0)
     explained = sum(v for _, v in result.relational_contributions) + sum(v for _, v in result.intention_contributions)
@@ -139,12 +150,16 @@ def test_resource_allocation_allows_interruption_rest_and_no_initiative(soul):
     result = choose(state, (urgent,))
     assert result.permits("c0") and result.selected_intention is None
     assert choose(state).selected_intention is not None
-    exhausted = choose(state, energy=0)
+    exhausted = choose(state, energy=0, policy=WITH_ENERGY)
     assert exhausted.selected_intention.kind == "rest" and exhausted.chosen_silence
+    # Since willingness-1.14 there is nothing to run out of: the same number changes nothing.
+    assert choose(state, energy=0).to_dict() == choose(state).to_dict()
     empty = choose(birth_state(SoulConfig()))
     assert empty.selected_intention is None and not empty.proposals
-    slightly_tired = choose(birth_state(soul), energy=0.99)
+    slightly_tired = choose(birth_state(soul), energy=0.99, policy=WITH_ENERGY)
     assert slightly_tired.selected_intention is None and not slightly_tired.chosen_silence
+    slightly_low = choose(birth_state(soul), valence=0.45)
+    assert slightly_low.selected_intention is None and not slightly_low.chosen_silence
     weak = choose(retained(soul, 0.001))
     assert weak.selected_intention is None
     ablated = choose(state, agenda=False)
@@ -154,8 +169,10 @@ def test_resource_allocation_allows_interruption_rest_and_no_initiative(soul):
 def test_infeasible_pursuits_cannot_crowd_rest_out_of_the_proposal_bound(soul):
     state = retained(soul)
     state["interests"] = {str(i): {"weight": 1, "questions": [f"Unfinished survey question {i}?"]} for i in range(30)}
-    result = choose(state, energy=0.01)
+    result = choose(state, energy=0.01, policy=WITH_ENERGY)
     assert result.selected_intention.kind == "rest" and result.chosen_silence
+    # Since willingness-1.14 a pursuit is priced, never ruled out by how much is left.
+    assert choose(state, energy=0.01, valence=0.0).selected_intention.kind == "pursue"
 
 
 def test_contextual_self_intent_is_proposed_in_shared_appraisal_then_chosen(soul):

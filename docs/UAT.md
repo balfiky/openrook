@@ -99,9 +99,9 @@ Specific high-value scenarios:
   Diagnostics, Export Config, Backup create/list, all five Refresh buttons);
   file uploads via `#skillUpload` and `#lifeUploadFile`; token dialog
   auto-opens on 401 and Save Token persists; identity panel Save+Reload;
-  destructive buttons present with `danger` class; chat-shell session buttons
-  (Why this response, End Session, Rest); dismissible explanations attached to
-  their replies without adding conversation messages; End Session keeps a
+  destructive buttons present with `danger` class; **Why this response?** in the
+  chat and End session in Settings > Testing; dismissible explanations attached to
+  their replies without adding conversation messages; End session keeps a
   visible divider and reload restores the active conversation;
   open-wizard relaunches setup;
   `/admin`, `/persona`, `/dashboard` legacy redirects.

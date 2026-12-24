@@ -17,7 +17,7 @@ from core.conversation_marks import OWN_MESSAGE, UNANSWERED
 from core.dual_process.generator import ResponseGenerator
 from core.memory.relationship import NullRelationshipMemory, RelationshipMemory
 from core.memory.study_log import _flags
-from core.policy_versions import PolicyFeature, has_policy_feature
+from core.policy_versions import TALK_POLICY_VERSION, PolicyFeature, has_policy_feature, versions_with_feature
 from core.review import _PROMPT_HEAD, _PROMPT_HEAD_RESEARCH, review_evidence
 from core.self_intent import (
     ASKED_BEFORE,
@@ -73,17 +73,19 @@ def subject(*, fits=(), kind="pursue", ref="self:interests:night_walks") -> Self
 # ---------------------------------------------------------------------------
 
 
-def test_the_policy_moves_to_1_13_and_stored_1_12_decisions_replay_field_for_field():
-    assert POLICY_VERSION == "willingness-1.13"
+def test_talk_came_with_1_13_and_stored_1_12_and_1_13_decisions_replay_field_for_field():
+    assert versions_with_feature(PolicyFeature.TALK)[0] == "willingness-1.13"
     assert has_policy_feature(POLICY_VERSION, PolicyFeature.TALK)
     assert not has_policy_feature(EARLIER, PolicyFeature.TALK)
-    records = json.loads((ROOT / "tests/fixtures/decisions_willingness_1_12.json").read_text(encoding="utf-8"))
-    assert records
-    for stored in records:
-        assert stored["policy_version"] == EARLIER
-        replayed = decide_from_record(stored)
-        assert replayed.to_dict() == stored
-        assert counterfactual(replayed)["replay_matches"] is True
+    for version in (EARLIER, "willingness-1.13"):
+        name = f"decisions_{version.replace('-', '_').replace('.', '_')}.json"
+        records = json.loads((ROOT / "tests/fixtures" / name).read_text(encoding="utf-8"))
+        assert records
+        for stored in records:
+            assert stored["policy_version"] == version
+            replayed = decide_from_record(stored)
+            assert replayed.to_dict() == stored
+            assert counterfactual(replayed)["replay_matches"] is True
 
 
 def test_interest_in_the_person_does_not_exist_before_1_13_or_in_a_wake():
@@ -195,7 +197,9 @@ def test_interest_is_worth_what_is_still_unknown_of_the_person():
     asked = interest_proposal((talk(),), 0.0, 1.0, asked=1)
     assert stranger.kind == TAKE_INTEREST and stranger.follows_up == ("c0",)
     assert stranger.character_value == 1.0 > asked.character_value == ASKED_BEFORE > known.character_value
-    assert interest_proposal((talk(),), 0.0, 0.05) is None                       # too tired to ask
+    # Too tired to ask: before willingness-1.14 only.
+    assert interest_proposal((talk(),), 0.0, 0.05, policy_version="willingness-1.13") is None
+    assert interest_proposal((talk(),), 0.0, 0.05) == stranger
     assert interest_proposal((talk(kind="task"),), 0.0, 1.0) is None             # nothing of theirs to follow up
 
 
@@ -505,20 +509,22 @@ def test_the_console_runtime_starts_its_life_only_once_setup_is_finished(tmp_pat
 # ---------------------------------------------------------------------------
 
 
+THE_ROUNDS = {"souls": (str(ROOT / SOUL),), "policy": TALK_POLICY_VERSION}   # what the document was made with
+
+
 @pytest.fixture(scope="module")
 def simulated():
-    rows = talk_sim.simulate((str(ROOT / SOUL),))
-    return rows, talk_sim.earlier((str(ROOT / SOUL),))
+    return talk_sim.simulate(**THE_ROUNDS), talk_sim.earlier(**THE_ROUNDS)
 
 
 def test_the_round_document_holds_the_table_the_simulation_prints(simulated):
     doc = (ROOT / "docs/development/round-h4-talk.md").read_text(encoding="utf-8")
-    assert talk_sim.table(*simulated) in doc
+    assert talk_sim.table(*simulated, TALK_POLICY_VERSION) in doc
 
 
 def test_the_round_document_says_how_often_interest_comes_again_as_the_simulation_finds():
-    low, high = talk_sim.repeated((str(ROOT / SOUL),))
-    first = talk_sim.repeated((str(ROOT / SOUL),), asked=0)
+    low, high = talk_sim.repeated(**THE_ROUNDS)
+    first = talk_sim.repeated(**THE_ROUNDS, asked=0)
     assert 0.0 < low < high < first[0] <= first[1]       # it fades, and following up what they said does not
     doc = " ".join((ROOT / "docs/development/round-h4-talk.md").read_text(encoding="utf-8").split())
     assert f"six times in a conversation, it still does so in {talk_sim._percent(low)} to {talk_sim._percent(high)}" in doc

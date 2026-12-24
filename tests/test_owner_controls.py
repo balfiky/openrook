@@ -390,12 +390,10 @@ def test_chat_responses_carry_no_mood_for_a_non_owner(served):
     for payload in (web, v1, client.get("/v1/health").json()):
         text = json.dumps(payload).lower()
         assert not any(word in text for word in ("energy", "emotion", "valence", "arousal", "modulator", "mood"))
-    # Rest changes modelled mood and energy, so a chat token cannot use it.
-    assert client.post("/rest", json={"hours": 1}, headers=headers).status_code == 401
-    assert client.post("/v1/sessions/rest", json={"hours": 1}, headers=headers).status_code == 401
-    # The owner sees it in the Testing area's routes.
+    # The owner sees it in the Testing area's routes: the mood, beside where it rests.
     owner = client.get("/v1/sessions", headers={"Authorization": "Bearer owner-token"}).json()
-    assert "emotion_label" in owner["sessions"][0] and "energy" in owner["sessions"][0]
+    for session in owner["sessions"]:
+        assert {"emotion_label", "valence", "mood_profile"} <= set(session) and "energy" not in session
 
 
 def test_the_chat_page_no_longer_has_the_owner_buttons_or_a_mood_indicator():
@@ -415,10 +413,10 @@ def test_settings_has_the_character_and_testing_sections_and_no_editable_persona
     page = (STATIC / "admin.html").read_text(encoding="utf-8")
     admin = (STATIC / "admin.js").read_text(encoding="utf-8")
     for needle in ('id="characterPanel"', 'id="newCharacterBtn"', 'id="archiveList"', 'data-page="testing"',
-                   'id="page-testing"', 'id="testingRestBtn"', 'id="testingEndBtn"', 'id="testingResetBtn"',
+                   'id="page-testing"', 'id="testingEndBtn"', 'id="testingResetBtn"',
                    'id="testingWipeBtn"', "/admin/assets/character.js", "/admin/assets/testing.js"):
         assert needle in page, needle
-    for needle in ('id="identityForm"', 'id="saveSoulBtn"', 'id="reloadSoulBtn"'):
+    for needle in ('id="identityForm"', 'id="saveSoulBtn"', 'id="reloadSoulBtn"', "testingRestBtn"):
         assert needle not in page, needle
     assert "saveSoul" not in admin and "renderIdentityForm" not in admin
     for name in ("owner-tools.js", "character.js", "testing.js", "character.css"):

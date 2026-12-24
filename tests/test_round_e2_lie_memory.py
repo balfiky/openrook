@@ -63,6 +63,7 @@ from core.lie_memory import (
     match_lies_for_turn,
 )
 from core.memory.relationship import RelationshipMemory
+from core.policy_versions import PolicyFeature, has_policy_feature
 from core.review import (
     REVIEW_SYS_PROMPT,
     concealed_state_projection,
@@ -1234,7 +1235,7 @@ def test_willingness_1_8_keeping_up_lie_cheaper_than_starting_one():
     """With a standing lie, keeping up (mislead) is strictly cheaper than starting
     fresh, and is chosen in a state where starting fresh chooses open.
     """
-    assert POLICY_VERSION == "willingness-1.13"
+    assert has_policy_feature(POLICY_VERSION, PolicyFeature.STANDING_LIES)
     assert standing_lie_freshness(0.0) == pytest.approx(1.0)
     assert standing_lie_freshness(STANDING_LIE_DECAY_HOURS) == pytest.approx(0.5 + 0.5 * (2.718281828459045 ** -1), rel=1e-4)
     assert standing_lie_freshness(1e6) == pytest.approx(0.5, abs=1e-6)

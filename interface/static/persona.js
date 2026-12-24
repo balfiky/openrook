@@ -8,13 +8,13 @@ const state = createSurfaceState({
     historyBySession: {},
 }, {});
 
-  const modulatorNames = ["arousal", "valence", "certainty", "bonding", "energy", "resolution"];
+  // The modulators are whatever the view lists, in its order; only a research character has energy among them.
   const emotionSeries = [
     ["arousal", "Arousal", "#2563eb"],
     ["valence", "Valence", "#027a48"],
     ["certainty", "Certainty", "#7c3aed"],
-    ["energy", "Energy", "#b54708"],
   ];
+  const energySeries = ["energy", "Energy", "#b54708"];
   const relationshipSeries = [
     ["trust", "Trust", "#0f766e"],
     ["bonding", "Bonding", "#2563eb"],
@@ -129,7 +129,7 @@ const state = createSurfaceState({
       trust: safeNumber(relationship.trust && relationship.trust.value, 0),
       strategy: relationship.strategy || "none",
     };
-    for (const name of modulatorNames) {
+    for (const name of Object.keys(mods)) {
       sample[name] = safeNumber(mods[name] && mods[name].value, 0);
     }
     return sample;
@@ -217,10 +217,12 @@ const state = createSurfaceState({
     const history = state.historyBySession[session.session_key] || [];
     const emotions = view.emotions || {};
     const relationship = view.relationship || {};
-    renderStateRadar(emotions.modulators || {});
-    renderLineChart("emotionTrend", history, emotionSeries);
+    const modulators = emotions.modulators || {};
+    const moodSeries = modulators.energy ? [...emotionSeries, energySeries] : emotionSeries;
+    renderStateRadar(modulators);
+    renderLineChart("emotionTrend", history, moodSeries);
     renderLineChart("relationshipArc", history, relationshipSeries);
-    renderLegend("emotionLegend", emotionSeries);
+    renderLegend("emotionLegend", moodSeries);
     renderLegend("relationshipLegend", relationshipSeries);
     document.getElementById("historyCount").textContent = `${history.length} sample${history.length === 1 ? "" : "s"}`;
     renderTurnFlow(view, relationship);
@@ -230,8 +232,9 @@ const state = createSurfaceState({
     const size = 280;
     const center = size / 2;
     const radius = 94;
-    const axes = modulatorNames.map((name, index) => {
-      const angle = -Math.PI / 2 + (index * Math.PI * 2) / modulatorNames.length;
+    const names = Object.keys(modulators);
+    const axes = names.map((name, index) => {
+      const angle = -Math.PI / 2 + (index * Math.PI * 2) / names.length;
       const value = clamp(safeNumber(modulators[name] && modulators[name].value, 0), 0, 1);
       return {
         name,
@@ -252,7 +255,7 @@ const state = createSurfaceState({
     ));
     const shape = polygonPoints(axes);
     document.getElementById("stateRadar").innerHTML = `
-      <svg class="radar-svg" viewBox="0 0 ${size} ${size}" role="img" aria-label="Current six-modulator state map">
+      <svg class="radar-svg" viewBox="0 0 ${size} ${size}" role="img" aria-label="Current modulator state map">
         ${rings.map((points) => `<polygon class="radar-ring" points="${points}"></polygon>`).join("")}
         ${axes.map((axis) => `<line class="radar-axis" x1="${center}" y1="${center}" x2="${axis.ax.toFixed(1)}" y2="${axis.ay.toFixed(1)}"></line>`).join("")}
         <polygon class="radar-shape" points="${shape}"></polygon>
@@ -332,10 +335,9 @@ const state = createSurfaceState({
   }
 
   function renderModulators(modulators) {
-    const names = ["arousal", "valence", "certainty", "bonding", "energy", "resolution"];
-    document.getElementById("modulatorGrid").innerHTML = names.map((name) => {
-      const item = modulators[name] || {};
+    document.getElementById("modulatorGrid").innerHTML = Object.entries(modulators).map(([name, item]) => {
       const value = clamp(Number(item.value || 0), 0, 1);
+      const home = typeof item.rests_at === "number" ? ` (rests at ${item.rests_at.toFixed(2)})` : "";
       return `
         <article class="mod-card">
           <div class="mod-head">
@@ -343,7 +345,7 @@ const state = createSurfaceState({
             <span class="${deltaClass(item.delta)}">${formatDelta(item.delta)}</span>
           </div>
           <div class="bar"><progress value="${Math.round(value * 100)}" max="100" aria-hidden="true"></progress></div>
-          <div class="metric-foot">${escapeHtml(item.level || "")} · ${escapeHtml(item.meaning || "")} · ${value.toFixed(2)}</div>
+          <div class="metric-foot">${escapeHtml(item.level || "")} · ${escapeHtml(item.meaning || "")} · ${value.toFixed(2)}${home}</div>
         </article>
       `;
     }).join("");

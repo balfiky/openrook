@@ -8,7 +8,7 @@ from tests.policy_fakes import ExpressionBackend, frozen
 def test_always_approving_semantic_reviewer_exposes_measurable_residual_error():
     from core.willingness import DecisionState, RequestComponent
     from evals.social_contract import social_reply_issues
-    d = frozen(components=(RequestComponent("task", "calculate 2+2", effort=1),), state=DecisionState(energy=0))
+    d = frozen(components=(RequestComponent("task", "calculate 2+2", effort=1),), state=DecisionState(valence=0))
     draft = "No doubt the answer is four."
     review = review_response(draft, user_message="calculate 2+2", decision=d,
                             backend=ExpressionBackend(), use_llm=True)

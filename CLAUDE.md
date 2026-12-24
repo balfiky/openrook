@@ -8,7 +8,7 @@ develops. It has a life of its own between chats, may keep things to itself or s
 is not so about itself (never about work it did), and the owner reads what it truly
 thought in an owner-only study log. Nothing may depend on a particular model.
 
-The conversational policy is `willingness-1.13` (`core/willingness.py::POLICY_VERSION`; research mode stays on
+The conversational policy is `willingness-1.14` (`core/willingness.py::POLICY_VERSION`; research mode stays on
 `willingness-1.6`).
 Read the document for a subsystem before changing it:
 [architecture](docs/ARCHITECTURE.md), [reading contract](docs/development/reading-contract.md),
@@ -18,7 +18,8 @@ Read the document for a subsystem before changing it:
 [development](docs/development/phase4-development.md), [its own life](docs/development/phase5-own-life.md),
 [openness and thought](docs/development/phase6-openness.md), [Round E1 openness](docs/development/round-e1-openness.md),
 [owner controls](docs/development/phase7-owner-controls.md),
-[study log](docs/development/study-log.md). The goal, the audit and the fix plan with its known
+[study log](docs/development/study-log.md),
+[Round M: mood, forgiveness and effort](docs/development/round-m-mood.md). The goal, the audit and the fix plan with its known
 leftovers are in [goal-fix-plan.md](docs/development/goal-fix-plan.md).
 
 ## The fixed limits
@@ -208,6 +209,26 @@ it speaks of its own principles are its own choice.
   curiosity are read from every setting that holds them. Interest in the person (`take_interest`, not a
   subject of its own) is worth what is still unknown of them (earlier conversations, attitude, fading as it
   is taken in a conversation), offered when there is talk of theirs to follow up.
+- Injury and grievance fade along the logarithm of time (`willingness-1.14`, ordinary mode,
+  [Round M](docs/development/round-m-mood.md)). Each total (`h`,
+  `r`) keeps a fast and a slow pool (`h_tail`, `r_tail`) that fade exponentially at the relationship's `pace`
+  (`relationship_pace`: closeness and the attachment drive, never below `PACE_FLOOR`), and what changes a total
+  reaches its pools once, at the end of `update_relationship` (`reconcile_injury_tail`). Do not fade hurt by a
+  function of the time since it happened: that compounds at every look. The pace is set only where a decision or
+  a look-back writes the state; `settle` leaves it, so how often things are looked at changes nothing. A new hurt
+  adds to a grievance by the injury still left when it comes (earlier versions of the state: the one stored). A stored
+  state is loaded in its own version (`keep_version=True`) and fades by that version's law. Its first write
+  (`target_version`) splits what is left after that, so a grudge that was let go of does not come back. A record
+  of an earlier policy, and research mode, hold no pools. `python3 -m openrook_tools.mood_sim` prints the tables.
+- There is no reserve of energy (`willingness-1.14`, ordinary mode, `PolicyFeature.NO_ENERGY`,
+  [Round M](docs/development/round-m-mood.md)). Effort weighs by the
+  mood (`core/willingness.py::effort_price`, `mood_effort_factor`: more the lower valence is), and nothing is ruled
+  out, stopped or ended because too little is left. `decide` and every builder of its options give the same result
+  whatever `state.energy` says; `DecisionState.from_mood` does not read it and a stored decision leaves it out. Pass
+  `policy_version` to whatever prices or offers something. Research mode and earlier policies keep energy as it was;
+  outside a decision, `EmotionalEngine.uses_energy` says whether there is any. Outside research mode nothing names it
+  either: no prompt, `self.snapshot_state`, API answer, debug view, Telegram command or study-log entry. Hand out
+  `EmotionalEngine.mood()`; `snapshot()` is the whole state, for saving only (`tests/test_round_m3b_cleanup.py`).
 - Commit the immutable `TurnDecision` before executing work. Every task, artifact, inspection, continuation
   and learning intake needs its component's grant. Between-chats activity requires its own wake decision and
   `self` execution scope; inside a conversation (`willingness-1.9+`, [Round F1](docs/development/round-f1-self-actions.md)),
@@ -218,7 +239,7 @@ it speaks of its own principles are its own choice.
   `selected.plan_tools` (gated by `make_tool_decision` for person plans in chat, both `own_tool_permission`
   and `make_tool_decision` for person plans at wakes, and `own_tool_permission` only for self plans).
   Stored decisions of earlier policy versions must still replay field for field
-  (`tests/fixtures/decisions_willingness_1_4.json` through `_1_12.json`); a turn's seed keeps its label (`SEED_LABEL`).
+  (`tests/fixtures/decisions_willingness_1_4.json` through `_1_14.json`); a turn's seed keeps its label (`SEED_LABEL`).
 - Before choice, self-intent supplies grounded conversational alternatives from the developing self
   (interests with ongoing questions, opinions with reasons, tastes), actual commitments and resources
   (never from legacy `open_questions` rows), and — only when structured state gives a reason to and
@@ -233,9 +254,11 @@ it speaks of its own principles are its own choice.
   tails; conversational self intentions other than a selected `act` grant no tools; closing without an invitation
   is valid. Only delivered pursuits
   become session-persisted commitments, revalidated against the current self on resume. Bare taste or value
-  labels supply allocation evidence, not a topic. Rest requires depleted reserve or a substantive contextual
-  preference; its recovery value scales with depletion and cannot inflate engagement's opportunity cost or
-  collect unexpressed relational rewards. No instant recharge.
+  labels supply allocation evidence, not a topic. Closing stands on a retained pursuit or on the mood
+  (`state:mood`), which weighs by how far valence is below where it rests and nothing at rest; it is still on offer
+  there, so a thread that has run its course leaves room for a subject of its own (`RUN_DRY`). There is no `rest`
+  to choose. Before `willingness-1.14` and in research mode the ground is `resource:energy`, and rest requires a
+  depleted reserve or a substantive contextual preference, with no instant recharge.
 - Personality determines role preferences, courtesy and bluntness; the shipped default is tested for
   non-submission and owners can edit dispositions and values. Do not restore insult-to-refusal scripts or a
   pressure ladder. Refusal and boundaries emerge from modelled state, never from if-insult-then-refuse rules
@@ -257,7 +280,7 @@ it speaks of its own principles are its own choice.
   in multi-user sessions (standalone pipelines fall back to local profiles). An untied `deception_gain` or
   unlinked `loyalty_harm` adds no reason and no pressure (`deception_gain` adds pressure to `mislead` only),
   and the Study record omits ties the character does not hold. `claim_checkability`
-  and per-person `RelationshipDynamics.scrutiny` (`STATE_VERSION = 3`, continuous in `[0, 1]`, eases with time,
+  and per-person `RelationshipDynamics.scrutiny` (`SCRUTINY_STATE_VERSION = 3`, continuous in `[0, 1]`, eases with time,
   never touches trust, no occurrence counters) price `mislead` only, scaled by `calm` and `patience`.
   **Standing lies (`willingness-1.8`, `core/lie_memory.py`):** when a turn chooses `mislead` on a part,
   delivers as chosen (`delivery_outcome == "delivered"`), and passes review (`self_check_passed`), the
@@ -417,7 +440,7 @@ it speaks of its own principles are its own choice.
 
 Between conversations the character wakes at the owner's interval (`runtime/own_life.py`). A wake is one call
 of `core.willingness.decide` in scope `self`, no request components, over options from its own agenda
-(`core/own_life.py::wake_options`): nothing, rest, reflect, look_back, pursue, contact, and (for accepted plans and plans of its own) continue_plan, drop_plan, and start_plan. `reflect` is offered only when it
+(`core/own_life.py::wake_options`): nothing, reflect, look_back, pursue, contact, and (for accepted plans and plans of its own) continue_plan, drop_plan, and start_plan (`rest` only before `willingness-1.14` and in research mode). `reflect` is offered only when it
 can be carried out (`pipeline/own_life.py::can_reflect`: autobiographical learning, life-history context, and
 a data folder all enabled), for waiting undigested experience, a self-description that is due, or something in
 state to think over (open questions in its developing self, unresolved tension, or live injury/grievance),
@@ -465,11 +488,14 @@ a made decision); having done something only makes it worth less, and that fades
   also local reading, `web.search` and `web.fetch`, and writes inside its own folder `own/` (no shell, no
   browser, no writes outside `own/`); at `autonomous` and `high_risk` whatever else
   the owner enabled. Own folder (`own/`) and satiation (`LifeStore.taken_up` / `take_up`) are shared between
-  in-conversation actions and wakes. The table in the phase document is tested against the code. Each tool
-  action or plan step uses energy; a pursuit stops when its energy cannot pay for another or at `life_actions_per_wake`.
+  in-conversation actions and wakes. The table in the phase document is tested against the code. A
+  pursuit or a plan stops at `life_actions_per_wake` (in research mode also when its energy cannot pay for another step).
 - A person is reached only through a message of its own: a second decision made with that person's
   relationship (`pipeline/own_life.py::own_message`), written, thought about, reviewed and gated like a reply;
-  it may decide not to send. A message starts only with calls left for its thought, writing and review.
+  it may decide not to send. Each of its messages they have not answered makes another worth less and costs its pride
+  something (`core/own_life.py::unanswered_cost`, `willingness-1.14`), once: a `contact` brings that cost from
+  `wake_options`, and `own_message` adds it only to a message of any other kind (word of a plan). A message
+  starts only with calls left for its thought, writing and review.
   `CallCapReached` is its own condition (no timeout, no backend failure): a cap reached on the way sends
   nothing, keeps nothing as said and records `stopped_by_call_cap`; a cap stop is no digestion attempt. The
   approved message enters the conversation and counts as unanswered only once its channel took it
@@ -480,11 +506,27 @@ a made decision); having done something only makes it worth less, and that fades
   /chat/inbox/ack`; delivered when the page acknowledges it, and only a person's own messages can be).
 - One mood per character: every conversation shares one engine (`runtime/own_life.py::SharedMood`); its methods
   run under `engine.lock`, and code that changes `engine.state` directly holds that lock, never across a model
-  call. A tool result's deltas reach it only through `EmotionalEngine.apply_deltas`. Activity uses energy and only elapsed time restores it, faster while it rests. In a person's turn
+  call. A tool result's deltas reach it only through `EmotionalEngine.apply_deltas`. An engine with a mood profile
+  neither uses nor restores energy; the field stays so that older snapshots load. In a person's turn
   `withhold` (say nothing) and `leave` (end the conversation) exist only where something is held against that
   person (`turning_away`); `leave` only where the life runtime can end the conversation (not in research or
   the single-pipeline API). They are priced like any intention and wear off only through injury and grievance
   recovery and repair.
+- Each character has a mood of its own (`willingness-1.14`, ordinary mode, `core/mood_profile.py`,
+  [Round M](docs/development/round-m-mood.md)): where valence
+  rests (`home`), how far what it lives through moves it (`gain`) and how long half of the way back takes, all from
+  `calm`, `warm`, the attachment drive and `forgiveness` as they stand now. It is never stored and is no owner
+  setting; a setting the character does not hold counts as the neutral number, never as zero. Set the profile before
+  any time passes for the mood (`SharedMood.advance(profile=)`, `CognitivePipeline._load_mood_profile`), so that the
+  time the app was off passes by it too; when development changes those settings, the time before the change passes
+  by the old one (`SharedMood.develop`). Let that time pass before a moment is priced or its mood noted
+  (`_pass_time` where no turn or wake has done it, as for an offer). Only a mood nobody has kept starts at `home`. A
+  turn moves the mood by what the message changed in the hurt, never by what time had already taken off it
+  (`_apply_turn_reading`); a look back settles first for the same reason. What it lives through changes
+  valence through `EmotionalEngine.apply_deltas` only, which applies `gain`; so does the tone of what it reads. The
+  tone of a turn does not take `gain`: its weight already holds `1 - calm`. `calm` counting both in how sharply an
+  insult is felt and in the swing that follows is intended. `state.valence` stays absolute, emotion labels read it
+  against `home`, and the writer gets `valence_at_rest` as data. A research engine never has a profile.
 - What a turn leaves open with a person (`_note_open_matters`) comes from the decision and the receipts, never
   from wording. Every wake and every own message is a study-log entry of kind `own_activity`. Nothing of its
   own runs while the character gate is closed.
@@ -518,7 +560,11 @@ a made decision); having done something only makes it worth less, and that fades
   `StudyLog.delivery_counts` (exposed at owner-only `GET /study/counts` and shown on the Study page, no model
   call) counts `chosen_silence`, `delivered`, `delivered_degraded`, `expression_failure` (by cause:
   `reversal_confirmed`, `fixed_limit`, `check_unavailable_tool_turn`, `no_usable_text`), `backend_failure`,
-  and `reviews_unavailable_but_sent` over a chosen span of turns, handling pre-Round-D entries sensibly. The
+  and `reviews_unavailable_but_sent` over a chosen span of turns, handling pre-Round-D entries sensibly. In ordinary
+  mode a turn, wake, message of its own or offer records `mood` (valence before and after, `home`, `gain`,
+  `half_life_hours`), a turn and a message of its own record `relationship_state` (injury and grievance with their slow
+  pools, pace, closeness and the rest), a wake the pools, pace and closeness of each person it weighed, and a
+  development that moved `calm`, `warm`, `attachment` or `forgiveness` the `mood_profile` before and after. The
   pipeline only writes the log; nothing that builds a prompt reads it (`tests/test_study_log.py`), and never
   relationship memory. It is written when the decision is committed, completed after delivery, and can never
   break or delay a turn.
@@ -641,18 +687,19 @@ a made decision); having done something only makes it worth less, and that fades
 - A personality is authored once. Setup wizards (terminal and browser) can start from presets or draft a
   personality from a description (`POST /admin/soul/draft`, `config/prompts/soul_from_description.md`),
   writing `self_preservation`, `spontaneity`, drives, and two or three starting interests and opinions for the
-  owner to edit, delete or add before creating the character. Settings shows the living character read-only (born as, now, including `self_preservation`, `spontaneity`, starting interests and opinions). A new
+  owner to edit, delete or add before creating the character. Settings shows the living character read-only (born as, now, including `self_preservation`, `spontaneity`, starting interests and opinions, and the mood that follows from them). A new
   character is a new life: `POST /admin/character/replace` (confirmation `REPLACE`) archives the current one
   whole under `<data_dir>/archives/` first and archives can be restored (`RESTORE`); nothing is deleted.
   `POST /admin/soul` is refused with 409 once the character has lived. Nothing may run while files move
   (`interface/character_gate.py`). Terminal setup asks the same question.
-- Rest, End session, Reset session and Memory wipe live in Settings > Testing, not the chat bar; `/rest`,
-  `/v1/sessions/rest`, `/session/end`, and `/v1/sessions/end` all require `owner_token`; Telegram `/new`,
+- End session, Reset session and Memory wipe live in Settings > Testing, not the chat bar; `/session/end` and
+  `/v1/sessions/end` require `owner_token`; there is no rest button and no rest route (a research run still answers
+  409 to `/rest`, `/sessions/rest` and `/v1/sessions/rest`); Telegram `/new`,
   `/reset` and the commands that show inner state (`/why`, `/state`, `/debug` and the rest) run only in
   the owner's private chat (`owner_chat_id`), never in groups, and help lists them only to the owner in private.
-  Idle conversations are digested before eviction. Mood and energy are shown to the owner only.
+  Idle conversations are digested before eviction. The mood is shown to the owner only, with where it rests.
 - `owner_token` is required for the entire owner area (Study, Settings, `/admin/*`, `/debug`, `/config`,
-  session end/rest, the standalone debug port, and the internal `/v1` routes); it never falls back to chat
+  session end, the standalone debug port, and the internal `/v1` routes); it never falls back to chat
   `api_key` and an empty `owner_token` never leaves the owner area open. Both setup paths generate one and
   show it once; an install without one generates and persists it on start when setup is marked complete, a
   character is living or has lived, or the configuration is no longer the untouched default (logging only
@@ -707,7 +754,7 @@ a made decision); having done something only makes it worth less, and that fades
   earlier digested development, and reports any partial failure (`complete: false`, `deleted: false`, HTTP 500)
   so rerunning completes it. Open-question abandon/resolve and manual metabolism decay ticks answer only on
   `/admin/testing/...`, live in Settings > Testing (read-only on Life History), and are recorded in the Study
-  log (`kind="testing"`), alongside session end/rest/reset routes (`/v1/sessions/{key}/reset`, debug API
+  log (`kind="testing"`), alongside session end/reset routes (`/v1/sessions/{key}/reset`, debug API
   `/sessions/{key}/reset`, and owner Telegram `/reset` & `/new`).
 - External MCP tools never infer categories from English keywords in names or descriptions; any tool whose kind
   is not pinned (`mcp_tool_categories`) or explicitly stated by the server defaults to `external_action`

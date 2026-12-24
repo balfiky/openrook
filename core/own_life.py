@@ -1,7 +1,7 @@
 """What the character may do with a moment of its own, as options for its one decision function.
 
 Between conversations the runtime wakes the character now and then
-(``runtime/own_life.py``). On a wake it may do nothing, rest, reflect on
+(``runtime/own_life.py``). On a wake it may do nothing, reflect on
 experience it has not digested, pursue something of its own with tools, or
 contact someone. This module turns its agenda into those options. It chooses
 nothing: ``core.willingness.decide`` prices the options and picks one, or none,
@@ -9,11 +9,15 @@ as a decision of scope ``self`` (:func:`decide_wake`).
 
 The agenda is what the character already has: its interests, open questions and
 goals, plans it has not finished, matters it left open with a person,
-experience that waits to be digested, its energy, and how it feels about each
-person it knows. Nothing here reads wording, counts turns, applies a threshold
-or holds a timer: every number is a continuous estimate from modelled state,
-and how much something has already been done only makes it worth less
-(:data:`SATED`, :data:`UNANSWERED`).
+experience that waits to be digested, and how it feels about each person it
+knows. Nothing here reads wording, counts turns, applies a threshold or holds a
+timer: every number is a continuous estimate from modelled state, and how much
+something has already been done only makes it worth less (:data:`SATED`,
+:data:`UNANSWERED`) or cost more (:data:`UNANSWERED_PRICE`).
+
+Before willingness-1.14 the character also had a reserve of energy: an option had
+to fit into what was left of it, and a depleted one made ``rest`` an option.
+Research mode and the replay of earlier wakes keep that.
 
 All coefficients are a versioned, inspectable preference model, like those of
 ``core/willingness.py``. No IO, no model calls.
@@ -29,9 +33,10 @@ from core.policy_versions import PolicyFeature, has_policy_feature
 from core.self_intent import conversation_sources, plan_step_costs
 from core.types import TaskStatus
 from core.willingness import (
-    COMPANY, LEGACY_STATE_VERSION, MAX_PROPOSALS, POLICY_VERSION, STATE_VERSION,
+    COMPANY, MAX_PROPOSALS, POLICY_VERSION,
     DecisionState, Perception, Personality, RelationshipDynamics, SelfProposal,
-    TurnDecision, closeness, decide, plan_bond, plan_duty, resentment, unit, update_relationship,
+    TurnDecision, closeness, decide, effort_limit, plan_bond, plan_duty, resentment, state_version_for, unit,
+    update_relationship,
 )
 
 # The five core things a wake can come to. ``nothing`` is the decision that selects no intention.
@@ -45,15 +50,18 @@ WAKE_ACTIONS = (*ACTIONS, *PLAN_ACTIONS, LOOK_BACK)
 INTEREST, QUESTION, GOAL, PLAN, FOLLOW_UP, BACKLOG, GRIEVANCE = (
     "interest", "question", "goal", "plan", "follow_up", "backlog", "grievance")
 
-# What each activity asks of the character, as the effort the decision prices against its
-# energy, and what carrying it out then takes from that energy (the same number).
+# What each activity asks of the character, as the effort the decision prices (by its mood, and
+# before willingness-1.14 against its energy).
 # Looking back uses 0.18 effort to read and compare the episodes, beside reflection's 0.15.
 EFFORT = {"rest": 0.0, "reflect": 0.15, LOOK_BACK: 0.18, "pursue": 0.3, "contact": 0.2}
-ENERGY_USE = 0.25   # energy an activity uses, per unit of its effort
+ENERGY_USE = 0.25   # before willingness-1.14: energy an activity uses, per unit of its effort
 # Company is missed gradually: the share of it felt after an absence is 1 - exp(-hours / this).
 ABSENCE_HOURS = 24.0
 # What is left of a reason to write to someone, for each message of its own they have not answered.
 UNANSWERED = 0.35
+# And what each of those messages adds to the cost of writing to them again (willingness-1.14): this
+# much to the proudest character, half of it to one without any pride (:func:`unanswered_cost`).
+UNANSWERED_PRICE = 0.1
 # What is left of a matter's pull for each recent time it was already taken up. "Recent" fades
 # over real time (:func:`sated`), so this is satiation that wears off, never a waiting period.
 SATED = 0.5
@@ -72,7 +80,8 @@ REFLECT_QUESTION_UNCERTAINTY = 0.4
 REFLECT_GRIEVANCE_UNCERTAINTY = 0.45
 LOOK_BACK_CHANGE = 3.0
 LOOK_BACK_UNCERTAINTY = 0.25
-# While the character rests, time restores this much more energy than while it is merely idle.
+# Before willingness-1.14: while the character rests, time restores this much more energy than while
+# it is merely idle.
 REST_RECOVERY = 2.0
 
 
@@ -121,11 +130,15 @@ def faded(strength: float, age_seconds: float) -> float:
 
 def settle(dynamics: RelationshipDynamics, personality: Personality, state: DecisionState,
            now: float) -> RelationshipDynamics:
-    """Injury and grievance as they stand now: what time alone has taken off since they were last updated."""
+    """Injury and grievance as they stand now: what time alone has taken off since they were last updated.
+
+    A look, not a write: the state keeps its version and its pace, so it does not matter how often it is taken.
+    """
     if not dynamics.updated_at or now <= dynamics.updated_at:
         return dynamics
     settled, _ = update_relationship(dynamics, personality, Perception(), state,
-                                     elapsed=now - dynamics.updated_at, now=now, turn_id=f"settle:{now}")
+                                     elapsed=now - dynamics.updated_at, now=now, turn_id=f"settle:{now}",
+                                     keep_pace=True)
     return settled
 
 
@@ -142,13 +155,19 @@ def latest_by_relationship(records: list[dict]) -> dict[str, dict]:
 def settled_dynamics(record: dict, personality: Personality, state: DecisionState, now: float) -> RelationshipDynamics:
     """How things stand now with the person of a stored record: its dynamics, eased for the time since (:func:`settle`)."""
     try:
-        return settle(RelationshipDynamics.from_dict(record.get("dynamics")), personality, state, now)
+        return settle(RelationshipDynamics.from_dict(record.get("dynamics"), keep_version=True),
+                      personality, state, now)
     except (ValueError, TypeError):
         return RelationshipDynamics()
 
 
-def own_matters(current_self: dict, context: dict, energy: float,
-                *, include_questions: bool = False) -> tuple[Matter, ...]:
+def unanswered_cost(unanswered: int, pride: float) -> float:
+    """What it costs the character to write again to someone who has not answered this many of its messages."""
+    return UNANSWERED_PRICE * max(0, unanswered) * (0.5 + 0.5 * unit(pride))
+
+
+def own_matters(current_self: dict, context: dict, energy: float = 1.0,
+                *, include_questions: bool = False, policy_version: str = POLICY_VERSION) -> tuple[Matter, ...]:
     """The character's own subjects: its interests, opinions and goals, as its retained self has them."""
     kinds = (
         {"interests": INTEREST, "questions": QUESTION, "goals": GOAL, "opinions": "opinion"}
@@ -156,7 +175,8 @@ def own_matters(current_self: dict, context: dict, energy: float,
         else {"interests": INTEREST, "goals": GOAL, "opinions": "opinion"}
     )
     matters = []
-    for ref, record in conversation_sources(current_self, context, energy, include_questions=include_questions).items():
+    for ref, record in conversation_sources(current_self, context, energy, include_questions=include_questions,
+                                            policy_version=policy_version).items():
         kind = kinds.get(record["domain"])
         if kind is None or record.get("negative") or not record["strength"]:
             continue
@@ -191,8 +211,9 @@ def wake_options(current_self: dict, matters: tuple[Matter, ...], people: tuple[
                  ) -> tuple[SelfProposal, ...]:
     """Every option this moment holds, with the estimates the decision will price.
 
-    * ``rest``: only a depleted reserve makes it an option, as in conversation;
-      it is worth the square of the fatigue.
+    * ``rest``: before willingness-1.14 only. A depleted reserve makes it an
+      option, worth the square of the fatigue, and an option that asks for more
+      effort than there is energy left is not offered.
     * ``reflect``: experience that waits to be digested (:data:`BACKLOG`
       matters), a self-description that is due, or something in state to think
       over (an open question in its developing self, an unresolved item, or a
@@ -207,18 +228,21 @@ def wake_options(current_self: dict, matters: tuple[Matter, ...], people: tuple[
       matter with them, a subject of its own to share, their company after an
       absence, or what it holds against them. What it holds against them is a
       cost of every other reason; trust and bonding raise the worth of company;
-      messages of its own they have not answered make writing again worth less.
+      messages of its own they have not answered make writing again worth less
+      and, by its pride, cost more (:func:`unanswered_cost`, willingness-1.14).
 
     Options are estimates. Listing one neither selects nor permits it.
     """
     taken_up = taken_up or {}
+    no_energy = has_policy_feature(policy_version, PolicyFeature.NO_ENERGY)
     energy = state.energy
+    limit = effort_limit(energy, policy_version)
     options: dict[str, SelfProposal] = {}
 
     def add(kind: str, key: str, content: str, reason: str, refs, value: float, *, cost: float = 0.0,
             urgency: float = 0.0, uncertainty: float = 0.0) -> None:
         value = unit(value * SATED ** taken_up.get(key, 0.0))
-        if (not value and kind != LOOK_BACK) or EFFORT[kind] > energy:
+        if (not value and kind != LOOK_BACK) or EFFORT[kind] > limit:
             return
         identifier = f"own:{kind}:{key}"
         options[identifier] = SelfProposal(identifier, kind, content, reason or content,
@@ -226,7 +250,7 @@ def wake_options(current_self: dict, matters: tuple[Matter, ...], people: tuple[
                                            character_cost=unit(cost), urgency=unit(urgency),
                                            uncertainty=unit(uncertainty))
 
-    if energy <= 1 - energy:
+    if not no_energy and energy <= 1 - energy:
         add("rest", "resource:energy", f"Remaining energy: {energy:.4f}", "Conserve remaining resources.",
             (), (1 - energy) ** 2)
     everyone = Personality.from_self(current_self, "") if current_self else Personality()
@@ -377,7 +401,7 @@ def wake_options(current_self: dict, matters: tuple[Matter, ...], people: tuple[
             target_key = person.key if person is not None else (rec_session or rec_rel)
             person_ref = f"person:{target_key}" if target_key else plan_ref
             refs = tuple(dict.fromkeys((plan_ref, person_ref)))
-            if next_eff <= energy and (tools or not step_tools):
+            if next_eff <= limit and (tools or not step_tools):
                 cont_id = f"own:continue_plan:{plan_id}"
                 options[cont_id] = SelfProposal(
                     cont_id, "continue_plan", (plan.goal or plan_id)[:240],
@@ -423,7 +447,7 @@ def wake_options(current_self: dict, matters: tuple[Matter, ...], people: tuple[
                     except (TypeError, ValueError):
                         interest_w = 0.5
             refs = tuple(dict.fromkeys(r for r in (plan_ref, interest_key) if r))
-            if next_eff <= energy and (tools or not step_tools):
+            if next_eff <= limit and (tools or not step_tools):
                 cont_id = f"own:continue_plan:{plan_id}"
                 options[cont_id] = SelfProposal(
                     cont_id, "continue_plan", (plan.goal or plan_id)[:240],
@@ -448,7 +472,7 @@ def wake_options(current_self: dict, matters: tuple[Matter, ...], people: tuple[
                 plan_stalled=stalled,
             )
     for prop in plan_proposals or ():
-        if isinstance(prop, SelfProposal) and prop.effort <= energy:
+        if isinstance(prop, SelfProposal) and prop.effort <= limit:
             options[prop.id] = prop
     shareable = max((m for m in matters if m.kind in {INTEREST, QUESTION, "opinion"} and m.substantive),
                     key=lambda m: m.strength * SATED ** taken_up.get(m.id, 0.0), default=None)
@@ -480,9 +504,11 @@ def wake_options(current_self: dict, matters: tuple[Matter, ...], people: tuple[
         reasons.append((company, f"person:{person.key}", f"Time since the last exchange with {person.name}",
                         "Their company.", (), 0.5 * held))
         worth, key, content, reason, refs, cost = max(reasons, key=lambda item: item[0] - item[5])
+        if no_energy:
+            cost += unanswered_cost(person.unanswered, felt.pride)
         option_key = f"{person.key}|{key}"
         value = unit(worth) * UNANSWERED ** max(0, person.unanswered) * SATED ** taken_up.get(key, 0.0)
-        if value and EFFORT["contact"] <= energy:
+        if value and EFFORT["contact"] <= limit:
             identifier = f"own:contact:{option_key}"
             options[identifier] = SelfProposal(
                 identifier, "contact", content, reason or content,
@@ -505,9 +531,8 @@ def decide_wake(personality: Personality, state: DecisionState, options: tuple[S
                 draw: tuple[float, ...] | None = None, draw_source: str = "",
                 policy_version: str = POLICY_VERSION) -> TurnDecision:
     """The one decision of a wake: the same function, scope ``self``, no request, the options as intentions."""
-    rel_version = (STATE_VERSION if has_policy_feature(policy_version, PolicyFeature.PER_PART_OPENNESS)
-                   else LEGACY_STATE_VERSION)
-    return decide(personality, state, RelationshipDynamics(schema_version=rel_version), Perception(), (),
+    relationship = RelationshipDynamics(schema_version=state_version_for(policy_version))
+    return decide(personality, state, relationship, Perception(), (),
                   character_seed=character_seed, relationship_id="self", turn_id=turn_id,
                   soul_version=soul_version, scope="self", proposals=options, draw=draw,
                   draw_source=draw_source, policy_version=policy_version)

@@ -43,9 +43,9 @@ from core.inference import CallCapReached, call_cap_refusals, call_telemetry, ge
 from core.inference_errors import ResearchBudgetExceeded, ResearchStudyLimit
 from core.own_life import (
     ENERGY_USE, FOLLOW_UP, GOAL, GRIEVANCE, LOOK_BACK, PLAN, QUESTION, Matter, Person, action_of, contact_target,
-    decide_wake, describe, faded, matter_of, own_matters, settle, wake_options,
+    decide_wake, describe, faded, matter_of, own_matters, settle, unanswered_cost, wake_options,
 )
-from core.policy_versions import PolicyFeature, active_policy_version, has_policy_feature
+from core.policy_versions import PolicyFeature, has_policy_feature
 from core.proactive import trace_of
 from core.request_routing import LEARNING
 from core.self_intent import propose_own_plan, unfinished_plan_load
@@ -55,9 +55,9 @@ from core.types import (
     AppraisalFrame, InnerDialogueTrace, PipelineContext, TaskPlan, TaskStatus, TaskStep, ToolCategory, ToolResult, ToolTrace,
 )
 from core.willingness import (
-    LEGACY_STATE_VERSION, STATE_VERSION,
     DecisionState, Personality, RelationshipDynamics, RequestComponent, SelfProposal, TurnDecision,
-    commit_relationship, draw_size, proposal_terms, resentment, unit,
+    closeness, commit_relationship, draw_size, injury_pools, proposal_terms, relationship_mood_deltas,
+    relationship_snapshot, resentment, unit,
 )
 from pipeline.types import DebugState, PipelineResponse, _TurnState
 from runtime.learning_reach import ReachContext
@@ -105,6 +105,8 @@ class OwnMoment:
     record: dict[str, Any] = field(default_factory=dict)
     plans: tuple[Any, ...] = ()
     plan_proposal_outcome: Any = None
+    # How close each of ``people`` is, by key, as the options were weighed: for the study log.
+    closeness: dict[str, float] = field(default_factory=dict)
 
     @property
     def action(self) -> str:
@@ -182,8 +184,7 @@ class OwnLifeMixin:
             if strength:
                 matters.append(Matter(item["id"], FOLLOW_UP, item["description"], strength,
                                       "A matter it left open with this person.", person=key))
-        dynamics = self._dynamics or RelationshipDynamics(
-            schema_version=LEGACY_STATE_VERSION if self._research_mode else STATE_VERSION)
+        dynamics = self._dynamics or RelationshipDynamics(schema_version=self._state_version)
         if dynamics.h or dynamics.r:
             matters.append(Matter(f"grievance:{key}", GRIEVANCE,
                                   json.dumps({"person": self._bound_user_id or key, "injury": round(dynamics.h, 3),
@@ -232,8 +233,7 @@ class OwnLifeMixin:
         profile = self.person_profiles.get_or_create(user_id)
         last = self._last_external_input_at if self._last_external_input_at is not None else self._last_turn_time
         return Person(person_key or user_id, user_id,
-                      self._dynamics or RelationshipDynamics(
-                          schema_version=LEGACY_STATE_VERSION if self._research_mode else STATE_VERSION),
+                      self._dynamics or RelationshipDynamics(schema_version=self._state_version),
                       unit(profile.trust),
                       absence=max(0.0, time.time() - last) if last is not None else 0.0,
                       unanswered=self._own_unanswered, reachable=reachable, rel_key=rel_key)
@@ -403,13 +403,13 @@ class OwnLifeMixin:
             return OWN_ACTIONS
 
     def _own_action_stop(self, st: _TurnState) -> str:
-        """Why a pursuit takes no further tool action: the owner's limit is reached, or its energy is spent."""
+        """Why a pursuit takes no further tool action: the owner's limit is reached (research: or its energy is spent)."""
         budget = st.own_budget
         if budget is None:
             return ""
         if budget["taken"] >= budget["limit"]:
             return "the most tool actions the owner allows one wake were taken"
-        if self.engine.state.energy < budget["per_action"]:
+        if self.engine.uses_energy and self.engine.state.energy < budget["per_action"]:
             return "its energy is spent"
         return ""
 
@@ -417,19 +417,23 @@ class OwnLifeMixin:
         budget = st.own_budget
         if budget is not None:
             budget["taken"] += 1
-            budget["energy_used"] += self.use_energy(budget["per_action"])
+            if self.engine.uses_energy:
+                budget["energy_used"] += self.use_energy(budget["per_action"])
 
     def use_energy(self, amount: float) -> float:
-        """Take what carried-out activity used from the one reserve. Returns what was taken."""
+        """Take what carried-out activity used from the one reserve, where there is one. Returns what was taken."""
         engine = self.engine
+        if not engine.uses_energy:
+            return 0.0
         with engine.lock:
             before = engine.state.energy
             engine.state.energy = max(0.0, before - max(0.0, amount))
             return before - engine.state.energy
 
     def charge(self, moment: OwnMoment, amount: float) -> None:
-        """Charge a moment for what it carried out, once, and keep the amount in its record."""
-        moment.record["energy_used"] = round(moment.record.get("energy_used", 0.0) + self.use_energy(amount), 6)
+        """Charge a moment for what it carried out, once, and keep the amount in its record (research mode only)."""
+        if self.engine.uses_energy:
+            moment.record["energy_used"] = round(moment.record.get("energy_used", 0.0) + self.use_energy(amount), 6)
 
     # ------------------------------------------------------------------
     # A wake
@@ -446,8 +450,7 @@ class OwnLifeMixin:
         )
 
     def _look_back_matters(self, people: tuple[Person, ...]) -> tuple[Matter, ...]:
-        policy_version = active_policy_version(research=self._research_mode)
-        if (not has_policy_feature(policy_version, PolicyFeature.LOOK_BACK)
+        if (not has_policy_feature(self._policy_version, PolicyFeature.LOOK_BACK)
                 or not self.can_reflect() or not self._features.relationship_memory
                 or self._llm_backend_fast is None):
             return ()
@@ -480,16 +483,13 @@ class OwnLifeMixin:
         st.t_total = time.perf_counter()
         st.life_history_context = self._load_life_history_context()
         self._capture_developing_self(st)
-        if self._shared_mood is None:
-            now = time.time()
-            previous = self._last_state_update_at if self._last_state_update_at is not None else self._last_turn_time
-            if previous is not None and now > previous:
-                self.engine.decay(now - previous)
-            self._last_state_update_at = now
+        if self._shared_mood is None:   # else the life loop has just done it
+            self._pass_time()
+        self._note_mood(st)
         self._turn_index += 1
         st.turn_id = f"wake:{self._turn_index}"
         whole = self._effective_self or st.developing_self
-        policy_version = active_policy_version(research=self._research_mode)
+        policy_version = self._policy_version
         has_plans = has_policy_feature(policy_version, PolicyFeature.PLANS)
         open_plans: tuple[Any, ...] = ()
         if has_plans:
@@ -499,9 +499,9 @@ class OwnLifeMixin:
                 all_open, _ = self._load_open_plans(user_id)
                 open_plans = tuple(all_open)
         plan_load = unfinished_plan_load(open_plans) if has_plans else 0.0
-        state = DecisionState(**self.engine.snapshot(), trust=0.5, unfinished_plan_load=plan_load)
+        state = self._decision_state(trust=0.5, unfinished_plan_load=plan_load)
         matters = (*own_matters(st.developing_self, st.life_history_context, state.energy,
-                                include_questions=self._research_mode),
+                                include_questions=self._research_mode, policy_version=policy_version),
                    *self.inner_matters(), *matters, *self._look_back_matters(tuple(people)))
         matters = tuple({m.id: m for m in matters}.values())
         cap_lookup = self._tool_executor.registry.get if self._tool_executor is not None else None
@@ -516,7 +516,8 @@ class OwnLifeMixin:
         if (has_plans and self._tool_executor is not None and self.own_tools()
                 and self._action_proposer is not None and self._llm_backend_fast is not None):
             competing_worth = max(
-                (sum(v for _, v in proposal_terms(opt, personality, state)) for opt in base_options),
+                (sum(v for _, v in proposal_terms(opt, personality, state, policy_version=policy_version))
+                 for opt in base_options),
                 default=0.0,
             )
             plan_outcome = propose_own_plan(
@@ -535,6 +536,7 @@ class OwnLifeMixin:
                 ],
                 competing_worth=competing_worth,
                 prefix="own",
+                policy_version=policy_version,
             )
             if plan_outcome.proposal is not None:
                 options = wake_options(
@@ -570,12 +572,15 @@ class OwnLifeMixin:
         return OwnMoment(
             st, decision, options, matters, tuple(people),
             plans=open_plans, plan_proposal_outcome=plan_outcome,
+            closeness={person.key: closeness(Personality.from_self(whole, person.name), person.trust, state.bonding)
+                       for person in people if injury_pools(person.dynamics)},
         )
 
     def end_wake(self, moment: OwnMoment, *, delivered: str = "", outcome: str = "") -> dict:
-        """Complete the study entry. Energy was charged as the activity was carried out (:meth:`charge`)."""
+        """Complete the study entry. In research mode energy was charged as the activity was carried out (:meth:`charge`)."""
         st = moment.st
-        moment.record.setdefault("energy_used", 0.0)
+        if self.engine.uses_energy:
+            moment.record.setdefault("energy_used", 0.0)
         plan_out = moment.plan_proposal_outcome
         if not self._research_mode and plan_out is not None:
             plan_prop = getattr(plan_out, "proposal", None)
@@ -585,6 +590,7 @@ class OwnLifeMixin:
                     name: round(float(val), 4)
                     for name, val in proposal_terms(
                         plan_prop, moment.decision.personality, moment.decision.state,
+                        policy_version=moment.decision.policy_version,
                     )
                 }
                 draw_vals = [round(float(u), 4) for u in moment.decision.draw]
@@ -624,7 +630,7 @@ class OwnLifeMixin:
                     "skipped_reason": getattr(plan_out, "skipped_reason", ""),
                     "proposed_plan": getattr(plan_out, "proposed_plan", None),
                 })
-        st.debug.modulator_snapshot = self.engine.snapshot()
+        self._show_mood(st.debug)
         st.debug.delivery_outcome = outcome or f"own_{moment.action}"
         record = self._own_activity_record(st, delivered, st.debug.delivery_outcome)
         plans_summary = [
@@ -642,7 +648,10 @@ class OwnLifeMixin:
                        "agenda": [asdict(m) for m in moment.matters],
                        "people": [{"key": p.key, "name": p.name, "injury": p.dynamics.h, "grievance": p.dynamics.r,
                                    "trust": p.trust, "absence_seconds": round(p.absence),
-                                   "unanswered": p.unanswered, "reachable": p.reachable} for p in moment.people],
+                                   "unanswered": p.unanswered, "reachable": p.reachable,
+                                   **injury_pools(p.dynamics),
+                                   **({"closeness": moment.closeness[p.key]} if p.key in moment.closeness else {})}
+                                  for p in moment.people],
                        **({"plans": plans_summary} if plans_summary else {}),
                        **moment.record})
         trace = st.debug.tool_trace
@@ -824,7 +833,7 @@ class OwnLifeMixin:
             return {"status": "unavailable"}
         from core.memory.relationship import RelationshipMemory
         from runtime.life_history import LifeHistoryStore
-        from runtime.look_back import apply_hindsight, read_look_back, relationship_snapshot
+        from runtime.look_back import apply_hindsight, read_look_back
         from runtime.storage import existing_user_db_path
 
         config = self._runtime_config
@@ -849,13 +858,16 @@ class OwnLifeMixin:
                 p = Personality.from_self(current, person.name)
                 with self.engine.lock:
                     previous, index, trust = ledger.look_back_state(person.name)
-                    mood_before = self.engine.snapshot()
-                    state = DecisionState(**mood_before, trust=trust)
+                    mood_before = self.engine.mood()
+                    state = DecisionState.from_mood(mood_before, self._policy_version, trust=trust)
                     previous = settle(previous, p, state, now)
                     dynamics, after = apply_hindsight(
                         reading["facts"], previous, p, state, standing=standing, now=now, matter=identifier,
+                        target_version=self._state_version,
                     )
-                    mood_after = {**mood_before, **{name: getattr(after, name) for name in ("arousal", "valence", "bonding")}}
+                    # What it does to the mood, the character's own swing included, is recorded as it is applied.
+                    felt = relationship_mood_deltas(p, previous, dynamics, bonding=state.bonding)
+                    mood_after = {**mood_before, **self.engine.after_deltas(felt)}
                     result = {
                         **matter, **reading, "looked_back_at": now, "standing": standing,
                         "before": relationship_snapshot(p, previous, state),
@@ -868,9 +880,7 @@ class OwnLifeMixin:
                         saved = ledger.save_look_back(person.name, identifier, result, dynamics=updated,
                                                       turn_index=max(turn_index, index) + 1, trust=after.trust)
                         if saved:
-                            for name in ("arousal", "valence", "bonding"):
-                                setattr(self.engine.state, name, mood_after[name])
-                            self.charge(moment, ENERGY_USE * moment.intention.effort)
+                            self.engine.apply_deltas(felt)
                         else:
                             result = ledger.look_back_result(person.name, identifier)
                 if self._own_life_store is not None:
@@ -1008,23 +1018,26 @@ class OwnLifeMixin:
             os.makedirs(folder, exist_ok=True)
         st.appraisal = AppraisalFrame()
         st.person = self.person_profiles.get_or_create(st.user_id)
-        st.affect_state = resolve_affect(text="", state=self.engine.state, appraisal=st.appraisal, person=st.person)
+        st.affect_state = resolve_affect(text="", state=self.engine.state, appraisal=st.appraisal, person=st.person,
+                                         **self._affect_scale())
         st.dialogue_trace = InnerDialogueTrace(rounds=[], total_llm_calls=0, reached_deadlock=False,
                                               final_candidate=json.dumps({
                                                   "matter": chosen.content, "grounds": chosen.reason,
                                                   "own_folder": OWN_FOLDER if folder else "",
                                                   "permitted_tools": self.own_tools()}, ensure_ascii=False))
         st.action_context = {"selected_intention": asdict(chosen), "recent_tool_receipts": list(earlier or [])[-8:]}
-        # Each tool action it carries out uses energy; it stops when its energy is spent or the
-        # owner's limit on actions per wake is reached.
-        st.own_budget = {"per_action": ENERGY_USE * chosen.effort, "limit": self._own_action_limit(),
-                         "taken": 0, "energy_used": 0.0}
+        # It stops at the owner's limit on actions per wake. In research mode each tool action it
+        # carries out also uses energy, and it stops when that is spent.
+        st.own_budget = {"limit": self._own_action_limit(), "taken": 0}
+        if self.engine.uses_energy:
+            st.own_budget.update(per_action=ENERGY_USE * chosen.effort, energy_used=0.0)
         try:
             with execution_scope(moment.decision, chosen.id, purpose="self"):
                 self._run_self_intent_step(st)
         finally:
-            moment.record["energy_used"] = round(moment.record.get("energy_used", 0.0)
-                                                 + st.own_budget["energy_used"], 6)
+            if self.engine.uses_energy:
+                moment.record["energy_used"] = round(moment.record.get("energy_used", 0.0)
+                                                     + st.own_budget["energy_used"], 6)
         trace = st.debug.tool_trace
         results = list(trace.executed_results) if trace is not None else []
         read_summary, development = self._develop_from_pursuit(moment, results)
@@ -1073,15 +1086,16 @@ class OwnLifeMixin:
             return {"status": "unavailable", "reason": "no running plan"}
         if not learning and plan.status in (TaskStatus.FAILED, TaskStatus.BLOCKED):
             prepare_retry(plan)
-        # Each step it carries out uses energy, within the owner's limit on actions per wake.
+        # Within the owner's limit on actions per wake; in research mode each step also uses energy.
         per_step = ENERGY_USE * chosen.effort
         steps = self._own_action_limit()
-        if per_step > 0:
+        if self.engine.uses_energy and per_step > 0:
             steps = min(steps, int(self.engine.state.energy // per_step))
         if steps <= 0:
-            return {"status": "not_carried_on", "reason": "its energy is spent or no action is allowed"}
+            return {"status": "not_carried_on", "reason": (
+                "its energy is spent or no action is allowed" if self.engine.uses_energy else "no action is allowed")}
         if learning:
-            return self._study_learning_plan(moment, rec.id, per_step)
+            return self._study_learning_plan(moment, rec.id)
         is_self_plan = (rec is not None and rec.owner_kind == "self") or (
             chosen.kind == "continue_plan" and not chosen.plan_for_person
         )
@@ -1150,7 +1164,7 @@ class OwnLifeMixin:
             out["development"] = development
         return out
 
-    def _study_learning_plan(self, moment: OwnMoment, plan_id: str, effort: float) -> dict:
+    def _study_learning_plan(self, moment: OwnMoment, plan_id: str) -> dict:
         """Study one plan's material under the wake's continuation and the F2 fetch gates."""
         store = self._own_life_store_handle()
         chosen = moment.intention
@@ -1167,9 +1181,9 @@ class OwnLifeMixin:
         with self._holding_plan(rec) as hold:
             if hold.why:
                 return {"status": PLAN_NOT_TAKEN, "reason": hold.why}
-            return self._study_held_plan(moment, rec, payload, effort)
+            return self._study_held_plan(moment, rec, payload)
 
-    def _study_held_plan(self, moment: OwnMoment, rec: Any, payload: Any, effort: float) -> dict:
+    def _study_held_plan(self, moment: OwnMoment, rec: Any, payload: Any) -> dict:
         """The study itself, on the plan as stored now and held by this wake."""
         from runtime.learning_intake import LearningIntakeError, study_learning_payload
         from runtime.life_history import LifeHistoryStore
@@ -1187,8 +1201,8 @@ class OwnLifeMixin:
             reach.live[rec.rel_key] = person.dynamics
         trust = person.trust if person is not None else 0.5
         gate = plan_step_gate(
-            derive_action_variables(self.engine.state, trust=trust), trust, moment.st.agency_decision,
-            self._autonomy_level, step_denial=self._own_step_denial,
+            derive_action_variables(self.engine.state, trust=trust, use_energy=self.engine.uses_energy),
+            trust, moment.st.agency_decision, self._autonomy_level, step_denial=self._own_step_denial,
         )
         receipts: list[ToolResult] = []
 
@@ -1253,8 +1267,6 @@ class OwnLifeMixin:
         step.started_at = started if refusal is None else None
         step.completed_at = time.time() if step.result is not None else None
         plan.completed_at = step.completed_at if not rec.is_open else None
-        if refusal is None or any(not receipt.metadata.get("refused") for receipt in receipts):
-            self.charge(moment, effort)
         events = self._collect_plan_step_events(
             plan.id, before, plan, source="wake", turn_id=moment.st.turn_id,
             entry_id=moment.st.study_entry, decision=moment.decision,
@@ -1397,7 +1409,6 @@ class OwnLifeMixin:
         if folder:
             os.makedirs(folder, exist_ok=True)
         before_statuses = [s.status for s in plan.steps]
-        per_step = ENERGY_USE * chosen.effort
         max_steps = min(1, self._own_action_limit())
         ran = 0
         new_results: list[Any] = []
@@ -1415,7 +1426,6 @@ class OwnLifeMixin:
                 )
             ran = result.trace.task_trace.steps_executed if result.trace.task_trace is not None else 0
             task_outcome = result.trace.task_trace.plan_outcome if result.trace.task_trace is not None else ""
-            self.charge(moment, per_step * ran)
             moment.st.debug.tool_trace = result.trace
             new_results = [s.result for s in plan.steps if s.result is not None]
         step_evs = self._collect_plan_step_events(
@@ -1504,18 +1514,23 @@ class OwnLifeMixin:
         self._refresh_relationship_state(user_id)
         self._turn_index += 1
         st = _TurnState(user_message="", user_id=user_id, debug=debug, person=person,
-                        dynamics=self._dynamics or RelationshipDynamics(
-                            schema_version=LEGACY_STATE_VERSION if self._research_mode else STATE_VERSION),
+                        dynamics=self._dynamics or RelationshipDynamics(schema_version=self._state_version),
                         turn_id=f"own:{self._turn_index}",
                         appraisal=AppraisalFrame(), own_life=True)
         st.t_total = time.perf_counter()
         st.life_history_context = self._load_life_history_context(intention.content)
         self._capture_developing_self(st)
+        self._note_mood(st)
         felt = Personality.from_self(st.developing_self, user_id)
+        cost = intention.character_cost
+        if intention.kind != "contact" and has_policy_feature(self._policy_version, PolicyFeature.NO_ENERGY):
+            # Word of a plan goes to someone who may not have answered yet. A contact it chose at a wake
+            # carries this price already (core/own_life.py::wake_options), so it is never paid twice.
+            cost = unit(cost + unanswered_cost(self._own_unanswered, felt.pride))
         # What it holds against the person is what an open message would expose of it.
         st.appraisal.request_components = (RequestComponent(
             MESSAGE, intention.content, kind="conversation", user_value=0.1,
-            character_value=intention.character_value, character_cost=intention.character_cost,
+            character_value=intention.character_value, character_cost=cost,
             character_urgency=intention.urgency, effort=intention.effort, uncertainty=intention.uncertainty,
             evidence_refs=intention.evidence_refs, disclosure_cost=unit(resentment(felt, st.dynamics))),)
         st.user_message = intention.content   # what the moment is about, for the log and the thought
@@ -1534,7 +1549,7 @@ class OwnLifeMixin:
                                                  limit=self._semantic_cfg.retrieval_limit)
         debug.semantic_memories = semantic
         ctx = PipelineContext(
-            modulator_snapshot=self.engine.snapshot(), soul_profile=self.soul,
+            modulator_snapshot=self.engine.mood(), soul_profile=self.soul,
             developing_self=st.developing_self, person_profile=person,
             self_profile=self.self_profile.get_profile(), relationship_context=None,
             semantic_memories=semantic, life_history_context=st.life_history_context,
@@ -1567,7 +1582,7 @@ class OwnLifeMixin:
         debug.response = result.response
         approved = bool(result.response) and debug.delivery_outcome.startswith("delivered")
         if not approved:
-            debug.modulator_snapshot = self.engine.snapshot()
+            self._show_mood(debug)
             self._record_own_message(st, "", debug.delivery_outcome)
             return None
         response = PipelineResponse(response=result.response, debug=debug)
@@ -1612,7 +1627,7 @@ class OwnLifeMixin:
                         self._delivered_subjects[ref] = self._delivered_subjects.get(ref, 0) + 1
         else:
             st.debug.delivery_outcome = NOT_DELIVERED
-        st.debug.modulator_snapshot = self.engine.snapshot()
+        self._show_mood(st.debug)
         self._record_own_message(st, response.response if arrived else "", st.debug.delivery_outcome,
                                  delivery=delivery)
         return arrived
@@ -1621,7 +1636,7 @@ class OwnLifeMixin:
         """The cap on its own model calls stopped the message on the way: nothing is sent, nothing kept as said."""
         st.debug.delivery_outcome = CAP_STOPPED
         st.debug.response = ""
-        st.debug.modulator_snapshot = self.engine.snapshot()
+        self._show_mood(st.debug)
         self._record_own_message(st, "", CAP_STOPPED)
         return None
 
@@ -1633,6 +1648,9 @@ class OwnLifeMixin:
         record = self._own_activity_record(st, delivered, outcome)
         record.update({"action": "message", "expression_reviews": st.debug.expression_reviews,
                        "expression_delivery": st.debug.expression_delivery})
+        if not self._research_mode:
+            decision = st.turn_decision
+            record["relationship_state"] = relationship_snapshot(decision.personality, decision.relationship, decision.state)
         if not delivered:
             empty_kind = (
                 "chosen_silence" if outcome in {"own_message_not_sent", "chosen_silence"}

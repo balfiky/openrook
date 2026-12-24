@@ -73,7 +73,6 @@ _OWNER_ROUTE_PREFIXES = (
     "/config",
     "/debug",
     "/session/end",
-    "/rest",
     "/v1/sessions",
     "/v1/owner/",
     "/v1/tools",

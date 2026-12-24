@@ -365,25 +365,15 @@ def test_chat_shell_session_buttons_after_message(uat_server, page):
     explanation.get_by_role("button", name="Dismiss explanation").click()
     expect(explanation).to_be_hidden()
 
-    # Ending and resting are owner-only routes: unauthenticated fails on both.
+    # Ending is an owner-only route: unauthenticated fails.
     unauthed_end = uat_server.post("/session/end", {"user_id": "default", "chat_id": "default"}, owner=False)
     assert unauthed_end.status_code == 401
-    unauthed_rest = uat_server.post(
-        "/rest", {"hours": 1.0, "user_id": "default", "chat_id": "default"}, owner=False,
-    )
-    assert unauthed_rest.status_code == 401
 
-    # Owner Testing page exposes and executes Rest and End Session controls.
+    # Owner Testing page exposes and executes the End Session control.
     uat_server.authenticate_page(page)
     page.goto(uat_server.base_url + "/settings#testing")
     expect(page.locator("#page-testing")).to_be_visible(timeout=15_000)
-    expect(page.locator("#testingRestBtn")).to_be_enabled(timeout=15_000)
     expect(page.locator("#testingEndBtn")).to_be_enabled(timeout=15_000)
-
-    page.click("#testingRestBtn")
-    expect(page.locator("#testingOutput")).to_be_visible(timeout=15_000)
-    expect(page.locator("#testingOutput")).to_contain_text("Rest, one simulated hour", timeout=15_000)
-    expect(page.locator("#testingOutput")).to_contain_text("energy_after", timeout=15_000)
 
     page.click("#testingEndBtn")
     expect(page.locator("#testingOutput")).to_contain_text("End session (digested)", timeout=60_000)

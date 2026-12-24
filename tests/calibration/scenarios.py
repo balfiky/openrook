@@ -10,16 +10,20 @@ Scenarios:
 3. Topic avoidance (repeated negative associations)
 4. Contagion (user emotion mirrors into AI state)
 5. Conflict recovery (fight → resolution → recovery)
-6. Energy depletion (long session drains energy)
+6. Energy depletion (research mode: a long session drains energy)
+7. Long session (ordinary mode: nothing runs down, and a bad mood passes)
 """
 
 from __future__ import annotations
 
+import tempfile
+from contextlib import closing
 from dataclasses import dataclass, field
 
 from pipeline import CognitivePipeline
 from tests._fakes import MockLLMBackend
 from core.memory.digestion import DigestedSession
+from runtime.config import RuntimeConfig
 
 
 # ---------------------------------------------------------------------------
@@ -36,7 +40,8 @@ class TracePoint:
     event_intensity: float
     is_spike: bool
     emotion_label: str
-    energy: float
+    energy: float | None     # None outside research mode: there is none to have left
+    mood_profile: dict[str, float] = field(default_factory=dict)
     decision: dict = field(default_factory=dict)
     delivery_outcome: str = ""
 
@@ -49,6 +54,8 @@ class SessionTrace:
     digestion: DigestedSession | None = None
     energy_at_start: float = 0.0
     energy_after_digestion: float = 0.0
+    valence_at_start: float = 0.0
+    valence_after_digestion: float = 0.0
 
 
 @dataclass
@@ -86,7 +93,8 @@ def _run_session(
     step_offset: int = 0,
 ) -> SessionTrace:
     """Run a single session and collect trace points."""
-    trace = SessionTrace(session_id=session_id, energy_at_start=pipe.engine.state.energy)
+    trace = SessionTrace(session_id=session_id, energy_at_start=pipe.engine.state.energy,
+                         valence_at_start=pipe.engine.state.valence)
 
     for i, msg in enumerate(messages):
         resp = pipe.process(msg, user_id=user_id)
@@ -100,6 +108,7 @@ def _run_session(
             is_spike=debug.is_spike,
             emotion_label=debug.emotion_label,
             energy=debug.energy_after,
+            mood_profile=dict(debug.mood_profile),
             decision=debug.turn_decision.to_dict(),
             delivery_outcome=debug.delivery_outcome,
         )
@@ -109,6 +118,7 @@ def _run_session(
     digested = pipe.end_session(user_id)
     trace.digestion = digested
     trace.energy_after_digestion = pipe.engine.state.energy
+    trace.valence_after_digestion = pipe.engine.state.valence
     return trace
 
 
@@ -120,7 +130,7 @@ def scenario_trust_building() -> ScenarioResult:
     """10 sessions of warm, positive interaction.
 
     Expected: trust climbs steadily, valence stays positive,
-    bonding increases, energy recovers between sessions.
+    bonding increases, and the good mood passes between sessions.
     """
     backend = MockLLMBackend(response="I'm glad to help!")
     pipe = CognitivePipeline(llm_backend=backend)
@@ -307,32 +317,64 @@ def scenario_conflict_recovery() -> ScenarioResult:
 
 
 # ---------------------------------------------------------------------------
-# Scenario 6: Energy Depletion
+# Scenario 6: Energy Depletion (research mode, the only one with energy)
 # ---------------------------------------------------------------------------
 
 def scenario_energy_depletion() -> ScenarioResult:
-    """Long session that depletes energy.
+    """Long research session that depletes energy.
 
     Expected: energy drains steadily, emotion label shifts
     to exhausted/irritable at low energy.
     """
     backend = MockLLMBackend(response="Processing...")
-    pipe = CognitivePipeline(llm_backend=backend)
     result = ScenarioResult(name="energy_depletion")
 
-    # 40-message session
-    messages = [f"Tell me about topic number {i+1}." for i in range(40)]
-    trace = _run_session(pipe, messages, "frank", 0, 0)
-    result.sessions.append(trace)
-    pipe.apply_rest(1.0)
+    # A research character keeps its life on disk, so it gets a folder of its own.
+    with (tempfile.TemporaryDirectory() as folder,
+          closing(CognitivePipeline(llm_backend=backend,
+                                    runtime_config=RuntimeConfig(research_mode=True, data_dir=folder))) as pipe):
+        # 40-message session
+        messages = [f"Tell me about topic number {i+1}." for i in range(40)]
+        trace = _run_session(pipe, messages, "frank", 0, 0)
+        result.sessions.append(trace)
+        pipe.apply_rest(1.0)
 
-    # Short session after partial rest
-    messages = [
-        "Are you feeling better now?",
-        "Let's do a few more questions.",
-        "One more thing before we stop.",
+        # Short session after partial rest
+        messages = [
+            "Are you feeling better now?",
+            "Let's do a few more questions.",
+            "One more thing before we stop.",
+        ]
+        trace = _run_session(pipe, messages, "frank", 1, 40)
+        result.sessions.append(trace)
+
+    return result
+
+
+# ---------------------------------------------------------------------------
+# Scenario 7: Long Session (ordinary mode)
+# ---------------------------------------------------------------------------
+
+def scenario_long_session() -> ScenarioResult:
+    """A long ordinary session that ends in a quarrel, then one half-life of this character's own mood.
+
+    Expected: nothing runs down, however long it goes on. The quarrel lowers valence, and half of the
+    way back to where it rests is made in that half-life.
+    """
+    backend = MockLLMBackend(response="Processing...")
+    pipe = CognitivePipeline(llm_backend=backend)
+    result = ScenarioResult(name="long_session")
+
+    messages = [f"Tell me about topic number {i+1}." for i in range(37)] + [
+        "You are an idiot.",
+        "You are a stupid idiot.",
+        "You are an idiot.",
     ]
-    trace = _run_session(pipe, messages, "frank", 1, 40)
+    trace = _run_session(pipe, messages, "grace", 0, 0)
+    result.sessions.append(trace)
+    pipe.apply_rest(pipe.engine.mood_profile.half_life_hours)
+
+    trace = _run_session(pipe, ["Let's do a few more questions."], "grace", 1, 40)
     result.sessions.append(trace)
 
     return result
@@ -349,6 +391,7 @@ ALL_SCENARIOS = [
     ("contagion", scenario_contagion),
     ("conflict_recovery", scenario_conflict_recovery),
     ("energy_depletion", scenario_energy_depletion),
+    ("long_session", scenario_long_session),
 ]
 
 

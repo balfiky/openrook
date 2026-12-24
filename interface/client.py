@@ -157,22 +157,6 @@ class OpenRookClient:
         }
         return self._request("POST", "/v1/sessions/end", json=body, owner=True)
 
-    def rest_session(
-        self,
-        hours: float = 1.0,
-        *,
-        user_id: str | None = None,
-        chat_id: str | None = None,
-        platform: str | None = None,
-    ) -> dict[str, Any]:
-        body = {
-            "hours": hours,
-            "user_id": user_id or self._default_user,
-            "chat_id": chat_id or self._default_chat,
-            "platform": platform or self._default_platform,
-        }
-        return self._request("POST", "/v1/sessions/rest", json=body, owner=True)
-
     # ------------------------------------------------------------------
     # Profiles
     # ------------------------------------------------------------------

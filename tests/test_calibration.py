@@ -7,6 +7,7 @@ with tuning) but verify directional properties.
 
 import pytest
 
+from core.policy_versions import POLICY_VERSION
 from tests.calibration.scenarios import (
     scenario_trust_building,
     scenario_betrayal,
@@ -14,6 +15,7 @@ from tests.calibration.scenarios import (
     scenario_contagion,
     scenario_conflict_recovery,
     scenario_energy_depletion,
+    scenario_long_session,
     run_all_scenarios,
 )
 
@@ -43,13 +45,14 @@ class TestTrustBuilding:
         assert all(point.decision["perception"]["reliability_confidence"] == 0 for point in result.all_points)
         assert all(point.decision["relationship"]["h"] == 0 for point in result.all_points)
 
-    def test_energy_recovers_between_sessions(self, result):
-        # Check that rest provides some recovery between sessions
-        # Energy drains ~0.02/msg * 5 + digestion drain each session
-        # Recovery is 0.1/hr * 2hr = 0.2 per rest — not full recovery
-        for i, session in enumerate(result.sessions):
-            if i > 0 and session.points:
-                assert session.points[0].energy > 0.05, f"Session {i} energy critically low"
+    def test_the_good_mood_passes_between_sessions(self, result):
+        # Two hours go by after each session. That is less than the half-life, so some of the mood is left.
+        for session, following in zip(result.sessions, result.sessions[1:]):
+            profile = session.points[-1].mood_profile
+            left, later = (valence - profile["home"] for valence in
+                           (session.valence_after_digestion, following.valence_at_start))
+            assert 0 < later < left
+            assert later == pytest.approx(left * 0.5 ** (2.0 / profile["half_life_hours"]), rel=0.01)
 
     def test_praise_does_not_invent_reliability_evidence(self, result):
         assert all(session.digestion.trust_delta == 0 for session in result.sessions)
@@ -71,7 +74,7 @@ class TestBetrayal:
         # Session 3 is the betrayal session
         points = result.sessions[3].points
         assert all(point.event_intensity == point.decision["perception"]["intensity"] for point in points)
-        assert all(point.decision["policy_version"] == "willingness-1.13" for point in points)
+        assert all(point.decision["policy_version"] == POLICY_VERSION for point in points)
 
     def test_valence_drops_during_betrayal(self, result):
         # Compare valence before and during betrayal
@@ -181,7 +184,7 @@ class TestConflictRecovery:
 
 
 class TestEnergyDepletion:
-    """Long session should drain energy."""
+    """A long session drains energy in research mode, the only one that has any."""
 
     @pytest.fixture(scope="class")
     def result(self):
@@ -212,12 +215,38 @@ class TestEnergyDepletion:
         assert len(labels) >= 1  # at least neutral
 
 
+@pytest.mark.keyword_reader
+class TestLongOrdinarySession:
+    """However long it goes on, nothing is used up; the mood moves, and comes back by the character's own profile."""
+
+    @pytest.fixture(scope="class")
+    def result(self, keyword_reader_for_class):
+        return scenario_long_session()
+
+    def test_no_energy_is_drained_or_reported(self, result):
+        assert len(result.sessions[0].points) == 40
+        assert all(point.energy is None and "energy" not in point.modulators for point in result.all_points)
+        assert all("energy" not in point.decision["state"] for point in result.all_points)
+        assert {value for session in result.sessions
+                for value in (session.energy_at_start, session.energy_after_digestion)} == {1.0}
+        assert all(session.digestion.energy_drain == 0 for session in result.sessions)
+        assert not {"exhausted", "irritable"} & {point.emotion_label for point in result.all_points}
+
+    def test_the_mood_is_lowered_by_the_quarrel_and_makes_half_the_way_back_in_its_half_life(self, result):
+        first, second = result.sessions
+        home = first.points[0].mood_profile["home"]
+        assert first.points[36].modulators["valence"] == pytest.approx(home, abs=0.01)   # talk alone moves nothing
+        low = first.valence_after_digestion
+        assert low < home - 0.05
+        assert second.valence_at_start - home == pytest.approx((low - home) / 2, rel=0.01)
+
+
 class TestAllScenariosRun:
     """Verify all scenarios run without errors."""
 
     def test_all_scenarios_complete(self):
         results = run_all_scenarios()
-        assert len(results) == 6
+        assert len(results) == 7
         for name, result in results.items():
             assert len(result.all_points) > 0, f"Scenario {name} produced no trace points"
             for session in result.sessions:

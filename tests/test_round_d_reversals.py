@@ -85,6 +85,7 @@ from runtime.sessions.manager import SessionManager
 from tests.policy_fakes import ExpressionBackend, frozen
 from tests.support.readings import ReadingBackend, is_reading_prompt, is_review_prompt, plain, reading
 from tests.support.reviews import ScriptedReviewer, finding, passed, violation
+from tests.support.silence import born_quiet, holds_much_against
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -697,6 +698,7 @@ async def test_all_channels_distinguish_three_empty_reply_kinds(monkeypatch, tmp
         config.write_yaml(str(cfg_path))
         monkeypatch.setattr(interface_api, "RUNTIME_CONFIG_PATH", str(cfg_path))
         interface_api.set_pipeline(None)
+        born_quiet(config)
         manager = SessionManager(config=config, backend_factory=_Backend)
         interface_api.set_session_manager(manager)
         headers = {"Authorization": "Bearer chat-key"}
@@ -705,9 +707,7 @@ async def test_all_channels_distinguish_three_empty_reply_kinds(monkeypatch, tmp
             if outcome != EMPTY_CHOSEN_SILENCE:
                 return
             sess = await manager.ensure_session(platform, uid, cid)
-            sess.pipeline.engine.state.energy = 0.0
-            sess.pipeline._dynamics = RelationshipDynamics(h=1.0, r=1.0)
-            sess.pipeline._draw_source = lambda size: (0.0,) * size
+            holds_much_against(sess.pipeline)
 
         expected_status = 200 if outcome == EMPTY_CHOSEN_SILENCE else 503
         try:

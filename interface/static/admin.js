@@ -119,8 +119,6 @@ const state = createSurfaceState({
 
   let modelBackendFields = null;
 
-  const modulatorNames = ["arousal", "valence", "certainty", "bonding", "energy", "resolution"];
-
   const els = {
     pageTitle: document.getElementById("pageTitle"),
     statusPill: document.getElementById("statusPill"),
@@ -676,15 +674,15 @@ const state = createSurfaceState({
   }
 
   function renderModulatorBars(modulators, session) {
-    return `<div class="persona-mod-bars">${modulatorNames.map((name) => {
-      const mod = modulators[name] || {};
-      const value = clamp(safeNumber(mod.value, name === "energy" ? 1 : name === "resolution" ? 0 : 0.5), 0, 1);
+    return `<div class="persona-mod-bars">${Object.entries(modulators).map(([name, mod]) => {
+      const value = clamp(safeNumber(mod.value, name === "resolution" ? 0 : 0.5), 0, 1);
+      const home = typeof mod.rests_at === "number" ? `, rests at ${formatNumber(mod.rests_at)}` : "";
       const delta = mod.delta == null ? personaDelta(session, name, value) : mod.delta;
       return `
         <div class="persona-mod-row">
           <div>
             <strong>${escapeHtml(labelize(name))}</strong>
-            <span>${escapeHtml(mod.meaning || "")}</span>
+            <span>${escapeHtml((mod.meaning || "") + home)}</span>
           </div>
           <progress class="persona-mod-meter" value="${Math.round(value * 100)}" max="100" aria-hidden="true"></progress>
           <div class="persona-mod-value">${formatNumber(value)}${delta == null ? "" : ` <span class="${delta < 0 ? "negative" : "positive"}">${signed(delta)}</span>`}</div>

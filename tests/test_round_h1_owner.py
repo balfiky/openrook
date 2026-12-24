@@ -996,12 +996,10 @@ def test_finding1_ensure_session_gate_tools_offers_and_testing_after_unlink(monk
             assert "web:admin:admin" not in mgr.active_sessions
             assert not os.path.exists(cfg.user_data_dir("web:admin"))
 
-            # Non-owner calls to inspection / session-end / rest endpoints get 403 and create no data.
+            # Non-owner calls to inspection / session-end endpoints get 403 and create no data.
             for method, path, kwargs in (
                 ("get", "/debug", {"params": {"user_id": "stranger", "chat_id": "c1"}}),
-                ("post", "/rest", {"json": {"user_id": "stranger", "chat_id": "c1", "hours": 1}}),
                 ("post", "/session/end", {"json": {"user_id": "stranger", "chat_id": "c1"}}),
-                ("post", "/v1/sessions/rest", {"json": {"platform": "web", "user_id": "stranger", "chat_id": "c1", "hours": 1}}),
                 ("post", "/v1/sessions/end", {"json": {"platform": "web", "user_id": "stranger", "chat_id": "c1"}}),
                 ("get", "/v1/profiles/person", {"params": {"platform": "web", "user_id": "stranger"}}),
                 ("get", "/v1/memory/relationship", {"params": {"platform": "web", "user_id": "stranger"}}),
@@ -1017,19 +1015,11 @@ def test_finding1_ensure_session_gate_tools_offers_and_testing_after_unlink(monk
             cfg.owner_chat_id = ""
             interface_api._sync_owner_config(cfg)
 
-            # Offers and Testing rest/end still open <owner_key>:owner directly without splitting owner_key.
+            # Offers and Testing's end still open <owner_key>:owner directly without splitting owner_key.
             with LifeHistoryStore(cfg) as store:
                 offer = store.offer_document(title="Note", text="Short owner note.")
             offer_res = asyncio.run(consider(interface_api, offer["id"], user_id="b1"))
             assert offer_res["decided"] in {"read", "declined"}
-
-            rest_res = client.post(
-                "/v1/owner/sessions/rest",
-                json={"session_key": "telegram:100:owner", "hours": 1},
-                headers=OWNER_HEADERS,
-            )
-            assert rest_res.status_code == 200
-            assert rest_res.json()["session_key"] == "telegram:100:owner"
 
             end_res = client.post(
                 "/v1/owner/sessions/end",
@@ -1037,6 +1027,7 @@ def test_finding1_ensure_session_gate_tools_offers_and_testing_after_unlink(monk
                 headers=OWNER_HEADERS,
             )
             assert end_res.status_code == 200
+            assert [key for key in mgr.active_sessions if key.endswith(":owner")] == ["telegram:100:owner"]
     finally:
         interface_api.set_session_manager(None)
         asyncio.run(mgr.shutdown())

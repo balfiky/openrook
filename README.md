@@ -23,7 +23,8 @@ are no unsolicited sexual attention, the owner's tool permissions, truthful repo
 executed work, and private hidden instructions in chat. Nothing depends on a particular
 model.
 
-Character choice belongs to the runtime's versioned willingness policy (`willingness-1.6`).
+Character choice belongs to the runtime's versioned willingness policy
+(`willingness-1.14`; research mode keeps `willingness-1.6`).
 Perception estimates meaning and request consequences; a pure utility calculation
 uses authored dispositions, values, resources, trust and relationship history to
 commit a continuous stance and separate grants for each request component.
@@ -107,7 +108,7 @@ or truncated thinking blocks are excluded from reply text and reply checks;
 provider token usage still includes any reasoning the server performed.
 
 Try sharing a preference. Idle conversations are digested into memory
-automatically; **Settings > Testing** also has End session, Rest, Reset session and
+automatically; **Settings > Testing** also has End session, Reset session and
 Memory wipe for the owner (the chat bar has none of them). Stored memories and
 preferences remain available when you ask “What do you remember about me?” later. The
 UI does not retain the visible transcript after a page reload.
@@ -122,7 +123,7 @@ UI does not retain the visible transcript after a page reload.
   and what was said. Access requires `owner_token`.
 - **Its own life** (`life_enabled`, `life_wake_interval_seconds`, `life_calls_per_hour`,
   `life_actions_per_wake`): between conversations it wakes at that interval and decides for
-  itself whether to rest, reflect, pursue something with its own tools, or write to a
+  itself whether to do nothing, reflect, pursue something with its own tools, or write to a
   person first. The hourly call cap is hard.
 - **Letter, skills and documents** reach it as offers it decides about. The constitution is
   a letter it may read, form its own view of and disagree with; skills are know-how it may
@@ -208,6 +209,9 @@ emotion or unrestricted autonomy. See [research operation](docs/RESEARCH_RUNTIME
 Read left to right through 90 minutes; each line is an internal value on a 0–1 scale.
 In this authored sequence, a rupture lowers valence (modeled mood) and raises tension; the repair clears this example’s unresolved tension.
 The events and dialogue are illustrative, and no LLM is called.
+The picture replays the engine as research mode runs it. In ordinary mode there is no reserve of energy,
+and each character's own settings say where valence rests and how fast it returns
+([Round M](docs/development/round-m-mood.md)).
 
 <p align="center">
   <picture>
@@ -279,12 +283,12 @@ its own persistent subject. The assistant's stance accumulates instead of resett
 | **Life History** | Identity-level experience ledger; beliefs, drives, evolution events, themes | `data/shared/life_history.db` |
 | **Owner's letter** | A letter the character may read and form its own view of; shown only once read | `data/shared/life_history.db` |
 | **Study log** | Owner-only record of each turn's reading, decision, private thought and delivery | `data/shared/study_log.db` |
-| **Own life** | Wakes between chats; decides nothing, rest, reflect, pursue or contact | `runtime/own_life.py` |
+| **Own life** | Wakes between chats; decides on nothing, reflecting, looking back, a pursuit, a plan or a message | `runtime/own_life.py` |
 | **Self-evolution** | Wall-clock metabolism: belief decay, theme→belief promotion, drive-gap detection | `runtime/life_history.py` |
 | **Open questions** | Reflection-emitted queue (contradiction / low-confidence / drive-gap) with operator lifecycle | `data/shared/life_history.db` |
 | **Ask-user surfacing** | Drive-gated mid-conversation question with daily budget (LearningBudget) | `runtime/learning/surface.py` |
 | **Trigger-time skills** | Skills declaring `applies_when` load by matching chat hints; enabled skills without it remain always-on | `runtime/skills.py` |
-| **Modulators** | Six-dim affective state (arousal, valence, certainty, bonding, energy, resolution); decay over time, shift on events | `core/emotional_engine.py`, session state file |
+| **Modulators** | Affective state (arousal, valence, certainty, bonding, resolution, and energy in research mode only); decay over time, shift on events; valence rests and returns by the character's own settings | `core/emotional_engine.py`, session state file |
 | **Tool gates** | Read-only by default; assisted autonomy needs confirmation; shell is a separate opt-in | `core/dual_process/tool_loop.py` |
 
 Every layer above is inspectable through `/settings#observability` and the OpenAPI surface at `/docs`.
@@ -383,7 +387,7 @@ For a LAN/public bind, point `openrook-web` at a public host:
 openrook-web --host 0.0.0.0 --port 8000 --config runtime_config.yaml
 ```
 
-The owner area (Study, Settings, `/admin/*`, `/debug`, `/config`, session end/rest, the debug
+The owner area (Study, Settings, `/admin/*`, `/debug`, `/config`, session end, the debug
 port, and the internal `/v1` routes) always requires `owner_token`. Both setup paths
 (`openrook-setup` and the browser wizard) generate a strong random `owner_token` and show it
 once; an install without one generates and saves one on start whenever setup is complete, a

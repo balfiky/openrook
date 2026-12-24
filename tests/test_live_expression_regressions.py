@@ -18,6 +18,7 @@ from pipeline import CognitivePipeline
 from runtime.config import RuntimeConfig
 from runtime.debug.api import _debug_to_dict
 from tests.policy_fakes import ExpressionBackend
+from tests.support.silence import holds_much_against, quiet_character
 
 
 @pytest.fixture(autouse=True)
@@ -170,14 +171,14 @@ def test_internal_markers_are_omitted_from_prompt_and_removed_inline_before_revi
 
 
 def test_only_runtime_selected_silence_can_be_an_empty_success():
-    pipe = CognitivePipeline(ExpressionBackend(drafts=["[[SILENCE]]"]))
+    with configuration_scope(quiet_character()):
+        pipe = CognitivePipeline(ExpressionBackend(drafts=["[[SILENCE]]"]))
     try:
         result = pipe.process("Hello")
         assert not result.response and not result.debug.deliberate_silence
         with pytest.raises(RuntimeError, match="no deliverable text"):
             result.raise_for_backend_failure()
-        pipe.engine.state.energy = 0
-        pipe._dynamics = RelationshipDynamics(h=1, r=1)
+        holds_much_against(pipe)
         silent = pipe.process("Hello")
         silent.raise_for_backend_failure()
         assert silent.debug.delivery_outcome == "chosen_silence"

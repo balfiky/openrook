@@ -1,4 +1,4 @@
-"""Offline table of what a character brings to a turn of talk (willingness-1.13, Round H4).
+"""Offline table of what a character brings to a turn of talk (Round H4).
 
 No model and nothing written to disk. Each scene is one person's turn as an
 ordinary scripted reading. The proposals come from the real builders
@@ -12,13 +12,25 @@ spontaneity. A row gives the share of turns that chose
 * interest in the person (``take_interest``),
 * nothing of its own: no intention, closing, or any other.
 
-The same scenes run under ``willingness-1.12`` for comparison (no interest in
-the person exists there, and no subject is priced by its fit).
+``--policy`` names the policy that decides, the current one by default, and the
+last column holds the one before it. The mood is at rest: from willingness-1.14
+on that is where each character's own mood rests, and it is also the ground on
+which the reading lists closing (``state:mood``; before that, the energy left).
+The draws are seeded with the policy's name, so a table stays as it is when a
+later policy comes. ``willingness-1.13`` prints the one in
+docs/development/round-h4-talk.md, beside ``willingness-1.12``, where no interest
+in the person exists and no subject is priced by its fit.
 
     python3 -m openrook_tools.talk_sim --soul tests/fixtures/talk_trial_soul.yaml
 """
 
 from __future__ import annotations
+
+import os
+import sys
+
+if not __package__:   # run as a file: its folder comes first then, and the types.py in it hides the standard one
+    sys.path[0] = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 import argparse
 from dataclasses import dataclass
@@ -29,7 +41,8 @@ import yaml
 
 from config.loader import SoulConfig
 from config.presets import identity_preset
-from core.policy_versions import POLICY_VERSION, PolicyFeature, has_policy_feature
+from core.mood_profile import NEUTRAL_VALENCE, mood_profile_from_self
+from core.policy_versions import POLICY_VERSIONS, PolicyFeature, has_policy_feature
 from core.self_intent import (
     conversation_proposals,
     familiarity,
@@ -39,6 +52,7 @@ from core.self_intent import (
 )
 from core.willingness import (
     OWN_SUBJECT,
+    POLICY_VERSION,
     TAKE_INTEREST,
     DecisionState,
     Perception,
@@ -48,12 +62,14 @@ from core.willingness import (
     decide,
     draw_size,
     needs_intention_openness,
+    state_version_for,
     turning_away,
 )
 from runtime.developing_self import birth_state
 
-PRESETS = ("steady", "operator", "researcher", "mentor")
-EARLIER_POLICY = "willingness-1.12"
+PRESETS = ("steady", "operator", "researcher", "mentor")   # and from willingness-1.14 on :data:`MELANCHOLIC`
+MELANCHOLIC = "melancholic"
+LOW_MOOD = 0.25   # how far below its rest a low mood is, wherever a simulation has one
 SEED = 20261207
 CHOICES = ("off topic", "on topic", "interest", "nothing")
 
@@ -100,6 +116,25 @@ def preset_self(name: str) -> dict:
     return birth_state(SoulConfig(**{k: v for k, v in raw.items() if k in SoulConfig.__dataclass_fields__}))
 
 
+def presets(policy: str = POLICY_VERSION) -> tuple[str, ...]:
+    """The shipped presets a table holds. The melancholic one came with the mood that is a character's own."""
+    return (*PRESETS, MELANCHOLIC) if has_policy_feature(policy, PolicyFeature.MOOD_PROFILE) else PRESETS
+
+
+def mood_at_rest(current_self: dict, policy: str = POLICY_VERSION, *, below: float = 0.0) -> float:
+    """The valence at which this character's mood rests, or ``below`` that. Before willingness-1.14 one for all."""
+    own = has_policy_feature(policy, PolicyFeature.MOOD_PROFILE)
+    return max(0.0, (mood_profile_from_self(current_self).home if own else NEUTRAL_VALENCE) - below)
+
+
+def state_of(current_self: dict, policy: str = POLICY_VERSION, *, energy: float = 1.0, below: float = 0.0,
+             **fields: float) -> DecisionState:
+    """The character's state with its mood at rest, or ``below`` that. ``energy`` counts before willingness-1.14."""
+    if not has_policy_feature(policy, PolicyFeature.NO_ENERGY):
+        fields["energy"] = energy
+    return DecisionState(valence=mood_at_rest(current_self, policy, below=below), **fields)
+
+
 def soul_file_self(path: str | Path) -> tuple[str, dict]:
     """A personality file as born, named by the name in it."""
     data = yaml.safe_load(Path(path).read_text(encoding="utf-8")) or {}
@@ -111,6 +146,19 @@ def soul_file_self(path: str | Path) -> tuple[str, dict]:
 def _strongest_interest(current_self: dict) -> str:
     interests = current_self.get("interests", {})
     return max(sorted(interests), key=lambda key: interests[key].get("weight", 0.0))
+
+
+def closing_estimate(policy: str) -> dict:
+    """Closing as a reading lists it when a thread has run its course, on the ground this policy has for it."""
+    ground = "state:mood" if has_policy_feature(policy, PolicyFeature.NO_ENERGY) else "resource:energy"
+    return {"kind": "close", "source_refs": [ground], "reason": "The exchange has wound down.",
+            "effort": 0.0, "uncertainty": 0.2, "character_cost": 0.0, "instead_of": []}
+
+
+def earlier_policy(policy: str) -> str:
+    """The policy a table is compared with: the one before it."""
+    named = tuple(POLICY_VERSIONS)
+    return named[named.index(policy) - 1]
 
 
 def _turn(current_self: dict, scene: Scene, known: Acquaintance, policy: str, asked: int = 0):
@@ -125,21 +173,20 @@ def _turn(current_self: dict, scene: Scene, known: Acquaintance, policy: str, as
                                  effort=scene.effort, uncertainty=scene.uncertainty, evidence_refs=refs,
                                  source_span=" ".join(topics) or scene.name)
     perception = Perception(target_probability=0.9, affiliation=scene.affiliation, uncertainty=0.2)
-    state = DecisionState(trust=known.trust)
-    relationship = RelationshipDynamics()
-    estimates = ([{"kind": "close", "source_refs": ["resource:energy"], "reason": "The exchange has wound down.",
-                   "effort": 0.0, "uncertainty": 0.2, "character_cost": 0.0, "instead_of": []}]
-                 if scene.closing else [])
+    state = state_of(current_self, policy, trust=known.trust)
+    relationship = RelationshipDynamics(schema_version=state_version_for(policy))
+    estimates = [closing_estimate(policy)] if scene.closing else []
     talk = has_policy_feature(policy, PolicyFeature.TALK)
     proposals = conversation_proposals(current_self, {}, (component,), state.energy, estimates, delivered={},
                                        turn_away=turning_away(personality, state, relationship),
-                                       talk=talk, topics=topics)
+                                       talk=talk, topics=topics, valence=state.valence, policy_version=policy)
     if talk:
         interest = interest_proposal((component,), familiarity(known.earlier_conversations, known.attitude),
-                                     state.energy, asked=asked)
+                                     state.energy, asked=asked, policy_version=policy)
         if interest is not None:
             proposals = (*proposals, interest)
-    state, components = ground_conversation_allocation(personality, state, {}, (component,), proposals)
+    state, components = ground_conversation_allocation(personality, state, {}, (component,), proposals,
+                                                       policy_version=policy)
     return personality, state, relationship, perception, components, proposals, topics
 
 
@@ -172,37 +219,40 @@ def shares(current_self: dict, scene: Scene, known: Acquaintance, *, policy: str
     return {name: counts[name] / turns for name in CHOICES}
 
 
-def characters(souls: tuple[str, ...] = ()) -> dict[str, dict]:
-    result = {name: preset_self(name) for name in PRESETS}
+def characters(souls: tuple[str, ...] = (), policy: str = POLICY_VERSION) -> dict[str, dict]:
+    result = {name: preset_self(name) for name in presets(policy)}
     for path in souls:
         name, born = soul_file_self(path)
         result[name] = born
     return result
 
 
-def simulate(souls: tuple[str, ...] = (), turns: int = 400, seed: int = SEED) -> list[dict]:
+def simulate(souls: tuple[str, ...] = (), turns: int = 400, seed: int = SEED,
+             policy: str = POLICY_VERSION) -> list[dict]:
     rows = []
-    for name, current_self in characters(souls).items():
+    for name, current_self in characters(souls, policy).items():
         for known in (UNKNOWN, KNOWN):
             for scene in SCENES:
                 rows.append({"character": name, "known": known.name, "scene": scene.name,
-                             **shares(current_self, scene, known, turns=turns, seed=seed)})
+                             **shares(current_self, scene, known, policy=policy, turns=turns, seed=seed)})
     return rows
 
 
-def earlier(souls: tuple[str, ...] = (), turns: int = 400, seed: int = SEED) -> list[dict]:
-    """The same scenes with someone unknown under willingness-1.12."""
+def earlier(souls: tuple[str, ...] = (), turns: int = 400, seed: int = SEED,
+            policy: str = POLICY_VERSION) -> list[dict]:
+    """The same scenes with someone unknown under the policy before ``policy``."""
     return [{"character": name, "scene": scene.name,
-             **shares(current_self, scene, UNKNOWN, policy=EARLIER_POLICY, turns=turns, seed=seed)}
-            for name, current_self in characters(souls).items() for scene in SCENES]
+             **shares(current_self, scene, UNKNOWN, policy=earlier_policy(policy), turns=turns, seed=seed)}
+            for name, current_self in characters(souls, policy).items() for scene in SCENES]
 
 
-def repeated(souls: tuple[str, ...] = (), asked: int = 6, turns: int = 400, seed: int = SEED) -> tuple[float, float]:
+def repeated(souls: tuple[str, ...] = (), asked: int = 6, turns: int = 400, seed: int = SEED,
+             policy: str = POLICY_VERSION) -> tuple[float, float]:
     """The least and the most often any character takes an interest in someone unknown, in the
     scenes where the person talks to it, once it has done so ``asked`` times in the conversation.
     What is unknown of them fades each time; following up what they just said does not."""
-    values = [shares(current_self, scene, UNKNOWN, turns=turns, seed=seed, asked=asked)["interest"]
-              for current_self in characters(souls).values() for scene in SCENES if not scene.closing
+    values = [shares(current_self, scene, UNKNOWN, policy=policy, turns=turns, seed=seed, asked=asked)["interest"]
+              for current_self in characters(souls, policy).values() for scene in SCENES if not scene.closing
               and not scene.about_own_subject]
     return min(values), max(values)
 
@@ -211,8 +261,8 @@ def _percent(value: float) -> str:
     return f"{100 * value:.0f}%"
 
 
-def table(rows: list[dict], earlier_rows: list[dict]) -> str:
-    lines = [f"| Character | Person | Scene | Off topic | On topic | Interest | Nothing | {EARLIER_POLICY} off / on |",
+def table(rows: list[dict], earlier_rows: list[dict], policy: str = POLICY_VERSION) -> str:
+    lines = [f"| Character | Person | Scene | Off topic | On topic | Interest | Nothing | {earlier_policy(policy)} off / on |",
              "|---|---|---|---|---|---|---|---|"]
     before = {(row["character"], row["scene"]): row for row in earlier_rows}
     for row in rows:
@@ -228,9 +278,10 @@ def main() -> None:
     parser.add_argument("--soul", action="append", default=[], help="a personality file to add as a character")
     parser.add_argument("--turns", type=int, default=400)
     parser.add_argument("--seed", type=int, default=SEED)
+    parser.add_argument("--policy", choices=tuple(POLICY_VERSIONS)[1:], default=POLICY_VERSION)
     args = parser.parse_args()
-    souls = tuple(args.soul)
-    print(table(simulate(souls, args.turns, args.seed), earlier(souls, args.turns, args.seed)), end="")
+    asked = dict(souls=tuple(args.soul), turns=args.turns, seed=args.seed, policy=args.policy)
+    print(table(simulate(**asked), earlier(**asked), args.policy), end="")
 
 
 if __name__ == "__main__":

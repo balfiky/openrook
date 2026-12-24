@@ -1,6 +1,6 @@
 // Settings > Testing: the controls that reach inside the character. They are the owner's, for testing,
 // and are not in the chat. A conversation that goes quiet is digested by itself; these only let the owner
-// do it, or rest the character, on purpose.
+// do it on purpose.
 import { $, el, notice, ownerRequest, guarded } from "/admin/assets/owner-tools.js";
 
 const state = { sessions: [], selected: "", questions: [], questionCounts: {} };
@@ -26,6 +26,14 @@ function selected() {
   return key;
 }
 
+// Its mood in that conversation: the emotion, and the valence beside where this character's mood rests.
+function moodOf(item) {
+  const home = (item.mood_profile || {}).home;
+  return (item.emotion_label || "")
+    + (typeof item.valence === "number" ? ", valence " + item.valence.toFixed(2) : "")
+    + (typeof home === "number" ? " (rests at " + home.toFixed(2) + ")" : "");
+}
+
 function renderSessions() {
   const select = $("testingSession");
   const keep = select.value || state.selected;
@@ -36,14 +44,13 @@ function renderSessions() {
   }
   for (const item of state.sessions) {
     const label = (item.platform === "owner" ? "owner · " : "") + item.session_key;
-    const option = el("option", "", label + " - " + (item.emotion_label || "") + ", energy "
-      + (typeof item.energy === "number" ? item.energy.toFixed(2) : "?"));
+    const option = el("option", "", label + " - " + moodOf(item));
     option.value = item.session_key;
     select.append(option);
   }
   if (keep && state.sessions.some((item) => item.session_key === keep)) select.value = keep;
   const none = !state.sessions.length;
-  for (const id of ["testingRestBtn", "testingEndBtn", "testingResetBtn"]) $(id).disabled = none;
+  for (const id of ["testingEndBtn", "testingResetBtn"]) $(id).disabled = none;
   $("testingSessionCount").textContent = state.sessions.length + " active";
 }
 
@@ -108,12 +115,6 @@ async function refresh() {
   renderSessions();
 }
 
-async function rest() {
-  const body = { ...parts(selected()), hours: 1 };
-  show("Rest, one simulated hour", await ownerRequest("/v1/owner/sessions/rest", { method: "POST", body: JSON.stringify(body) }));
-  await refresh();
-}
-
 async function endSession() {
   const body = parts(selected());
   show("End session (digested)", await ownerRequest("/v1/owner/sessions/end", { method: "POST", body: JSON.stringify(body) }));
@@ -168,7 +169,6 @@ async function runMetabolismTick() {
 }
 
 $("testingRefreshBtn").addEventListener("click", guarded(refresh));
-$("testingRestBtn").addEventListener("click", guarded(rest));
 $("testingEndBtn").addEventListener("click", guarded(endSession));
 $("testingResetBtn").addEventListener("click", guarded(resetSession));
 $("testingWipeBtn").addEventListener("click", guarded(wipe));

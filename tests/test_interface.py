@@ -14,14 +14,12 @@ from interface.api import (
     ChatRequest,
     ConfigUpdateRequest,
     EndSessionRequest,
-    RestRequest,
     chat,
     debug,
     end_session,
     favicon,
     get_config,
     index,
-    rest,
     admin_update_soul,
     set_pipeline,
     set_session_manager,
@@ -78,15 +76,6 @@ async def _end_session(*, user_id: str = "default", chat_id: str = "default"):
     return await end_session(EndSessionRequest(user_id=user_id, chat_id=chat_id))
 
 
-async def _rest(
-    *,
-    hours: float,
-    user_id: str = "default",
-    chat_id: str = "default",
-):
-    return await rest(RestRequest(hours=hours, user_id=user_id, chat_id=chat_id))
-
-
 class TestChatEndpoint:
     @pytest.mark.keyword_reader
     async def test_chat_returns_response(self):
@@ -99,7 +88,8 @@ class TestChatEndpoint:
         debug = resp.debug
         assert "modulator_snapshot" in debug
         assert "arousal" in debug["modulator_snapshot"]
-        assert "energy_after" in debug
+        assert set(debug["mood_profile"]) == {"home", "gain", "half_life_hours"}
+        assert "energy_after" not in debug and "energy" not in debug["modulator_snapshot"]
 
     async def test_chat_debug_has_relationship_view_and_explanation(self):
         resp = await _chat("Hello")
@@ -163,7 +153,8 @@ class TestDebugEndpoint:
         data = await _debug()
         assert "modulator_snapshot" in data
         assert "emotion_label" in data
-        assert "energy" in data
+        assert set(data["mood_profile"]) == {"home", "gain", "half_life_hours"}
+        assert "energy" not in data and "energy" not in data["modulator_snapshot"]
 
     async def test_debug_reflects_chat(self):
         await _chat("Hello")
@@ -181,27 +172,13 @@ class TestSessionEndpoint:
     async def test_owner_end_session_keeps_the_full_digest(self):
         await _chat("Hello")
         data = await interface_api.owner_end_session(EndSessionRequest(user_id="default", chat_id="default"))
-        assert {"summary", "trust_delta", "energy_drain", "emotional_arc_label", "memories_written"} <= set(data)
+        assert set(data) == {"summary", "trust_delta", "emotional_arc_label", "memories_written", "unresolved_flags"}
 
     async def test_end_session_clears_short_term(self):
         await _chat("Hello")
         await _end_session()
         debug_state = await _debug()
         assert debug_state["short_term_count"] == 0
-
-
-class TestRestEndpoint:
-    async def test_rest_recovers_energy(self):
-        # Drain some energy
-        for i in range(10):
-            await _chat(f"Message {i}")
-        debug_before = await _debug()
-        energy_before = debug_before["energy"]
-
-        data = await _rest(hours=2.0)
-        assert data == {"hours": 2.0}  # the chat page is told nothing about modelled energy
-        owner = await interface_api.owner_rest(RestRequest(hours=2.0, user_id="default", chat_id="default"))
-        assert owner["energy_after"] >= owner["energy_before"] > energy_before
 
 
 class TestV2DebugFields:

@@ -54,6 +54,7 @@ from runtime.sessions.manager import SessionManager
 from tests._fakes import VaryingMockLLMBackend
 from tests.support.readings import ReadingBackend, ScriptedReader, conversation, reading
 from tests.support.reviews import ScriptedReviewer, finding, passed, violation
+from tests.support.silence import born_quiet, holds_much_against
 
 ROOT = Path(__file__).resolve().parents[1]
 THOUGHT = "PRIVATE-THOUGHT-91c2 I would rather not say what I make of this."
@@ -86,7 +87,7 @@ RESENTFUL = dict(trust=0.2, injury=0.4, grievance=0.7)
 
 
 def test_the_policy_version_moved_and_seeded_draws_did_not():
-    assert POLICY_VERSION == "willingness-1.13" and SEED_LABEL == "willingness-1.4"
+    assert POLICY_VERSION != SEED_LABEL == "willingness-1.4"
     # The seed of a turn is what it was before, so every seeded table of the earlier policy is reproduced.
     assert turn_seed(7, "someone", "3") == turn_seed(7, "someone", "3")
     import hashlib
@@ -297,12 +298,10 @@ def test_openness_changes_nothing_else_that_is_decided():
 
 
 def test_a_silent_reply_conceals_nothing():
-    tired = DecisionState(energy=0.05, trust=0.1, bonding=0.1)
-    from core.willingness import SelfProposal
-    rest = SelfProposal("rest", "rest", "Rest now.", "Nothing is left.", ("state:energy",), 1.0, effort=0.0)
-    decision = decide(person(0.1), tired, RelationshipDynamics(h=0.9, r=0.9), TOUCHES,
+    # It holds a lot against them and neither trusts them nor is close to them: it does not engage at all.
+    decision = decide(person(0.1), DecisionState(trust=0.1, bonding=0.1), RelationshipDynamics(h=0.9, r=0.9), TOUCHES,
                       (RequestComponent("c0", "talk", kind="conversation", user_value=0.05, disclosure_cost=1.0),),
-                      character_seed=0, relationship_id="p6", turn_id="1", noise=0.0, proposals=(rest,))
+                      character_seed=0, relationship_id="p6", turn_id="1", noise=0.0)
     assert decision.chosen_silence and decision.openness == "open" and decision.openness_covers == ()
     assert max(dict(decision.openness_utilities).values()) > 0   # the price was there; nothing is said
 
@@ -1153,7 +1152,7 @@ def test_nothing_in_the_runtime_tells_the_character_what_its_inner_state_is_not(
     assert found == []
     with Pipe(script=STAKED) as pipe:
         state = explain_turn(pipe.process(QUESTION, "reader").debug)["state"]
-    assert "energy is" in state and not pattern.search(state)
+    assert "tone is" in state and "rests at" in state and "energy" not in state and not pattern.search(state)
 
 
 # ---------------------------------------------------------------------------
@@ -1785,6 +1784,7 @@ async def test_failed_and_silent_turns_get_their_thought_on_every_channel(monkey
     config.write_yaml(str(cfg_path))
     monkeypatch.setattr(interface_api, "RUNTIME_CONFIG_PATH", str(cfg_path))
     set_pipeline(None)
+    born_quiet(config)
     manager = SessionManager(config=config, backend_factory=OutcomeBackend)
     set_session_manager(manager)
     chat_headers = {"Authorization": "Bearer chat-token"}
@@ -1793,9 +1793,7 @@ async def test_failed_and_silent_turns_get_their_thought_on_every_channel(monkey
         if outcome != "chosen_silence":
             return
         session = await manager.ensure_session(platform, user_id, chat_id)
-        session.pipeline.engine.state.energy = 0.0
-        session.pipeline._dynamics = RelationshipDynamics(h=1.0, r=1.0)
-        session.pipeline._draw_source = lambda size: (0.0,) * size
+        holds_much_against(session.pipeline)
 
     expected_http_status = 200 if outcome == "chosen_silence" else 503
     try:

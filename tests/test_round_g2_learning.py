@@ -17,7 +17,7 @@ from core.clock import clock
 from core.memory.study_log import StudyLog, study_log_path
 from core.study_record import decide_from_record
 from core.types import ToolCapability, ToolCategory, ToolResult
-from core.willingness import RelationshipDynamics
+from core.willingness import POLICY_VERSION, RelationshipDynamics
 from openrook_tools.executor import ToolExecutor
 from openrook_tools.registry import ToolRegistry
 from pipeline import CognitivePipeline
@@ -161,7 +161,7 @@ async def test_grant_takes_up_unread_material_and_wake_studies_after_restart(tmp
             await manager.handle_message("console", "alice", "chat", message)
             session = manager.active_sessions["console:alice:chat"]
             decision = session.last_debug.turn_decision
-            assert decision.grants and decision.policy_version == "willingness-1.13"
+            assert decision.grants and decision.policy_version == POLICY_VERSION
             assert decide_from_record(decision.to_dict()).to_dict() == decision.to_dict()
             receipt, = session.last_debug.tool_trace.executed_results
             assert receipt.metadata["intake_status"] == "taken_up"
@@ -287,7 +287,7 @@ async def test_fetch_permission_at_the_wake_blocks_the_existing_step(tmp_path, t
             step, = blocked.plan.steps
             assert step.result.metadata == {"execution_started": False, "refused": True, "refusal_code": code}
             assert manager._life.store.get_learning_payload(plan.id).request.urls == (URL,)
-            assert model.digest.inputs == [] and latest_wake(cfg)["energy_used"] == 0
+            assert model.digest.inputs == [] and "energy_used" not in latest_wake(cfg)
         finally:
             await manager.shutdown()
 
@@ -389,7 +389,8 @@ async def test_dropping_study_pays_the_f2_promise_price(tmp_path, time_at):
             await manager.handle_message("console", "alice", "chat", message)
             plan, = manager._life.store.open_plans()
             session = manager.active_sessions["console:alice:chat"]
-            session.pipeline._dynamics = RelationshipDynamics(h=0.8, r=0.7, updated_at=time_at[0])
+            session.pipeline._dynamics = RelationshipDynamics.from_dict(
+                {"h": 0.8, "r": 0.7, "updated_at": time_at[0]})
             time_at[0] += cfg.life_wake_interval_seconds
             wake = await manager._life.wake()
             assert wake["action"] == "drop_plan" and wake["delivered"] == ""

@@ -714,18 +714,14 @@ class TestFailuresNeverBreakATurn:
 CHAT_ROUTES = [("post", "/chat", {"message": "hi", "user_id": "u", "chat_id": "c"}),
                ("post", "/v1/chat", {"message": "hi", "user_id": "u"}),
                ("get", "/session/history?user_id=u&chat_id=c", None)]
-OWNER_ROUTES = [("post", "/rest", {"hours": 1.0, "user_id": "u", "chat_id": "c"}),
-                ("post", "/v1/sessions/rest", {"hours": 1.0, "user_id": "u"}),
-                ("post", "/session/end", {"user_id": "u", "chat_id": "c"}),
+OWNER_ROUTES = [("post", "/session/end", {"user_id": "u", "chat_id": "c"}),
                 ("post", "/v1/sessions/end", {"user_id": "u"}),
                 ("get", "/study/entries", None), ("get", "/study/export", None),
                 ("get", "/study/last-turn?user_id=u&chat_id=c", None), ("get", "/study/entries/x", None),
                 ("get", "/admin/status", None), ("get", "/admin/config", None), ("get", "/admin/persona/state", None),
                 ("get", "/debug", None), ("get", "/config", None),
-                ("post", "/admin/rest", {"hours": 1.0, "user_id": "u", "chat_id": "c"}),
                 ("post", "/admin/session/end", {"user_id": "u", "chat_id": "c"}),
                 ("post", "/v1/owner/sessions/end", {"user_id": "u"}),
-                ("post", "/v1/owner/sessions/rest", {"hours": 1.0, "user_id": "u"}),
                 ("get", "/v1/sessions", None), ("get", "/v1/sessions/web:u:c", None),
                 ("get", "/v1/config", None), ("get", "/v1/tools", None), ("get", "/v1/soul", None),
                 ("get", "/v1/persona/state?user_id=u&chat_id=c", None),
@@ -917,12 +913,11 @@ class TestOwnActivityAndFlags:
 
 
 class TestChatSeesNothingInside:
-    def test_chat_page_never_shows_energy_or_digest_internals(self, served):
+    def test_chat_page_never_shows_mood_or_digest_internals(self, served):
         with served() as client:
             client.post("/chat", json={"message": "hi", "user_id": "u", "chat_id": "c"})
-            assert client.post("/rest", json={"hours": 1.0, "user_id": "u", "chat_id": "c"}).json() == {"hours": 1.0}
             assert set(client.post("/session/end", json={"user_id": "u", "chat_id": "c"}).json()) == {"memories_written"}
-            owner = client.post("/admin/rest", json={"hours": 1.0, "user_id": "u", "chat_id": "c"}).json()
-            assert {"energy_before", "energy_after"} <= set(owner)
+            owner = client.post("/admin/session/end", json={"user_id": "u", "chat_id": "c"}).json()
+            assert {"summary", "trust_delta", "memories_written"} <= set(owner)
         script = (ROOT / "interface/static/chat.js").read_text(encoding="utf-8")
         assert "Modeled energy" not in script and "explanation" not in script and "moodLabel" not in script

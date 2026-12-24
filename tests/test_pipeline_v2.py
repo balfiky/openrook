@@ -8,6 +8,7 @@ from datetime import datetime, timezone
 from tests._fakes import MockLLMBackend
 from core.types import InnerDialogueTrace, UnresolvedItem
 from pipeline import CognitivePipeline, PipelineResponse
+from runtime.config import RuntimeConfig
 from tests.support.readings import ReadingBackend, plain
 
 
@@ -136,15 +137,15 @@ class TestLLMCallBudget:
         assert result.debug.dialogue_trace.total_llm_calls == 0
         assert [c["phase"] for c in result.debug.llm_calls] == ["appraisal", "generation", "expression_review"]
 
-    def test_low_energy_is_a_choice_input_without_a_slow_path(self):
+    def test_low_mood_is_a_choice_input_without_a_slow_path(self):
         backend = ReadingBackend(plain)
         pipe = CognitivePipeline(llm_backend=backend)
-        pipe.engine.state.energy = 0.1
+        pipe.engine.state.valence = 0.1
         _add_non_spike_unresolved(pipe)
 
         result = pipe.process("Hello", "alice")
         expression = [] if result.debug.turn_decision.chosen_silence else ["generation", "expression_review"]
-        assert result.debug.turn_decision.state.energy < 0.11
+        assert result.debug.turn_decision.state.valence < 0.11
         assert len(backend.calls) == 1 + len(expression)
         assert result.debug.dialogue_trace.total_llm_calls == 0
         assert [c["phase"] for c in result.debug.llm_calls] == ["appraisal", *expression]
@@ -184,8 +185,12 @@ class TestV1BehaviorPreserved:
         result = pipe.process("I'm angry with you about this argument!", user_id="alice")
         assert result.debug.event_classified == "conflict"
 
+    def _research_pipeline(self) -> CognitivePipeline:
+        """Energy is kept in research mode only (willingness-1.14)."""
+        return CognitivePipeline(llm_backend=MockLLMBackend(), runtime_config=RuntimeConfig(research_mode=True))
+
     def test_energy_drains_preserved(self):
-        pipe = self._make_pipeline()
+        pipe = self._research_pipeline()
         initial = pipe.engine.state.energy
         for i in range(10):
             pipe.process(f"Message {i}", user_id="alice")
@@ -210,7 +215,7 @@ class TestV1BehaviorPreserved:
         assert result.summary != ""
 
     def test_rest_recovers_energy_preserved(self):
-        pipe = self._make_pipeline()
+        pipe = self._research_pipeline()
         for i in range(15):
             pipe.process(f"msg {i}", user_id="alice")
         drained = pipe.engine.state.energy

@@ -57,7 +57,7 @@ def test_personality_and_history_change_choice_without_noise():
 
 
 def test_polite_costly_work_can_be_declined_and_hostile_useful_work_granted():
-    assert not choice(s=DecisionState(energy=0.08, opportunity_cost=0.9),
+    assert not choice(s=DecisionState(valence=0.1, opportunity_cost=0.9),
                       components=(RequestComponent("a", "polite work", effort=0.95),)).grants
     assert choice(r=RelationshipDynamics(h=0.8, r=0.6), components=(
         RequestComponent("a", "urgent useful work", user_value=1, user_urgency=1, effort=0.05),
@@ -126,7 +126,9 @@ def test_history_order_severity_timing_and_repair_remain_distinct():
     assert a.h < b.h and a.r < b.r
     attempted = trajectory([harm, replace(repair, repair_credibility=0, repair_relevance=0)])
     assert attempted.repair_attempted and not attempted.repair_accepted
-    cooled, _ = update_relationship(b, p, Perception(), s, elapsed=7200, now=8000, turn_id="rest")
+    soon, _ = update_relationship(b, p, Perception(), s, elapsed=7200, now=8000, turn_id="soon")
+    assert soon.h / b.h < 0.5 < 0.9 < soon.r / b.r  # injury fades in hours, grievance in days
+    cooled, _ = update_relationship(b, p, Perception(), s, elapsed=6*3600, now=8000, turn_id="rest")
     assert cooled.h < b.h and cooled.r > cooled.h
     assert cooled.r > 0  # calm activation does not erase grievance
     repeat, delta = update_relationship(cooled, p, harm, s, elapsed=0, now=8000, turn_id="rest")

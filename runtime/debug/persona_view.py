@@ -12,7 +12,9 @@ from runtime.debug.labels import (
     strategy_reason_label,
     target_label,
 )
-from runtime.debug.mental_state import mental_health
+from runtime.debug.mental_state import (
+    default_value, has_energy, mental_health, modulator_names, normalize_snapshot, resting_valence,
+)
 from runtime.debug.relationship_view import build_relationship_view
 
 
@@ -33,11 +35,13 @@ def build_persona_view(
     previous_debug: Any | None = None,
     session_key: str = "",
     inactive_reason: str = "",
+    research_mode: bool = False,
 ) -> dict[str, Any]:
     """Return a stable user-facing view of the active persona state.
 
     The view is read-only. It consumes the supplied DebugState/session objects
     and performs no store lookups, memory writes, or cognitive decisions.
+    ``research_mode`` matters where neither a turn nor a session says which it was.
     """
     if debug is None and session is not None:
         debug = getattr(session, "last_debug", None)
@@ -45,34 +49,36 @@ def build_persona_view(
     if not session_key and session is not None:
         session_key = _session_key_from_session(session)
 
-    relationship = build_relationship_view(debug, previous_debug) if debug is not None else _empty_relationship_view()
-    snapshot = _modulator_snapshot(debug, session, relationship)
-    label = _emotion_label(debug, session, snapshot)
+    engine = getattr(getattr(session, "pipeline", None), "engine", None)
+    research_mode = research_mode or bool(getattr(engine, "uses_energy", False))
+    names = modulator_names(has_energy(debug, research_mode=research_mode))
+    home = resting_valence(debug, engine)
+    relationship = (build_relationship_view(debug, previous_debug, research_mode=research_mode)
+                    if debug is not None else _empty_relationship_view(names))
+    snapshot = _modulator_snapshot(debug, engine, relationship, names)
+    label = _emotion_label(debug, engine, normalize_snapshot(snapshot, home=home))
     appraisal = getattr(debug, "appraisal_frame", None) if debug is not None else None
 
     return {
         "active": bool(active),
         "session_key": session_key,
         "inactive_reason": "" if active else (inactive_reason or "No active session."),
-        "emotions": _emotion_view(label, snapshot, relationship),
+        "emotions": _emotion_view(label, snapshot, home, relationship),
         "perception": _perception_view(appraisal),
         "relationship": _relationship_summary(relationship),
         "life": _life_view(debug, relationship),
         "memory": _memory_view(debug, relationship),
         "skills_tools": _skills_tools_view(debug),
-        "explanation": explain_turn(debug) if debug is not None else _empty_explanation(),
+        "explanation": explain_turn(debug, research_mode=research_mode) if debug is not None else _empty_explanation(),
     }
 
 
-def _empty_relationship_view() -> dict[str, Any]:
+def _empty_relationship_view(names: tuple[str, ...]) -> dict[str, Any]:
     return {
         "emotion_label": "neutral",
         "strategy": "",
         "strategy_reason": "",
-        "modulators": {
-            name: {"value": _default_modulator_value(name), "delta": None}
-            for name in _MODULATOR_MEANINGS
-        },
+        "modulators": {name: {"value": default_value(name), "delta": None} for name in names},
         "trust": {"value": 0.0, "delta": None},
         "open_loops": [],
         "recent_relationship_events": [],
@@ -100,70 +106,68 @@ def _session_key_from_session(session: Any) -> str:
 
 def _modulator_snapshot(
     debug: Any | None,
-    session: Any | None,
+    engine: Any | None,
     relationship: dict[str, Any],
+    names: tuple[str, ...],
 ) -> dict[str, float]:
     raw = getattr(debug, "modulator_snapshot", None) if debug is not None else None
-    if not raw and session is not None:
-        pipeline = getattr(session, "pipeline", None)
-        engine = getattr(pipeline, "engine", None)
-        if engine is not None and hasattr(engine, "snapshot"):
-            raw = engine.snapshot()
+    if not raw and engine is not None:
+        raw = engine.mood()
     if not raw:
         raw = {
             name: (relationship.get("modulators", {}).get(name, {}) or {}).get("value")
-            for name in _MODULATOR_MEANINGS
+            for name in names
         }
-    return {
-        name: _safe_float(raw.get(name), _default_modulator_value(name))
-        for name in _MODULATOR_MEANINGS
-    }
+    return {name: _safe_float(raw.get(name), default_value(name)) for name in names}
 
 
-def _emotion_label(debug: Any | None, session: Any | None, snapshot: dict[str, float]) -> str:
+def _emotion_label(debug: Any | None, engine: Any | None, felt: dict[str, float]) -> str:
     label = str(getattr(debug, "emotion_label", "") or "") if debug is not None else ""
     if label:
         return label
-    pipeline = getattr(session, "pipeline", None) if session is not None else None
-    engine = getattr(pipeline, "engine", None)
     if engine is not None and hasattr(engine, "to_emotion_label"):
         return str(engine.to_emotion_label())
-    return _infer_emotion_label(snapshot)
+    return _infer_emotion_label(felt)
 
 
 def _emotion_view(
     label: str,
     snapshot: dict[str, float],
+    home: float | None,
     relationship: dict[str, Any],
 ) -> dict[str, Any]:
     modulators = relationship.get("modulators", {}) or {}
-    primary = label or _infer_emotion_label(snapshot)
-    secondary = _secondary_emotions(primary, snapshot)
-    drivers = _emotion_drivers(snapshot)
-    intensity = _emotion_intensity(snapshot)
+    felt = normalize_snapshot(snapshot, home=home)
+    primary = label or _infer_emotion_label(felt)
+    secondary = _secondary_emotions(primary, felt)
+    drivers = _emotion_drivers(felt)
+    intensity = _emotion_intensity(felt)
     confidence = 0.45 if primary == "neutral" else min(0.95, 0.55 + intensity * 0.35)
+    shown = {
+        name: {
+            "value": round(snapshot[name], 6),
+            "delta": (modulators.get(name, {}) or {}).get("delta"),
+            "level": _level(felt[name], inverted=(name == "energy")),
+            "meaning": _MODULATOR_MEANINGS[name],
+        }
+        for name in snapshot
+    }
+    if home is not None:
+        shown["valence"]["rests_at"] = round(home, 6)
     return {
         "primary": primary,
-        "simple_label": _simple_emotion(primary, snapshot),
+        "simple_label": _simple_emotion(primary, felt),
         "secondary": secondary,
         "intensity": round(intensity, 3),
         "confidence": round(confidence, 3),
-        "mental_health": mental_health(snapshot),
+        "mental_health": mental_health(snapshot, home=home),
         "drivers": drivers,
-        "modulators": {
-            name: {
-                "value": round(snapshot[name], 6),
-                "delta": (modulators.get(name, {}) or {}).get("delta"),
-                "level": _level(snapshot[name], inverted=(name == "energy")),
-                "meaning": _MODULATOR_MEANINGS[name],
-            }
-            for name in _MODULATOR_MEANINGS
-        },
+        "modulators": shown,
     }
 
 
 def _infer_emotion_label(s: dict[str, float]) -> str:
-    if s["energy"] < 0.2:
+    if s.get("energy", 1.0) < 0.2:
         return "irritable" if s["arousal"] > 0.5 else "exhausted"
     if s["arousal"] > 0.7 and s["valence"] < 0.3:
         return "angry" if s["certainty"] > 0.7 else "fearful"
@@ -204,7 +208,7 @@ def _secondary_emotions(primary: str, s: dict[str, float]) -> list[str]:
         labels.append("angry")
     if s["valence"] > 0.65:
         labels.append("happy")
-    if s["energy"] < 0.3:
+    if s.get("energy", 1.0) < 0.3:
         labels.append("tired")
     if s["bonding"] < 0.35:
         labels.append("distant")
@@ -234,7 +238,7 @@ def _emotion_drivers(s: dict[str, float]) -> list[str]:
         drivers.append("high relationship warmth")
     elif s["bonding"] <= 0.35:
         drivers.append("low relationship warmth")
-    if s["energy"] <= 0.35:
+    if s.get("energy", 1.0) <= 0.35:
         drivers.append("low energy")
     if s["resolution"] >= 0.5:
         drivers.append("unresolved tension")
@@ -247,7 +251,7 @@ def _emotion_intensity(s: dict[str, float]) -> float:
         abs(s["valence"] - 0.5) * 2,
         abs(s["certainty"] - 0.5) * 2,
         abs(s["bonding"] - 0.5) * 2,
-        max(0.0, 1.0 - s["energy"]),
+        max(0.0, 1.0 - s.get("energy", 1.0)),
         s["resolution"],
     ]
     return max(0.0, min(1.0, max(deviations)))
@@ -430,10 +434,6 @@ def _level(value: float, *, inverted: bool = False) -> str:
     if value >= 0.65:
         return "high"
     return "medium"
-
-
-def _default_modulator_value(name: str) -> float:
-    return 1.0 if name == "energy" else 0.0 if name == "resolution" else 0.5
 
 
 def _safe_float(value: Any, default: float) -> float:

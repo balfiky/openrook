@@ -81,16 +81,18 @@ from core.request_routing import (
 )
 from config.glossary import meanings_for
 from core import spontaneity
-from core.own_life import ENERGY_USE, matter_of, sated, settle
+from core.own_life import matter_of, sated, settle
 from core.conversation_marks import OWN_MESSAGE, UNANSWERED
 from core.policy_versions import PolicyFeature, active_policy_version, has_policy_feature
 from core.willingness import (
-    INTENTION_OPENNESS_KINDS, LEGACY_STATE_VERSION, MAX_PROPOSALS, OWN_SUBJECT,
-    STANCE_ACTS, STATE_VERSION, TAKE_INTEREST, DecisionState, Personality, RelationshipDynamics,
+    INTENTION_OPENNESS_KINDS, MAX_PROPOSALS, OWN_SUBJECT,
+    STANCE_ACTS, TAKE_INTEREST, DecisionState, Perception, Personality, RelationshipDynamics,
     RequestComponent, commit_relationship, decide, draw_size, needs_intention_openness, perception_dict,
-    proposal_terms, relationship_mood, turning_away, update_relationship,
+    proposal_terms, relationship_mood, relationship_mood_deltas, relationship_snapshot, state_version_for, turning_away,
+    update_relationship,
 )
 from core.emotional_engine import EmotionalEngine
+from core.mood_profile import MoodPassage, MoodProfile, mood_profile_from_self
 from core.memory.short_term import ShortTermMemory
 from core.memory.long_term import LongTermMemory
 from core.memory.digestion import (
@@ -460,6 +462,7 @@ class CognitivePipeline(OwnLifeMixin):
         # The legacy ``self._config`` is the global OpenRookConfig from get_config()
         # which has no data_dir, so paths to shared SQLite databases need this.
         self._runtime_config = runtime_config
+        self._load_mood_profile(newborn=True)   # a mood that was kept is restored over it
         self._component_executor = component_executor
         self.last_intake_receipt: str = ""
         self._owned_pursuits: dict[str, dict] = {}
@@ -525,6 +528,86 @@ class CognitivePipeline(OwnLifeMixin):
             tool_executor.set_self_action_context(ctx)
 
     @property
+    def _policy_version(self) -> str:
+        """The policy its decisions are made with."""
+        return active_policy_version(research=self._research_mode)
+
+    @property
+    def _state_version(self) -> int:
+        """The version of the relationship state its decisions are made with and stored in."""
+        return state_version_for(self._policy_version)
+
+    def _decision_state(self, **fields: Any) -> DecisionState:
+        """What a decision made now reads of the mood, and ``fields`` for the rest of its state."""
+        return DecisionState.from_mood(self.engine.snapshot(), self._policy_version, **fields)
+
+    def _affect_scale(self) -> dict[str, Any]:
+        """How affect reads the mood: against where it rests and without energy; in research mode as it is."""
+        profile = self.engine.mood_profile
+        return {} if profile is None else {"home": profile.home, "no_energy": True}
+
+    def _show_mood(self, debug: DebugState) -> None:
+        """Keep the mood as it stands now in the turn's debug state, beside the profile it rests and returns by."""
+        with self.engine.lock:
+            debug.modulator_snapshot, profile = self.engine.mood(), self.engine.mood_profile
+        debug.mood_profile = {} if profile is None else profile.to_dict()
+
+    def _note_mood(self, st: _TurnState) -> None:
+        """Keep the mood this moment finds, once time has passed for it, for the owner's study log."""
+        with self.engine.lock:
+            valence, profile = self.engine.state.valence, self.engine.mood_profile
+        st.mood = None if profile is None else MoodPassage(valence, valence, **profile.to_dict())
+
+    def _mood_record(self, st: _TurnState) -> dict[str, Any]:
+        """What this moment did to the mood, for the owner's study log; nothing in research mode."""
+        return {"mood": asdict(replace(st.mood, valence_after=self.engine.state.valence))} if st.mood else {}
+
+    def _conversation_sources(self, current_self: dict, context: dict) -> dict[str, dict]:
+        """What its retained self and the state it is in give this conversation, as its policy reads them."""
+        mood = self.engine.state
+        return conversation_sources(current_self, context, mood.energy, include_questions=self._research_mode,
+                                    valence=mood.valence, policy_version=self._policy_version)
+
+    def current_mood_profile(self) -> MoodProfile | None:
+        """How the mood of the character as it stands now rests, swings and returns; None in research mode.
+
+        It is read before any time passes for the mood, not with the self a turn captures later:
+        the time since the last exchange is this character's own time too.
+        """
+        if not has_policy_feature(self._policy_version, PolicyFeature.MOOD_PROFILE):
+            return None
+        state = None
+        if self._features.life_history_context and getattr(self._runtime_config, "data_dir", None):
+            from runtime.life_history import current_self
+            try:
+                state = current_self(self._runtime_config)
+            except Exception as exc:
+                log.warning("Current self unavailable for the mood profile: %s", exc)
+        return mood_profile_from_self(self._effective_self if state is None else state)
+
+    def _load_mood_profile(self, *, newborn: bool = False) -> None:
+        """Give this pipeline's own engine the current profile. ``newborn``: its mood starts at rest."""
+        profile = self.current_mood_profile()
+        if profile is not None:
+            self.engine.set_profile(profile, initialize_valence=newborn)
+
+    def _pass_time(self) -> None:
+        """Let the time since the mood was last brought up to date pass for it, once.
+
+        The one mood of the character keeps its own clock (``runtime/own_life.py::SharedMood``); a
+        pipeline on its own keeps the time of its last update.
+        """
+        if self._shared_mood is not None:
+            self._shared_mood.advance(profile=self.current_mood_profile())
+            return
+        now = time.time()
+        previous = self._last_state_update_at if self._last_state_update_at is not None else self._last_turn_time
+        if previous is not None and now > previous:
+            self._load_mood_profile()
+            self.engine.decay(now - previous)
+        self._last_state_update_at = now
+
+    @property
     def tool_executor(self) -> Any | None:
         """Attached tool executor; exists for the v1 introspection surface."""
         return self._tool_executor
@@ -535,9 +618,11 @@ class CognitivePipeline(OwnLifeMixin):
 
     def _self_action_state_snapshot(self) -> dict[str, Any]:
         """Snapshot for ``self.snapshot_state``: modulators + last turns."""
+        profile = None
         try:
-            mods = self.engine.snapshot()
+            mods = self.engine.mood()
             label = self.engine.to_emotion_label()
+            profile = self.engine.mood_profile
         except Exception:
             mods, label = {}, ""
         recent: list[dict[str, Any]] = []
@@ -552,6 +637,7 @@ class CognitivePipeline(OwnLifeMixin):
             recent = []
         return {
             "modulators": mods,
+            **({} if profile is None else {"valence_at_rest": profile.home}),
             "emotion_label": label,
             "recent_turns": recent,
         }
@@ -947,7 +1033,7 @@ class CognitivePipeline(OwnLifeMixin):
             # tone floor.
             self._stage_self_check(st)
 
-            # Stage 5: post-processing — memory writes, energy drain, debug
+            # Stage 5: post-processing — memory writes, debug (research mode: energy drain)
             # trace (Steps 14b-15).
             response = self._stage_post_process(st)
             if st.after_reply is not None and not self.development_after_reply:
@@ -992,10 +1078,12 @@ class CognitivePipeline(OwnLifeMixin):
             elapsed = now - previous_update
             st.elapsed = max(0.0, elapsed)
             if elapsed > 0 and self._shared_mood is None:
+                self._load_mood_profile()
                 self.engine.decay(elapsed)
         if self._shared_mood is not None:
             # One mood for the character: time passes for it once, whichever chat it is in.
-            self._shared_mood.advance(now)
+            self._shared_mood.advance(now, profile=self.current_mood_profile())
+        self._note_mood(st)
         st.own_unanswered = self._own_unanswered   # as it stood when the person wrote (Round H4)
         self._own_unanswered = 0   # the person wrote
         for entry in self._conversation_history:
@@ -1053,14 +1141,10 @@ class CognitivePipeline(OwnLifeMixin):
             user_message, backend=self._llm_backend_fast,
             recent_context=self._conversation_history,
             agent_context=reader_context(
-                state=self.engine.snapshot(), authored_values=self.values.values,
+                state=self.engine.mood(), authored_values=self.values.values,
                 dispositions=st.developing_self["dispositions"], current_self=st.developing_self,
-                conversation_sources=conversation_sources(
-                    st.developing_self,
-                    life_history_context,
-                    self.engine.state.energy,
-                    include_questions=self._research_mode,
-                ) if self._features.self_intent else {},
+                conversation_sources=(self._conversation_sources(st.developing_self, life_history_context)
+                                      if self._features.self_intent else {}),
                 available_capabilities=offers, identity=life_history_context,
                 running_plan=plan_report(plan, allow_stalled=not self._research_mode),
                 # Things already found to be missing, in the words they were reported in, so that
@@ -1135,13 +1219,12 @@ class CognitivePipeline(OwnLifeMixin):
         st.appraisal = appraisal
         debug.appraisal_frame = appraisal
         personality = Personality.from_self(st.developing_self, st.user_id)
-        previous = self._dynamics or RelationshipDynamics(
-            schema_version=LEGACY_STATE_VERSION if self._research_mode else STATE_VERSION)
+        previous = self._dynamics or RelationshipDynamics(schema_version=self._state_version)
         elapsed = max(0.0, now - previous.updated_at) if previous.updated_at else st.elapsed
         dynamics, st.trust_delta = update_relationship(
             previous, personality, appraisal.perception,
-            DecisionState(**self.engine.snapshot(), trust=person.trust),
-            elapsed=elapsed, now=now, turn_id=st.turn_id,
+            self._decision_state(trust=person.trust),
+            elapsed=elapsed, now=now, turn_id=st.turn_id, target_version=self._state_version,
         )
         st.dynamics = dynamics
         if (not self._research_mode
@@ -1163,8 +1246,17 @@ class CognitivePipeline(OwnLifeMixin):
         connection = affiliation * (1 - appraisal.perception.hostile_intent) * (1 - dynamics.h) * (1 - dynamics.r)
         with self.engine.lock:
             state = self.engine.state
-            state.arousal, state.valence, state.bonding = relationship_mood(
-                personality, previous, dynamics, state, connection=connection)
+            if self._research_mode:   # the same movements, summed exactly as its earlier runs did
+                state.arousal, state.valence, state.bonding = relationship_mood(
+                    personality, previous, dynamics, state, connection=connection)
+            else:
+                # Only what this message changed moves the mood. What time had already taken off the hurt is
+                # no news: the mood has had that time too (``_advance_turn_time``).
+                eased, _ = update_relationship(
+                    previous, personality, Perception(), self._decision_state(trust=person.trust),
+                    elapsed=elapsed, now=now, turn_id=st.turn_id, keep_pace=True)
+                self.engine.apply_deltas(relationship_mood_deltas(
+                    personality, eased, dynamics, bonding=state.bonding, connection=connection))
         debug.social_state = dynamics.to_dict()
 
     def _record_turn_event(self, st: _TurnState) -> None:
@@ -1195,7 +1287,7 @@ class CognitivePipeline(OwnLifeMixin):
         debug.unresolved_count = len(active_unresolved)
         debug.unresolved_items = list(active_unresolved)
 
-        debug.modulator_snapshot = self.engine.snapshot()
+        self._show_mood(debug)
 
         # ---- Step 7: Short-term memory ----
         self.short_term.record(event, self.engine.state)
@@ -1330,6 +1422,7 @@ class CognitivePipeline(OwnLifeMixin):
             state=self.engine.state,
             appraisal=st.appraisal,
             person=st.person,
+            **self._affect_scale(),
         )
         st.affect_state = affect_state
         debug.affect_state = affect_state
@@ -1363,7 +1456,8 @@ class CognitivePipeline(OwnLifeMixin):
         st.debug.strategy_trace = decision_trace(st.turn_decision)
         st.debug.response_strategy = st.strategy.value
         st.debug.action_variables = (
-            derive_action_variables(self.engine.state, trust=st.person.trust if st.person else 0.5)
+            derive_action_variables(self.engine.state, trust=st.person.trust if st.person else 0.5,
+                                    use_energy=self.engine.uses_energy)
             if self._tool_executor is not None else None
         )
         combined = ToolTrace()
@@ -1465,6 +1559,7 @@ class CognitivePipeline(OwnLifeMixin):
                         name: round(float(val), 4)
                         for name, val in proposal_terms(
                             accept_prop, st.turn_decision.personality, st.turn_decision.state,
+                            policy_version=st.turn_decision.policy_version,
                         )
                     }
                     if accept_prop is not None else {}
@@ -1508,6 +1603,7 @@ class CognitivePipeline(OwnLifeMixin):
                 name: round(float(val), 4)
                 for name, val in proposal_terms(
                     plan_prop, st.turn_decision.personality, st.turn_decision.state,
+                    policy_version=st.turn_decision.policy_version,
                 )
             }
             draw_vals = [round(float(u), 4) for u in st.turn_decision.draw]
@@ -1627,7 +1723,8 @@ class CognitivePipeline(OwnLifeMixin):
             else:
                 price_terms = {
                     name: round(float(val), 4)
-                    for name, val in proposal_terms(prop, decision.personality, decision.state)
+                    for name, val in proposal_terms(prop, decision.personality, decision.state,
+                                                    policy_version=decision.policy_version)
                 }
             for idx, item in enumerate(decision.proposals):
                 if item.id == prop.id:
@@ -1735,13 +1832,9 @@ class CognitivePipeline(OwnLifeMixin):
                 receipt.metadata.update(execution_metadata())
                 receipt.metadata["self_action"] = True
                 record_operands(receipt, args)
-                self.use_energy(ENERGY_USE * chosen.effort)
                 cap = self._tool_executor.registry.get(chosen.tool_name)
                 obs = appraise_tool_result(receipt, cap.category if cap is not None else ToolCategory.READ_ONLY)
-                with self.engine.lock:
-                    for name, delta in obs.emotional_delta.items():
-                        current = getattr(self.engine.state, name)
-                        setattr(self.engine.state, name, max(0.0, min(1.0, current + delta)))
+                self.engine.apply_deltas(obs.emotional_delta)
                 matter = matter_of(chosen)
                 person_rel = (
                     self._own_life_rel_key
@@ -2103,7 +2196,6 @@ class CognitivePipeline(OwnLifeMixin):
                 ran = trace.task_trace.steps_executed if trace.task_trace is not None else 0
                 combined.loop_count += ran
                 combined.task_trace = trace.task_trace or combined.task_trace
-                self.use_energy(ENERGY_USE * chosen.effort * max(0, ran))
                 if is_self_plan and new_results:
                     st.own_plan_receipts.extend(new_results)
                 self._record_own_taken_up(
@@ -2307,7 +2399,6 @@ class CognitivePipeline(OwnLifeMixin):
             ran = trace.task_trace.steps_executed if trace.task_trace is not None else 0
             combined.loop_count += ran
             combined.task_trace = trace.task_trace or combined.task_trace
-            self.use_energy(ENERGY_USE * chosen.effort * max(0, ran))
             if new_results:
                 st.own_plan_receipts.extend(new_results)
             self._record_own_taken_up(
@@ -2520,7 +2611,8 @@ class CognitivePipeline(OwnLifeMixin):
         if unavailable:
             return ToolLoopResult(
                 trace=ToolTrace(), action_variables=derive_action_variables(
-                    self.engine.state, trust=st.person.trust if st.person else 0.5),
+                    self.engine.state, trust=st.person.trust if st.person else 0.5,
+                    use_energy=self.engine.uses_energy),
                 tool_context_summary=("No tool ran for this request: not all of its operands were given by the "
                                       f"person, and {unavailable}. Nothing was executed."))
         record.update(requests=record.get("requests", 0) + 1)
@@ -2817,7 +2909,7 @@ class CognitivePipeline(OwnLifeMixin):
         )
         self_intents = propose_self_intents(
             backend=self._llm_backend_fast,
-            modulator_snapshot={} if task_only else self.engine.snapshot(),
+            modulator_snapshot={} if task_only else self.engine.mood(),
             affect_state=None if task_only else st.affect_state,
             agency_decision=st.agency_decision,
             user_message=st.user_message,
@@ -2976,7 +3068,8 @@ class CognitivePipeline(OwnLifeMixin):
         st.person = self.person_profiles.get_or_create(user_id)
         st.self_prof = self.self_profile.get_profile()
         st.appraisal = AppraisalFrame()
-        st.affect_state = resolve_affect(text="", state=self.engine.state, appraisal=st.appraisal, person=st.person)
+        st.affect_state = resolve_affect(text="", state=self.engine.state, appraisal=st.appraisal, person=st.person,
+                                         **self._affect_scale())
         self._refresh_relationship_state(user_id)
         self._turn_index += 1
         st.turn_id = f"self:{self._turn_index}"
@@ -2987,6 +3080,7 @@ class CognitivePipeline(OwnLifeMixin):
         ),)
         st.life_history_context = {} if task_only else self._load_life_history_context(purpose)
         self._capture_developing_self(st)
+        self._note_mood(st)
         self._commit_turn_decision(st, scope="self")
         st.dialogue_trace = InnerDialogueTrace(rounds=[], total_llm_calls=0, reached_deadlock=False, final_candidate=json.dumps({
             "purpose": purpose, "goals": goals, "identity": st.life_history_context,
@@ -2999,10 +3093,10 @@ class CognitivePipeline(OwnLifeMixin):
         self._dynamics = commit_relationship(st.turn_decision)
         self.relationship_memory.save_dynamics(user_id, self._dynamics, self._turn_index)
         debug.delivery_outcome = "self_directed_activity"
-        debug.modulator_snapshot = self.engine.snapshot()
+        self._show_mood(debug)
         self._study_complete(st, self._own_activity_record(st, "", "self_directed_activity"))
         if self._research_owner is not None:
-            self._research_owner.store.observe("self_directed_outcome", asdict(debug))
+            self._research_owner.store.observe("self_directed_outcome", debug.research_record())
             if (
                 debug.tool_trace and debug.tool_trace.executed_results
                 and self._research_owner.config.research_context_mode == "full"
@@ -3261,8 +3355,9 @@ class CognitivePipeline(OwnLifeMixin):
     def _stage_post_process(self, st: _TurnState) -> PipelineResponse:
         """Post-processing (Steps 14b-15).
 
-        Owned-pursuit continuity, memory writes, energy drain, trust update,
-        self-observations, and the final debug trace.
+        Owned-pursuit continuity, memory writes, trust update,
+        self-observations, and the final debug trace; in research mode also the
+        energy an answer uses.
         """
         debug = st.debug
         timings = st.timings
@@ -3283,14 +3378,16 @@ class CognitivePipeline(OwnLifeMixin):
         )
         self.short_term.record(outcome_event, self.engine.state)
 
-        # Incoming events already carry their own energy effect. Selected
-        # silence performs no expression work; recovery still uses elapsed
-        # time, never an invented instant recharge for choosing rest.
-        if not gen_result.deliberate_silence:
-            self.engine.drain_energy(intensity=event.intensity)
-        debug.energy_after = self.engine.state.energy
+        # Research mode only: answering uses energy. Incoming events already
+        # carry their own energy effect. Selected silence performs no expression
+        # work; recovery still uses elapsed time, never an invented instant
+        # recharge for choosing rest.
+        if self.engine.uses_energy:
+            if not gen_result.deliberate_silence:
+                self.engine.drain_energy(intensity=event.intensity)
+            debug.energy_after = self.engine.state.energy
         debug.emotion_label = self.engine.to_emotion_label()
-        debug.modulator_snapshot = self.engine.snapshot()
+        self._show_mood(debug)
         final_unresolved = self.engine.active_unresolved()
         debug.unresolved_count = len(final_unresolved)
         debug.unresolved_items = list(final_unresolved)
@@ -3512,10 +3609,12 @@ class CognitivePipeline(OwnLifeMixin):
             "self_development": st.debug.self_development,
             "skills": dict(st.debug.skill_use),
             "stage_timings_ms": {**st.timings, "elapsed": (time.perf_counter() - st.t_total) * 1000},
-            "state_after": self.engine.snapshot(),
+            "state_after": self.engine.mood(),
+            **self._mood_record(st),
         }
         if not self._research_mode:
             decision = st.turn_decision
+            record["relationship_state"] = relationship_snapshot(decision.personality, decision.relationship, decision.state)
             delivery_info = st.debug.expression_delivery or {}
             gate = getattr(st.debug.tool_trace, "final_decision", None)
             if gate is not None:
@@ -3674,7 +3773,7 @@ class CognitivePipeline(OwnLifeMixin):
                 continue
             dyn = rec.get("dynamics")
             if not isinstance(dyn, RelationshipDynamics):
-                dyn = RelationshipDynamics()
+                dyn = RelationshipDynamics(schema_version=self._state_version)
             trust = max(0.0, min(1.0, float(rec.get("trust", 0.5))))
             bond = max(0.0, min(1.0, trust * (1.0 - 0.5 * dyn.h) * (1.0 - 0.5 * dyn.r)))
             bonds.append((pid, bond))
@@ -3707,7 +3806,7 @@ class CognitivePipeline(OwnLifeMixin):
     def _commit_turn_decision(self, st: _TurnState, *, scope: str = "user", seeded: bool = False) -> None:
         if st.turn_decision is not None:
             return
-        policy_version = active_policy_version(research=self._research_mode)
+        policy_version = self._policy_version
         has_plans = has_policy_feature(policy_version, PolicyFeature.PLANS)
         if not st.developing_self:
             self._capture_developing_self(st)
@@ -3716,9 +3815,9 @@ class CognitivePipeline(OwnLifeMixin):
             now = time.time()
             st.dynamics, _ = update_relationship(
                 st.dynamics, personality, st.appraisal.perception,
-                DecisionState(**self.engine.snapshot(), trust=st.person.trust if st.person else 0.5),
+                self._decision_state(trust=st.person.trust if st.person else 0.5),
                 elapsed=max(0.0, now - st.dynamics.updated_at) if st.dynamics.updated_at else 0,
-                now=now, turn_id=st.turn_id,
+                now=now, turn_id=st.turn_id, target_version=state_version_for(policy_version),
             )
         references = tuple(str(loop.id) for loop in (st.relationship_context.active_loops if st.relationship_context else []))
         person_bonds = (
@@ -3767,9 +3866,10 @@ class CognitivePipeline(OwnLifeMixin):
                             ("own_unanswered", float(st.own_unanswered if scope == "user" else self._own_unanswered)))
             if scope == "user":
                 self.relationship_memory.note_conversation(st.user_id, self._episode_id, now_at)
-        state = DecisionState(**self.engine.snapshot(), trust=max(0.0, min(1.0, st.person.trust + st.trust_delta)) if st.person else 0.5,
-                              history_refs=references, person_bonds=person_bonds, standing_lies=standing_lies_state,
-                              unfinished_plan_load=plan_load, acquaintance=acquaintance)
+        state = self._decision_state(
+            trust=max(0.0, min(1.0, st.person.trust + st.trust_delta)) if st.person else 0.5,
+            history_refs=references, person_bonds=person_bonds, standing_lies=standing_lies_state,
+            unfinished_plan_load=plan_load, acquaintance=acquaintance)
         components = st.appraisal.request_components
         proposals = ()
         if scope == "user":
@@ -3782,13 +3882,14 @@ class CognitivePipeline(OwnLifeMixin):
                     # Only the life runtime ends a conversation (runtime/own_life.py::_observe_turn).
                     can_leave=self._life_observer is not None,
                     include_questions=self._research_mode,
-                    talk=talk, topics=st.appraisal.topics if talk else ())
+                    talk=talk, topics=st.appraisal.topics if talk else (),
+                    valence=state.valence, policy_version=policy_version)
                 extra_proposals: list[Any] = []
                 if talk:
                     # Interest in the person it is talking with, worth what it does not yet know of them.
                     interest = interest_proposal(
                         components, familiarity(earlier_conversations, personality.affinity - personality.aversion),
-                        state.energy, asked=self._interest_in_conversation())
+                        state.energy, asked=self._interest_in_conversation(), policy_version=policy_version)
                     if interest is not None:
                         extra_proposals.append(interest)
                 if has_plans:
@@ -3812,6 +3913,7 @@ class CognitivePipeline(OwnLifeMixin):
                         tools_available=person_tools_available,
                         self_tools_available=bool(self.own_tools()),
                         absence_hours=absence_hours,
+                        policy_version=policy_version,
                     ))
                 if (has_policy_feature(policy_version, PolicyFeature.SELF_ACTION)
                         and self._action_proposer is not None and self._tool_executor is not None):
@@ -3840,6 +3942,7 @@ class CognitivePipeline(OwnLifeMixin):
                             for r in relevant_open_plans[:8]
                         ],
                         recent_receipts=self._receipt_history[-4:],
+                        policy_version=policy_version,
                     )
                     st.self_action_proposal = outcome
                     if outcome is not None and outcome.proposal is not None:
@@ -3853,13 +3956,13 @@ class CognitivePipeline(OwnLifeMixin):
                     proposals = (*kept[:room], *extra_proposals[:MAX_PROPOSALS])
             state, components = ground_conversation_allocation(
                 personality, state, st.life_history_context, components, proposals,
-                include_questions=self._research_mode)
+                include_questions=self._research_mode, policy_version=policy_version)
         else:
             # Independent execution retains its already grounded component,
             # while sharing the same active-commitment/resource projection.
             state, _ = ground_conversation_allocation(
                 personality, state, st.life_history_context, (), (),
-                include_questions=self._research_mode)
+                include_questions=self._research_mode, policy_version=policy_version)
         capabilities = {offer.name for offer in self._capability_offers()}
         components = tuple(replace(c, feasible=c.feasible and set(c.capability_requirements).issubset(capabilities))
                            for c in components)
@@ -4456,7 +4559,8 @@ class CognitivePipeline(OwnLifeMixin):
                 else {"tool": r.tool_name, "success": r.success}
                 for r in (trace.executed_results if trace else ())]
             record["llm_calls"] = call_telemetry()
-            record["state_after"] = self.engine.snapshot()
+            record["state_after"] = self.engine.mood()
+            record.update(self._mood_record(st))
         except Exception:
             logging.getLogger("openrook.study_log").exception("Own-activity detail unavailable")
         return record
@@ -4464,8 +4568,8 @@ class CognitivePipeline(OwnLifeMixin):
     def _refresh_relationship_state(self, user_id: str) -> None:
         """Other serialized chats may have advanced this relationship's ledger."""
         saved, index = self.relationship_memory.load_dynamics(user_id)
-        if self._research_mode and (saved.schema_version != LEGACY_STATE_VERSION or saved.scrutiny != 0.0):
-            saved = replace(saved, schema_version=LEGACY_STATE_VERSION, scrutiny=0.0)
+        if self._research_mode:
+            saved = saved.in_version(self._state_version)
         if self._dynamics is None or index > self._turn_index:
             self._dynamics, self._turn_index = saved, index
 
@@ -4487,7 +4591,7 @@ class CognitivePipeline(OwnLifeMixin):
         correction retry derives its context via ``dataclasses.replace``.
         """
         return PipelineContext(
-            modulator_snapshot=self.engine.snapshot(),
+            modulator_snapshot=self.engine.mood(),
             soul_profile=self.soul,
             developing_self=st.developing_self,
             person_profile=st.person,
@@ -4560,6 +4664,9 @@ class CognitivePipeline(OwnLifeMixin):
             self._effective_self = state
         elif not self._features.life_history_context:
             self._effective_self = self._birth_self
+        if self.engine.mood_profile is not None:
+            # What this moment does to the mood follows the same self as its choice and its words.
+            self.engine.set_profile(mood_profile_from_self(self._effective_self))
         st.developing_self = project_self(self._effective_self, st.user_id)
         self.soul = soul_from_self(st.developing_self)
         self.values = ValueHierarchy(values=dict(st.developing_self["values"]))
@@ -4574,12 +4681,7 @@ class CognitivePipeline(OwnLifeMixin):
         """
         goals = list(st.life_history_context.get("goals", []))
         if self._features.self_intent:
-            sources = conversation_sources(
-                st.developing_self,
-                st.life_history_context,
-                self.engine.state.energy,
-                include_questions=self._research_mode,
-            )
+            sources = self._conversation_sources(st.developing_self, st.life_history_context)
             for ref, pursuit in self._owned_pursuits.items():
                 source = sources.get(ref)
                 if source and not source.get("negative"):
@@ -4762,6 +4864,7 @@ class CognitivePipeline(OwnLifeMixin):
         action_vars = derive_action_variables(
             self.engine.state,
             trust=trust,
+            use_energy=self.engine.uses_energy,
         )
         placeholder_intent = ToolIntent(
             tool_name=WRITE_FILE,
@@ -5182,7 +5285,7 @@ class CognitivePipeline(OwnLifeMixin):
             )
         saved = state.get("relationship_dynamics") or state.get("social_state")
         if saved:
-            self._dynamics = RelationshipDynamics.from_dict(saved, keep_version=self._research_mode)
+            self._dynamics = RelationshipDynamics.from_dict(saved, keep_version=True)
         self._turn_index = int(state.get("turn_index", 0))
         self._short_replies = bool(state.get("short_replies", False))
         self._saved_session_memory_writes = int(state.get("session_memories_written", 0))
@@ -5236,7 +5339,9 @@ class CognitivePipeline(OwnLifeMixin):
         """Restore emotional engine state from a persisted snapshot.
 
         Convenience wrapper around EmotionalEngine.restore() for runtime use.
+        The time since ``saved_at`` passes by the mood profile of the character as it stands now.
         """
+        self._load_mood_profile()
         self.engine.restore(
             snapshot,
             saved_at=saved_at,
@@ -5281,6 +5386,7 @@ class CognitivePipeline(OwnLifeMixin):
             llm_client=client,
             relationship_memory=self.relationship_memory,
             limit=limit,
+            use_energy=self.engine.uses_energy,
         )
         if (not self._research_mode and self._runtime_config is not None
                 and getattr(self._runtime_config, "data_dir", None) and before):
@@ -5342,6 +5448,7 @@ class CognitivePipeline(OwnLifeMixin):
             llm_client=self._llm_backend,
             conversation_history=dialogue,
             spikes_already_stored=True,
+            use_energy=self.engine.uses_energy,
         )
 
         # When no model was reachable, snapshot this ended episode (events +
@@ -5393,11 +5500,12 @@ class CognitivePipeline(OwnLifeMixin):
         # Trust is updated per-turn (in process()), not again at session end.
         # The digested trust_delta is informational only.
 
-        # Apply energy drain
-        with self.engine.lock:
-            self.engine.state.energy = max(
-                0.0, self.engine.state.energy - result.energy_drain
-            )
+        # Apply energy drain (research mode; without energy the digest drains none)
+        if self.engine.uses_energy:
+            with self.engine.lock:
+                self.engine.state.energy = max(
+                    0.0, self.engine.state.energy - result.energy_drain
+                )
 
         # Close the experience→self loop at consolidation, including ordinary
         # episodes. Assertions and self-expression are not independent evidence.
@@ -5523,7 +5631,7 @@ class CognitivePipeline(OwnLifeMixin):
         material = {
             "title": f"Lived experience with {user_id}: {arc}"[:180],
             "text": json.dumps({"session_summary": summary, "dialogue": dialogue,
-                "observed_state": self.engine.snapshot(), "summary_is_interpretation": True,
+                "observed_state": self.engine.mood(), "summary_is_interpretation": True,
                 "assistant_dialogue_is_expression_not_independent_self_evidence": True}, ensure_ascii=False),
             "source_type": "conversation_learning_text",
             "source_ref": f"session:{user_id}",
@@ -5565,7 +5673,7 @@ class CognitivePipeline(OwnLifeMixin):
             "expression": "" if degraded else st.gen_result.response,
             "delivery_outcome": st.debug.delivery_outcome,
             **({"reply_not_chosen": True} if degraded else {}),
-            "observed_state": self.engine.snapshot(), "turn_id": st.turn_id,
+            "observed_state": self.engine.mood(), "turn_id": st.turn_id,
             # What a tool really returned this turn is something that happened; a later digest may quote it.
             "tool_outputs": [str(receipt.output)[:2000] for receipt in
                              (st.debug.tool_trace.executed_results if st.debug.tool_trace else ())
@@ -5824,8 +5932,9 @@ class CognitivePipeline(OwnLifeMixin):
             logging.getLogger("openrook.study_log").exception("Study note failed")
 
     def apply_rest(self, hours: float) -> None:
-        """Simulate time passing between sessions. Recovers energy, decays modulators."""
+        """Simulate time passing between sessions. Decays modulators and, in research mode, recovers energy."""
         seconds = hours * 3600.0
+        self._load_mood_profile()
         self.engine.decay(seconds)
 
     def _ensure_bound_user(self, user_id: str) -> None:

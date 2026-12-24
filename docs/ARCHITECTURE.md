@@ -100,9 +100,10 @@ interventions, and provider/tool records remain distinguishable. See
   <img src="diagrams/single-turn-cognitive-flow-light.svg" alt="Five conversation stages with a separate lane for possible model calls and a separate session-end consolidation path." width="100%">
 </picture>
 
-The active conversational policy is `willingness-1.10` (research mode keeps `willingness-1.6`). The diagram above records
+The active conversational policy is `willingness-1.14` (research mode keeps `willingness-1.6`). The diagram above records
 an earlier flow; inner dialogue, defense filtering, anticipation and threshold agency
-were removed and select nothing. The current path is:
+were removed and select nothing, and only research mode still drains energy at the end of a turn.
+The current path is:
 
 ```text
 message + context -> uncertain perception, request components and grounded self proposals
@@ -122,7 +123,7 @@ Code entry point: `pipeline/core.py::CognitivePipeline.process`.
 | `_stage_deliberation` | Carry out granted components as the reading reported them (committed operation, plan continuation, learning intake, generated file, or model tool selection) and, separately in a `self` execution scope, any selected `act` intention gated by `own_tool_permission` without chat confirmation; shared executor and scoped receipts | None for a committed operation, an own `act`, or a task that names no capability; otherwise tool selection, a file draft or a learning digest |
 | `_stage_generate` | Express the committed continuous stance and grants; chosen silence skips generation | 0–1 |
 | `_stage_self_check` | Structural checks and the model's review of each draft against the frozen decision; severity ranking; bounded rewrites, quoted-span excision and one protected final delivery attempt | 1 for the review (up to 6), plus 0–4 rewrites |
-| `_stage_post_process` | Actual input/decision/delivery records, resource drain, bounded trust update, optional ordinary self-development and debug; chat turn's pre-reply private thought snapshot is queued to run after the reply returns (`pipeline/pending_thought.py`) | 0–1 (plus deferred private thought after reply return) |
+| `_stage_post_process` | Actual input/decision/delivery records, the energy drain (research mode only), bounded trust update, optional ordinary self-development and debug; chat turn's pre-reply private thought snapshot is queued to run after the reply returns (`pipeline/pending_thought.py`) | 0–1 (plus deferred private thought after reply return) |
 
 Every user message is read by the model before choice
 ([reading contract](development/reading-contract.md)). The reading is required,
@@ -181,7 +182,7 @@ activity has its own decision and its own scope; a declined user request cannot
 be relabeled as self-directed work. In the normal app that is the character's
 own life ([Phase 5](development/phase5-own-life.md)): at the owner's interval
 `runtime/own_life.py` wakes it, `core/own_life.py` turns its agenda into
-options, and the same decision function picks one of nothing, rest, reflect,
+options, and the same decision function picks one of nothing, reflect, look_back,
 pursue, contact, continue_plan, drop_plan, and start_plan (scope `self`). `pipeline/own_life.py` carries that out: its own tools inside the owner's permission
 level and its own folder (whose successful, non-refused outputs feed grounded two-lane
 development as `own_pursuit`, waiting in `pending_development` when no model is reachable
@@ -193,8 +194,8 @@ decided, written, reviewed and gated like a reply and delivered to the web inbox
 (`GET /chat/inbox`, the page's live channel, delivered once the page acknowledges
 it), Telegram or the console, and is kept as said only once it arrived. A wake where
 chance changed the outcome to `nothing` writes a private thought like any other
-spontaneous choice; an unchanged `nothing` wake still makes no model call. Mood and
-energy are one per character, shared by every chat. A hard hourly cap counts
+spontaneous choice; an unchanged `nothing` wake still makes no model call. The mood
+is one per character, shared by every chat. A hard hourly cap counts
 every model call its own life makes. Research mode keeps its own loop and uses
 `process_autonomous`; a message its subject sends is now decided, written and
 reviewed too.
@@ -293,6 +294,11 @@ unexpressed relational rewards. Selected silence skips expression energy drain;
 it grants no instant recharge; elapsed recovery keeps the engine's existing rules.
 A selected substantive intention
 still requires expression when relational engagement is zero.
+All that this section says of energy and rest holds for research mode and for stored
+decisions of earlier policies. Since `willingness-1.14` there is no reserve of energy
+in ordinary mode: an effort is priced by the mood, nothing has to fit into what is
+left, `rest` is not a candidate, and closing stands on a retained pursuit or on the
+mood ([Round M](development/round-m-mood.md)).
 Delivered pursuits become session commitments, with original topic/evidence
 references preserved across interruption/restart and revalidated against the
 current self. A selected close can release the pursuit. Generation and review
@@ -474,12 +480,16 @@ Six modulators, each a continuous value in [0, 1]:
 | `valence` | positive / negative mood |
 | `certainty` | confidence in interpretation |
 | `bonding` | relational closeness |
-| `energy` | processing fatigue / recovery |
+| `energy` | processing fatigue / recovery, in research mode only |
 | `resolution` | unresolved tension / load |
 
 These are numeric state variables that decay over time, shift from
 events, and influence later turns. Decay half-lives, event impacts, and
-contagion caps live in `config/modulators.yaml`.
+contagion caps live in `config/modulators.yaml`. Outside research mode the
+character's own settings say where `valence` rests, how far it swings and
+how fast it returns (`core/mood_profile.py`), and there is no reserve of
+`energy`: an effort weighs more the lower the mood is
+([Round M](development/round-m-mood.md)).
 
 ## Memory And Persistence
 
@@ -780,7 +790,7 @@ Independent authentication and tool controls:
 | Setting | Controls |
 |---|---|
 | `api_key` | optional HTTP bearer auth for chat routes (`/chat`, `/v1/chat`, `/ws`, `/session/history`, `/chat/inbox*`) |
-| `owner_token` | required bearer token for Study, Settings, `/admin/*`, `/debug`, `/config`, session end/rest, the standalone debug port, evaluation and internal `/v1/*` routes |
+| `owner_token` | required bearer token for Study, Settings, `/admin/*`, `/debug`, `/config`, session end, the standalone debug port, evaluation and internal `/v1/*` routes |
 | `tools_enabled` | external tool registration (on by default; internal skill-registry tools remain available when explicitly set to false) |
 | `tools_workspace` | filesystem sandbox root for file tools |
 | `shell_tool_enabled` | second explicit opt-in for shell execution |
@@ -993,13 +1003,13 @@ writes or uploads reaches the character as experience it may take or leave. Deta
   first. `POST /admin/soul` and changing `data_dir` or `soul_path` via `POST /config` / `POST /admin/config`
   refuse with 409 once the character has lived. `openrook-genesis-reset` and terminal setup go through the
   same warning and archive path; nothing deletes character records without archiving first.
-- **Testing area.** Settings > Testing holds Rest, End session, Reset session, Memory wipe, Open questions
-  (Resolve / Abandon) and the manual Metabolism decay tick, and is the one place that shows modelled mood
-  and energy. The chat bar has none of them; Life History shows open questions read-only. Memory wipe
+- **Testing area.** Settings > Testing holds End session, Reset session, Memory wipe, Open questions
+  (Resolve / Abandon) and the manual Metabolism decay tick, and names the mood of each conversation in its
+  list. The chat bar has none of them; Life History shows open questions read-only. Memory wipe
   (`POST /admin/users/delete` and `DELETE /v1/users/{platform}/{user_id}`, one shared implementation)
   evicts sessions without digesting first and deletes the person's folder, sessions, study-log entries,
   pending episodes and own-life records (without undoing earlier digested development). Testing actions
-  that reach inside the character are recorded in the owner's Study log (`kind="testing"`). Rest needs the
+  that reach inside the character are recorded in the owner's Study log (`kind="testing"`). All of them need the
   owner token; Telegram `/new` and `/reset` are owner-only. An idle session is digested before it is evicted.
 - **The letter.** The owner's constitution is a letter (`identity_state`). A changed letter is an offer of kind
   `letter`; the character decides in its own scope (`pipeline/offers.py`, one request component priced by
@@ -1020,8 +1030,8 @@ writes or uploads reaches the character as experience it may take or leave. Deta
 
 ## Its own life
 
-Between conversations the character wakes at the owner's interval and decides for itself among nothing, rest,
-reflect, pursue and contact (see the single-turn section and [its own life](development/phase5-own-life.md)). The
+Between conversations the character wakes at the owner's interval and decides for itself among nothing, reflecting,
+looking back, a pursuit, a plan and a message to someone (see the single-turn section and [its own life](development/phase5-own-life.md)). The
 runtime decides only when it may wake and how many model calls it may spend: `life_enabled`,
-`life_wake_interval_seconds`, `life_calls_per_hour` and `life_actions_per_wake`. Mood and energy are one per
-character. The old idle, density and recovery thresholds are gone; configuration files that name them still load.
+`life_wake_interval_seconds`, `life_calls_per_hour` and `life_actions_per_wake`. The mood is one per
+character, and where it rests follows from the character's settings ([Round M](development/round-m-mood.md)). The old idle, density and recovery thresholds are gone; configuration files that name them still load.

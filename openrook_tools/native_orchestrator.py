@@ -220,7 +220,7 @@ class NativeToolCallRunner:
                 hard_cap = budget_cap
         trust = person.trust if person else 0.5
         action_vars = derive_action_variables(
-            state, trust=trust,
+            state, trust=trust, use_energy=getattr(engine, "uses_energy", True),
         )
         effective_action_vars = action_vars
         life_effects: dict[str, float] = {}

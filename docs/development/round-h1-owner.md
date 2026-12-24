@@ -170,8 +170,8 @@ These win over the text above where they differ.
 Places the resolver list above missed, which also go through `runtime/people.py`:
 `interface/routes_study.py::study_last_turn`; the Telegram owner commands (`_cmd_status`,
 `_cmd_reset`, `_cmd_new`, `_cmd_debug`, `_cmd_persona`, `_active_session`);
-`ConsoleChannel.start`; `interface/api.py` `session_history`, `end_session`, `owner_end_session`,
-`rest`, `owner_rest`; `interface/v1.py` `get_person_profile`, `get_long_term`,
+`ConsoleChannel.start`; `interface/api.py` `session_history`, `end_session`, `owner_end_session`;
+`interface/v1.py` `get_person_profile`, `get_long_term`,
 `get_relationship_memory`, `get_semantic_memory`, `list_sessions`, `delete_user_data`,
 `_count_user_rows`, `_clear_study_log_store`; `interface/routes_admin_runtime.py`
 `_admin_persona_payload`, `_split_session_key`; `interface/static/testing.js`; and in

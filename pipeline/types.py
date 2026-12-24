@@ -3,13 +3,14 @@
 from __future__ import annotations
 
 from core.clock import clock as time
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
 from typing import Any
 
 from core.character_vector import CharacterVector
 from core.life_influence import LifeInfluence
+from core.mood_profile import MoodPassage
 from core.tool_memory import ToolMemoryEffects
-from core.willingness import RelationshipDynamics, TurnDecision
+from core.willingness import POOL_FIELDS, POOL_STATE_VERSION, RelationshipDynamics, TurnDecision
 from core.types import (
     ActionVariables,
     AffectState,
@@ -38,6 +39,15 @@ from core.types import (
 # Debug state — full transparency into what happened
 # ---------------------------------------------------------------------------
 
+def _in_its_version(fields: list[tuple[str, Any]]) -> dict[str, Any]:
+    """``dict_factory``: a relationship state is written without the fields its version does not have."""
+    record = dict(fields)
+    if record.keys() >= set(POOL_FIELDS) and record["schema_version"] < POOL_STATE_VERSION:
+        for name in POOL_FIELDS:
+            del record[name]
+    return record
+
+
 @dataclass
 class DebugState:
     """Complete debug snapshot of a single pipeline run."""
@@ -61,6 +71,9 @@ class DebugState:
     event_intensity: float = 0.0
     is_spike: bool = False
     modulator_snapshot: dict[str, float] = field(default_factory=dict)
+    # Where this character's mood rests, how far it swings and how long half of the way back takes
+    # (``core/mood_profile.py``), as the snapshot beside it was taken. Empty in research mode.
+    mood_profile: dict[str, float] = field(default_factory=dict)
 
     # Step 7: Memory retrieval
     retrieved_memories: list[LongTermEntry] = field(default_factory=list)
@@ -108,8 +121,8 @@ class DebugState:
     conversation_left: bool = False
     residual_semantic_risk: bool = False
 
-    # Step 14: Energy
-    energy_after: float = 0.0
+    # Step 14: Energy left after the turn (research mode; an ordinary turn has none)
+    energy_after: float | None = None
 
     # Emotion label (for display)
     emotion_label: str = ""
@@ -148,6 +161,14 @@ class DebugState:
     # Timing instrumentation (ms)
     stage_timings_ms: dict[str, float] = field(default_factory=dict)
     llm_calls: list[dict[str, Any]] = field(default_factory=list)
+
+    def research_record(self) -> dict[str, Any]:
+        """Every field a research turn has, as a research run stores this snapshot."""
+        record = asdict(self, dict_factory=_in_its_version)
+        del record["mood_profile"]
+        if record["energy_after"] is None:   # a self-directed activity reports none, and is stored with 0.0
+            record["energy_after"] = 0.0
+        return record
 
 # ---------------------------------------------------------------------------
 # Empty-reply machine kinds and errors
@@ -243,6 +264,9 @@ class _TurnState:
     turn_decision: TurnDecision | None = None
     turn_id: str = ""
     study_entry: str = ""
+    # The mood this moment found, once time had passed for it, and the profile it was lived by: for the
+    # study log (``CognitivePipeline._note_mood``). None in research mode.
+    mood: MoodPassage | None = None
     # The record written to the study log for this turn, kept so that what is only known later can be added to it.
     turn_record: dict | None = None
     # The private thought of this moment (``core.thought.Thought``). It is kept here and in the
@@ -313,7 +337,7 @@ class _TurnState:
     self_directed: bool = False
     # A moment or a message of the character's own life (pipeline/own_life.py).
     own_life: bool = False
-    # What a pursuit of its own may still spend: the energy each tool action uses, the most
-    # actions the owner allows a wake, and what it spent (pipeline/own_life.py::own_pursuit).
+    # What a pursuit of its own may still do: the most tool actions the owner allows a wake and how
+    # many it took; in research mode also the energy each uses and used (pipeline/own_life.py::own_pursuit).
     own_budget: dict[str, Any] | None = None
     action_context: dict[str, Any] | None = None

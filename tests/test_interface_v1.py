@@ -387,19 +387,12 @@ class TestSessionsEndpoints:
         data = resp.json()
         assert set(data) == {"memories_written"}
         owner = client.post("/v1/owner/sessions/end", json={"user_id": "frank"}).json()
-        assert {"summary", "trust_delta", "energy_drain", "emotional_arc_label"} <= set(owner)
+        assert {"summary", "trust_delta", "emotional_arc_label"} <= set(owner) and "energy_drain" not in owner
 
-    def test_rest_recovers_energy(self, client):
+    def test_there_is_no_rest_to_ask_for(self, client):
         client.post("/v1/chat", json={"message": "hi", "user_id": "gina"})
-        resp = client.post(
-            "/v1/sessions/rest",
-            json={"hours": 2.0, "user_id": "gina"},
-        )
-        assert resp.status_code == 200
-        data = resp.json()
-        assert set(data) == {"hours", "session_key"} and data["hours"] == 2.0
-        owner = client.post("/v1/owner/sessions/rest", json={"hours": 2.0, "user_id": "gina"}).json()
-        assert owner["energy_after"] >= owner["energy_before"]
+        for path in ("/v1/sessions/rest", "/v1/owner/sessions/rest"):
+            assert client.post(path, json={"hours": 2.0, "user_id": "gina"}).status_code == 404
 
 
 class TestProfileEndpoints:
@@ -1467,8 +1460,8 @@ class TestAuthMiddleware:
 class TestLegacyEndpointAuth:
     """Regression lock: legacy endpoints must respect the same api_key.
 
-    When api_key is set, /chat, /debug, /config, /session/end, /rest, and
-    /ws require the bearer token. Only GET / (the static web shell) and the
+    When api_key is set, /chat, /debug, /config, /session/end, and /ws
+    require the bearer token. Only GET / (the static web shell) and the
     v1 health/ready probes stay open.
     """
 
@@ -1506,10 +1499,6 @@ class TestLegacyEndpointAuth:
 
     def test_session_end_requires_auth(self, authed_client):
         resp = self._post(authed_client, "/session/end", user_id="x")
-        assert resp.status_code == 401
-
-    def test_rest_requires_auth(self, authed_client):
-        resp = self._post(authed_client, "/rest", user_id="x")
         assert resp.status_code == 401
 
     def test_index_stays_open(self, authed_client):

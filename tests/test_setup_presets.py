@@ -83,11 +83,11 @@ def test_presets_have_no_service_framing_and_do_not_rank_loyalty_over_autonomy(t
 
 
 def test_authored_presets_differ_in_temperament():
-    keys = ("operator", "researcher", "mentor", "steady")
+    keys = ("operator", "researcher", "mentor", "melancholic", "steady")
     dispositions = [tuple(sorted(_identity_preset(k)["dispositions"].items())) for k in keys]
     drives = [tuple(sorted(_identity_preset(k)["drives"].items())) for k in keys]
-    assert len(set(dispositions)) == 4 and len(set(drives)) == 4
-    for key in ("operator", "researcher", "mentor"):
+    assert len(set(dispositions)) == 5 and len(set(drives)) == 5
+    for key in ("operator", "researcher", "mentor", "melancholic"):
         stance = _identity_preset(key)["relational_stance"].lower()
         assert "refuse" in stance and "owner" in stance
 

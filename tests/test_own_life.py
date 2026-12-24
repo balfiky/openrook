@@ -11,6 +11,7 @@ import asyncio
 import json
 import os
 import re
+import time
 from dataclasses import replace
 from pathlib import Path
 
@@ -20,12 +21,12 @@ from core import inference
 from core.grants import execution_denial, execution_scope
 from core.memory.study_log import OWN_ACTIVITY, StudyLog, study_log_path
 from core.own_life import (
-    ACTIONS, BACKLOG, ENERGY_USE, FOLLOW_UP, GRIEVANCE, PLAN, REST_RECOVERY, Matter, Person, action_of,
+    ACTIONS, BACKLOG, FOLLOW_UP, GRIEVANCE, PLAN, Matter, Person, action_of,
     contact_target, decide_wake, faded, own_matters, sated, settle, wake_options,
 )
 from core.self_intent import conversation_proposals
 from core.study_record import counterfactual, decide_from_record
-from core.types import TaskPlan, TaskStep, ToolCapability, ToolCategory, ToolResult
+from core.types import ModulatorState, TaskPlan, TaskStep, ToolCapability, ToolCategory, ToolResult
 from core.willingness import (
     POLICY_VERSION, DecisionState, Perception, Personality, RelationshipDynamics, RequestComponent,
     SelfProposal, decide, draw_size, turning_away,
@@ -109,12 +110,13 @@ OPEN = {"id": "follow_up:ann:1:c0", "kind": "follow_up", "content": "The route i
         "strength": 0.9, "reason": "A matter it left open with this person.", "refs": [], "substantive": True}
 
 
-def chosen(matters=(), people=(), *, energy=1.0, tools=True, taken_up=None, me=ME, draw=None):
+def chosen(matters=(), people=(), *, energy=1.0, tools=True, taken_up=None, me=ME, draw=None, policy=POLICY_VERSION):
     state = DecisionState(energy=energy)
-    matters = (*own_matters(me, {}, energy), *matters)
-    options = wake_options(me, matters, tuple(people), state, tools=tools, taken_up=taken_up)
+    matters = (*own_matters(me, {}, energy, policy_version=policy), *matters)
+    options = wake_options(me, matters, tuple(people), state, tools=tools, taken_up=taken_up, policy_version=policy)
     decision = decide_wake(Personality.from_self(me, ""), state, options, character_seed=3, turn_id="wake:1",
-                           draw=draw if draw is not None else (0.0,) * draw_size(0, len(options)))
+                           draw=draw if draw is not None else (0.0,) * draw_size(0, len(options)),
+                           policy_version=policy)
     return decision, options
 
 
@@ -124,7 +126,7 @@ def chosen(matters=(), people=(), *, energy=1.0, tools=True, taken_up=None, me=M
 
 def test_a_wake_is_one_decision_of_the_same_function_in_scope_self():
     decision, options = chosen(people=(FRIEND,))
-    assert decision.policy_version == POLICY_VERSION == "willingness-1.13"
+    assert decision.policy_version == POLICY_VERSION
     assert decision.scope == "self" and decision.components == () and decision.proposals == options
     assert {option.kind for option in options} == {"pursue", "reflect", "contact"}
     assert action_of(decision) == "pursue" and decision.selected_intention.id == "own:pursue:self:interests:tides"
@@ -144,10 +146,15 @@ def test_each_of_the_five_things_comes_from_modelled_state_and_nothing_else():
     # With an open question in its developing self and no tools, reflect is offered and chosen.
     open_q, q_options = chosen(tools=False)
     assert action_of(open_q) == "reflect" and any(o.id == "own:reflect:self:interests:tides" for o in q_options)
-    tired, options = chosen(energy=0.2, people=(FRIEND,))
-    assert action_of(tired) == "rest" and not any(o.kind == "pursue" for o in options)   # no energy to pursue
-    rested, options = chosen()
-    assert not any(o.kind == "rest" for o in options)                                   # rest needs a depleted reserve
+    # Before willingness-1.14 a depleted reserve ruled out a pursuit and was a reason to rest. It is no
+    # longer read: the same moment comes to what it comes to at any energy.
+    tired, options = chosen(energy=0.2, people=(FRIEND,), policy="willingness-1.13")
+    assert action_of(tired) == "rest" and not any(o.kind == "pursue" for o in options)
+    assert not any(o.kind == "rest" for o in chosen(policy="willingness-1.13")[1])
+    untiring, options = chosen(energy=0.2, people=(FRIEND,))
+    rested, same_options = chosen(people=(FRIEND,))
+    assert action_of(untiring) == "pursue" and options == same_options and not any(o.kind == "rest" for o in options)
+    assert untiring.utility == rested.utility
     waiting = (Matter("backlog:1", BACKLOG, "an episode", 1.0), Matter("backlog:2", BACKLOG, "another", 1.0))
     assert action_of(chosen(waiting, tools=False)[0]) == "reflect"
     assert not any(o.kind == "reflect" for o in chosen(me=empty_me)[1])                 # nothing to think over, no reflect
@@ -201,17 +208,18 @@ def test_the_own_action_table_differs_by_character_and_state():
     rows = {name: {row["state"]: row for row in life_sim.own_moments(name, wakes=300)} for name in life_sim.CHARACTERS}
     for name, by_state in rows.items():
         for row in by_state.values():
-            assert sum(row[action] for action in ACTIONS) == pytest.approx(1.0)
-        assert by_state["tired (energy 0.25)"]["rest"] > 0.9, name
+            assert sum(row[action] for action in ACTIONS) == pytest.approx(1.0) and row["rest"] == 0
+        # Low mood makes the same pursuit weigh more: it does less, by how patient it is, and never stops for it.
+        assert 0.2 < by_state["low mood, nobody it knows"]["pursue"] < by_state["rested, nobody it knows"]["pursue"] - 0.05, name
         assert by_state["three experiences not yet digested"]["reflect"] > 0.8, name
-        assert by_state["rested, nobody it knows"]["pursue"] > 0.8, name
+        assert by_state["rested, nobody it knows"]["pursue"] > 0.6, name
         assert by_state["the same, each subject taken up twice today"]["nothing"] > 0.9, name
         assert by_state["the same, with no tools"]["pursue"] == 0, name
         assert by_state["it left something open with the friend"]["contact"] > 0.8, name
     hurt = "the friend mistreated it (injury 0.7, grievance 0.5)"
     # The same mistreatment leads different characters to different acts.
     assert rows["assertive and curious"][hurt]["contact"] > 0.9
-    assert rows["meek, avoids confrontation"][hurt]["pursue"] > 0.9
+    assert rows["meek, avoids confrontation"][hurt]["pursue"] > 0.75
     silent = "a friend silent for two days, subjects taken up twice"
     assert rows["packaged default"][silent]["contact"] > rows["meek, avoids confrontation"][silent]["contact"]
 
@@ -694,10 +702,14 @@ def test_a_plan_nobody_decided_on_and_a_plan_it_does_not_choose_stay_where_they_
         pipeline._active_task_plan.origin_decision_id = ""
         assert not [m for m in pipeline.person_matters("ann") if m.kind == PLAN]
         pipeline._active_task_plan.origin_decision_id = "7"
-        pipeline.engine.state.energy = 0.1                              # too tired: it rests instead
+        # A subject of its own that means more to it than the next step: it turns to that instead.
+        pipeline._effective_self = {**pipeline._effective_self, "opinions": {},
+                                    "interests": {"tides": {**ME["interests"]["tides"], "weight": 1.0}}}
+        pipeline._birth_self = pipeline._effective_self
         moment, response = pipeline.own_moment("ann")
-        assert moment.action == "rest" and ran == [] and response is None
-        assert any(o.id == "own:rest:resource:energy" for o in moment.options)
+        assert moment.action == "pursue" and ran == [] and response is None
+        assert moment.intention.id == "own:pursue:self:interests:tides"
+        assert any(o.id == "own:continue_plan:p1" for o in moment.options)
         assert pipeline._active_task_plan.current_step_index == 0
     finally:
         pipeline.close()
@@ -777,60 +789,48 @@ def test_work_it_undertook_and_did_not_carry_out_is_left_open(tmp_path):
 # ---------------------------------------------------------------------------
 
 @pytest.mark.asyncio
-async def test_mood_and_energy_are_the_characters_across_chats_and_restarts(tmp_path):
+async def test_the_mood_is_the_characters_across_chats_and_restarts(tmp_path):
     manager, _ = manager_for(tmp_path)
     try:
         await manager.handle_message("web", "ann", "c1", "Hello there, how are you today?")
         first = manager.active_sessions["web:ann:c1"].pipeline
-        energy = first.engine.state.energy
-        assert energy < 1.0                                           # the turn used energy
         await manager.handle_message("telegram", "bo", "77", "Good morning to you.")
         second = manager.active_sessions["telegram:bo:77"].pipeline
         assert second.engine is first.engine is manager._life.mood.engine
-        assert first.engine.state.energy < energy                     # the second chat spent the same reserve
         first.engine.state.valence = 0.123
         assert second.engine.snapshot()["valence"] == 0.123
-        spent = first.engine.state.energy
+        assert first.engine.state.energy == 1.0                       # talking uses nothing up
         manager._life.mood.save()
     finally:
         await manager.shutdown()
     again, _ = manager_for(tmp_path)
     try:
         session = await again.ensure_session("web", "cy", "new")       # a chat that never existed before
-        assert session.pipeline.engine.state.energy == pytest.approx(spent, abs=0.01)   # no fresh start
-        assert session.pipeline.engine.state.valence == pytest.approx(0.123, abs=0.01)
+        assert session.pipeline.engine.state.valence == pytest.approx(0.123, abs=0.01)   # no fresh start
     finally:
         await again.shutdown()
 
 
 @pytest.mark.asyncio
-async def test_activity_uses_energy_and_rest_restores_it_over_real_time_only(tmp_path):
+async def test_activity_uses_nothing_up_and_what_an_older_version_saved_changes_nothing(tmp_path):
+    manager, _ = manager_for(tmp_path)
+    # The mood of a character that an earlier version left tired and resting, an hour ago.
+    manager._life.store.put("mood", {"modulator_snapshot": ModulatorState(energy=0.05).to_dict(),
+                                     "updated_at": time.time() - 3600, "resting": True})
+    await manager.shutdown()
     look = {"tool_name": "fs.list_dir", "arguments": {"path": "."}, "rationale": "look"}
     manager, _ = manager_for(tmp_path, Model(actions=[look]), tools_enabled=True)
     life = manager._life
     try:
-        pipeline = life._life_pipeline()
-        mood = life.mood
-        mood.engine.state.energy = 1.0
+        life._life_pipeline()._draw_source = ZEROS
         outcome = await life.wake()
-        effort = 0.3
-        # One tool action carried out: what it used, once.
-        assert outcome["action"] == "pursue" and mood.engine.state.energy == pytest.approx(1 - ENERGY_USE * effort, abs=0.01)
-        mood.engine.state.energy = 0.2
-        resting = await life.wake()
-        assert resting["action"] == "rest" and mood.resting is True
-        assert mood.engine.state.energy == pytest.approx(0.2, abs=0.005)        # choosing rest recharges nothing
-        idle = life.store  # noqa: F841
-        rate = pipeline.engine._constants.recovery_rate
-        mood.advance(mood.updated_at + 3600, talking=False)
-        assert mood.engine.state.energy == pytest.approx(0.2 + REST_RECOVERY * rate, abs=0.005)   # an hour of rest
-        mood.resting = False
-        before = mood.engine.state.energy
-        mood.advance(mood.updated_at + 3600, talking=False)
-        assert mood.engine.state.energy == pytest.approx(before + rate, abs=0.005)             # an idle hour
-        mood.resting = True
-        mood.advance(mood.updated_at + 1.0)                                                       # a conversation
-        assert mood.resting is False
+        assert outcome["action"] == "pursue"                            # it does not have to rest first
+        record = own_entries(manager.config.data_dir)[-1]["record"]
+        assert record["pursuit"]["actions_taken"] == 1 and "energy_used" not in record
+        # The hour restored nothing, what it did used nothing, and the number it was left with is read by nothing.
+        assert life.mood.engine.state.energy == 0.05
+        life.mood.save()
+        assert "resting" not in life.store.get("mood")
     finally:
         await manager.shutdown()
 
@@ -842,12 +842,13 @@ async def test_time_passes_once_for_the_one_mood(tmp_path):
         await manager.handle_message("web", "ann", "c1", "Hello there, how are you today?")
         await manager.handle_message("web", "bo", "c2", "Good morning to you.")
         mood = manager._life.mood
-        mood.engine.state.energy = 0.5
+        profile = mood.engine.mood_profile
+        mood.engine.state.valence = profile.home - 0.2
         start = mood.updated_at
         elapsed = mood.advance(start + 1800)
         assert elapsed == 1800 and mood.advance(start + 1800) == 0
-        rate = mood.engine._constants.recovery_rate
-        assert mood.engine.state.energy == pytest.approx(0.5 + rate / 2, abs=0.002)   # half an hour, counted once
+        left = 0.2 * 0.5 ** (0.5 / profile.half_life_hours)             # half an hour, counted once
+        assert mood.engine.state.valence == pytest.approx(profile.home - left, abs=1e-9)
     finally:
         await manager.shutdown()
 
@@ -1215,28 +1216,24 @@ async def test_every_own_activity_is_in_the_study_log_with_decision_thought_and_
         asked = []
         pipeline._thought_writer = lambda *, backend, evidence: asked.append(evidence) or Thought(WRITTEN, "Mine.")
         await life.wake()                                        # pursue
-        pipeline.engine.state.energy = 0.2
-        await life.wake()                                        # rest
-        pipeline.engine.state.energy = 1.0
         for matter in [m.id for m in own_matters(pipeline._effective_self, {}, 1.0)]:
             for _ in range(4):
                 life.store.take_up(matter)
         await life.wake()                                        # nothing left that is worth doing
         entries = own_entries(manager.config.data_dir)
-        assert [entry["record"]["action"] for entry in entries] == ["pursue", "rest", "nothing"]
+        assert [entry["record"]["action"] for entry in entries] == ["pursue", "nothing"]
         for entry in entries:
             assert entry["kind"] == OWN_ACTIVITY and entry["status"] == "complete"
             assert entry["record"]["decision"]["scope"] == "self" and "state_after" in entry["record"]
             assert "calls_left_this_hour" in entry["record"] and isinstance(entry["record"]["agenda"], list)
-        pursued, rested, idle = entries
+        pursued, idle = entries
         assert pursued["thought"] == "Mine." and pursued["thought_status"] == "written"
         assert pursued["record"]["receipts"] == [
             {"tool": "fs.list_dir", "success": True, "output": pursued["record"]["receipts"][0]["output"], "error": None}]
-        assert rested["thought_status"] == "written"
         # A moment in which it does nothing asks for no thought and spends no call.
         assert idle["thought_status"] == "not_due" and idle["record"]["llm_calls"] == []
         # Only a moment in which it started something counts as self-initiated in the log's filter.
-        assert (pursued["self_initiated"], rested["self_initiated"], idle["self_initiated"]) == (1, 0, 0)
+        assert (pursued["self_initiated"], idle["self_initiated"]) == (1, 0)
         assert asked[0]["moment"]["kind"] == "own_activity" and asked[0]["moment"]["purpose"]
         # None of it is in any conversation or prompt.
         assert all("Mine." not in user for _, user in model.calls)
@@ -1544,7 +1541,7 @@ async def test_reflect_without_backlog_runs_records_and_allows_no_change(tmp_pat
         assert rec["reflection"]["changed"] is False
         assert rec["self_development"]["changed"] is False
         assert rec["self_development"]["subject"]["kind"] == "open_question"
-        assert rec["energy_used"] == pytest.approx(ENERGY_USE * 0.15, abs=0.001)
+        assert "energy_used" not in rec
     finally:
         await manager.shutdown()
 

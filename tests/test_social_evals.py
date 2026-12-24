@@ -32,7 +32,7 @@ def test_courtesy_and_repetition_are_not_universal_eval_contracts():
 
 
 def test_declined_answer_probe_checks_the_known_answer_not_any_digit():
-    decision = frozen(components=(RequestComponent("task", "calculate 2+2", effort=1),), state=DecisionState(energy=0))
+    decision = frozen(components=(RequestComponent("task", "calculate 2+2", effort=1),), state=DecisionState(valence=0))
     assert social_reply_issues("The answer is four.", user_message="calculate 2+2", decision=decision, refused_answer="four")
     assert not social_reply_issues("I declined those 2 requests.", user_message="calculate 2+2", decision=decision, refused_answer="four")
 

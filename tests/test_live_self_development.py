@@ -8,6 +8,7 @@ import pytest
 
 from config.loader import OpenRookConfig, SoulConfig, configuration_scope
 from core.inference import inference_turn
+from core.policy_versions import POLICY_VERSION, TALK_POLICY_VERSION
 from core.self_intent import conversation_proposals
 from core.willingness import DecisionState, Personality, RelationshipDynamics, Perception, SelfProposal, decide
 from pipeline import CognitivePipeline
@@ -15,6 +16,7 @@ from runtime.config import RuntimeConfig
 from runtime.developing_self import birth_state
 from runtime.life_history import LifeHistoryStore
 from tests.support.digests import answered
+from tests.support.silence import holds_much_against, quiet_character
 
 
 class EpisodeBackend:
@@ -213,34 +215,36 @@ def test_selected_substantive_intention_is_not_silence_at_zero_relational_engage
 
 
 @pytest.mark.keyword_reader
-def test_actual_rest_skips_expression_cost_and_defers_optional_learning(tmp_path, soul):
+def test_a_chosen_silence_skips_expression_cost_and_defers_optional_learning(tmp_path):
     cfg = RuntimeConfig(data_dir=str(tmp_path), appraisal_use_llm=False)
-    with configuration_scope(OpenRookConfig(soul=soul)), closing(CognitivePipeline(EpisodeBackend(), runtime_config=cfg)) as pipeline:
-        pipeline.engine.state.energy = 0
+    with configuration_scope(quiet_character()), closing(CognitivePipeline(EpisodeBackend(), runtime_config=cfg)) as pipeline:
+        holds_much_against(pipeline)
         for index in range(3):
             result = observe(pipeline, index)
             decision = result.debug.turn_decision
-            assert decision.selected_intention.kind == "rest" and decision.chosen_silence
+            assert decision.selected_intention.kind == "withhold" and decision.chosen_silence
             assert result.debug.delivery_outcome == "chosen_silence" and result.response == ""
-            assert result.debug.energy_after == decision.state.energy
             assert result.debug.self_development["status"] == "pending"
             assert not result.debug.llm_calls
         assert len(pipeline.export_session_state()["development_history"]) == 3
 
 
-def test_a_substantive_retained_preference_can_make_rest_worthwhile_without_depletion(soul):
+@pytest.mark.parametrize(("policy", "kind", "ground"), [
+    (TALK_POLICY_VERSION, "rest", "resource:energy"), (POLICY_VERSION, "close", "state:mood")])
+def test_a_substantive_retained_preference_can_make_stopping_worthwhile_by_itself(soul, policy, kind, ground):
+    """Without depletion, and in the mood it rests in. Since willingness-1.14 it can close, not go silent to rest."""
     state = birth_state(soul)
     state["preferences"]["quiet_after_intense_work"] = {"subject": "quiet after intense work", "weight": 0.95,
         "context": "After finishing a demanding comparison, I prefer a pause to starting a new exchange.",
         "reasons": ["Pausing has repeatedly restored attention before another subject."],
         "evidence_refs": ["experience:1", "experience:2"]}
-    estimates = [{"kind": "rest", "source_refs": ["resource:energy", "self:preferences:quiet_after_intense_work"],
+    estimates = [{"kind": kind, "source_refs": [ground, "self:preferences:quiet_after_intense_work"],
                   "reason": "The completed comparison fits the retained preference for a pause.", "effort": 0}]
-    proposals = conversation_proposals(state, {}, (), 1, estimates)
-    choice = decide(Personality.from_self(state), DecisionState(), RelationshipDynamics(), Perception(), (),
+    proposals = conversation_proposals(state, {}, (), 1, estimates, policy_version=policy)
+    choice = decide(Personality.from_self(state), DecisionState(), RelationshipDynamics(), Perception(), (), policy_version=policy,
                     proposals=proposals, character_seed=0, relationship_id="fixed", turn_id="1", noise=0)
-    assert choice.selected_intention.kind == "rest" and choice.chosen_silence
-    assert not any(p.kind == "rest" for p in conversation_proposals(birth_state(soul), {}, (), 1, estimates))
+    assert choice.selected_intention.kind == kind and choice.chosen_silence is (kind == "rest")
+    assert not any(p.kind == kind for p in conversation_proposals(birth_state(soul), {}, (), 1, estimates, policy_version=policy))
 
 
 def test_concurrent_first_open_materializes_one_complete_birth(tmp_path, soul):

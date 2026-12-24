@@ -23,12 +23,14 @@ from core.appraisal import READING_SYS_PROMPT
 from core.clock import clock
 from core.contagion import tone_coupling
 from core.emotional_engine import EmotionalEngine
+from core.mood_profile import MoodProfile, mood_profile_from_soul
 from core.review import REVIEW_SYS_PROMPT
 from core.self_intent import ACTION_PROPOSAL_SYS_PROMPT, PLAN_PROPOSAL_SYS_PROMPT
 from core.study_record import decide_from_record
-from core.willingness import Personality, RelationshipDynamics, promise_price
+from core.willingness import DecisionState, Personality, promise_price
+from openrook_tools.mood_sim import stored_hurt
 from runtime.config import RuntimeConfig
-from runtime.developing_self import SLOW_STEP, record_id
+from runtime.developing_self import SLOW_STEP, birth_state, record_id
 from runtime.learning_reach import TIES_TO_PEOPLE, TIES_TO_RECORDS, move_mood, openness
 from runtime.life_history import HISTORY_HEADING, OWN_PURSUIT, REFLECTION_PROMPT, LifeHistoryStore, compute_influence_weight
 from runtime.look_back import LOOK_BACK_PROMPT
@@ -141,10 +143,11 @@ def _spaced_runs(soul: SoulConfig, label: str, root: Path) -> list[list[str]]:
     return rows
 
 
-def _mood(personality: Personality) -> list[str]:
+def _mood(personality: Personality, profile: MoodProfile) -> list[str]:
     changes = []
     for resonance in (0.0, 1.0, None):
         engine = EmotionalEngine()
+        engine.set_profile(profile)
         before = engine.snapshot()
         if resonance is None:
             engine.apply_contagion(TONE["arousal"], TONE["valence"],
@@ -247,7 +250,7 @@ def tables() -> str:
                         open_mind = openness(personality)
                         cells.append(_one_encounter(store, resonance, open_mind))
                 encounters.append([label, f"{open_mind:.4f}", *cells])
-                moods.append([label, *_mood(personality)])
+                moods.append([label, *_mood(personality, mood_profile_from_soul(soul))])
 
             with configuration_scope(OpenRookConfig(soul=soul)), \
                     LifeHistoryStore(RuntimeConfig(data_dir=str(root / "ordinary"))) as store:
@@ -330,6 +333,7 @@ async def _look_back_run(soul: SoulConfig, root: Path, direction: str) -> list[l
         manager = _SimulationSessions(config, backend_factory=lambda: backend)
         try:
             life = manager._life
+            bonding, personality = 0.68, Personality.from_self(birth_state(soul))
             for name, _, injury, grievance, trust in LOOK_BACK_PEOPLE:
                 session = await manager.ensure_session("console", name, "chat")
                 pipeline = session.pipeline
@@ -337,13 +341,13 @@ async def _look_back_run(soul: SoulConfig, root: Path, direction: str) -> list[l
                 profile = pipeline.person_profiles.get_or_create(name)
                 profile.trust = trust
                 pipeline.person_profiles.save(profile)
-                pipeline.relationship_memory.save_dynamics(
-                    name, RelationshipDynamics(h=injury, r=grievance, updated_at=now), 0)
+                pipeline.relationship_memory.save_dynamics(name, stored_hurt(
+                    personality, DecisionState(trust=trust, bonding=bonding), injury=injury, grievance=grievance, at=now), 0)
                 pipeline._refresh_relationship_state(name)
                 life.remember(session.session_key, session.rel_key, pipeline)
             engine = life._life_pipeline().engine
             with engine.lock:
-                engine.state.bonding = 0.68
+                engine.state.bonding = bonding
             with LifeHistoryStore(config) as store:
                 for name, *_ in LOOK_BACK_PEOPLE:
                     for episode in range(1, 4):

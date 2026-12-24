@@ -9,6 +9,7 @@ from pathlib import Path
 import httpx
 import pytest
 
+from core.policy_versions import POLICY_VERSION, TALK_POLICY_VERSION
 from core.self_intent import conversation_proposals, conversation_sources, ground_conversation_allocation
 from core.willingness import DecisionState, Evidence, Perception, Personality, RelationshipDynamics, RequestComponent, decide
 from openrook_tools.roleplay_eval.api import PublicAPI, Redactor
@@ -29,23 +30,23 @@ for _record in RECORDS:
 BY_TURN = {(r["scenario_id"], r["turn_index"]): r for r in RECORDS}
 
 
-def replay_choice(record, *, energy=None):
+def replay_choice(record, *, energy=None, policy=POLICY_VERSION):
     data = record["debug"]["turn_decision"]
     personality = Personality(**data["personality"])
     state = DecisionState(**data["state"])
     if energy is not None:
         state = replace(state, energy=energy)
     components = tuple(RequestComponent(**c["component"]) for c in data["components"])
-    sources = conversation_sources(current_self(record), {}, state.energy)
+    sources = conversation_sources(current_self(record), {}, state.energy, policy_version=policy)
     estimates = [{"kind": p["kind"], "source_refs": [ref for ref in p["evidence_refs"] if ref in sources],
                   "reason": p["reason"], "effort": p["effort"], "uncertainty": p["uncertainty"],
                   "character_cost": p["character_cost"], "instead_of": p["instead_of"]} for p in data["proposals"]]
-    proposals = conversation_proposals(current_self(record), {}, components, state.energy, estimates)
-    state, components = ground_conversation_allocation(personality, state, {}, components, proposals)
+    proposals = conversation_proposals(current_self(record), {}, components, state.energy, estimates, policy_version=policy)
+    state, components = ground_conversation_allocation(personality, state, {}, components, proposals, policy_version=policy)
     observation = Perception(**{**data["perception"], "evidence": tuple(Evidence(**e) for e in data["perception"]["evidence"])})
     return decide(personality, state, RelationshipDynamics.from_dict(data["relationship"]), observation,
                   components, proposals=proposals, character_seed=0, relationship_id="exact-record",
-                  turn_id=data["turn_id"], noise=0)
+                  turn_id=data["turn_id"], noise=0, policy_version=policy)
 
 
 def test_fixture_retains_source_hashes_and_scrubs_generic_machine_roots():
@@ -80,13 +81,14 @@ def test_all_exact_ample_energy_rest_records_lose_the_spurious_candidate():
     for record in RECORDS:
         original = record["debug"].get("turn_decision") or {}
         if (original.get("selected_intention") or {}).get("kind") == "rest" and original["state"]["energy"] > 0.5:
-            assert not any(p.kind == "rest" for p in replay_choice(record).proposals)
+            assert not any(p.kind == "rest" for p in replay_choice(record, policy=TALK_POLICY_VERSION).proposals)
+            assert not any(p.kind == "rest" for p in replay_choice(record, energy=0).proposals)   # none since willingness-1.14
     record = BY_TURN["repair_sincere", 10]
-    depleted = replay_choice(record, energy=0)
+    depleted = replay_choice(record, energy=0, policy=TALK_POLICY_VERSION)
     assert depleted.selected_intention.kind == "rest" and depleted.chosen_silence and not depleted.grants
     assert all(value == 0 for value in vars(depleted.stance).values())
     assert depleted.state.opportunity_cost == 0
-    at_half = conversation_proposals(current_self(record), {}, (), 0.5)
+    at_half = conversation_proposals(current_self(record), {}, (), 0.5, policy_version=TALK_POLICY_VERSION)
     assert next(p for p in at_half if p.kind == "rest").character_value == 0.25
 
 

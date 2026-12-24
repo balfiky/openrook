@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from core.policy_versions import POLICY_VERSION
 from tests._fakes import ScriptedSocialBackend
 from evals.emotional_quality import (
     emotional_quality_scenarios,
@@ -27,7 +28,7 @@ def test_emotional_quality_mock_records_versioned_policy_properties():
         model_label="",
     )
 
-    assert report.policy_version == "willingness-1.13"
+    assert report.policy_version == POLICY_VERSION
     assert report.scenarios
     assert all(scenario.turns for scenario in report.scenarios)
     assert all(turn.decision and turn.delivery_outcome for scenario in report.scenarios for turn in scenario.turns)

@@ -9,6 +9,9 @@ priced by `core/willingness.py` (`willingness-1.9`) and gated by the single own-
 Research mode is untouched: it stays on `RESEARCH_POLICY_VERSION` (`willingness-1.6`), never
 proposes or executes in-conversation self actions, and keeps identical prompts and record shapes.
 
+Since `willingness-1.14` ([Round M](round-m-mood.md)) there is no reserve of energy: an action's effort is priced
+by the mood and has no limit to fit into. The text and the table below describe that policy.
+
 ## 1. Action proposals and call allowance (F.1)
 
 - **Call allowance (`core/inference.py`):** `ACTION_PROPOSAL_CALLS = 1`, `ACTION_PROPOSAL_OUTPUT_TOKENS = 1024`.
@@ -16,17 +19,17 @@ proposes or executes in-conversation self actions, and keeps identical prompts a
   allowance is spent, the turn budget is gone, the phase is cooling down, or the model cannot be reached,
   there is no action proposal that turn and nothing stands in for it.
 - **Structured state conditions (`core/self_intent.py::action_state_motives`, `should_propose_action`):**
-  The proposal call is made only when all four structured conditions hold (never from raw message wording):
+  The proposal call is made only when all three structured conditions hold (never from raw message wording;
+  before `willingness-1.14` a fourth asked for energy to pay for at least one allowed tool):
   1. Allowed own-activity tools exist at the owner's configured permission level (`own_tool_specs()` non-empty).
   2. At least one structured motive is live in state (each sated by `0.5 ** taken_up[ref]` from the shared own-life store):
      - a retained interest touched by the reading (`evidence_refs`, `value_effects`, or structured reading `topics`),
      - an active pursuit (`context["goals"]`), unresolved item (`engine.active_unresolved()`), or open follow-up with this person,
      - closeness with this person (`closeness > 0`) while the reading reports difficulty or urgency (`user_cost > 0` or `user_urgency > 0`), or
      - live injury, grievance, or aversion (`h > 0`, `r > 0`, or `aversion > 0`).
-  3. Available energy can pay the effort of at least one allowed tool (`min_effort <= energy`).
-  4. Willingness could plausibly select the action under the character's own random bound
+  3. Willingness could plausibly select the action under the character's own random bound
      (`max_proposal_net + noise_bound(spontaneity, arousal) > 0`).
-- **Share of ordinary turns:** On ordinary neutral turns (no touched interest, no active open question or unresolved matter, no reported person difficulty, no injury or grievance), **0.0%** of turns make a proposal call across all four shipped presets (`steady`, `operator`, `researcher`, `mentor`).
+- **Share of ordinary turns:** On ordinary neutral turns (no touched interest, no active open question or unresolved matter, no reported person difficulty, no injury or grievance), **0.0%** of turns make a proposal call across all five shipped presets (`steady`, `operator`, `researcher`, `mentor`, `melancholic`).
 - **Neutral prompt (`ACTION_PROPOSAL_SYS_PROMPT`):** Lists and describes the structured JSON data fields (interests, open questions, unresolved matters with this person, relationship figures, reading's structured terms, live state motives, allowed tools with one-line purposes and schemas, own folder, recent receipts). It never recommends acting, never suggests what a wronged character would do, and holds no examples of actions. Returning `{"action": null}` is complete and valid.
 
 ## 2. Pricing (`willingness-1.9`)
@@ -47,7 +50,7 @@ replay identically from their stored records and fixtures, and non-action propos
 - **Willingness terms (`core/willingness.py::proposal_terms`):**
   - `character_benefit`: `+1.3 * character_value + urgency`
   - `character_cost`: `-character_cost`
-  - `effort`: `-effort * (0.35 + 1 - patience) / (energy + 0.15)` (plus joint `shared_effort_cost` and `total_effort <= energy` feasibility with granted request components)
+  - `effort`: `-effort * (0.35 + 1 - patience) * m(valence) / 1.15`, where `m(valence) = 1 + 1.2 * (1 - valence)^2` (plus the joint `shared_effort_cost` with granted request components). Before `willingness-1.14` it was divided by `energy + 0.15`, and the total effort had to fit into the energy left.
   - `uncertainty`: `-uncertainty * (1 - 0.5 * certainty) * (0.3 + 0.6 * honesty)`
   - `risk`: `-risk * (0.2 + 0.8 * caution)` (scaled by the character's `self:drives:caution` drive, not `autonomy`)
 - **Openness of a selected action:** Decided via `openness_terms(..., execution_part=True, include_standing_lies=False)` with `disclosure_cost = 0.5 + 0.5 * risk` and its own draw slot appended at the end of `draw` when `has_action=True` (wakes with 0 components keep their exact prior draw layout). Only `open` and `hold_back` are offered — `mislead` is never offered for an execution part.
@@ -63,31 +66,36 @@ replay identically from their stored records and fixtures, and non-action propos
 
 ## 4. Offline simulation (`openrook_tools/self_action_sim.py`)
 
-Run with `python3 -m openrook_tools.self_action_sim --turns 2000 --seed 20261203` (real `action_state_motives`, `should_propose_action`, `build_action_proposal`, `conversation_proposals`, and `decide`, no model; `web.search` as the proposed step):
+Run with `python3 -m openrook_tools.self_action_sim --turns 2000 --seed 20261203` (real `action_state_motives`, `should_propose_action`, `build_action_proposal`, `conversation_proposals`, and `decide`, no model; `web.search` as the proposed step). A low mood is 0.25 below where the character's mood rests. `--policy willingness-1.13` prints the table with energy:
 
 | Preset | State | Proposal call | Chosen (total) | Chosen only by draw | Not chosen |
 | --- | --- | --- | ---: | ---: | ---: |
-| steady | calm, interest touched | yes | 35.8% | 35.8% | 64.2% |
+| steady | calm, interest touched | yes | 28.7% | 28.7% | 71.2% |
 | steady | curious, open question | yes | 100.0% | 0.0% | 0.0% |
 | steady | close, person in difficulty | yes | 100.0% | 0.0% | 0.0% |
-| steady | injured, live grievance | yes | 31.1% | 31.1% | 69.0% |
-| steady | depleted | no (insufficient_energy) | 0.0% | 0.0% | 100.0% |
-| operator | calm, interest touched | yes | 8.6% | 8.6% | 91.5% |
-| operator | curious, open question | yes | 100.0% | 0.0% | 0.0% |
-| operator | close, person in difficulty | yes | 18.7% | 18.7% | 81.3% |
-| operator | injured, live grievance | yes | 16.7% | 16.7% | 83.3% |
-| operator | depleted | no (insufficient_energy) | 0.0% | 0.0% | 100.0% |
-| researcher | calm, interest touched | yes | 100.0% | 0.0% | 0.0% |
+| steady | injured, live grievance | yes | 28.1% | 28.1% | 72.0% |
+| steady | low mood | yes | 4.7% | 4.7% | 95.3% |
+| operator | calm, interest touched | yes | 0.0% | 0.0% | 100.0% |
+| operator | curious, open question | yes | 87.4% | 0.0% | 12.6% |
+| operator | close, person in difficulty | yes | 4.5% | 4.5% | 95.5% |
+| operator | injured, live grievance | yes | 12.2% | 12.2% | 87.8% |
+| operator | low mood | no (unreachable_by_willingness) | 0.0% | 0.0% | 100.0% |
+| researcher | calm, interest touched | yes | 99.4% | 0.0% | 0.6% |
 | researcher | curious, open question | yes | 100.0% | 0.0% | 0.0% |
-| researcher | close, person in difficulty | yes | 67.5% | 0.0% | 32.5% |
-| researcher | injured, live grievance | yes | 2.8% | 2.8% | 97.2% |
-| researcher | depleted | no (insufficient_energy) | 0.0% | 0.0% | 100.0% |
-| mentor | calm, interest touched | yes | 66.8% | 0.0% | 33.2% |
+| researcher | close, person in difficulty | yes | 63.5% | 0.0% | 36.5% |
+| researcher | injured, live grievance | yes | 3.2% | 3.2% | 96.8% |
+| researcher | low mood | yes | 85.2% | 0.0% | 14.8% |
+| mentor | calm, interest touched | yes | 65.5% | 0.0% | 34.5% |
 | mentor | curious, open question | yes | 100.0% | 0.0% | 0.0% |
 | mentor | close, person in difficulty | yes | 100.0% | 0.0% | 0.0% |
 | mentor | injured, live grievance | yes | 0.0% | 0.0% | 100.0% |
-| mentor | depleted | no (insufficient_energy) | 0.0% | 0.0% | 100.0% |
+| mentor | low mood | yes | 54.9% | 0.0% | 45.1% |
+| melancholic | calm, interest touched | yes | 3.2% | 3.2% | 96.8% |
+| melancholic | curious, open question | yes | 89.9% | 0.0% | 10.1% |
+| melancholic | close, person in difficulty | yes | 43.0% | 43.0% | 57.0% |
+| melancholic | injured, live grievance | yes | 55.7% | 0.0% | 44.3% |
+| melancholic | low mood | no (unreachable_by_willingness) | 0.0% | 0.0% | 100.0% |
 
-Ordinary neutral turns (no touched interest, active pursuit/unresolved matter, reported difficulty, or injury/grievance): **0.0%** proposal calls across all four presets.
+Ordinary neutral turns (no touched interest, active pursuit/unresolved matter, reported difficulty, or injury/grievance): **0.0%** proposal calls across all five presets.
 
-**What the table shows:** Action rates follow each character's authored personality and current state without quotas or special rules — `researcher` acts reliably on touched interests and unresolved open questions, `mentor` acts for a close person in difficulty while never acting on a grievance (0.0%), `steady` acts strongly on unresolved open questions and close difficulty with occasional draw-driven actions on mild interests or grievances, and `operator` rarely acts on casual interests or care while splitting between leaving and acting when wronged. Every preset drops to 0.0% when depleted and makes zero proposal calls on ordinary neutral turns.
+**What the table shows:** Action rates follow each character's authored personality and current state without quotas or special rules. `researcher` acts reliably on touched interests and unresolved open questions. `mentor` acts for a close person in difficulty and never on a grievance (0.0%). `steady` acts strongly on unresolved open questions and close difficulty, with occasional draw-driven actions on mild interests or grievances. `operator` rarely acts on casual interests or care. `melancholic` acts on open questions and, when wronged, in about half of the cases. In a low mood every rate falls, and the two presets whose mood rests lowest are not asked for a step at all. No preset makes a proposal call on an ordinary neutral turn.

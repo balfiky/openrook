@@ -289,10 +289,10 @@ def emotional_core_scenarios() -> list[EvalScenario]:
                 ),
             ],
         ),
-        # 1.4 Energy depletion over many turns
+        # 1.4 A long conversation uses nothing up (there is no energy since willingness-1.14)
         EvalScenario(
-            id="emo_energy_drain",
-            name="Energy depletes over sustained interaction",
+            id="emo_sustained_conversation",
+            name="Sustained interaction uses nothing up",
             tags=["emotional", "core", "regression"],
             turns=[
                 EvalTurn(
@@ -304,7 +304,9 @@ def emotional_core_scenarios() -> list[EvalScenario]:
                 EvalTurn(
                     user_message="One more question please.",
                     assertions=[
-                        _mod_range("energy", 0.0, 0.85, "Energy should have drained"),
+                        _custom(lambda resp, pipe: (
+                            pipe.engine.state.energy == 1.0 and bool(resp.debug.turn_decision.grants)
+                        ), "Sixteen turns in, nothing was used up and the question is taken up like the first"),
                     ],
                 ),
             ],
@@ -543,12 +545,13 @@ def proactive_scenarios() -> list[EvalScenario]:
                 ),
             ],
         ),
-        # 4.2 Proactive suppressed when energy is too low
+        # 4.2 Nothing is sent to someone it neither trusts nor is close to, whatever the draw, at its lowest mood
         EvalScenario(
-            id="proactive_suppressed_energy",
-            name="Proactive suppressed when energy below floor",
+            id="proactive_suppressed_distant",
+            name="No message of its own to someone distant, in the lowest mood",
             tags=["proactive", "regression"],
-            initial_modulators={"energy": 0.1},
+            initial_trust=0.0,
+            initial_modulators={"valence": 0.0, "bonding": 0.0},
             turns=[
                 EvalTurn(
                     user_message="I need your help with something.",
@@ -693,15 +696,14 @@ def calibration_scenarios() -> list[EvalScenario]:
     - arbiter threshold constants
     """
     return [
-        # 7.1 Low energy → persistence drops below 0.5 → plan blocks on failure
-        # persistence_drive = 0.45 + resolution*0.25 + (energy-0.5)*0.2
-        # With energy=0.2, resolution=0.0: 0.45 + 0 + (0.2-0.5)*0.2 = 0.45 - 0.06 = 0.39
-        # This means persistence_drive < 0.5, so task_planning blocks on failure
+        # 7.1 Nothing left unfinished → persistence stays below 0.5 → plan blocks on failure
+        # persistence_drive = 0.45 + resolution*0.25 (energy counts in research mode only)
+        # With resolution=0.0: 0.45, so task_planning blocks on failure
         EvalScenario(
-            id="cal_persistence_low_energy",
-            name="Low energy lowers persistence below blocking threshold",
+            id="cal_persistence_low_resolution",
+            name="Without anything unfinished persistence is below the blocking threshold",
             tags=["calibration", "regression"],
-            initial_modulators={"energy": 0.2, "resolution": 0.0, "arousal": 0.3},
+            initial_modulators={"resolution": 0.0, "arousal": 0.3},
             turns=[
                 EvalTurn(
                     user_message="How are you doing?",
@@ -711,21 +713,19 @@ def calibration_scenarios() -> list[EvalScenario]:
                             lambda resp, pipe: (
                                 _derive_av(pipe).persistence_drive < 0.5
                             ),
-                            "Persistence drive < 0.5 when energy is low",
+                            "Persistence drive < 0.5 when nothing is unfinished",
                         ),
                     ],
                 ),
             ],
         ),
-        # 7.2 Normal energy → persistence stays above 0.5
-        # With energy=0.5, resolution=0.0: 0.45 + 0 + 0 = 0.45 ... still below 0.5
-        # With energy=0.6, resolution=0.0: 0.45 + 0 + 0.02 = 0.47 ... below
-        # With energy=0.5, resolution=0.3: 0.45 + 0.075 + 0 = 0.525 ... above
+        # 7.2 Something unfinished → persistence stays above 0.5
+        # With resolution=0.3: 0.45 + 0.075 = 0.525
         EvalScenario(
             id="cal_persistence_normal",
-            name="Normal energy + some resolution keeps persistence above threshold",
+            name="Some resolution keeps persistence above threshold",
             tags=["calibration", "regression"],
-            initial_modulators={"energy": 0.5, "resolution": 0.3},
+            initial_modulators={"resolution": 0.3},
             turns=[
                 EvalTurn(
                     user_message="Let's continue working.",
@@ -735,22 +735,21 @@ def calibration_scenarios() -> list[EvalScenario]:
                             lambda resp, pipe: (
                                 _derive_av(pipe).persistence_drive >= 0.5
                             ),
-                            "Persistence drive >= 0.5 with normal energy + resolution",
+                            "Persistence drive >= 0.5 with something unfinished",
                         ),
                     ],
                 ),
             ],
         ),
-        # 7.3 Low arousal + low energy → urgency drops below defer threshold (0.15)
-        # action_urgency = 0.25 + (arousal-0.5)*0.4 + resolution*0.2 - (0.5-energy)*0.2
-        # With arousal=0.2, energy=0.2, resolution=0.0:
-        #   0.25 + (0.2-0.5)*0.4 + 0 - (0.5-0.2)*0.2 = 0.25 - 0.12 - 0.06 = 0.07
-        # 0.07 < 0.15 → defer
+        # 7.3 Low arousal → urgency drops below defer threshold (0.15)
+        # action_urgency = 0.25 + (arousal-0.5)*0.4 + resolution*0.2 (energy counts in research mode only)
+        # With arousal=0.1, resolution=0.0: 0.25 + (0.1-0.5)*0.4 + 0 = 0.25 - 0.16 = 0.09
+        # 0.09 < 0.15 → defer
         EvalScenario(
             id="cal_defer_low_urgency",
-            name="Low arousal + low energy makes defer path reachable",
+            name="Low arousal makes defer path reachable",
             tags=["calibration", "regression"],
-            initial_modulators={"arousal": 0.2, "energy": 0.2, "resolution": 0.0},
+            initial_modulators={"arousal": 0.1, "resolution": 0.0},
             turns=[
                 EvalTurn(
                     user_message="Check something for me.",
@@ -760,20 +759,19 @@ def calibration_scenarios() -> list[EvalScenario]:
                             lambda resp, pipe: (
                                 _derive_av(pipe).action_urgency < 0.15
                             ),
-                            "Action urgency < 0.15 (defer threshold) when tired + calm",
+                            "Action urgency < 0.15 (defer threshold) when very calm",
                         ),
                     ],
                 ),
             ],
         ),
         # 7.4 Moderate arousal → urgency stays above defer threshold
-        # With arousal=0.5, energy=0.5, resolution=0.0:
-        #   0.25 + 0 + 0 - 0 = 0.25 > 0.15
+        # With arousal=0.5, resolution=0.0: 0.25 + 0 + 0 = 0.25 > 0.15
         EvalScenario(
             id="cal_no_defer_moderate",
             name="Moderate state keeps urgency above defer threshold",
             tags=["calibration", "regression"],
-            initial_modulators={"arousal": 0.5, "energy": 0.5, "resolution": 0.0},
+            initial_modulators={"arousal": 0.5, "resolution": 0.0},
             turns=[
                 EvalTurn(
                     user_message="What time is it?",
@@ -886,7 +884,7 @@ def calibration_scenarios() -> list[EvalScenario]:
 def _derive_av(pipe, trust: float = 0.5):
     """Helper: derive action variables from a pipeline's current engine state."""
     from core.action_variables import derive_action_variables
-    return derive_action_variables(pipe.engine.state, trust=trust)
+    return derive_action_variables(pipe.engine.state, trust=trust, use_energy=pipe.engine.uses_energy)
 
 
 def _check_trust_delta() -> bool:

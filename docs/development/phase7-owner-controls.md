@@ -88,21 +88,24 @@ closed from the web server. The warning says to stop them first.
 
 ## Testing area
 
-Settings > Testing holds Rest (one hour), End session, Reset session (typed confirmation), Memory wipe
+Settings > Testing holds End session, Reset session (typed confirmation), Memory wipe
 (typed confirmation), Open questions (Resolve / Abandon), and the manual Metabolism decay tick. They use the
-owner routes (`/v1/owner/sessions/rest`, `/v1/owner/sessions/end`, `/admin/sessions/reset`,
+owner routes (`/v1/owner/sessions/end`, `/admin/sessions/reset`,
 `/admin/users/delete`, `/admin/testing/open-questions/{id}/abandon`,
 `/admin/testing/open-questions/{id}/resolve`, `/admin/testing/metabolism/tick`). Life History shows open
 questions read-only. Memory wipe (`POST /admin/users/delete` and `DELETE /v1/users/{platform}/{user_id}`, one
 shared implementation) evicts live sessions without digesting (`end_conversation=False`) and removes the person's
 folder, sessions, relationship memory, study-log entries, pending episodes, and own-life records (without undoing
 what the character already became from earlier digested conversations). Every Testing action that reaches inside
-the character is recorded in the Study log (`kind="testing"`). The session list in Testing is the one place that
-shows the modelled mood and energy. The chat bar has none of these buttons, and the old, unreachable drawer in
-the chat page (personality text, reset and wipe) is gone.
+the character is recorded in the Study log (`kind="testing"`). The session list in Testing names
+the mood of each conversation: the emotion, and valence with where it rests. The chat bar has none of these
+buttons, and the old, unreachable drawer in the chat page (personality text, reset and wipe) is gone.
 
-- `/rest`, `/v1/sessions/rest`, `/session/end`, and `/v1/sessions/end` all require `owner_token`: chat over
-  HTTP has no per-user identity of its own, so ending or resting any user's session is owner-only.
+There was a Rest button here until [Round M](round-m-mood.md). It let an hour pass for the mood and restored
+energy. The button and its routes are gone: ordinary mode has no reserve of energy, and time passes for the mood by itself.
+
+- `/session/end` and `/v1/sessions/end` require `owner_token`: chat over HTTP has no per-user identity of its
+  own, so ending any user's session is owner-only.
 - Telegram `/new`, `/reset`, and all introspection commands run only in the owner's private chat
   (`owner_chat_id`), never in groups; with no owner set, nobody may use them.
 
@@ -123,8 +126,8 @@ Digestion logic itself is unchanged.
 ## Mood only in the owner view
 
 Non-owner responses (`/chat`, `/ws`, `/v1/chat`, `/v1/health`) already carried only the reply. The chat page
-lost its leftover mood styles, its pulse variable and the copy that promised a "modeled mood". Mood and energy
-are in Settings > Testing and the owner routes.
+lost its leftover mood styles, its pulse variable and the copy that promised a "modeled mood". The mood
+is in Settings, Study, Observability and the owner routes.
 
 # Second half: the owner as one influence among others
 
@@ -217,12 +220,13 @@ older belief table, worldview notes or revisions; only grounded `self_updates` c
 | Number | Value | Stands for |
 |---|---|---|
 | `user_value` | 0.3 | the owner offers and asks nothing: worth something to them, well below a request |
-| `character_value` | 0.35 | what reading is worth to the character is unknown before it reads, so a modest prior; its own curiosity, energy, trust, injury and pride act around it |
+| `character_value` | 0.35 | what reading is worth to the character is unknown before it reads, so a modest prior; its own curiosity, mood, trust, injury and pride act around it |
 | `uncertainty`, `confidence` | 0.6, 0.4 | the content is unseen |
-| `effort` | 0.1 to 0.6 | length in characters over 100000, capped, so a long text costs more energy |
+| `effort` | 0.1 to 0.6 | length in characters over 100000, capped, so a long text costs more |
 
-With these, a rested character reads short things whatever its disposition, a proud one declines long ones, and every
-character declines something very long when tired (the test covers three characters, three lengths, two energies).
+With these, a character in a good mood reads short things whatever its disposition, a proud one declines long ones,
+and every character declines something very long in the lowest mood (the test covers three characters, three lengths
+and three moods).
 
 **Whose relationship.** The standing with the owner enters only when that relationship exists (a ledger with turns
 in it): the Settings page passes the browser's own chat id (the one the chat page keeps) and that relationship is used

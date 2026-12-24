@@ -1,8 +1,8 @@
 """PSI-inspired emotional state machine.
 
-Five continuous modulators (arousal, valence, certainty, bonding, energy),
-each with its own decay curve. Emotions emerge from modulator combinations,
-not from labels.
+Continuous modulators (arousal, valence, certainty, bonding), each with its own
+decay curve, and in research mode a reserve of energy. Emotions emerge from
+modulator combinations, not from labels.
 
 No LLM calls. Pure math.
 """
@@ -19,6 +19,7 @@ from core.clock import datetime
 from datetime import timezone
 
 from config.loader import get_config, settings_config
+from core.mood_profile import MoodProfile, relative_valence
 from core.tool_failures import is_operational_unresolved_item
 from core.types import (
     BaselineShift,
@@ -122,6 +123,18 @@ class EmotionalEngine:
     method that reads or changes the state runs under :attr:`lock`, and code
     that changes ``state`` directly holds the lock for the whole read-modify-write.
     The lock is never held across a model call.
+
+    Outside research mode the engine has the character's mood profile
+    (:meth:`set_profile`, ``core/mood_profile.py``): valence rests at its ``home``,
+    returns there by its half-life, and a felt event moves it by ``gain``. An engine
+    with a profile has no reserve of energy (:attr:`uses_energy`).
+
+    ``calm`` counts twice in what a hurt does, and that is intended. It sets how
+    sharply an insult is felt as injury (``core/willingness.py::update_relationship``),
+    and through ``gain`` how far the mood swings with that injury: a less calm
+    character is hurt more and shows it in a wider swing. Catching the tone of a
+    turn is exempt (:meth:`apply_contagion`), because the caller has already scaled
+    it by ``1 - calm`` (``core/contagion.py::tone_coupling``).
     """
 
     @property
@@ -149,6 +162,39 @@ class EmotionalEngine:
         }
         # Context shift: resting target offset for current relationship
         self._context_shift: BaselineShift | None = None
+        # The character's own resting mood, swing and return. None in research mode, always.
+        self._mood_profile: MoodProfile | None = None
+
+    # ------------------------------------------------------------------
+    # Personal mood profile
+    # ------------------------------------------------------------------
+
+    @property
+    def mood_profile(self) -> MoodProfile | None:
+        return self._mood_profile
+
+    @property
+    def uses_energy(self) -> bool:
+        """Whether activity uses up a reserve of energy that time restores. Only without a mood profile.
+
+        With one, nothing takes from ``state.energy``, restores it or reads it: the field is there so
+        that a mood saved before willingness-1.14 still loads.
+        """
+        return self._mood_profile is None
+
+    @_locked
+    def set_profile(self, profile: MoodProfile, *, initialize_valence: bool = False) -> None:
+        """Rest, move and return by this profile from now on. Ordinary mode only.
+
+        The profile follows the character as it develops, so it is set before any
+        time passes (:meth:`decay`, :meth:`restore`). The mood itself stays where it
+        is, except with ``initialize_valence``: a mood nobody has kept yet starts at rest.
+        """
+        self._mood_profile = profile
+        self.baseline.valence = profile.home
+        self.half_lives["valence"] = profile.half_life_seconds
+        if initialize_valence:
+            self.state.valence = profile.home
 
     # ------------------------------------------------------------------
     # State restore (Phase 0 — runtime support)
@@ -214,6 +260,8 @@ class EmotionalEngine:
 
         for mod_name, base_delta in impacts.items():
             if mod_name == "energy":
+                if not self.uses_energy:
+                    continue
                 # Energy has inertia: routine turns should not exhaust OpenRook.
                 # Scale ordinary event energy by intensity, then add the
                 # explicit spike surcharge only for truly high-intensity events.
@@ -243,8 +291,9 @@ class EmotionalEngine:
         """Apply time-based exponential decay toward baseline."""
         for mod in ModulatorName:
             if mod == ModulatorName.ENERGY:
-                # Energy recovers toward 1.0 based on rest time
-                self._recover_energy(elapsed_seconds)
+                if self.uses_energy:
+                    # Energy recovers toward 1.0 based on rest time
+                    self._recover_energy(elapsed_seconds)
                 continue
             if mod == ModulatorName.RESOLUTION:
                 # Resolution decays via item-level mechanism, not half-life
@@ -257,8 +306,13 @@ class EmotionalEngine:
 
             current = getattr(self.state, mod.value)
             base = self.effective_baseline(mod.value)
-            # Exponential decay toward effective baseline (baseline + context shift)
-            decay_factor = math.exp(-0.693 * elapsed_seconds / half_life)
+            # Exponential decay toward effective baseline (baseline + context shift).
+            # A profile's half-life is exact; everything else keeps the rounded constant
+            # its records were made with.
+            rate = 0.693
+            if mod == ModulatorName.VALENCE and self._mood_profile is not None:
+                rate = math.log(2.0)
+            decay_factor = math.exp(-rate * elapsed_seconds / half_life)
             new_val = base + (current - base) * decay_factor
             setattr(self.state, mod.value, max(0.0, min(1.0, new_val)))
 
@@ -283,13 +337,17 @@ class EmotionalEngine:
 
     @_locked
     def apply_contagion(
-        self, user_arousal: float, user_valence: float, bonding_score: float
+        self, user_arousal: float, user_valence: float, bonding_score: float, *, gain: bool = False
     ) -> None:
         """Partially mirror detected user emotion into arousal + valence.
 
         Bounded: max ±0.15 shift. Weighted by bonding score.
         The caller supplies personality-dependent susceptibility. There is no
         minimum movement for a strong tone cue.
+
+        ``gain`` scales the valence shift by the mood profile, within the same bound.
+        It is off for the tone of a turn, whose weight already carries ``1 - calm``,
+        and on for what the character reads, whose weight does not.
         """
         weight = bonding_score * self._constants.contagion_factor
         cap = self._constants.contagion_cap
@@ -299,33 +357,58 @@ class EmotionalEngine:
         self.state.arousal = max(0.0, min(1.0, self.state.arousal + arousal_delta))
 
         valence_delta = (user_valence - self.state.valence) * weight
+        if gain and self._mood_profile is not None:
+            valence_delta *= self._mood_profile.gain
         valence_delta = max(-cap, min(cap, valence_delta))
         self.state.valence = max(0.0, min(1.0, self.state.valence + valence_delta))
 
     @_locked
     def drain_energy(self, intensity: float = 0.0) -> None:
-        """Drain energy after processing a message."""
+        """Drain energy after processing a message, where there is any to use (:attr:`uses_energy`)."""
+        if not self.uses_energy:
+            return
         drain = self._constants.drain_per_message + (intensity * 0.03)
         self.state.energy = max(0.0, self.state.energy - drain)
 
     @_locked
-    def apply_deltas(self, deltas: Mapping[str, float]) -> None:
+    def after_deltas(self, deltas: Mapping[str, float], *, gain: bool = True) -> dict[str, float]:
+        """Where :meth:`apply_deltas` would leave each modulator it names, without moving any."""
+        after = {}
+        for modulator, delta in deltas.items():
+            if modulator == ModulatorName.ENERGY.value and not self.uses_energy:
+                continue
+            if hasattr(self.state, modulator):
+                if modulator == ModulatorName.VALENCE.value and gain and self._mood_profile is not None:
+                    delta *= self._mood_profile.gain
+                after[modulator] = max(0.0, min(1.0, getattr(self.state, modulator) + delta))
+        return after
+
+    @_locked
+    def apply_deltas(self, deltas: Mapping[str, float], *, gain: bool = True) -> None:
         """Add each delta to the state attribute it names, clamped to [0, 1], under the lock.
 
-        A tool result's appraisal moves the one mood through this method only
-        (Round H3), so a wake and other people's turns that apply theirs at the
-        same moment lose nothing. Names the state does not have are skipped.
+        Whatever happens to the character moves the one mood through this method
+        only (Round H3): a tool result's appraisal, a change in hurt, a look back. So
+        a wake and other people's turns that apply theirs at the same moment lose
+        nothing. With ``gain``, a valence delta is first scaled by the mood profile,
+        when there is one. Names the state does not have are skipped, and so is energy
+        where there is none (:attr:`uses_energy`).
         """
-        state = self.state
-        for modulator, delta in deltas.items():
-            if hasattr(state, modulator):
-                current = getattr(state, modulator)
-                setattr(state, modulator, max(0.0, min(1.0, current + delta)))
+        for modulator, value in self.after_deltas(deltas, gain=gain).items():
+            setattr(self.state, modulator, value)
 
     @_locked
     def snapshot(self) -> dict[str, float]:
-        """Current state as a dict for injection into LLM context."""
+        """The whole state, as it is kept and restored. What anyone is shown of it is :meth:`mood`."""
         return self.state.to_dict()
+
+    @_locked
+    def mood(self) -> dict[str, float]:
+        """The mood as data for a prompt, a view or a record. It names energy only where there is any."""
+        mood = self.state.to_dict()
+        if not self.uses_energy:
+            del mood[ModulatorName.ENERGY.value]
+        return mood
 
     @_locked
     def export_state(self) -> dict[str, object]:
@@ -339,36 +422,41 @@ class EmotionalEngine:
 
     @_locked
     def to_emotion_label(self) -> str:
-        """Best-fit modeled mood from modulators and their known social cause."""
+        """Best-fit modeled mood from modulators and their known social cause.
+
+        With a mood profile, valence is read against where this character's mood
+        rests, so each one at rest is neutral. ``state.valence`` itself stays absolute.
+        """
         s = self.state
+        valence = relative_valence(s.valence, self._mood_profile.home if self._mood_profile is not None else None)
         # Simple heuristic matching against known patterns
-        if s.energy < 0.2:
+        if self.uses_energy and s.energy < 0.2:
             if s.arousal > 0.5:
                 return "irritable"
             return "exhausted"
-        if s.arousal > 0.7 and s.valence < 0.3:
+        if s.arousal > 0.7 and valence < 0.3:
             if s.certainty > 0.7:
                 return "angry"
             return "fearful"
-        if s.arousal > 0.7 and s.valence > 0.7:
+        if s.arousal > 0.7 and valence > 0.7:
             return "excited"
-        if s.valence > 0.7 and s.bonding > 0.7:
+        if valence > 0.7 and s.bonding > 0.7:
             if s.arousal < 0.4:
                 return "loving"
             return "joyful"
-        if s.valence > 0.7:
+        if valence > 0.7:
             return "content"
-        if s.valence < 0.3 and s.arousal < 0.3:
+        if valence < 0.3 and s.arousal < 0.3:
             return "sad"
         if s.certainty < 0.3:
             if s.arousal > 0.6:
                 return "anxious"
             return "uncertain"
-        if s.valence < 0.3 and s.bonding < 0.3:
+        if valence < 0.3 and s.bonding < 0.3:
             return "detached"
         # Moderate activation and displeasure need a display too. Calm
         # personalities can register sustained injury without extreme arousal.
-        if s.valence < 0.45 and s.arousal >= 0.5:
+        if valence < 0.45 and s.arousal >= 0.5:
             return "irritated" if s.certainty >= 0.45 else "uneasy"
         return "neutral"
 

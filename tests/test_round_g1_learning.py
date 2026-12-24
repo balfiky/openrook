@@ -390,7 +390,7 @@ async def test_document_and_pursuit_share_live_mood_and_survive_restart(tmp_path
             with LifeHistoryStore(cfg) as store:
                 document, = store.learning_cycles()
             assert document["mood"]["weight"] == 0.03
-            assert session.pipeline.engine.snapshot() == document["mood"]["after"]
+            assert session.pipeline.engine.mood() == document["mood"]["after"]
             assert document["mood"]["after"]["arousal"] == pytest.approx(0.5045)
             m.include_tie = True
             path = Path(cfg.resolved_tools_workspace) / "own" / "record.txt"

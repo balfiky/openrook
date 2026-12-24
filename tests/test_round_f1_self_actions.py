@@ -36,6 +36,7 @@ from core.inference import (
     remaining_calls,
 )
 from core.own_life import SATED
+from core.policy_versions import PolicyFeature, has_policy_feature
 from core.self_intent import (
     ACTION_PROPOSAL_SYS_PROMPT,
     ACTION_SATED,
@@ -351,12 +352,16 @@ def test_action_proposal_priced_chosen_in_favouring_state_and_symmetric_across_m
     assert d_cur.utility == pytest.approx(d_grv.utility)
     assert d_cur.intention_contributions == d_grv.intention_contributions
 
-    # In a non-favouring state (depleted energy OR weak value / high risk), draw=0 does NOT choose it.
+    # Before willingness-1.14, draw=0 does NOT choose it with too little energy left for it. Now the same
+    # step only weighs more, by how low the mood is.
     d_dep = decide(p, state_depleted, RelationshipDynamics(), Perception(), (comp,),
                    character_seed=1, relationship_id="a", turn_id="t2", noise=0.0,
-                   proposals=(curious_prop,), draw=(0.0,) * dsize, policy_version=POLICY_VERSION)
+                   proposals=(curious_prop,), draw=(0.0,) * dsize, policy_version="willingness-1.13")
     assert d_dep.selected_intention is None
+    low = dict(proposal_terms(curious_prop, p, replace(state_good, valence=0.2)))
+    assert low.pop("effort") < terms_map["effort"] and low == {k: v for k, v in terms_map.items() if k != "effort"}
 
+    # In a non-favouring state (weak value / high risk), draw=0 does NOT choose it either.
     risky_weak = replace(curious_prop, character_value=0.20, urgency=0.0, risk=0.80, effort=0.50)
     d_weak = decide(p, state_good, RelationshipDynamics(), Perception(), (comp,),
                     character_seed=1, relationship_id="a", turn_id="t3", noise=0.0,
@@ -1082,7 +1087,7 @@ def test_no_proposal_call_without_state_reason_or_when_budget_or_cooldown_gone(t
 
 
 def test_all_policy_versions_replay_and_simulation_runs():
-    assert POLICY_VERSION == "willingness-1.13"
+    assert has_policy_feature(POLICY_VERSION, PolicyFeature.SELF_ACTION)
     assert RESEARCH_POLICY_VERSION == "willingness-1.6"
     for fname, version in (
         ("decisions_willingness_1_4.json", "willingness-1.4"),
@@ -1100,15 +1105,15 @@ def test_all_policy_versions_replay_and_simulation_runs():
             assert replayed.to_dict() == stored
             assert counterfactual(replayed)["replay_matches"] is True
 
-    # Offline simulation covers all 4 presets x 5 states + 0% ordinary neutral turns.
+    # Offline simulation covers every preset x 5 states + 0% ordinary neutral turns.
     assert self_action_sim.ordinary_turn_call_share(turns=10, seed=20261203) == {
-        "steady": 0.0, "operator": 0.0, "researcher": 0.0, "mentor": 0.0,
+        "steady": 0.0, "operator": 0.0, "researcher": 0.0, "mentor": 0.0, "melancholic": 0.0,
     }
-    rows = self_action_sim.simulate_preset("researcher", turns=50, seed=20261203)
-    by_state = {row["state"]: row for row in rows}
-    assert by_state["curious, open question"]["chosen"] > 0.8
-    assert by_state["depleted"]["chosen"] == 0.0
-    assert by_state["depleted"]["proposal_call"] is False
+    for policy, state, called in ((POLICY_VERSION, "low mood", True), ("willingness-1.13", "depleted", False)):
+        rows = self_action_sim.simulate_preset("researcher", turns=50, seed=20261203, policy=policy)
+        by_state = {row["state"]: row for row in rows}
+        assert by_state["curious, open question"]["chosen"] > 0.8
+        assert by_state[state]["proposal_call"] is called and (by_state[state]["chosen"] > 0) is called
 
 
 # ---------------------------------------------------------------------------

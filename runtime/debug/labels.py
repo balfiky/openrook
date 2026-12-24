@@ -47,7 +47,6 @@ STRATEGY_REASONS = {
     "assistant_targeted_attack_low_trust": "the message seemed hostile toward me and trust was limited",
     "assistant_targeted_repair": "the message raised a problem with my behavior",
     "apology_repair": "the message seemed to be an apology",
-    "low_energy_give_space": "the modeled energy level was low",
     "overwhelm_ground": "the turn showed signs of overwhelm or uncertainty",
     "life_repair_pressure_repair": "past experience and unfinished matters favored repairing the relationship",
     "life_repair_pressure_open_loop": "past experience favored revisiting an unfinished matter",

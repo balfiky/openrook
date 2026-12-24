@@ -12,12 +12,23 @@ with no proposals of its own. The report says, per kind of turn,
 * how often a subject of its own was selected, and on which idle turn one
   first appeared.
 
+``--policy`` names the policy that decides, the current one by default. The pipeline
+then keeps the state that policy reads: before willingness-1.14 energy, which the
+conversation uses up, and one resting mood for every character.
+
     python3 -m openrook_tools.initiative_sim
 """
 
 from __future__ import annotations
 
+import os
+import sys
+
+if not __package__:   # run as a file: its folder comes first then, and the types.py in it hides the standard one
+    sys.path[0] = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
 import argparse
+from functools import partial
 import json
 import random
 from pathlib import Path
@@ -25,8 +36,10 @@ from pathlib import Path
 from config.loader import configuration_scope, load_config
 from core.appraisal import parse_reading
 from core.pipeline_features import PipelineFeatures
+from core.policy_versions import PolicyFeature, versions_with_feature
 from core.review import CODES, parse_review
-from core.willingness import OWN_SUBJECT
+from core.willingness import OWN_SUBJECT, POLICY_VERSION
+from openrook_tools.talk_sim import closing_estimate
 
 # (kind of turn, message, component kind, value to the person, effort, uncertainty, affiliation)
 # The numbers are of the size a live reader gives: an idle remark asks next to nothing, a small
@@ -56,14 +69,14 @@ CHARACTERS = {
 }
 
 
-def _reading(message: str, kind: str, value: float, effort: float, uncertainty: float, affiliation: float) -> dict:
+def _reading(message: str, kind: str, value: float, effort: float, uncertainty: float, affiliation: float,
+             policy: str = POLICY_VERSION) -> dict:
     closing = message in _CLOSING
     return {"language": "en", "primary_target": "unknown", "social_move": "request" if kind == "task" else "inform",
             "inferred_intent": "seek_action" if kind == "task" else "inform",
             "perception": {"affiliation": affiliation, "uncertainty": 0.2},
             # A closing remark: the reading lists closing as available, as it does when a thread has run its course.
-            "self_proposals": [{"kind": "close", "source_refs": ["resource:energy"], "reason": "The exchange has wound down.",
-                                "effort": 0.0, "uncertainty": 0.2, "character_cost": 0.0, "instead_of": []}] if closing else [],
+            "self_proposals": [closing_estimate(policy)] if closing else [],
             "request_components": [{"description": message, "kind": kind, "source_span": message,
                                     "user_value": value, "effort": effort, "uncertainty": uncertainty,
                                     "autonomy_cost": 0.0}]}
@@ -80,9 +93,10 @@ class _Backend:
         return f"Reply number {self.count}, in its own words."
 
 
-def _reader(text: str, *, backend=None, recent_context=None, agent_context: str = "", research: bool = False):
+def _reader(text: str, *, policy: str, backend=None, recent_context=None, agent_context: str = "",
+            research: bool = False):
     turn = next(item for item in CONVERSATION if item[1] == text)
-    return parse_reading(json.dumps(_reading(*turn[1:])), require_content=True)
+    return parse_reading(json.dumps(_reading(*turn[1:], policy)), require_content=True)
 
 
 def _reviewer(draft: str, *, backend=None, evidence=None, research: bool = False, codes=CODES, confirmation: bool = False):
@@ -90,14 +104,17 @@ def _reviewer(draft: str, *, backend=None, evidence=None, research: bool = False
                         draft, codes)
 
 
-def converse(draws, *, own: bool = True) -> list[dict]:
+def converse(draws, *, own: bool = True, policy: str = POLICY_VERSION) -> list[dict]:
     """One conversation. ``draws`` gives each turn's draw; ``own`` False removes its own proposals."""
     from pipeline import CognitivePipeline
 
+    class Pipeline(CognitivePipeline):
+        _policy_version = policy   # what a turn reads, prices and keeps follows from this one name
+
     turns = iter(draws)
-    pipe = CognitivePipeline(_Backend(), message_reader=_reader, expression_reviewer=_reviewer,
-                             features=PipelineFeatures(self_intent=own), draw_source=lambda size: next(turns)(size),
-                             thought_writer=False)   # the stand-in backend has no thoughts to give
+    pipe = Pipeline(_Backend(), message_reader=partial(_reader, policy=policy), expression_reviewer=_reviewer,
+                    features=PipelineFeatures(self_intent=own), draw_source=lambda size: next(turns)(size),
+                    thought_writer=False)   # the stand-in backend has no thoughts to give
     rows = []
     try:
         for kind, message, *_ in CONVERSATION:
@@ -113,7 +130,8 @@ def converse(draws, *, own: bool = True) -> list[dict]:
     return rows
 
 
-def simulate(conversations: int = 200, seed: int = 20261130, character: str = "packaged default") -> dict:
+def simulate(conversations: int = 200, seed: int = 20261130, character: str = "packaged default", *,
+             policy: str = POLICY_VERSION) -> dict:
     """The conversation without a random element, and ``conversations`` times with seeded draws."""
     config = load_config(Path(__file__).resolve().parents[1] / "config")
     for name, value in CHARACTERS[character].items():
@@ -129,11 +147,13 @@ def simulate(conversations: int = 200, seed: int = 20261130, character: str = "p
         return lambda size: tuple(numbers[:size])
 
     with configuration_scope(config):
-        plain = (converse([zeros] * len(CONVERSATION)), converse([zeros] * len(CONVERSATION), own=False))
+        plain = (converse([zeros] * len(CONVERSATION), policy=policy),
+                 converse([zeros] * len(CONVERSATION), own=False, policy=policy))
         pairs = []
         for _ in range(conversations):
             numbers = [[rng.uniform(-1.0, 1.0) for _ in range(64)] for _ in CONVERSATION]
-            pairs.append((converse([fixed(n) for n in numbers]), converse([fixed(n) for n in numbers], own=False)))
+            pairs.append((converse([fixed(n) for n in numbers], policy=policy),
+                          converse([fixed(n) for n in numbers], own=False, policy=policy)))
     return {"plain": plain, "pairs": pairs, "conversations": conversations, "seed": seed, "character": character}
 
 
@@ -187,12 +207,12 @@ def report(result: dict) -> str:
     return "\n".join(lines)
 
 
-def compare(conversations: int = 200, seed: int = 20261130) -> str:
+def compare(conversations: int = 200, seed: int = 20261130, policy: str = POLICY_VERSION) -> str:
     """How often each character raises a subject of its own, by kind of turn."""
     lines = ["| Character | " + " | ".join(KINDS) + " | By the fourth idle turn | Idle remark answered | "
              "Closing remark answered |", "|---|" + "---|" * (len(KINDS) + 3)]
     for name in CHARACTERS:
-        digest = summary(simulate(conversations, seed, name))
+        digest = summary(simulate(conversations, seed, name, policy=policy))
         rates = [f"{100 * digest['stats'][kind]['own'] / digest['stats'][kind]['turns']:.0f}%" for kind in KINDS]
         first = digest["first_idle"]
         by_fourth = sum(1 for value in first if value is not None and value <= 4) / len(first)
@@ -206,10 +226,11 @@ def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--conversations", type=int, default=200)
     parser.add_argument("--seed", type=int, default=20261130)
+    parser.add_argument("--policy", choices=versions_with_feature(PolicyFeature.PLANS), default=POLICY_VERSION)
     args = parser.parse_args(argv)
-    print(report(simulate(args.conversations, args.seed)))
+    print(report(simulate(args.conversations, args.seed, policy=args.policy)))
     print("\nOwn subject selected, by character and kind of turn:\n")
-    print(compare(args.conversations, args.seed))
+    print(compare(args.conversations, args.seed, args.policy))
 
 
 if __name__ == "__main__":

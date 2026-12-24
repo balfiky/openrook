@@ -16,6 +16,7 @@ from core.emotional_engine import EmotionalEngine
 from core.life_influence import apply_character_vector_to_action_variables
 from core.memory.long_term import LongTermMemory
 from core.own_life import own_matters
+from core.policy_versions import RESEARCH_POLICY_VERSION
 from core.self_intent import conversation_proposals, conversation_sources
 from core.tool_appraisal import appraise_tool_result
 from core.tool_failures import OPERATIONAL_FAILURE_KEY, is_operational_tool_failure
@@ -596,9 +597,10 @@ class TestResearchModeParityWithHead:
         ]
         assert vector.trace_id == _HEAD_VECTOR_TRACE_ID
 
-        sources = conversation_sources(prompt_ctx["developing_self"], prompt_ctx, 0.8, include_questions=True)
-        proposals = conversation_proposals(prompt_ctx["developing_self"], prompt_ctx, (), 0.8, include_questions=True)
-        matters = own_matters(prompt_ctx["developing_self"], prompt_ctx, 0.8, include_questions=True)
+        research = {"include_questions": True, "policy_version": RESEARCH_POLICY_VERSION}
+        sources = conversation_sources(prompt_ctx["developing_self"], prompt_ctx, 0.8, **research)
+        proposals = conversation_proposals(prompt_ctx["developing_self"], prompt_ctx, (), 0.8, **research)
+        matters = own_matters(prompt_ctx["developing_self"], prompt_ctx, 0.8, **research)
         assert sorted(sources.keys()) == ["question:1", "resource:energy"]
         assert [p.id for p in proposals] == ["self:pursue:question:1"]
         assert [m.id for m in matters] == ["question:1"]

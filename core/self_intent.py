@@ -47,16 +47,21 @@ from config.loader import get_config
 
 from core.dual_process.generator import LLMBackend
 from core.inference_errors import ResearchBudgetExceeded, ResearchStudyLimit
+from core.mood_profile import mood_profile_from_self
+from core.policy_versions import PolicyFeature, has_policy_feature
 from core.types import AffectState, AgencyDecision, PlanOffer, SelfIntent, TaskStatus, ToolCategory
 from core.willingness import (
     MAX_PROPOSALS,
     OWN_SUBJECT,
+    POLICY_VERSION,
     DecisionState,
     Personality,
     RelationshipDynamics,
     TAKE_INTEREST,
     SelfProposal,
     closeness,
+    effort_limit,
+    effort_price,
     noise_bound,
     plan_bond,
     plan_duty,
@@ -66,9 +71,10 @@ from core.willingness import (
 )
 
 
-# The kinds of conversational intention the reader estimates in an ordinary turn. pursue, share,
-# decline and rest are built from the retained self itself (conversation_proposals), so the reader
-# is not asked for them (Round H4); research keeps the earlier protocol.
+# The kinds of conversational intention the reader estimates in an ordinary turn. pursue, share
+# and decline are built from the retained self itself (conversation_proposals), so the reader is
+# not asked for them (Round H4), and there is no rest without energy (willingness-1.14); research
+# keeps the earlier protocol.
 READER_PROPOSAL_KINDS = ("disagree", "defer", "redirect", "close")
 
 CONVERSATION_INTENT_PROTOCOL = """
@@ -86,7 +92,7 @@ What each kind rests on, as a matter of what conversation_sources contains:
     The entry reports that difference and the opinion's own recorded reasons.
   defer: a retained dislike, or a competing retained pursuit, that the request would displace.
   redirect: a retained subject that this context connects to.
-  close: resource:energy, or a competing retained pursuit, where a thread has run its course.
+  close: state:mood, or a competing retained pursuit, where a thread has run its course.
 A key of the form self:<domain>:<key> is the record current_self[<domain>][<key>], which holds
 its content and reasons; the other keys carry their content with them. Other intentions, such
 as taking up an interest or sharing a view, are formed from the same material elsewhere and are
@@ -319,9 +325,32 @@ def _distinct_text(items) -> str:
     return "\n".join(lines.values())
 
 
-def conversation_sources(current_self: dict, context: dict, energy: float,
-                         *, include_questions: bool = False) -> dict[str, dict]:
-    """Retained subjects, not a second agenda selector or new personality seed."""
+def _is_state(domain: str) -> bool:
+    """Whether a source of this domain is the state the character is in, and no subject.
+
+    That is its mood, or before willingness-1.14 its energy: it can be a ground
+    for closing and gives nothing to talk about.
+    """
+    return domain in {"mood", "resources"}
+
+
+def _mood_source(valence: float | None, home: float) -> dict:
+    """The mood as a source: by how far ``valence`` is below where the mood rests. At rest it weighs nothing."""
+    stands_at = home if valence is None else unit(valence)
+    return {"content": f"Current mood valence: {stands_at:.4f} (rests at {home:.4f})", "reason": "Current mood.",
+            "strength": unit(home - stands_at) ** 2, "domain": "mood", "evidence_refs": []}
+
+
+def conversation_sources(current_self: dict, context: dict, energy: float = 1.0,
+                         *, include_questions: bool = False, valence: float | None = None,
+                         home: float | None = None, policy_version: str = POLICY_VERSION) -> dict[str, dict]:
+    """Retained subjects, not a second agenda selector or new personality seed.
+
+    The last source is the state it is in: its mood (``state:mood``), by how far ``valence`` is
+    below where the mood rests (``home``, which otherwise follows from ``current_self``); at rest it
+    weighs nothing. Before willingness-1.14, and in research mode, it is the energy left
+    (``resource:energy``).
+    """
     sources = {}
     for domain in ("interests", "opinions", "preferences"):
         for key, record in current_self.get(domain, {}).items():
@@ -367,6 +396,10 @@ def conversation_sources(current_self: dict, context: dict, energy: float,
                     "content": question["prompt_text"], "reason": question.get("rationale") or question["prompt_text"],
                     "strength": strength, "domain": "questions", "evidence_refs": [f"question:{question['id']}"],
                 }
+    if has_policy_feature(policy_version, PolicyFeature.NO_ENERGY):
+        sources["state:mood"] = _mood_source(
+            valence, mood_profile_from_self(current_self).home if home is None else home)
+        return sources
     fatigue = 1 - energy
     sources["resource:energy"] = {"content": f"Remaining energy: {energy:.4f}",
         "reason": "Conserve remaining resources.", "strength": fatigue ** 2,
@@ -464,8 +497,8 @@ def familiarity(earlier_conversations: float, attitude: float = 0.0) -> float:
     return unit(1 - (1 - talked) * (1 - unit(abs(float(attitude)))))
 
 
-def interest_proposal(components: tuple, known: float, energy: float,
-                      asked: int = 0) -> SelfProposal | None:
+def interest_proposal(components: tuple, known: float, energy: float = 1.0,
+                      asked: int = 0, *, policy_version: str = POLICY_VERSION) -> SelfProposal | None:
     """Interest in the person it is talking with (``take_interest``, willingness-1.13).
 
     Its worth to the decision is what is still unknown of them: ``1 - known``, less
@@ -476,7 +509,7 @@ def interest_proposal(components: tuple, known: float, energy: float,
     a line to say.
     """
     follows = tuple(c.id for c in components if c.kind == "conversation")
-    if INTEREST_EFFORT > energy or not follows:
+    if INTEREST_EFFORT > effort_limit(energy, policy_version) or not follows:
         return None
     unknown = unit((1 - unit(known)) * ASKED_BEFORE ** max(0, asked))
     identifier = f"self:{TAKE_INTEREST}:{PERSON_UNKNOWN}"
@@ -490,7 +523,9 @@ def conversation_proposals(current_self: dict, context: dict, components: tuple,
                            turn_away: tuple[float, float, float] | None = None,
                            can_leave: bool = True,
                            *, include_questions: bool = False, talk: bool = False,
-                           topics: Iterable[str] = ()) -> tuple[SelfProposal, ...]:
+                           topics: Iterable[str] = (), valence: float | None = None,
+                           home: float | None = None, policy_version: str = POLICY_VERSION,
+                           ) -> tuple[SelfProposal, ...]:
     """Generate grounded alternatives; content survives selection verbatim as data.
 
     Deterministic sources keep the path useful without optional inference. The
@@ -517,10 +552,18 @@ def conversation_proposals(current_self: dict, context: dict, components: tuple,
     up earlier in this conversation is raised through the subject's own
     proposal, which keeps the conversation's goal among its grounds, and not
     as a second proposal of the same subject.
+
+    ``valence`` and ``home`` are the mood it is in and where that rests, a
+    ground of closing (:func:`conversation_sources`). Under a policy that still
+    has energy (before willingness-1.14, and in research mode) that ground is
+    ``energy``, which is also the ground of ``rest``, and an alternative that
+    asks for more effort than there is left is not offered.
     """
     delivered = delivered or {}
     topics = tuple(topics)
-    sources = conversation_sources(current_self, context, energy, include_questions=include_questions)
+    sources = conversation_sources(current_self, context, energy, include_questions=include_questions,
+                                   valence=valence, home=home, policy_version=policy_version)
+    limit = effort_limit(energy, policy_version)
     ids = {c.id for c in components}
     proposals = {}
 
@@ -533,10 +576,10 @@ def conversation_proposals(current_self: dict, context: dict, components: tuple,
         domains = {r["domain"] for r in records}
         if kind == "disagree" and "opinions" not in domains:
             return
-        if kind in {"close", "rest"} and not domains & {"resources", "goals", "interests"}:
+        if kind in {"close", "rest"} and not (domains & {"goals", "interests"} or any(map(_is_state, domains))):
             return
         if kind == "rest" and "resources" not in domains:
-            return
+            return  # Without energy there is no such source, and so no rest.
         if kind == "rest":
             # Ordinary use of a small fraction of the reserve is not a need
             # to recover. A contextual, substantive taste can separately make
@@ -553,7 +596,7 @@ def conversation_proposals(current_self: dict, context: dict, components: tuple,
         if kind in {"pursue", "share", "redirect"} and any(r.get("negative") for r in records):
             return
         if kind in {"pursue", "share", "redirect"} and not any(
-                r["domain"] != "resources" and r.get("substantive", True) for r in records):
+                not _is_state(r["domain"]) and r.get("substantive", True) for r in records):
             return
         content = _distinct_text(part for r in records for part in (r["content"], r["reason"]))
         identifier = f"self:{kind}:" + "|".join(refs)
@@ -627,13 +670,14 @@ def conversation_proposals(current_self: dict, context: dict, components: tuple,
                 character_cost=min(1.0, cost + said), instead_of=tuple(sorted(ids)))
     # Ending the conversation is an option only where something can end it: an intention nobody
     # can carry out is not on offer (``can_leave``), whoever estimated it.
-    feasible = (p for p in proposals.values() if p.effort <= energy and (can_leave or p.kind != "leave"))
+    feasible = (p for p in proposals.values() if p.effort <= limit and (can_leave or p.kind != "leave"))
     return tuple(sorted(feasible, key=lambda p: (-p.character_value, p.id))[:MAX_PROPOSALS])
 
 
 def ground_conversation_allocation(personality: Personality, state: DecisionState, context: dict,
                                   components: tuple, proposals: tuple, *, outside: tuple = (),
-                                  include_questions: bool = False) -> tuple[DecisionState, tuple]:
+                                  include_questions: bool = False,
+                                  policy_version: str = POLICY_VERSION) -> tuple[DecisionState, tuple]:
     """Project the commitments and competing uses of time that the joint choice does not itself weigh.
 
     ``proposals`` are the alternatives that go into the same joint choice as the
@@ -645,12 +689,14 @@ def ground_conversation_allocation(personality: Personality, state: DecisionStat
     the opportunity cost.
     """
     current_self = json.loads(personality.self_state_json) if personality.self_state_json else {}
-    sources = conversation_sources(current_self, context, state.energy, include_questions=include_questions)
+    sources = conversation_sources(current_self, context, state.energy, include_questions=include_questions,
+                                   valence=state.valence, policy_version=policy_version)
     commitments = {ref: record for ref, record in sources.items() if record["domain"] == "goals"}
     refs = tuple(dict.fromkeys(ref for key, record in commitments.items() for ref in (key, *record["evidence_refs"])))
-    alternatives = [(sum(v for _, v in proposal_terms(p, personality, state))
-                     - 0.12 * p.effort ** 2 / (state.energy + 0.15), p.evidence_refs)
-                    for p in outside if p.kind != "rest" and p.effort <= state.energy]
+    limit = effort_limit(state.energy, policy_version)
+    alternatives = [(sum(v for _, v in proposal_terms(p, personality, state, policy_version=policy_version))
+                     - effort_price(0.12 * p.effort ** 2, state, policy_version), p.evidence_refs)
+                    for p in outside if p.kind != "rest" and p.effort <= limit]
     opportunity, opportunity_refs = max(alternatives, key=lambda item: item[0], default=(0.0, ()))
     # Sharing provenance is not the same as advancing the same pursuit.
     opportunity_refs = tuple(ref for ref in opportunity_refs if ref in sources or ref in refs)
@@ -956,6 +1002,8 @@ def should_propose_action(
     state: DecisionState,
     motives: tuple[ActionMotive, ...],
     tool_specs: list[dict[str, Any]],
+    *,
+    policy_version: str = POLICY_VERSION,
 ) -> tuple[bool, str]:
     """Whether structured state gives a reason to make an optional action-proposal call.
 
@@ -971,7 +1019,8 @@ def should_propose_action(
         tool_action_costs(spec.get("category"), bool(spec.get("requires_network", False)))
         for spec in tool_specs
     ]
-    feasible_costs = [cost for cost in costs if cost[0] <= state.energy]
+    limit = effort_limit(state.energy, policy_version)
+    feasible_costs = [cost for cost in costs if cost[0] <= limit]
     if not feasible_costs:
         return False, "insufficient_energy"
     bound = noise_bound(personality.spontaneity, state.arousal)
@@ -985,7 +1034,7 @@ def should_propose_action(
                 effort=eff, urgency=motive.urgency, uncertainty=unc,
                 tool_name="probe", risk=risk,
             )
-            net = sum(v for _, v in proposal_terms(probe, personality, state))
+            net = sum(v for _, v in proposal_terms(probe, personality, state, policy_version=policy_version))
             reach = net + bound
             if reach > best_reach:
                 best_reach = reach
@@ -1236,6 +1285,7 @@ def propose_conversation_action(
     own_folder_entries: Iterable[str] = (),
     existing_plans: Iterable[dict[str, Any]] = (),
     recent_receipts: Iterable[Any] = (),
+    policy_version: str = POLICY_VERSION,
 ) -> ActionProposalOutcome:
     """Optionally ask a model to propose one concrete tool step (or own plan) from modelled state.
 
@@ -1254,7 +1304,9 @@ def propose_conversation_action(
         user_id=user_id, person_key=person_key, reading_topics=reading_topics,
         unresolved_items=unresolved_items, follow_ups=follow_ups, taken_up=taken_up,
     )
-    should_call, trigger_or_skip = should_propose_action(personality, state, motives, tool_specs)
+    should_call, trigger_or_skip = should_propose_action(
+        personality, state, motives, tool_specs, policy_version=policy_version,
+    )
     if not should_call:
         return ActionProposalOutcome(
             proposal=None, status="skipped", motives=motives, skipped_reason=trigger_or_skip,
@@ -1506,8 +1558,9 @@ def should_propose_own_plan(
     tool_specs: list[dict[str, Any]],
     *,
     competing_worth: float = 0.0,
+    policy_version: str = POLICY_VERSION,
 ) -> tuple[bool, str]:
-    """Whether personality, interest strength, energy and current plan load make starting
+    """Whether personality, interest strength, mood and current plan load make starting
     an own multi-step plan reachable under willingness pricing (no schedule or quota)."""
     if not tool_specs:
         return False, "no_allowed_tools"
@@ -1517,7 +1570,8 @@ def should_propose_own_plan(
         tool_action_costs(spec.get("category"), bool(spec.get("requires_network", False)))
         for spec in tool_specs
     ]
-    feasible_costs = [cost for cost in costs if cost[0] <= state.energy]
+    limit = effort_limit(state.energy, policy_version)
+    feasible_costs = [cost for cost in costs if cost[0] <= limit]
     if not feasible_costs:
         return False, "insufficient_energy"
     bound = noise_bound(personality.spontaneity, state.arousal)
@@ -1532,14 +1586,14 @@ def should_propose_own_plan(
                 effort=eff, uncertainty=unc, risk=risk,
                 plan_step_count=2, plan_total_effort=2.0 * eff, plan_for_person=False,
             )
-            net2 = sum(v for _, v in proposal_terms(probe2, personality, state))
+            net2 = sum(v for _, v in proposal_terms(probe2, personality, state, policy_version=policy_version))
             probe3 = SelfProposal(
                 id="probe:start_plan:3", kind="start_plan", content="probe", reason="probe",
                 evidence_refs=(motive.ref,), character_value=motive.value,
                 effort=eff, uncertainty=unc, risk=risk,
                 plan_step_count=3, plan_total_effort=3.0 * eff, plan_for_person=False,
             )
-            net3 = sum(v for _, v in proposal_terms(probe3, personality, state))
+            net3 = sum(v for _, v in proposal_terms(probe3, personality, state, policy_version=policy_version))
             if max(net2, net3) + bound > max(0.0, baseline - bound):
                 reachable = True
                 best_ref = motive.ref
@@ -1701,6 +1755,7 @@ def propose_own_plan(
     existing_plans: Iterable[dict[str, Any]] = (),
     competing_worth: float = 0.0,
     prefix: str = "own",
+    policy_version: str = POLICY_VERSION,
 ) -> OwnPlanProposalOutcome:
     """Optionally ask a model to propose one concrete multi-step plan for an interest.
 
@@ -1710,7 +1765,7 @@ def propose_own_plan(
     """
     motives = own_plan_motives(current_self, taken_up=taken_up)
     should_call, trigger_or_skip = should_propose_own_plan(
-        personality, state, motives, tool_specs, competing_worth=competing_worth,
+        personality, state, motives, tool_specs, competing_worth=competing_worth, policy_version=policy_version,
     )
     if not should_call:
         return OwnPlanProposalOutcome(
@@ -1829,6 +1884,7 @@ def conversation_plan_proposals(
     tools_available: bool = True,
     self_tools_available: bool | None = None,
     absence_hours: float = 0.0,
+    policy_version: str = POLICY_VERSION,
 ) -> tuple[SelfProposal, ...]:
     """Build deterministic plan proposals (``accept_plan``, ``continue_plan``, ``drop_plan``)
     for a conversation turn's decision."""
@@ -1839,6 +1895,7 @@ def conversation_plan_proposals(
     bond = plan_bond(state.trust, state.bonding, personality.affinity)
     resent = max(0.0, resentment(personality, relationship))
     duty = plan_duty(personality)
+    limit = effort_limit(state.energy, policy_version)
 
     # 1. Plan offer from the reading of this turn's message.
     if plan_offer is not None and plan_offer.step_components:
@@ -1921,7 +1978,7 @@ def conversation_plan_proposals(
             # Only offer self-initiated continue_plan when the user didn't already reference this plan
             # explicitly (continue or status) on this turn.
             if (not getattr(rec, "is_learning", False) and plan_id not in referenced_plans
-                    and next_eff <= state.energy and (tools_available or not step_tools)):
+                    and next_eff <= limit and (tools_available or not step_tools)):
                 sated_val = unit(0.20 * ACTION_SATED ** sated_count)
                 out.append(SelfProposal(
                     id=f"self:continue_plan:{plan_id}",
@@ -1980,7 +2037,7 @@ def conversation_plan_proposals(
                 if isinstance(irec, dict):
                     interest_w = _weight(irec.get("weight", 0.5))
             refs = tuple(dict.fromkeys(r for r in (plan_ref, interest_key) if r))
-            if next_eff <= state.energy and (self_tools_avail or not step_tools):
+            if next_eff <= limit and (self_tools_avail or not step_tools):
                 eff_val = unit(interest_w * ACTION_SATED ** sated_count)
                 out.append(SelfProposal(
                     id=f"self:continue_plan:{plan_id}",

@@ -158,12 +158,15 @@ def _llm_summarizer(
     arc: list[dict[str, float]],
     events: list[EmotionalEvent],
     conversation_history: list[dict[str, str]] | None = None,
+    *,
+    use_energy: bool = True,
 ) -> tuple[tuple[str, str, list[str], list[str]] | None, str]:
     """Use LLM for session summarization.
 
     Returns ``(summary_tuple, "")`` on success, or ``(None, pending_reason)``
     distinguishing ``PENDING_MODEL_UNREACHABLE`` (no model was reached) from
-    ``PENDING_UNUSABLE_ANSWER`` (a model answered with unusable output).
+    ``PENDING_UNUSABLE_ANSWER`` (a model answered with unusable output). The arc
+    it is given names the energy only with ``use_energy``.
     """
     template = get_config().digestion_prompt
     if not template:
@@ -174,8 +177,8 @@ def _llm_summarizer(
     for i, point in enumerate(arc[:20]):  # limit to 20 points
         arc_summary.append(
             f"Step {i}: valence={point.get('valence', 0.5):.2f} "
-            f"arousal={point.get('arousal', 0.5):.2f} "
-            f"energy={point.get('energy', 1.0):.2f}"
+            f"arousal={point.get('arousal', 0.5):.2f}"
+            + (f" energy={point.get('energy', 1.0):.2f}" if use_energy else "")
         )
     arc_str = "\n".join(arc_summary) if arc_summary else "No arc data"
 
@@ -259,6 +262,7 @@ def digest_session(
     conversation_history: list[dict[str, str]] | None = None,
     *,
     spikes_already_stored: bool = False,
+    use_energy: bool = True,
 ) -> DigestedSession:
     """Digest a session's short-term memory into long-term storage.
 
@@ -270,6 +274,9 @@ def digest_session(
     4. Compute trust delta (asymmetric)
     5. Write to long-term if confidence passes threshold
     6. Clear short-term memory
+
+    ``use_energy`` is whether the character has a reserve of energy (research
+    mode). Without one ``energy_drain`` stays 0 and the summary's arc names none.
 
     Returns a DigestedSession with what was extracted and stored.
     """
@@ -295,7 +302,7 @@ def digest_session(
     pending_reason = ""
     if llm_client is not None and summarizer is None:
         summarized, pending_reason = _llm_summarizer(
-            llm_client, arc, events, conversation_history
+            llm_client, arc, events, conversation_history, use_energy=use_energy
         )
     elif summarizer is not None:
         summarized = summarizer(arc, events)
@@ -383,7 +390,8 @@ def digest_session(
 
     # ---- Energy drain estimate ----
     # Proportional to session length and intensity
-    result.energy_drain = len(entries) * 0.01 + avg_intensity * 0.05
+    if use_energy:
+        result.energy_drain = len(entries) * 0.01 + avg_intensity * 0.05
 
     # ---- Clear short-term ----
     short_term.clear()
@@ -399,6 +407,7 @@ def digest_pending_sessions(
     relationship_memory: RelationshipMemory | None = None,
     limit: int | None = None,
     max_attempts: int = PENDING_SESSION_ATTEMPTS,
+    use_energy: bool = True,
 ) -> list[tuple[dict[str, Any], DigestedSession]]:
     """Digest waiting ended-session episodes against their own saved transcripts.
 
@@ -431,6 +440,7 @@ def digest_pending_sessions(
             llm_client=llm_client,
             conversation_history=episode["conversation_history"],
             spikes_already_stored=episode["spikes_already_stored"],
+            use_energy=use_energy,
         )
         if res.pending:
             if res.pending_reason == PENDING_UNUSABLE_ANSWER:

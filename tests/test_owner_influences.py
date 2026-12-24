@@ -518,7 +518,7 @@ def test_real_willingness_low_energy_proud_character_declines_long_skill_offer(t
     backend = reading_of_skill()
     pipe, scope = _pipeline(tmp_path / "data", proud_soul, backend)
     try:
-        pipe.engine.state.energy = 0.1
+        pipe.engine.state.valence = 0.1
         with LifeHistoryStore(config) as store:
             offer = store.offer_skill(skill_id="huge-manual", title="huge-manual",
                                       text=read_skill_text(config, "huge-manual"))
@@ -1331,7 +1331,7 @@ def test_offering_again_with_nothing_changed_gives_the_same_answer_and_a_changed
         assert entry["record"]["decision"]["draw_source"] == "seed"
         assert entry["record"]["offer"]["times_offered_before"] == 3
         # A changed mood is a different state: another turn seed.
-        pipe.engine.state.energy = max(0.0, pipe.engine.state.energy - 0.3)
+        pipe.engine.state.valence = max(0.0, pipe.engine.state.valence - 0.3)
         changed = pipe.consider_offer("owner", offer_id, relationship=False)
         assert changed["turn_id"] != answers[0]["turn_id"]
     finally:
@@ -1339,7 +1339,7 @@ def test_offering_again_with_nothing_changed_gives_the_same_answer_and_a_changed
         scope.__exit__(None, None, None)
 
 
-def test_the_real_price_can_grant_and_can_decline_by_character_size_and_energy():
+def test_the_real_price_can_grant_and_can_decline_by_character_size_and_mood():
     from core.willingness import DecisionState, Perception, Personality, RelationshipDynamics, decide
     from runtime.developing_self import birth_state
 
@@ -1349,9 +1349,9 @@ def test_the_real_price_can_grant_and_can_decline_by_character_size_and_energy()
         with configuration_scope(OpenRookConfig(soul=made)):
             return Personality.from_self(birth_state(made), "owner")
 
-    def granted(who, size, energy):
+    def granted(who, size, valence):
         component = offers.offer_component({"id": 1, "title": "t", "kind": "document", "char_count": size})
-        decision = decide(who, DecisionState(energy=energy), RelationshipDynamics(), Perception(), (component,),
+        decision = decide(who, DecisionState(valence=valence), RelationshipDynamics(), Perception(), (component,),
                           character_seed=1, relationship_id="owner", turn_id="offer:1:x", scope="self", noise=0.0)
         return decision.components[0].granted
 
@@ -1359,10 +1359,10 @@ def test_the_real_price_can_grant_and_can_decline_by_character_size_and_energy()
     middling = character()
     proud = character(pride=0.95, assertiveness=0.9, patience=0.2, forgiveness=0.2)
     for who in (meek, middling, proud):
-        assert granted(who, 500, 0.9) is True             # something short and a rested character: read
-        assert granted(who, 100_000, 0.1) is False        # something very long and a tired one: not now
+        assert granted(who, 500, 0.9) is True             # something short and a good mood: read
+        assert granted(who, 100_000, 0.0) is False        # something very long and the lowest mood: not now
     assert granted(middling, 100_000, 0.9) and not granted(proud, 100_000, 0.9)     # character decides the long one
-    assert granted(meek, 30_000, 0.3) and not granted(proud, 30_000, 0.3)
+    assert granted(meek, 60_000, 0.25) and not granted(proud, 60_000, 0.25)
     assert offers.offer_component({"id": 1, "title": "t", "kind": "document", "char_count": 10 ** 9}).effort == 0.6
 
 

@@ -9,7 +9,11 @@ All changes are behavioral (threshold values), not structural.
 
 **File:** `core/action_variables.py`
 
-**Formula:** `persistence_drive = 0.45 + resolution * 0.25 + (energy - 0.5) * 0.2`
+**Formula:** `persistence_drive = 0.45 + resolution * 0.25`, and in research mode `+ (energy - 0.5) * 0.2`
+
+Since `willingness-1.14` only research mode has energy ([Round M](../development/round-m-mood.md)). What this
+section and the next say about it, examples included, describes research mode and the app as it was when these
+notes were written.
 
 **Why:** At the old base of 0.50, persistence_drive almost never dropped below 0.5 — the threshold at which `task_planning.execute_plan()` blocks a plan after a step failure. This meant plans always continued through failures, even when the system was tired (low energy) and had no unfinished business (zero resolution). The "give up when exhausted" path was effectively dead code.
 
@@ -27,7 +31,7 @@ All changes are behavioral (threshold values), not structural.
 
 **File:** `core/action_variables.py`
 
-**Formula:** `action_urgency = 0.25 + (arousal - 0.5) * 0.4 + resolution * 0.2 - (0.5 - min(energy, 0.5)) * 0.2`
+**Formula:** `action_urgency = 0.25 + (arousal - 0.5) * 0.4 + resolution * 0.2`, and in research mode `- (0.5 - min(energy, 0.5)) * 0.2`
 
 **Why:** The defer decision path (`action_urgency < 0.15`) was unreachable at the old base of 0.30. Even with arousal at 0.0 and energy at 0.0, urgency bottomed out at 0.30 - 0.20 - 0.10 = 0.00... but that required both at absolute zero. In practice, the defer path never fired because moderate arousal or energy kept urgency well above 0.15.
 

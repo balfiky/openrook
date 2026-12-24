@@ -16,6 +16,9 @@ class PolicyFeature(Enum):
     DRAW_ONLY_REPLAY = auto()               # The historical target for replay without openness.
     DRAW_ONLY_WITHOUT_OPENNESS = auto()     # Use the draw-only policy when openness is disabled.
     TALK = auto()                           # Subject fit, the price of changing the subject, interest in the person.
+    LONG_FORGIVENESS = auto()               # Hurt fades from a fast and a slow pool, at the relationship's pace.
+    MOOD_PROFILE = auto()                   # The mood rests, moves and returns by the character's own profile.
+    NO_ENERGY = auto()                      # No reserve of energy: effort weighs by the mood, and nothing runs out.
 
 
 _TURN_OPENNESS = frozenset({PolicyFeature.KEEPS_DRAW, PolicyFeature.CHOSE_OPENNESS})
@@ -35,6 +38,8 @@ POLICY_VERSIONS = {
     "willingness-1.11": _PLANS | {PolicyFeature.DRAW_ONLY_WITHOUT_OPENNESS},
     "willingness-1.12": _PLANS | {PolicyFeature.DRAW_ONLY_WITHOUT_OPENNESS, PolicyFeature.LOOK_BACK},
     "willingness-1.13": _PLANS | {PolicyFeature.DRAW_ONLY_WITHOUT_OPENNESS, PolicyFeature.LOOK_BACK, PolicyFeature.TALK},
+    "willingness-1.14": _PLANS | {PolicyFeature.DRAW_ONLY_WITHOUT_OPENNESS, PolicyFeature.LOOK_BACK, PolicyFeature.TALK,
+                                  PolicyFeature.LONG_FORGIVENESS, PolicyFeature.MOOD_PROFILE, PolicyFeature.NO_ENERGY},
 }
 
 

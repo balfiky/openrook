@@ -6,11 +6,14 @@ from typing import Any
 
 from dataclasses import asdict
 from runtime.debug.labels import social_move_phrase, strategy_label, strategy_reason_label
+from runtime.debug.mental_state import has_energy, rests_at, resting_valence
 from runtime.life_history import DEFAULT_DRIVES
 
 
-def explain_turn(debug: Any) -> dict[str, str]:
+def explain_turn(debug: Any, *, research_mode: bool = False) -> dict[str, str]:
     """Summarize the most user-legible parts of a DebugState."""
+    energy = has_energy(debug, research_mode=research_mode)
+    home = resting_valence(debug)
     appraisal = getattr(debug, "appraisal_frame", None)
     relationship = getattr(debug, "relationship_context", None)
     tool_trace = getattr(debug, "tool_trace", None)
@@ -22,8 +25,10 @@ def explain_turn(debug: Any) -> dict[str, str]:
 
     return {
         "interpretation": _interpretation(appraisal),
-        "strategy": _strategy(debug, appraisal),
-        "state": _state({}, asdict(decision.state)) if decision else _state(getattr(debug, "baseline_shift_applied", {}) or {}, getattr(debug, "modulator_snapshot", {}) or {}),
+        "strategy": _strategy(debug, appraisal, energy),
+        "state": (_state({}, asdict(decision.state), energy, home) if decision
+                  else _state(getattr(debug, "baseline_shift_applied", {}) or {},
+                              getattr(debug, "modulator_snapshot", {}) or {}, energy, home)),
         "delivery": getattr(debug, "delivery_outcome", "unrecorded"),
         "memory": _memory(
             relationship,
@@ -54,7 +59,7 @@ def _interpretation(appraisal: Any) -> str:
     return f"I interpreted this as {move} with no clear target."
 
 
-def _strategy(debug: Any, appraisal: Any) -> str:
+def _strategy(debug: Any, appraisal: Any, energy: bool) -> str:
     decision = getattr(debug, "turn_decision", None)
     if decision is not None:
         parts = [f"{decision.policy_version}, turn {decision.turn_id}, seed {decision.seed}; utility {decision.utility:.4f}."]
@@ -65,7 +70,9 @@ def _strategy(debug: Any, appraisal: Any) -> str:
             causes = sorted(c.contributions, key=lambda pair: abs(pair[1]), reverse=True)[:3]
             parts.append(f"{c.component.id}: {'granted' if c.granted else 'declined'}, willingness {c.willingness:.3f}, margin {c.margin:.4f}; "
                          + ", ".join(f"{name} {value:+.3f}" for name, value in causes) + ".")
-        parts.append(f"Decision-time injury {decision.relationship.h:.3f}, grievance {decision.relationship.r:.3f}, energy {decision.state.energy:.3f}, trust {decision.state.trust:.3f}.")
+        parts.append(f"Decision-time injury {decision.relationship.h:.3f}, grievance {decision.relationship.r:.3f}, "
+                     + (f"energy {decision.state.energy:.3f}, " if energy else "")
+                     + f"trust {decision.state.trust:.3f}.")
         return " ".join(parts)
     strategy = getattr(debug, "response_strategy", "") or ""
     if not strategy:
@@ -82,7 +89,7 @@ def _strategy(debug: Any, appraisal: Any) -> str:
     return f"I chose {label} based on the message and my modeled state."
 
 
-def _state(baseline_shift: dict[str, float], snapshot: dict[str, float]) -> str:
+def _state(baseline_shift: dict[str, float], snapshot: dict[str, float], energy: bool, home: float | None) -> str:
     if not snapshot:
         return "No modeled state was recorded."
     names = {
@@ -96,19 +103,15 @@ def _state(baseline_shift: dict[str, float], snapshot: dict[str, float]) -> str:
     shifted = [
         names.get(name, "state")
         for name, value in baseline_shift.items()
-        if abs(float(value or 0.0)) > 0.001
+        if abs(float(value or 0.0)) > 0.001 and (energy or name != "energy")
     ]
-    arousal = snapshot.get("arousal", 0.0)
-    valence = snapshot.get("valence", 0.0)
+    activation = f"activation is {snapshot.get('arousal', 0.0):.2f}"
+    tone = f"tone is {snapshot.get('valence', 0.0):.2f}{rests_at(home)}"
     if shifted:
-        return (
-            f"The starting settings shifted for {', '.join(shifted[:3])}; "
-            f"modeled activation is {arousal:.2f} and tone is {valence:.2f}."
-        )
-    return (
-        f"Modeled activation is {arousal:.2f}, tone is {valence:.2f}, "
-        f"and energy is {snapshot.get('energy', 0.0):.2f}."
-    )
+        return f"The starting settings shifted for {', '.join(shifted[:3])}; modeled {activation} and {tone}."
+    if not energy:
+        return f"Modeled {activation} and {tone}."
+    return f"Modeled {activation}, {tone}, and energy is {snapshot.get('energy', 0.0):.2f}."
 
 
 def _memory(

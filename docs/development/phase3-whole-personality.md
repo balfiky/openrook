@@ -33,7 +33,7 @@ soul:
 - `config/loader.py::SoulConfig` validates them (`canonical_interests`, `canonical_opinions`).
   An entry without a topic (interest) or a view (opinion) is dropped. An opinion without a
   `topic` is filed under its view. At most twelve of each, eight questions or reasons per entry.
-- The packaged `config/soul.yaml` and the three authored presets (`config/presets.py`) each
+- The packaged `config/soul.yaml` and the four authored presets (`config/presets.py`) each
   have three interests and three opinions of their own.
 - At birth (`runtime/developing_self.py::birth_state`) each becomes a record of the developing
   self, in the same structure digestion writes later:

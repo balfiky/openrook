@@ -152,8 +152,8 @@ authentication (`api_key`):
   configuration file cannot be written, an error naming the file (not the token)
   is logged, `owner_token` stays empty, and the app starts with the owner area
   closed. Owner routes — `/admin/*`, `/study/*`,
-  `/debug`, `/config` (GET and POST), `/session/end`, `/rest`, `/v1/sessions/*`
-  (including `end` and `rest`), `/v1/owner/*`, `/v1/profiles/*`, `/v1/memory/*`,
+  `/debug`, `/config` (GET and POST), `/session/end`, `/v1/sessions/*`
+  (including `end`), `/v1/owner/*`, `/v1/profiles/*`, `/v1/memory/*`,
   `/v1/config`, `/v1/tools`, `/v1/soul`, `/v1/persona/state`, `/v1/users/*`,
   `/v1/research/*`, `include_debug` on `/v1/chat`, and the standalone debug port
   (`debug_host:debug_port`) — refuse requests without a valid `owner_token`, never

@@ -54,7 +54,8 @@ def recorded_decision(case):
         components=tuple(ComponentDecision(**{**c, "component": RequestComponent(**c["component"])})
                          for c in data["components"]),
         state=DecisionState(**data["state"]), personality=Personality(**data["personality"]),
-        stance=Stance(**data["stance"]), relationship=RelationshipDynamics.from_dict(data["relationship"]),
+        stance=Stance(**data["stance"]),
+        relationship=RelationshipDynamics.from_dict(data["relationship"], keep_version=True),
         perception=Perception(**{**data["perception"],
             "evidence": tuple(Evidence(**e) for e in data["perception"]["evidence"])}),
     )

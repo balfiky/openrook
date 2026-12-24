@@ -4,13 +4,13 @@
 
 half_lives:
   arousal: 120.0       # seconds (~2 min)
-  valence: 1800.0      # seconds (~30 min)
+  valence: 1800.0      # seconds (~30 min); research mode only, a character has its own (core/mood_profile.py)
   certainty: 600.0     # seconds (~10 min)
   bonding: 86400.0     # seconds (~1 day)
 
 baselines:
   arousal: 0.5
-  valence: 0.5
+  valence: 0.5         # research mode only, as above
   certainty: 0.5
   bonding: 0.5
   energy: 1.0

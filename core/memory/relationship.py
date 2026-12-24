@@ -379,9 +379,10 @@ class RelationshipMemory:
             "SELECT payload, turn_index FROM relationship_dynamics WHERE source_person = ?",
             (source_person,),
         ).fetchone()
+        # In the version it was stored in: the time since is taken off by that version's own law.
         if row:
-            return RelationshipDynamics.from_dict(json.loads(row["payload"])), row["turn_index"]
-        return RelationshipDynamics.from_dict(self.social_state(source_person)), 0
+            return RelationshipDynamics.from_dict(json.loads(row["payload"]), keep_version=True), row["turn_index"]
+        return RelationshipDynamics.from_dict(self.social_state(source_person), keep_version=True), 0
 
     def save_dynamics(self, source_person: str, dynamics: RelationshipDynamics, turn_index: int) -> None:
         with self._conn:

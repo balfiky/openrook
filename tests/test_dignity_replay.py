@@ -26,7 +26,8 @@ def test_replay_is_deterministic_and_records_pipeline_evidence(mode):
         assert row["decision"]["policy_version"]
         assert row["agency"]["action"]
         assert row["mood"]
-        assert {"arousal", "valence", "certainty", "bonding", "energy"} <= row["modulators"].keys()
+        assert {"arousal", "valence", "certainty", "bonding"} <= row["modulators"].keys()
+        assert "energy" not in row["modulators"]   # an ordinary character has none (willingness-1.14)
         assert 0 <= row["trust"] <= 1
         assert row["final_reply"] or row["delivery_outcome"] in {"chosen_silence", "expression_failure", "backend_failure"}
     for row in rows:

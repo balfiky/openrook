@@ -7,6 +7,7 @@ import tempfile
 import pytest
 from fastapi import HTTPException
 
+from core.policy_versions import POLICY_VERSION
 from tests._fakes import MockLLMBackend
 from runtime.config import RuntimeConfig
 from runtime.debug.api import create_debug_app
@@ -127,8 +128,9 @@ class TestPerUserDebug:
                 mods = data["modulators"]
                 assert "arousal" in mods
                 assert "valence" in mods
-                assert "energy" in mods
                 assert "resolution" in mods
+                assert "energy" not in mods
+                assert set(data["mood_profile"]) == {"home", "gain", "half_life_hours"}
 
                 assert isinstance(data["emotion_label"], str)
 
@@ -196,7 +198,7 @@ class TestPerUserDebug:
                     signal["name"] == "anger"
                     for signal in last_turn["affect_state"]["signals"]
                 )
-                assert last_turn["turn_decision"]["policy_version"] == "willingness-1.13"
+                assert last_turn["turn_decision"]["policy_version"] == POLICY_VERSION
                 assert "grants" in last_turn["turn_decision"]
                 assert last_turn["autonomy_level"] == "assisted"
             finally:

@@ -588,7 +588,7 @@ class AgentRuntime:
                         "event_id": event_id,
                         "before": before,
                         "after": self.engine.snapshot(),
-                        "debug": asdict(result.debug),
+                        "debug": result.debug.research_record(),
                     },
                     [
                         ("episode", pipeline._episode_id, episode),

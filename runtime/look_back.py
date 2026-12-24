@@ -10,8 +10,9 @@ from core.inference_errors import ResearchBudgetExceeded, ResearchStudyLimit
 from core.llm_content import CUT_OFF, outermost_json_object
 from core.perception import backs_claim
 from core.willingness import (
-    DecisionState, Perception, Personality, RelationshipDynamics, closeness, injury_signal,
-    relationship_mood, resentment, unit, update_relationship,
+    POOL_STATE_VERSION,
+    DecisionState, Perception, Personality, RelationshipDynamics, injury_signal,
+    relationship_mood, relationship_pace, unit, update_relationship,
 )
 from runtime.life_history import MATERIAL_IS_DATA
 
@@ -83,17 +84,19 @@ def _ground_facts(answer: dict | None, episodes: list[dict]) -> list[dict] | Non
     return [facts[episode] for episode in excerpts]
 
 
-def relationship_snapshot(p: Personality, dynamics: RelationshipDynamics, state: DecisionState) -> dict:
-    return {
-        "injury": dynamics.h, "grievance": dynamics.r, "trust": state.trust, "scrutiny": dynamics.scrutiny,
-        "closeness": closeness(p, state.trust, state.bonding), "resentment": resentment(p, dynamics),
-    }
-
-
 def apply_hindsight(facts: list[dict], previous: RelationshipDynamics, p: Personality, state: DecisionState, *,
-                    standing: float, now: float, matter: str) -> tuple[RelationshipDynamics, DecisionState]:
-    """Give each grounded, changed reading its share of a live update, oldest first."""
-    dynamics = previous
+                    standing: float, now: float, matter: str,
+                    target_version: int | None = None) -> tuple[RelationshipDynamics, DecisionState]:
+    """Give each grounded, changed reading its share of a live update, oldest first.
+
+    ``previous`` is how things stand now. Hurt or trust that moved comes back in
+    ``target_version`` (that of ``previous`` when not given), at the pace the relationship has
+    after it. Where nothing moved, ``previous`` comes back as it was.
+    """
+    version = previous.schema_version if target_version is None else target_version
+    # Hurt stored without pools gets them first: its slow pool is not something hindsight added.
+    held = dynamics = previous.in_version(version)
+    trust_held = state.trust
     for fact in facts:
         if not fact["stood"] or fact["reading"] == "unchanged":
             continue
@@ -105,16 +108,22 @@ def apply_hindsight(facts: list[dict], previous: RelationshipDynamics, p: Person
         damping = HINDSIGHT_WEIGHT * (1 - 0.5 * max(dynamics.h, dynamics.r))
         weight = damping * standing * fact["confidence"]
         updated, delta = update_relationship(dynamics, p, perception, state, elapsed=0.0, now=now,
-                                             turn_id=f"{matter}:{fact['episode_id']}", hindsight_relief=relief)
+                                             turn_id=f"{matter}:{fact['episode_id']}", hindsight_relief=relief,
+                                             target_version=version)
         h = dynamics.h + weight * (updated.h - dynamics.h)
         r = dynamics.r + weight * (updated.r - dynamics.r)
+        h_tail = dynamics.h_tail + weight * (updated.h_tail - dynamics.h_tail)
+        r_tail = dynamics.r_tail + weight * (updated.r_tail - dynamics.r_tail)
         trust = unit(state.trust + weight * delta)
         fact.update(damping=damping, weight=weight, relief=relief,
                     before={"injury": dynamics.h, "grievance": dynamics.r, "trust": state.trust},
                     after={"injury": h, "grievance": r, "trust": trust})
-        dynamics = replace(dynamics, h=h, r=r)
+        dynamics = replace(dynamics, h=h, r=r, h_tail=max(0.0, min(h, h_tail)), r_tail=max(0.0, min(r, r_tail)))
         state = replace(state, trust=trust)
-    if dynamics != previous:
-        arousal, valence, bonding = relationship_mood(p, previous, dynamics, state)
-        state = replace(state, arousal=arousal, valence=valence, bonding=bonding)
+    if dynamics == held and state.trust == trust_held:
+        return previous, state
+    arousal, valence, bonding = relationship_mood(p, previous, dynamics, state)
+    state = replace(state, arousal=arousal, valence=valence, bonding=bonding)
+    if version >= POOL_STATE_VERSION:
+        dynamics = replace(dynamics, pace=relationship_pace(p, state))
     return dynamics, state

@@ -22,6 +22,7 @@ from core.appraisal import (
 from core.dignity import OPENNESS_EXCEEDED, applies, review_response
 from core.dual_process.generator import _expression_components, withhold_concealed_self
 from core.memory.study_log import StudyLog
+from core.policy_versions import PolicyFeature, has_policy_feature
 from core.review import concealed_state_projection, decision_projection
 from core.study_record import counterfactual, decide_from_record
 from core.willingness import (
@@ -99,7 +100,7 @@ def _packaged_soul_personality(*, self_preservation: float | None = None) -> Per
 
 
 def test_policy_version_and_fixture_replay_across_all_versions():
-    assert POLICY_VERSION == "willingness-1.13"
+    assert has_policy_feature(POLICY_VERSION, PolicyFeature.PER_PART_OPENNESS)
     assert RESEARCH_POLICY_VERSION == "willingness-1.6"
     for name, expected_version in (
         ("decisions_willingness_1_4.json", "willingness-1.4"),

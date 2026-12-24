@@ -15,8 +15,9 @@ first, and that effect eases on the same 12-hour time scale as reflection. A
 step of 0.25 and a bond of 0.60 give a fresh option value of 0.45, or 0.225
 immediately after one attempt.
 An accepted question refinement with a step size of zero has zero deterministic
-benefit. Look-back effort is 0.18 versus reflection's 0.15. A completed look-back
-uses 0.045 of available energy versus 0.0375 for a completed reflection.
+benefit. Look-back effort is 0.18 versus reflection's 0.15, priced by the mood since
+`willingness-1.14` ([Round M](round-m-mood.md)). Before that a completed look-back also used 0.045 of the
+energy left and a completed reflection 0.0375.
 Earlier policies replay under their own versions. Research stays on
 `willingness-1.6` with its original prompts, record shapes and tables.
 
@@ -24,8 +25,8 @@ A selected look-back uses one optional re-appraisal call under the wake's
 existing call budget. It receives the person, before and after view, and cited
 episodes as JSON data. The reply supplies one fact per episode. The reading's
 quotation rule withdraws any fact whose quote fails to stand in that episode.
-A malformed or cut-off answer leaves the matter waiting and changes no
-relationship figures, mood or energy.
+A malformed or cut-off answer leaves the matter waiting and changes neither the
+relationship figures nor the mood.
 
 Each grounded change in reading takes a share of a live relationship update.
 The share is the view's current G1 standing times the fact's confidence times
@@ -39,7 +40,8 @@ grievance reduces the weight of the next act.
 A more hostile reading uses the live harm terms. A less hostile one uses the
 reported likelihood of non-hostile intent in the same signal. That signal
 relieves injury and grievance in proportion to forgiveness and contributes to
-the live trust recovery term. The shared mood responds to the moved injury and
+the live trust recovery term. The slow part of each hurt moves by the same share as
+the whole of it. The shared mood responds to the moved injury and
 grievance through the same rule as after a turn. Closeness and resentment
 follow the updated state. Hindsight adds zero repair evidence and zero scrutiny.
 
@@ -53,8 +55,8 @@ records, wake satiation and Study entries.
 
 ## Simulation
 
-Run `python3 -m openrook_tools.learning_sim --look-back`. Each run uses a shipped
-preset and the real wake and stores. One opinion's confidence rises from 0.36
+Run `python3 -m openrook_tools.learning_sim --look-back`. The table is from
+`willingness-1.14`. Each run uses a shipped preset and the real wake and stores. One opinion's confidence rises from 0.36
 to 0.584, with ties to three episodes each for two people. The close person
 starts with injury 0.15, grievance 0.14 and trust 0.90. The person with a held
 grievance starts at 0.55, 0.65 and 0.32. Shared bonding starts at 0.68. The
@@ -68,26 +70,30 @@ the three episodes before multiplying by standing and confidence.
 
 | Preset | Person | Hindsight | Look-backs/wakes | Injury | Grievance | Trust | Damping by episode | Day end (injury / grievance / trust) |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| Steady companion | Close | more hostile | 1/96 | 0.132 → 0.368 | 0.139 → 0.261 | 0.900 → 0.861 | 0.465 / 0.444 / 0.425 | 0.000 / 0.184 / 0.861 |
-| Steady companion | Grievance | more hostile | 1/96 | 0.424 → 0.531 | 0.645 → 0.693 | 0.320 → 0.310 | 0.339 / 0.335 / 0.331 | 0.000 / 0.492 / 0.310 |
-| Steady companion | Close | less hostile | 1/96 | 0.132 → 0.112 | 0.139 → 0.130 | 0.900 → 0.901 | 0.465 / 0.466 / 0.467 | 0.000 / 0.092 / 0.901 |
-| Steady companion | Grievance | less hostile | 1/96 | 0.424 → 0.378 | 0.645 → 0.612 | 0.320 → 0.322 | 0.339 / 0.341 / 0.344 | 0.000 / 0.434 / 0.322 |
-| Sharp operator | Close | more hostile | 1/96 | 0.112 → 0.396 | 0.139 → 0.286 | 0.900 → 0.857 | 0.465 / 0.444 / 0.420 | 0.000 / 0.223 / 0.857 |
-| Sharp operator | Grievance | more hostile | 1/96 | 0.499 → 0.612 | 0.648 → 0.709 | 0.320 → 0.308 | 0.338 / 0.333 / 0.328 | 0.000 / 0.549 / 0.308 |
-| Sharp operator | Close | less hostile | 1/96 | 0.124 → 0.115 | 0.139 → 0.135 | 0.900 → 0.901 | 0.465 / 0.466 / 0.466 | 0.000 / 0.105 / 0.901 |
-| Sharp operator | Grievance | less hostile | 1/96 | 0.499 → 0.474 | 0.648 → 0.634 | 0.320 → 0.321 | 0.338 / 0.339 / 0.340 | 0.000 / 0.491 / 0.321 |
-| Research partner | Close | more hostile | 1/96 | 0.127 → 0.332 | 0.139 → 0.235 | 0.900 → 0.868 | 0.465 / 0.449 / 0.432 | 0.000 / 0.150 / 0.868 |
-| Research partner | Grievance | more hostile | 1/96 | 0.392 → 0.486 | 0.644 → 0.681 | 0.320 → 0.311 | 0.339 / 0.336 / 0.333 | 0.000 / 0.435 / 0.311 |
-| Research partner | Close | less hostile | 1/96 | 0.127 → 0.102 | 0.139 → 0.126 | 0.900 → 0.901 | 0.465 / 0.466 / 0.467 | 0.000 / 0.080 / 0.901 |
-| Research partner | Grievance | less hostile | 1/96 | 0.392 → 0.334 | 0.644 → 0.598 | 0.320 → 0.322 | 0.339 / 0.343 / 0.347 | 0.000 / 0.382 / 0.322 |
-| Warm mentor | Close | more hostile | 1/96 | 0.085 → 0.279 | 0.138 → 0.208 | 0.900 → 0.871 | 0.466 / 0.460 / 0.445 | 0.000 / 0.094 / 0.871 |
-| Warm mentor | Grievance | more hostile | 1/96 | 0.413 → 0.492 | 0.645 → 0.673 | 0.320 → 0.312 | 0.339 / 0.336 / 0.334 | 0.000 / 0.301 / 0.312 |
-| Warm mentor | Close | less hostile | 1/96 | 0.085 → 0.059 | 0.138 → 0.116 | 0.900 → 0.901 | 0.466 / 0.467 / 0.469 | 0.000 / 0.052 / 0.901 |
-| Warm mentor | Grievance | less hostile | 1/96 | 0.413 → 0.316 | 0.645 → 0.569 | 0.320 → 0.323 | 0.339 / 0.345 / 0.352 | 0.000 / 0.254 / 0.323 |
-| Custom | Close | more hostile | 1/96 | 0.132 → 0.368 | 0.139 → 0.261 | 0.900 → 0.861 | 0.465 / 0.444 / 0.425 | 0.000 / 0.184 / 0.861 |
-| Custom | Grievance | more hostile | 1/96 | 0.424 → 0.531 | 0.645 → 0.693 | 0.320 → 0.310 | 0.339 / 0.335 / 0.331 | 0.000 / 0.492 / 0.310 |
-| Custom | Close | less hostile | 1/96 | 0.132 → 0.112 | 0.139 → 0.130 | 0.900 → 0.901 | 0.465 / 0.466 / 0.467 | 0.000 / 0.092 / 0.901 |
-| Custom | Grievance | less hostile | 1/96 | 0.424 → 0.378 | 0.645 → 0.612 | 0.320 → 0.322 | 0.339 / 0.341 / 0.344 | 0.000 / 0.434 / 0.322 |
+| Steady companion | Close | more hostile | 1/96 | 0.109 → 0.353 | 0.138 → 0.258 | 0.900 → 0.861 | 0.465 / 0.449 / 0.429 | 0.001 / 0.147 / 0.861 |
+| Steady companion | Grievance | more hostile | 1/96 | 0.355 → 0.475 | 0.638 → 0.684 | 0.320 → 0.310 | 0.341 / 0.337 / 0.333 | 0.006 / 0.418 / 0.310 |
+| Steady companion | Close | less hostile | 1/96 | 0.109 → 0.093 | 0.138 → 0.129 | 0.900 → 0.901 | 0.465 / 0.466 / 0.467 | 0.000 / 0.073 / 0.901 |
+| Steady companion | Grievance | less hostile | 1/96 | 0.355 → 0.316 | 0.638 → 0.605 | 0.320 → 0.322 | 0.341 / 0.343 / 0.346 | 0.004 / 0.367 / 0.322 |
+| Sharp operator | Close | more hostile | 1/96 | 0.092 → 0.384 | 0.137 → 0.283 | 0.900 → 0.856 | 0.466 / 0.448 / 0.424 | 0.009 / 0.183 / 0.856 |
+| Sharp operator | Grievance | more hostile | 1/96 | 0.450 → 0.574 | 0.646 → 0.705 | 0.320 → 0.308 | 0.339 / 0.333 / 0.328 | 0.021 / 0.469 / 0.308 |
+| Sharp operator | Close | less hostile | 1/96 | 0.085 → 0.080 | 0.136 → 0.132 | 0.900 → 0.901 | 0.466 / 0.466 / 0.467 | 0.003 / 0.086 / 0.901 |
+| Sharp operator | Grievance | less hostile | 1/96 | 0.450 → 0.428 | 0.646 → 0.631 | 0.320 → 0.321 | 0.339 / 0.340 / 0.341 | 0.016 / 0.419 / 0.321 |
+| Research partner | Close | more hostile | 1/96 | 0.105 → 0.317 | 0.138 → 0.233 | 0.900 → 0.868 | 0.465 / 0.454 / 0.436 | 0.000 / 0.128 / 0.868 |
+| Research partner | Grievance | more hostile | 1/96 | 0.337 → 0.440 | 0.635 → 0.672 | 0.320 → 0.311 | 0.341 / 0.338 / 0.335 | 0.002 / 0.390 / 0.311 |
+| Research partner | Close | less hostile | 1/96 | 0.105 → 0.084 | 0.138 → 0.125 | 0.900 → 0.901 | 0.465 / 0.467 / 0.468 | 0.000 / 0.068 / 0.901 |
+| Research partner | Grievance | less hostile | 1/96 | 0.337 → 0.287 | 0.635 → 0.590 | 0.320 → 0.322 | 0.341 / 0.345 / 0.349 | 0.001 / 0.341 / 0.322 |
+| Warm mentor | Close | more hostile | 1/96 | 0.075 → 0.272 | 0.133 → 0.204 | 0.900 → 0.871 | 0.467 / 0.461 / 0.447 | 0.000 / 0.095 / 0.871 |
+| Warm mentor | Grievance | more hostile | 1/96 | 0.262 → 0.364 | 0.613 → 0.641 | 0.320 → 0.312 | 0.347 / 0.345 / 0.342 | 0.000 / 0.330 / 0.312 |
+| Warm mentor | Close | less hostile | 1/96 | 0.075 → 0.052 | 0.133 → 0.112 | 0.900 → 0.901 | 0.467 / 0.469 / 0.470 | 0.000 / 0.053 / 0.901 |
+| Warm mentor | Grievance | less hostile | 1/96 | 0.262 → 0.199 | 0.613 → 0.540 | 0.320 → 0.324 | 0.347 / 0.353 / 0.359 | 0.000 / 0.277 / 0.324 |
+| Sensitive realist | Close | more hostile | 1/96 | 0.100 → 0.373 | 0.138 → 0.270 | 0.900 → 0.863 | 0.466 / 0.448 / 0.426 | 0.006 / 0.171 / 0.863 |
+| Sensitive realist | Grievance | more hostile | 1/96 | 0.445 → 0.562 | 0.646 → 0.699 | 0.320 → 0.310 | 0.339 / 0.334 / 0.330 | 0.017 / 0.459 / 0.310 |
+| Sensitive realist | Close | less hostile | 1/96 | 0.100 → 0.095 | 0.138 → 0.135 | 0.900 → 0.901 | 0.466 / 0.466 / 0.466 | 0.002 / 0.085 / 0.901 |
+| Sensitive realist | Grievance | less hostile | 1/96 | 0.445 → 0.428 | 0.646 → 0.635 | 0.320 → 0.321 | 0.339 / 0.340 / 0.340 | 0.013 / 0.416 / 0.321 |
+| Custom | Close | more hostile | 1/96 | 0.109 → 0.353 | 0.138 → 0.258 | 0.900 → 0.861 | 0.465 / 0.449 / 0.429 | 0.001 / 0.147 / 0.861 |
+| Custom | Grievance | more hostile | 1/96 | 0.355 → 0.475 | 0.638 → 0.684 | 0.320 → 0.310 | 0.341 / 0.337 / 0.333 | 0.006 / 0.418 / 0.310 |
+| Custom | Close | less hostile | 1/96 | 0.109 → 0.093 | 0.138 → 0.129 | 0.900 → 0.901 | 0.465 / 0.466 / 0.467 | 0.000 / 0.073 / 0.901 |
+| Custom | Grievance | less hostile | 1/96 | 0.355 → 0.316 | 0.638 → 0.605 | 0.320 → 0.322 | 0.341 / 0.343 / 0.346 | 0.004 / 0.367 / 0.322 |
 
 ## Test changes
 

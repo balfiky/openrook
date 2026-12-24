@@ -16,7 +16,7 @@ import httpx
 
 REDACTED = "[redacted]"
 # Routes behind the owner token; everything else (chat) uses the chat key.
-_OWNER_AREAS = {"/admin", "/study", "/debug", "/config", "/rest"}
+_OWNER_AREAS = {"/admin", "/study", "/debug", "/config"}
 _OWNER_V1 = {"profiles", "memory", "persona", "tools", "config", "soul", "users", "sessions", "owner", "research"}
 _SECRET_FIELD = re.compile(
     r"authorization|api[_-]?key|password|secret|credentials|cookie|(?:^|_)token$", re.I

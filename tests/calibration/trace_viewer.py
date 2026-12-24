@@ -36,6 +36,11 @@ MODULATOR_COLORS = {
 }
 
 
+def _traced(points: list) -> list[str]:
+    """What the trace holds, in the order of the colours. Energy is there in research mode only."""
+    return [mod for mod in MODULATOR_COLORS if mod in points[0].modulators]
+
+
 def plot_scenario(result: ScenarioResult, save_path: str | None = None) -> None:
     """Plot all modulator traces for a scenario."""
     points = result.all_points
@@ -51,7 +56,7 @@ def plot_scenario(result: ScenarioResult, save_path: str | None = None) -> None:
 
     # --- All modulators combined ---
     ax_all = fig.add_subplot(gs[0, :])
-    for mod in ["arousal", "valence", "certainty", "bonding", "energy"]:
+    for mod in _traced(points):
         values = result.modulators_over_time(mod)
         ax_all.plot(steps, values, label=mod, color=MODULATOR_COLORS[mod], linewidth=1.5)
     ax_all.set_ylabel("Value")
@@ -97,9 +102,9 @@ def plot_scenario(result: ScenarioResult, save_path: str | None = None) -> None:
 
 
 def plot_energy_detail(result: ScenarioResult, save_path: str | None = None) -> None:
-    """Plot energy with emotion labels annotated."""
+    """Plot energy with emotion labels annotated, where the scenario has any."""
     points = result.all_points
-    if not points:
+    if not points or points[0].energy is None:
         return
 
     steps = list(range(len(points)))
@@ -175,7 +180,7 @@ def print_scenario_summary(result: ScenarioResult) -> None:
     print(f" Total steps: {len(points)}")
     print()
 
-    for mod in ["arousal", "valence", "certainty", "bonding", "energy"]:
+    for mod in _traced(points):
         values = result.modulators_over_time(mod)
         print(f" {mod:12s}  min={min(values):.3f}  max={max(values):.3f}  "
               f"start={values[0]:.3f}  end={values[-1]:.3f}")
@@ -197,7 +202,7 @@ def print_scenario_summary(result: ScenarioResult) -> None:
         if p.emotion_label != prev:
             labels.append((p.step, p.emotion_label))
             prev = p.emotion_label
-    print(f"\n Emotion transitions: {' -> '.join(l for _, l in labels)}")
+    print(f"\n Emotion transitions: {' -> '.join(label for _, label in labels)}")
     print()
 
 

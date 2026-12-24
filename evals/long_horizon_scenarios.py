@@ -1,7 +1,7 @@
 """Long-horizon multi-session eval scenarios — T6.
 
 Four scenarios that verify OpenRook's wall-clock metabolism across simulated
-days/weeks: modulator decay, open-loop persistence, energy recovery, and
+days/weeks: modulator decay, open-loop persistence, mood recovery, and
 bonding decay back to baseline.
 
 All elapsed time is simulated via `pipeline.apply_rest(hours)` side effects
@@ -116,13 +116,13 @@ def long_horizon_scenarios() -> list[EvalScenario]:
             ],
         ),
 
-        # 3. Energy fully recovers from 0.20 after 10-hour rest
-        # ENERGY_RECOVERY_RATE = 0.1 per hour → 10h → +1.0 → capped at 1.0.
+        # 3. A low mood (0.10) is nearly over after 10 hours
+        # The packaged character rests at 0.50 and makes half the way in 3.6 h → after 10 h about 0.44.
         EvalScenario(
-            id="lh_energy_full_recovery_10h",
-            name="Depleted energy (0.20) fully recovers after 10-hour rest",
+            id="lh_mood_recovery_10h",
+            name="A low mood (0.10) is nearly over after a 10-hour rest",
             tags=["long_horizon", "regression"],
-            initial_modulators={"energy": 0.20},
+            initial_modulators={"valence": 0.10},
             turns=[
                 EvalTurn(
                     user_message="I need a long break.",
@@ -137,8 +137,8 @@ def long_horizon_scenarios() -> list[EvalScenario]:
                     user_message="Back and refreshed.",
                     assertions=[
                         _not_empty(),
-                        _mod_range("energy", 0.95, 1.0,
-                                   "Energy fully recovered after 10-hour rest"),
+                        _mod_range("valence", 0.38, 0.55,
+                                   "Mood is nearly back where it rests after 10 hours"),
                     ],
                 ),
             ],

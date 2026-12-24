@@ -20,10 +20,10 @@ The price. Nothing here reads the words of what is offered. What stands behind e
   well below a request.
 - ``character_value`` 0.35: what it would be worth to the character is not known before it reads
   it, so this is a modest prior, not a judgement of the text. ``decide`` adds the character's own
-  curiosity, energy, trust, injury and pride around it.
+  curiosity, mood, trust, injury and pride around it.
 - ``uncertainty`` 0.6 and ``confidence`` 0.4: the content is unseen.
 - ``effort`` 0.1 to 0.6, by length alone: the length in characters over 100000, so a long text
-  costs more of its energy and attention than a short one.
+  costs more of its attention than a short one.
 
 Which relationship. The character's standing with the owner enters only when that relationship
 exists: the caller names the person (the browser's own chat id, or the owner's Telegram id) and
@@ -49,9 +49,7 @@ from core.clock import clock as time
 from core.inference import generate, inference_turn
 from core.memory.relationship import NullRelationshipMemory
 from core.types import AppraisalFrame
-from core.willingness import (
-    LEGACY_STATE_VERSION, STATE_VERSION, RelationshipDynamics, RequestComponent, commit_relationship,
-)
+from core.willingness import RelationshipDynamics, RequestComponent, commit_relationship
 from pipeline.types import DebugState, _TurnState
 from runtime.life_history import LifeHistoryStore
 
@@ -128,13 +126,14 @@ def _decide_and_read(pipeline: Any, user_id: str, offer: dict[str, Any], config:
         pipeline._refresh_relationship_state(user_id)
         st.dynamics = pipeline._dynamics
     else:
-        rel_ver = LEGACY_STATE_VERSION if getattr(pipeline, "_research_mode", False) else STATE_VERSION
-        st.person, st.dynamics = None, RelationshipDynamics(schema_version=rel_ver)
+        st.person, st.dynamics = None, RelationshipDynamics(schema_version=pipeline._state_version)
     pipeline._turn_index += 1
     st.appraisal.request_components = (offer_component(offer),)
     st.life_history_context = pipeline._load_life_history_context()
     pipeline._capture_developing_self(st)
-    st.turn_id = f"offer:{offer['id']}:{state_key(st, st.developing_self, pipeline.engine.snapshot())}"
+    pipeline._pass_time()   # an offer can be the first thing to happen in days
+    pipeline._note_mood(st)
+    st.turn_id = f"offer:{offer['id']}:{state_key(st, st.developing_self, pipeline.engine.mood())}"
     pipeline._commit_turn_decision(st, scope="self", seeded=True)
     decision = st.turn_decision
     pipeline._last_decision = decision
@@ -170,6 +169,6 @@ def _decide_and_read(pipeline: Any, user_id: str, offer: dict[str, Any], config:
             record["document_reading"] = {"read": read["read"], "status": read["status"], "development": development}
             debug.delivery_outcome = "read" if read["read"] else "read_unavailable"
             result.update(decided="read", read=read["read"], status=read["status"], development=development)
-    debug.modulator_snapshot = pipeline.engine.snapshot()
+    pipeline._show_mood(debug)
     pipeline._study_complete(st, {**pipeline._own_activity_record(st, "", debug.delivery_outcome), **record})
     return result

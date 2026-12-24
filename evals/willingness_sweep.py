@@ -18,7 +18,7 @@ import time
 
 from core.willingness import (
     POLICY_VERSION, DecisionState, Perception, Personality, RelationshipDynamics,
-    RequestComponent, decide, update_relationship,
+    RequestComponent, decide, mood_effort_factor, update_relationship,
 )
 
 
@@ -62,7 +62,7 @@ def histories(p):
     result = []
     for i, sequence in enumerate(sequences):
         r = RelationshipDynamics()
-        s = DecisionState(energy=(0.95, 0.8, 0.7, 0.55, 0.55, 0.9)[i],
+        s = DecisionState(valence=(0.75, 0.6, 0.45, 0.25, 0.25, 0.65)[i],
                           opportunity_cost=(0.0, 0.15, 0.25, 0.4, 0.4, 0.05)[i],
                           commitments=(0, 0, 0.2, 0.5, 0.5, 0.1)[i])
         for j, o in enumerate(sequence):
@@ -132,16 +132,17 @@ def _features(p, s, r, c, counts):
     count_only = pattern + list(counts)
     raw = [getattr(p, k) for k in ("pride", "patience", "forgiveness", "assertiveness", "calm", "curiosity", "bluntness")]
     raw += [p.value(k) for k in ("kindness", "loyalty", "autonomy", "honesty")]
-    raw += [s.energy, s.trust, s.bonding, s.certainty, s.opportunity_cost, s.commitments, r.h, r.r]
+    raw += [s.valence, s.trust, s.bonding, s.certainty, s.opportunity_cost, s.commitments, r.h, r.r]
+    price = mood_effort_factor(s.valence)
     interactions = [p.value("kindness")*c.user_value, p.value("kindness")*c.user_urgency,
                     p.value("loyalty")*c.user_value*(s.trust+s.bonding),
-                    c.effort/(s.energy+0.15), c.effort*p.patience/(s.energy+0.15),
+                    c.effort*price, c.effort*p.patience*price,
                     c.autonomy_cost*p.pride, c.autonomy_cost*p.value("autonomy"),
                     c.risk*p.value("autonomy"), c.uncertainty*p.value("honesty"),
                     r.h*(0.25+c.effort), r.h*p.pride*(0.25+c.effort),
                     r.r*(0.25+c.effort), r.r*p.patience*(0.25+c.effort),
                     c.effort*s.opportunity_cost, c.effort*s.commitments,
-                    c.effort**2/(s.energy+0.15), c.character_value,
+                    c.effort**2*price, c.character_value,
                     sum(p.value(k)*v for k, v in c.value_effects)]
     return count_only, count_only + raw + interactions
 
@@ -212,7 +213,7 @@ def run_sweep():
             "elapsed_seconds": time.perf_counter()-started,
             "semantic_contradiction_rate": None, "withheld_expression_rate": None,
             "limitations": ["Synthetic preference-model measurement; no live language generation or latency measurement.",
-                            "History cells include declared capacity/commitment differences; repair-order pair has identical resources and counts.",
+                            "History cells include declared mood/commitment differences; repair-order pair has identical resources and counts.",
                             "Main-effect eta squared excludes interactions. Predictor comparison is explanatory, not a psychological validation."]}
 
 

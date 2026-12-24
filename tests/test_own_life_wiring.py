@@ -18,7 +18,7 @@ import pytest
 
 from core.emotional_engine import EmotionalEngine
 from core.inference import CallCapReached
-from core.own_life import ENERGY_USE
+from openrook_tools import life_sim
 from runtime.config import RuntimeConfig
 from runtime.own_life import INBOX_KEEP, Channel, LifeStore, NotDelivered, own_life_path
 from runtime.sessions.manager import SessionManager
@@ -96,7 +96,6 @@ async def test_the_cap_never_lets_a_convicted_message_out_and_is_no_backend_fail
         wake = next(e for e in entries if e["turn_id"].startswith("wake:"))
         assert wake["record"]["stopped"] == "call_cap"
         assert wake["record"]["message"]["sent"] is False and wake["record"]["message"]["reason"] == "call_cap"
-        assert wake["record"]["energy_used"] == 0.0               # nothing carried out, nothing charged
         for entry in entries:
             outcome_of = entry["record"].get("delivery_outcome", "")
             assert outcome_of != "backend_failure" and not outcome_of.startswith("delivered")
@@ -302,11 +301,11 @@ def test_a_reading_it_decided_on_is_reflected_on_between_chats(tmp_path):
 
 
 # ---------------------------------------------------------------------------
-# 5 and 6. Only what arrived is said and counted; energy for what was carried out, once
+# 5 and 6. Only what arrived is said and counted
 # ---------------------------------------------------------------------------
 
 @pytest.mark.asyncio
-async def test_a_message_its_channel_did_not_take_is_not_said_counted_or_charged(tmp_path):
+async def test_a_message_its_channel_did_not_take_is_not_said_or_counted(tmp_path):
     attempts = []
     up = {"ok": False}
 
@@ -328,20 +327,15 @@ async def test_a_message_its_channel_did_not_take_is_not_said_counted_or_charged
         message = next(e for e in reversed(entries) if e["turn_id"].startswith("own:"))
         assert wake["record"]["message"]["sent"] is False
         assert wake["record"]["message"]["delivery"] == {"via": "telegram", "status": "failed", "error": "RuntimeError"}
-        assert wake["record"]["energy_used"] == 0.0
         assert message["record"]["delivery_outcome"] == "not_delivered" and message["reply"] == ""
         assert message["record"]["delivery"]["status"] == "failed"
         session = manager._sessions[key]
         assert len(session.pipeline.export_conversation_history()) == 2 and session.pipeline._own_unanswered == 0
         assert session.pipeline._follow_ups                      # what it was about is still open
-        # The channel works again: the message arrives, is said, counted and charged once.
+        # The channel works again: the message arrives, is said and is counted once.
         up["ok"] = True
-        energy = life.mood.engine.state.energy
         outcome = await life.wake()
         assert outcome["action"] == "contact" and outcome["delivered"]
-        assert life.mood.engine.state.energy == pytest.approx(energy - ENERGY_USE * 0.2, abs=0.002)
-        wake = next(e for e in reversed(own_entries(manager.config.data_dir)) if e["turn_id"].startswith("wake:"))
-        assert wake["record"]["energy_used"] == pytest.approx(ENERGY_USE * 0.2)
         assert session.pipeline._own_unanswered == 1
         assert session.pipeline.export_conversation_history()[-1]["content"] == outcome["delivered"]
     finally:
@@ -349,7 +343,7 @@ async def test_a_message_its_channel_did_not_take_is_not_said_counted_or_charged
 
 
 @pytest.mark.asyncio
-async def test_a_pursuit_stops_at_the_owners_limit_and_when_its_energy_is_spent(tmp_path):
+async def test_a_pursuit_stops_at_the_owners_limit(tmp_path):
     look = {"tool_name": "fs.list_dir", "arguments": {"path": "."}, "rationale": "look"}
     model = Model(actions=[look] * 5)
     manager, _ = manager_for(tmp_path, model, tools_enabled=True)
@@ -358,27 +352,24 @@ async def test_a_pursuit_stops_at_the_owners_limit_and_when_its_energy_is_spent(
         pipeline = life._life_pipeline()
         pipeline._draw_source = ZEROS
         assert manager.config.life_actions_per_wake == 3
-        life.mood.engine.state.energy = 1.0
         outcome = await life.wake()
         assert outcome["action"] == "pursue"
         record = own_entries(manager.config.data_dir)[-1]["record"]
         assert record["pursuit"]["actions_taken"] == 3 and len(record["receipts"]) == 3
         assert record["pursuit"]["not_attempted"] == [
             {"tool": "fs.list_dir", "reason": "the most tool actions the owner allows one wake were taken"}] * 2
-        assert record["energy_used"] == pytest.approx(3 * ENERGY_USE * 0.3)
-        # With energy for one action only, it takes one and stops.
+        # Nothing else stops it: there is no energy that what it did would use up.
         moment = pipeline.begin_wake()
         assert moment.action == "pursue"
-        pipeline.engine.state.energy = 0.1
+        pipeline.engine.state.energy = 0.0
         result = pipeline.own_pursuit(moment)
-        assert result["actions_taken"] == 1 and result["not_attempted"][0]["reason"] == "its energy is spent"
-        assert pipeline.engine.state.energy == pytest.approx(0.1 - ENERGY_USE * 0.3)
+        assert result["actions_taken"] == 3 and len(result["not_attempted"]) == 2
+        assert pipeline.engine.state.energy == 0.0
         pipeline.end_wake(moment)
         # The owner's limit is a permission: zero takes no action at all.
         manager.config.life_actions_per_wake = 0
-        pipeline.engine.state.energy = 1.0
         moment = pipeline.begin_wake()
-        assert pipeline.own_pursuit(moment)["actions_taken"] == 0 and pipeline.engine.state.energy == 1.0
+        assert pipeline.own_pursuit(moment)["actions_taken"] == 0
         pipeline.end_wake(moment)
     finally:
         await manager.shutdown()
@@ -475,13 +466,14 @@ def test_the_shared_engine_is_changed_by_one_thread_at_a_time():
 def test_reads_modify_writes_on_the_one_mood_do_not_overwrite_each_other(tmp_path):
     manager, pipeline = life_pipeline(tmp_path)
     engine = pipeline.engine
-    engine.state.energy = 1.0
-    threads = [threading.Thread(target=lambda: [pipeline.use_energy(0.0001) for _ in range(500)]) for _ in range(8)]
+    engine.state.certainty = 0.9
+    threads = [threading.Thread(target=lambda: [engine.apply_deltas({"certainty": -0.0001}) for _ in range(500)])
+               for _ in range(8)]
     for thread in threads:
         thread.start()
     for thread in threads:
         thread.join()
-    assert engine.state.energy == pytest.approx(1.0 - 8 * 500 * 0.0001, abs=1e-9)
+    assert engine.state.certainty == pytest.approx(0.9 - 8 * 500 * 0.0001, abs=1e-9)
 
 
 # ---------------------------------------------------------------------------
@@ -560,7 +552,7 @@ def test_delivered_inbox_rows_are_kept_recent_and_bounded(tmp_path, monkeypatch)
 # ---------------------------------------------------------------------------
 
 def _doc_own_moments_tables() -> dict[str, list[list[str]]]:
-    """Parse the five 'Own moments' tables from docs/development/phase5-own-life.md."""
+    """Parse the 'Own moments' tables from docs/development/phase5-own-life.md, one per character."""
     text = (ROOT / "docs/development/phase5-own-life.md").read_text(encoding="utf-8")
     section = text.split("### What it does, by character and state", 1)[1].split("What the table shows:", 1)[0]
     tables: dict[str, list[list[str]]] = {}
@@ -574,24 +566,22 @@ def _doc_own_moments_tables() -> dict[str, list[list[str]]]:
         if current is None or not line.startswith("|"):
             continue
         cells = [cell.strip() for cell in line.strip().strip("|").split("|")]
-        if not cells or cells[0] == "State" or set(cells[0]) <= {"-"}:
+        if not cells or set(cells[0]) <= {"-"}:
             continue
         tables[current].append(cells)
     return tables
 
 
-def test_documented_own_moments_tables_match_life_sim():
-    from openrook_tools import life_sim
+def test_every_character_of_life_sim_has_its_own_moments_documented():
+    assert tuple(_doc_own_moments_tables()) == life_sim.characters()
 
-    doc_tables = _doc_own_moments_tables()
-    assert list(doc_tables) == list(life_sim.CHARACTERS)
-    for name in life_sim.CHARACTERS:
-        expected = [
-            [
-                row["state"],
-                row["without_noise"],
-                *(f"{100 * row[action]:.0f}%" for action in life_sim.ACTIONS),
-            ]
-            for row in life_sim.own_moments(name, wakes=2000, seed=20261201)
-        ]
-        assert doc_tables[name] == expected, f"Own moments table mismatch for {name}"
+
+@pytest.mark.parametrize("name", life_sim.characters())
+def test_documented_own_moments_tables_match_life_sim(name):
+    head, *rows = _doc_own_moments_tables()[name]
+    shown = life_sim.choices()
+    assert head == ["State", "Without the random element", *(choice.capitalize() for choice in shown)]
+    assert rows == [
+        [row["state"], row["without_noise"], *(f"{100 * row[choice]:.0f}%" for choice in shown)]
+        for row in life_sim.own_moments(name, wakes=2000, seed=20261201)
+    ]

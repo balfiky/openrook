@@ -23,11 +23,21 @@ function records(title, list, describe) {
   return block;
 }
 
+// Where its mood rests, how far it swings, and how long half of the way back takes. Read-only: it follows from the settings.
+function mood(profile) {
+  if (!profile) return null;
+  return lines("Mood", {
+    "rests at": profile.home,
+    swing: "\u00d7" + profile.gain.toFixed(2),
+    "halfway back in": profile.half_life_hours.toFixed(1) + " h",
+  });
+}
+
 function addAll(parent, nodes) {
   for (const node of nodes) if (node) parent.append(node);
 }
 
-function bornAs(soul) {
+function bornAs(soul, profile) {
   const card = el("div", "panel inset character-card");
   card.append(el("h4", "", "Born as"));
   card.append(el("p", "muted", "The personality it was created with. This does not change."));
@@ -48,6 +58,7 @@ function bornAs(soul) {
     lines("Traits", soul.initial_traits),
     lines("Dispositions", bornDispositions),
     lines("Drives", soul.drives),
+    mood(profile),
     records("Starting interests", soul.interests, (item) =>
       item.topic
       + (typeof item.weight === "number" ? " (" + item.weight.toFixed(2) + ")" : "")
@@ -66,7 +77,7 @@ function bornAs(soul) {
   return card;
 }
 
-function nowCard(now) {
+function nowCard(now, profile) {
   const card = el("div", "panel inset character-card");
   card.append(el("h4", "", "Now"));
   if (!now) {
@@ -87,6 +98,7 @@ function nowCard(now) {
     lines("Traits", now.traits),
     lines("Dispositions", nowDispositions),
     lines("Drives", now.drives),
+    mood(profile),
     records("Opinions", now.opinions, (item) => item.name + ": " + item.proposition
       + (typeof item.confidence === "number" ? " (" + item.confidence.toFixed(2) + ")" : "")),
     records("Interests", now.interests, (item) => item.name + (item.description ? " - " + item.description : "")),
@@ -108,7 +120,7 @@ function render() {
     : " The personality is set up once; after that, a different one means a new character."));
   panel.append(head);
   const pair = el("div", "character-pair");
-  pair.append(bornAs(data.born_as || {}), nowCard(data.now));
+  pair.append(bornAs(data.born_as || {}, data.born_mood), nowCard(data.now, data.now_mood));
   panel.append(pair);
   $("newCharacterBtn").textContent = data.living ? "Create a new character" : "Set up the character";
 }

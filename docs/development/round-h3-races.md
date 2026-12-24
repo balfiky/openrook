@@ -74,7 +74,7 @@ the id exists.
 For a granted continuation the session's own copy of a person's plan is run, as before, unless the
 stored plan has gone further (`_carry_held_plan`); then the stored one is taken up.
 
-**A path that cannot take the plan runs nothing of it this time**, charges no energy, records no
+**A path that cannot take the plan runs nothing of it this time**, records no
 satiation, and says why in what it already records:
 
 - a wake: the wake entry's `plan` is `{"status": "not_taken", "reason": ...}`; a person is not written

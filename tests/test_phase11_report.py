@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import pytest
 
+from core.policy_versions import POLICY_VERSION
 from tests.run_phase11_report import (
     collect_phase11_trace,
     load_phase11_scenarios,
@@ -22,7 +23,7 @@ class TestPhase11Report:
         assert trace["scenario_id"] == "p11_external_distress_validate"
         assert len(trace["turns"]) == 1
         decision = trace["turns"][0]["turn_decision"]
-        assert decision["policy_version"] == "willingness-1.13"
+        assert decision["policy_version"] == POLICY_VERSION
         assert decision["relationship"]["h"] == 0
         assert decision["utility"] == max(a[1] for a in decision["alternatives"])
 

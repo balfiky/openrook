@@ -397,7 +397,7 @@ function addNotice(text, settingsLink = false, emptyKind = '') {
   return row;
 }
 
-// Ending a session and resting are the owner's, in Settings > Testing. A quiet conversation is digested on its own.
+// Ending a session is the owner's, in Settings > Testing. A quiet conversation is digested on its own.
 
 function modelPickerFor(prefix) {
   return attachModelPicker(document.getElementById(prefix + '-llm_model'), {

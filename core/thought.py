@@ -52,7 +52,7 @@ The input is one JSON object.
 dispositions, values, drives, opinions, interests, tastes, style and its attitude toward this
 person).
 "state" is its current condition as numbers from 0 to 1 (arousal, valence, certainty, bonding,
-energy, unresolved tension, trust in this person). "relationship" gives its injury and grievance
+unresolved tension, trust in this person). "relationship" gives its injury and grievance
 toward this person, from 0 to 1, and, when present, "acquaintance": how many earlier
 conversations it has had with them, how many days it has known them, and how many of its own
 messages to them are still unanswered.
@@ -166,9 +166,12 @@ def thought_evidence(*, decision: Any, name: str = "", message: str = "", recent
              **marks_of(item)}
             for item in list(recent_context)[-CONTEXT_WINDOW:]]
     seen = decision.perception
+    state = {key: value for key, value in decision.state.to_dict().items() if isinstance(value, (int, float))}
+    if has_policy_feature(getattr(decision, "policy_version", ""), PolicyFeature.NO_ENERGY):
+        del state["energy"]   # a field of the record without a meaning: there is no energy
     return {
         "character": {"name": name, "self": retained},
-        "state": {key: value for key, value in decision.state.to_dict().items() if isinstance(value, (int, float))},
+        "state": state,
         "relationship": {"injury": decision.relationship.h, "grievance": decision.relationship.r,
                          **({"acquaintance": dict(decision.state.acquaintance)} if decision.state.acquaintance else {})},
         "moment": moment,

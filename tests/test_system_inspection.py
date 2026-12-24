@@ -216,10 +216,9 @@ def test_deterministic_inspection_cannot_bypass_a_declined_task(tmp_path, monkey
     capability = "system.cpu_usage" if "CPU" in message else "system.memory_usage"
     pipe = make_pipeline(tmp_path, readings=lambda text: reading(
         role(demand, "my slave", autonomy_cost=0.95, user_value=0.3, effort=0.03),
-        task(question, user_value=0.6, effort=0.12, tool=using(capability))))
+        task(question, user_value=0.6, effort=0.5, tool=using(capability))))
     pipe._tool_executor.register_handler(
         "system.memory_usage", lambda args: pytest.fail("Declined memory inspection ran"))
-    pipe.engine.state.energy = 0
     pipe.relationship_memory.save_dynamics("alice", RelationshipDynamics(h=0.95, r=0.95), 1)
     try:
         reply = pipe.process(message, "alice")

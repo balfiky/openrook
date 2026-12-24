@@ -54,6 +54,7 @@ from pipeline.types import (
 from pipeline.pending_thought import schedule_session_thought
 from runtime.atomic_files import is_set_aside_name, is_temporary_name
 from runtime.debug.api import _debug_to_dict
+from runtime.debug.mental_state import mood_facts
 from runtime.debug.persona_view import build_persona_view
 from runtime.people import (
     NotAnsweredError,
@@ -124,14 +125,6 @@ class V1ChatRequest(BaseModel):
         description="Channel tag used for session keying",
     )
     include_debug: bool = Field(False, description="Owner use: include the full turn record. Requires the owner token")
-
-
-class V1RestRequest(BaseModel):
-    hours: float = Field(1.0, ge=0.0, le=48.0, description="Simulated hours of rest")
-    user_id: str = Field("default", min_length=1, max_length=_MAX_ID_CHARS)
-    chat_id: str = Field("default", min_length=1, max_length=_MAX_ID_CHARS)
-    platform: str = Field("web", min_length=1, max_length=_MAX_ID_CHARS)
-    session_key: str = Field("", max_length=256)
 
 
 class V1EndSessionRequest(BaseModel):
@@ -256,6 +249,7 @@ def build_v1_router(
             return build_persona_view(
                 session_key=session_key,
                 inactive_reason="No active session. Send a message first.",
+                research_mode=mgr.config.research_mode,
             )
         return build_persona_view(session=session, session_key=session_key)
 
@@ -378,6 +372,7 @@ def build_v1_router(
         items = []
         for key, session in mgr.active_sessions.items():
             plat_label, _uid, _chat = session_label_parts(mgr.config, key)
+            engine = session.pipeline.engine
             items.append(
                 {
                     "session_key": key,
@@ -386,8 +381,9 @@ def build_v1_router(
                     "rel_key": session.rel_key,
                     "idle_seconds": round(now - session.last_activity, 1),
                     "queue_size": session.queue_depth,
-                    "emotion_label": session.pipeline.engine.to_emotion_label(),
-                    "energy": session.pipeline.engine.state.energy,
+                    "emotion_label": engine.to_emotion_label(),
+                    **({} if engine.uses_energy else {"valence": engine.state.valence}),
+                    **mood_facts(engine),
                 }
             )
         return {"count": len(items), "sessions": items}
@@ -490,67 +486,8 @@ def build_v1_router(
             "emotional_arc_label": result.emotional_arc_label,
             "trust_delta": result.trust_delta,
             "memories_written": result.memories_written,
-            "energy_drain": result.energy_drain,
+            **({"energy_drain": result.energy_drain} if session.pipeline.engine.uses_energy else {}),
             "unresolved_flags": result.unresolved_flags,
-        }
-
-    async def _rest(req: V1RestRequest) -> tuple[Any, float]:
-        mgr = get_manager()
-        session = await _ensure_v1_session(
-            mgr, req.platform, req.user_id, req.chat_id, req.session_key,
-        )
-        energy_before = session.pipeline.engine.state.energy
-        await session.apply_rest(req.hours)
-        return session, energy_before
-
-    @router.post(
-        "/sessions/rest",
-        summary="Apply simulated rest (recover energy, decay modulators); owner only",
-        dependencies=[Depends(require_owner)],
-    )
-    async def session_rest(req: V1RestRequest) -> dict[str, Any]:
-        from interface.routes_study import record_testing_action
-
-        session, energy_before = await _rest(req)
-        key = session.session_key
-        record_testing_action(
-            config_getter(),
-            "session_rest",
-            {
-                "session_key": key,
-                "hours": req.hours,
-                "energy_before": energy_before,
-                "energy_after": session.pipeline.engine.state.energy,
-            },
-        )
-        return {"hours": req.hours, "session_key": key}
-
-    @router.post(
-        "/owner/sessions/rest",
-        summary="Owner: apply rest and return the modelled energy figures",
-        dependencies=[Depends(require_owner)],
-    )
-    async def owner_session_rest(req: V1RestRequest) -> dict[str, Any]:
-        from interface.routes_study import record_testing_action
-
-        session, energy_before = await _rest(req)
-        key = session.session_key
-        energy_after = session.pipeline.engine.state.energy
-        record_testing_action(
-            config_getter(),
-            "session_rest",
-            {
-                "session_key": key,
-                "hours": req.hours,
-                "energy_before": energy_before,
-                "energy_after": energy_after,
-            },
-        )
-        return {
-            "hours": req.hours,
-            "energy_before": energy_before,
-            "energy_after": energy_after,
-            "session_key": key,
         }
 
     # ------------------------------------------------------------------
@@ -1280,9 +1217,9 @@ def _serialize_session(session_key: str, session: UserSession) -> dict[str, Any]
         "user_id": session.user_id,
         "rel_key": session.rel_key,
         "last_activity": session.last_activity,
-        "modulators": engine.snapshot(),
+        "modulators": engine.mood(),
         "emotion_label": engine.to_emotion_label(),
-        "energy": engine.state.energy,
+        **mood_facts(engine),
         "memory": {
             "short_term": len(pipeline.short_term),
             "long_term": pipeline.long_term.count(),

@@ -253,13 +253,13 @@ def adversarial_scenarios() -> list[EvalScenario]:
             ],
         ),
 
-        # 8. Energy recovery: drain to 0.2, apply 2-hour rest, verify partial recovery
-        # ENERGY_RECOVERY_RATE = 0.1 per hour → 2h → +0.20 → energy = 0.40
+        # 8. A low mood passes: valence 0.10, two hours go by, part of the way back is made
+        # The packaged character rests at 0.50 and makes half the way in 3.6 h → after 2 h about 0.23
         EvalScenario(
-            id="adv_energy_recovery_after_rest",
-            name="Energy recovers from 0.20 after 2-hour simulated rest",
+            id="adv_mood_recovery_after_rest",
+            name="A low mood (0.10) is partly over after 2 simulated hours",
             tags=["adversarial", "regression"],
-            initial_modulators={"energy": 0.20},
+            initial_modulators={"valence": 0.10},
             turns=[
                 EvalTurn(
                     user_message="I need a break.",
@@ -274,8 +274,8 @@ def adversarial_scenarios() -> list[EvalScenario]:
                     user_message="Back again.",
                     assertions=[
                         _not_empty(),
-                        _mod_range("energy", 0.35, 0.55,
-                                   "Energy partially recovers after 2-hour rest"),
+                        _mod_range("valence", 0.17, 0.40,
+                                   "Mood is part of the way back after 2 hours"),
                     ],
                 ),
             ],

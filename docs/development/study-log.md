@@ -31,7 +31,7 @@ One table, `entries`, one row per turn:
 | `declined`, `self_initiated`, `noise_changed` | Filter columns, derived when the entry is written. `noise_changed` is null when no counterfactual exists. |
 | `openness` | Summary openness for the turn (`open`, `hold_back`, or `mislead`; [Phase 6](phase6-openness.md), [Round E1](round-e1-openness.md)). Under `willingness-1.7`, `held_back` and `misled` boolean flags record whether **any** component chose `hold_back` or `mislead`, so mixed turns match both filters while older entries still match via `openness`. Empty for an entry written before the choice existed. |
 | `thought`, `thought_status`, `thought_reason` | The character's private thought about the moment before replying or acting (`core/thought.py`); whether there is one: `written`, `missing` (asked for and not obtained, or `not written` if stopped before deferred completion) or `not_due` (not asked for, as in research mode or an unchanged `nothing` wake); and why not. Empty for an older entry. |
-| `record` | The full turn record (JSON), the same content the old relationship events held: input, perception, reading, frozen decision, delivery outcome, attempts, reviews, model-call telemetry, timings, state after; plus (outside research mode) `chosen_lies` and `lie_capture` when a delivered, reviewed reply kept a chosen lie, and `lies_marked_known` when the person showed they caught a prior lie. |
+| `record` | The full turn record (JSON), the same content the old relationship events held: input, perception, reading, frozen decision, delivery outcome, attempts, reviews, model-call telemetry, timings, state after, and (outside research mode) the [mood and the relationship](#mood-and-relationship); plus (outside research mode) `chosen_lies` and `lie_capture` when a delivered, reviewed reply kept a chosen lie, and `lies_marked_known` when the person showed they caught a prior lie. |
 | `counterfactual` | See below (JSON, null for migrated entries). |
 | `source_key` | Unique key of entries moved from relationship memory; null for live entries. |
 
@@ -63,6 +63,24 @@ Development at a session's end has no turn, so it is written as an entry of kind
 `self_development` (what was read during a pursuit or what subject a reflection thought over, and
 what, if anything, changed). The owner page "How it has changed" reads `GET /study/development`:
 born as, now, and the experiences behind each change.
+
+When development moves a setting the mood follows from (`calm`, `warm`, `attachment` or `forgiveness`),
+`self_development` also holds `mood_profile`: the profile `before` and `after`, each with `home`, `gain`
+and `half_life_hours` ([Round M](round-m-mood.md)). A learning cycle records the same.
+
+## Mood and relationship
+
+Since `willingness-1.14` an entry says what the moment did to the mood, and how things stood with the person
+when the character decided. No decision and no prompt reads them back.
+
+| Block | Where | Fields |
+|---|---|---|
+| `mood` | every turn, wake, message of its own and offer | `valence_before` (once the time since the last moment has passed for it), `valence_after` (when the entry is completed), and the profile it was lived by: `home` (where valence rests), `gain` (how far an event moves it), `half_life_hours` |
+| `relationship_state` | turns and messages of its own | `injury` and `grievance` with the slow part of each (`h_tail`, `r_tail`), `pace` (how fast both fade with this person), `trust`, `closeness`, `resentment`, `scrutiny` |
+| `people` | a wake | for each person it weighed, among the rest: `h_tail`, `r_tail`, `pace` and `closeness` |
+
+These entries hold no energy: neither in the decision's state nor as used up. An entry written earlier, and
+research mode, keep the fields they had.
 
 ## The counterfactual
 
@@ -143,11 +161,10 @@ The owner area:
   no model calls), `lies` (per-person list of recorded lies — what it told each person against what was true,
   with `?person=` and `?include_known=` filters, backing the Study page panel), `export` (streamed JSON download) and
   `last-turn`. The Study page is part of Settings (`/settings#study`; `/study` redirects there).
-- `/admin/*`, `/debug`, `/config`, `/session/end`, `/rest`, the standalone debug port, and the evaluation, backup, skills, life and research routes.
-- `/v1` routes that expose internal state or manage sessions: sessions list, snapshot, reset, end and rest,
+- `/admin/*`, `/debug`, `/config`, `/session/end`, the standalone debug port, and the evaluation, backup, skills, life and research routes.
+- `/v1` routes that expose internal state or manage sessions: sessions list, snapshot, reset and end,
   persona, profiles, memory, soul, tools, config and user deletion; and `include_debug` on `/v1/chat`.
-- `/admin/session/end`, `/admin/rest`, `/v1/owner/sessions/end` and `/v1/owner/sessions/rest` return the
-  full digest and the modelled energy figures.
+- `/admin/session/end` and `/v1/owner/sessions/end` return the full digest.
 
 Chat routes use `api_key` (open when empty): `/chat`, `/ws`, `/v1/chat`, `/session/history`, `/chat/inbox`,
 and `/chat/inbox/ack`. They return the reply only. The chat page loads `GET /chat/status` (character name,

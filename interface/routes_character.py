@@ -18,6 +18,7 @@ from typing import Any
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
 
+from core.mood_profile import mood_profile_from_self, mood_profile_from_soul
 from interface import api as api_mod
 from interface import character_gate, character_state
 from interface import routes_admin_identity as identity
@@ -87,13 +88,14 @@ def _character_payload() -> dict[str, Any]:
     lived = character_state.has_lived(config.data_dir, workspace=workspace)
     soul = identity._soul_in_use()
     born_as: dict[str, Any] = identity._admin_soul_payload(soul, saved=False)["soul"]
-    born_source, now = "setup_file", None
+    born_source, now, now_mood = "setup_file", None, None
     if Path(life_history_db_path(config)).is_file():
         # Only an existing database is opened: reading must never be what gives birth.
         try:
             with LifeHistoryStore(config) as store:
                 born_as = dict(store.birth_snapshot()["soul"])
-                now = _state_summary(store.effective_self())
+                state = store.effective_self()
+                now, now_mood = _state_summary(state), mood_profile_from_self(state).to_dict()
                 born_source = "life_history"
         except Exception:
             _log.exception("Could not read the living character's developed self")
@@ -104,6 +106,10 @@ def _character_payload() -> dict[str, Any]:
         "born_as": born_as,
         "born_as_source": born_source,
         "now": now,
+        # Where its mood rests, how far it swings and how fast it returns. It follows from the settings
+        # beside it and is not one itself; a research run has none.
+        "born_mood": None if config.research_mode else mood_profile_from_soul(born_as).to_dict(),
+        "now_mood": None if config.research_mode else now_mood,
         "archive_count": len(archive.list_archives(config.data_dir)),
         "research_mode": bool(config.research_mode),
         "replace_confirmation": REPLACE_CONFIRMATION,

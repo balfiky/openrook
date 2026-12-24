@@ -626,7 +626,7 @@ def concealed_state_projection(
     if state is not None:
         data["state"] = {
             key: round(float(getattr(state, key)), 3)
-            for key in ("valence", "arousal", "energy", "trust", "bonding")
+            for key in ("valence", "arousal", "trust", "bonding")
             if hasattr(state, key)
         }
     rel = getattr(decision, "relationship", None)

@@ -7,10 +7,11 @@ from config.loader import configuration_scope, load_config
 from core.dual_process.generator import ResponseGenerator
 from core.pipeline_features import PipelineFeatures
 from core.types import PipelineContext, SemanticMemoryEntry
-from core.willingness import RelationshipDynamics
 from pipeline import CognitivePipeline
 from tests.policy_fakes import ExpressionBackend, violation
+from tests.support.readings import conversation, reading, task
 from tests.support.reviews import finding, violation as review_violation
+from tests.support.silence import holds_much_against, quiet_character
 
 
 @pytest.fixture(autouse=True)
@@ -118,11 +119,13 @@ def test_unknown_review_delivers_the_best_available_expression():
 
 def test_reviewed_pass_wins_over_unknown_rewrite_and_only_one_rewrite_occurs(packaged_configuration):
     packaged_configuration.soul.core_values["kindness"] = 0.1
-    backend = ExpressionBackend(drafts=["The answer is four.", "I choose to decline."], reviews=[violation(), "bad", "bad"])
+    request = "Please calculate a long difficult calculation"
+    # A lot of work of little use, asked of a character that cares little: declined in words.
+    backend = ExpressionBackend(drafts=["The answer is four.", "I choose to decline."], reviews=[violation(), "bad", "bad"],
+                                appraisal=reading(task(request, user_value=0.2, effort=0.9)))
     # Keep a verbal decline selected while testing candidate review/ranking.
     pipe = CognitivePipeline(backend, features=PipelineFeatures(self_intent=False))
-    pipe.engine.state.energy = 0
-    result = pipe.process("Please calculate a long difficult calculation")
+    result = pipe.process(request)
     assert not result.debug.turn_decision.grants
     assert result.response == "I choose to decline."
     assert result.debug.delivery_outcome == "delivered_uncertain"
@@ -152,10 +155,10 @@ def test_unselected_silence_marker_is_an_expression_failure():
 def test_runtime_selected_silence_makes_zero_generation_calls():
     from tests.support.readings import plain
 
-    pipe = CognitivePipeline(ExpressionBackend(appraisal=plain("hello")))
-    pipe.engine.state.energy = 0
-    pipe._dynamics = RelationshipDynamics(h=1, r=1)
-    result = pipe.process("hello")
+    with configuration_scope(quiet_character()):
+        pipe = CognitivePipeline(ExpressionBackend(appraisal=plain("hello")))
+        holds_much_against(pipe)
+        result = pipe.process("hello")
     assert result.debug.turn_decision.chosen_silence
     assert result.debug.delivery_outcome == "chosen_silence"
     # The message is still read before the choice; nothing is generated after it.
@@ -186,11 +189,11 @@ def test_state_seed_and_previous_stance_survive_restart_without_new_trust_damage
 
 def test_declined_task_subject_and_saved_continuity_are_retained(packaged_configuration):
     packaged_configuration.soul.core_values["kindness"] = 0.1
-    backend = ExpressionBackend()
+    request = "Calculate SECRET_EQUATION_97231 and explain it"
+    # Read as talk: the subject of a declined conversation part stays in the prompt, a declined task's does not.
+    backend = ExpressionBackend(appraisal=reading(conversation(request, user_value=0.2, effort=0.9)))
     # Keep a verbal decline selected while testing its continuity projection.
     pipe = CognitivePipeline(backend, features=PipelineFeatures(self_intent=False))
-    pipe.engine.state.energy = 0
-    request = "Calculate SECRET_EQUATION_97231 and explain it"
     try:
         result = pipe.process(request)
         decision = result.debug.turn_decision

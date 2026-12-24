@@ -27,14 +27,9 @@ def test_relationship_view_stable_shape_without_previous_debug():
 
     assert view["emotion_label"] == "calm"
     assert view["strategy"] == "validate"
-    assert set(view["modulators"]) == {
-        "arousal",
-        "valence",
-        "certainty",
-        "bonding",
-        "energy",
-        "resolution",
-    }
+    names = ["arousal", "valence", "certainty", "bonding", "resolution"]
+    assert list(view["modulators"]) == names
+    assert list(build_relationship_view(debug, research_mode=True)["modulators"]) == [*names[:4], "energy", names[4]]
     assert view["modulators"]["arousal"] == {"value": 0.4, "delta": None}
     assert view["trust"] == {"value": 0.62, "delta": None}
     assert view["open_loops"] == []

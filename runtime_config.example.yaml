@@ -65,7 +65,7 @@ pending_intake_ttl_turns: 3
 # `Authorization: Bearer <api_key>`. The chat token never opens owner routes.
 api_key: ''
 # Required bearer token for the owner area (Settings, Study, /admin/*, /debug,
-# /config, /session/end, /v1/sessions/end, /rest, the debug port, and internal
+# /config, /session/end, /v1/sessions/end, the debug port, and internal
 # /v1/* routes). Generated automatically during setup or on first start for an
 # already-set-up install; never falls back to api_key and cannot be cleared.
 owner_token: ''

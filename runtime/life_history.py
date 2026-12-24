@@ -28,6 +28,7 @@ from core.inference import CallCapReached, response_facts
 from core.inference_errors import ResearchBudgetExceeded, ResearchStudyLimit
 from core.llm_content import CUT_OFF, outermost_json_object
 from core.memory.study_log import learning_cycle_names, redact_person_ties
+from core.mood_profile import MoodProfile, mood_profile_from_self
 from core.perception import backs_claim, fold, retrieval_words, telling
 from core.own_life import latest_by_relationship, settled_dynamics
 from core.willingness import DecisionState, Personality
@@ -128,6 +129,17 @@ LOCAL_FILE_SUFFIXES = {".txt", ".md", ".markdown", ".rst", ".text"}
 
 def life_history_db_path(config: RuntimeConfig) -> str:
     return os.path.join(config.data_dir, "shared", "life_history.db")
+
+
+def current_self(config: RuntimeConfig) -> dict[str, Any] | None:
+    """The developing self as it stands now, read only; None for a character with no life history yet.
+
+    Reading never gives birth: a database that is not there is not created.
+    """
+    if not os.path.exists(life_history_db_path(config)):
+        return None
+    with LifeHistoryStore(config, read_only=True) as store:
+        return store.effective_self()
 
 
 def _empty_skill_offer_state() -> dict[str, Any]:
@@ -410,7 +422,12 @@ class LifeHistoryStore:
             identifiers).fetchone()[0]
         return retained == len(identifiers)
 
-    def _reading_mood(self, tone: dict | None, resonance: float, *, reason: str = "") -> dict:
+    def _mood_profile(self) -> MoodProfile | None:
+        """How the mood of the self as stored now rests, swings and returns; None in research mode."""
+        return None if self.config.research_mode else mood_profile_from_self(self.effective_self())
+
+    def _living_mood(self) -> tuple[Any, Any]:
+        """The character's shared mood, where there is one, and its engine."""
         from core.emotional_engine import EmotionalEngine
         from runtime.own_life import LifeStore, SharedMood, own_life_path
 
@@ -419,14 +436,38 @@ class LifeHistoryStore:
         if engine is None:
             # Direct ingestion uses the persisted mood a runtime will adopt on startup.
             shared = SharedMood(LifeStore(own_life_path(self.config.data_dir)))
-            engine = shared.adopt(EmotionalEngine())
+            engine = shared.adopt(EmotionalEngine(), self._mood_profile())
+        return shared, engine
+
+    def _reading_mood(self, tone: dict | None, resonance: float, *, reason: str = "") -> dict:
+        shared, engine = self._living_mood()
         if not reason and tone is not None and tone["intensity"] > 0:
+            profile = self._mood_profile()
             if shared is not None:
-                return shared.feel_reading(tone, resonance)
+                return shared.feel_reading(tone, resonance, profile=profile)
+            if profile is not None:
+                engine.set_profile(profile)
             return move_mood(engine, tone, resonance)
-        snapshot = engine.snapshot()
+        mood = engine.mood()
         return {"status": "unchanged", "reason": reason or "no_tone", "tone": tone,
-                "resonance": resonance, "before": snapshot, "after": snapshot}
+                "resonance": resonance, "before": mood, "after": mood}
+
+    def _mood_develops(self, before: MoodProfile | None) -> dict[str, dict]:
+        """When consolidation has moved what the mood profile rests on, the mood goes on by the new one.
+
+        The time until now still passes by the profile the character had. Called before the change
+        is committed, so that nobody else can let that time pass by the new one. Returns both
+        profiles for the owner's records, and nothing when the change left the profile alone.
+        """
+        after = self._mood_profile()
+        if after == before:
+            return {}
+        shared, engine = self._living_mood()
+        if shared is not None:
+            shared.develop(before, after)
+        else:
+            engine.set_profile(after)
+        return {"mood_profile": {"before": before.to_dict(), "after": after.to_dict()}}
 
     def _record_cycle(self, cycle: dict) -> int:
         # Ordinary mode only; lazy tables leave research databases and record shapes untouched.
@@ -1586,6 +1627,7 @@ class LifeHistoryStore:
             evolution_events: list[dict[str, Any]] = []
             evidence_before = self._conn.execute("SELECT COUNT(*) FROM self_evidence").fetchone()[0]
             changes = []
+            profile_change: dict[str, dict] = {}
             cycle_id: int | None = None
             if apply_mutations:
                 proposals = list(digest["self_updates"])
@@ -1598,12 +1640,14 @@ class LifeHistoryStore:
                 # Only self_updates develop the self: each names its record and its ground.
                 # A generated reflection is an interpretation, never a new
                 # independent observation of its own asserted personality.
+                rested = self._mood_profile()
                 changes = self.developing.consolidate(
                     experience_id, consolidated,
                     text=prepared_text, quality=digest["confidence"], influence=influence_weight,
                     person_ids=participants, sources=sources, replies=replies, shown=shown,
                     sitting=sitting, reach=reach_items, openness=open_mind,
                 )
+                profile_change = self._mood_develops(rested)
                 if cycle is not None:
                     tone = digest.get("tone")
                     resonance = max((item["resonance"] for item in reach_items), default=0.0)
@@ -1611,7 +1655,7 @@ class LifeHistoryStore:
                               if source_type == "self_reflection" else "reading_not_applied"
                               if tone and tone["intensity"] > 0 else "no_tone")
                     cycle.update(openness=open_mind, steps=self.developing.last_steps, changes=changes,
-                                 mood=self._reading_mood(tone, resonance, reason=reason))
+                                 mood=self._reading_mood(tone, resonance, reason=reason), **profile_change)
                 for change in changes:
                     if change["domain"] == "drives":
                         event = self._apply_consolidated_drive_change(experience_id, change, batch_id=batch_id)
@@ -1657,7 +1701,9 @@ class LifeHistoryStore:
                 # Every item the digest proposed and what became of it, for the owner's study log.
                 "steps": list(self.developing.last_steps) if apply_mutations else [],
                 "experience_id": experience_id,
-                "description_due": self.developing.description_due(after_self)}
+                "description_due": self.developing.description_due(after_self),
+                # Where its mood rests, how far it swings and how fast it returns, when this moved them.
+                **profile_change}
             if cycle is not None:
                 cycle.update(experience_id=experience_id, sitting=sitting or f"experience:{experience_id}",
                              status=development["status"], reason=metadata.get("undigested_reason", ""))
@@ -2017,6 +2063,7 @@ class LifeHistoryStore:
                 llm_client=llm_client,
                 conversation_history=stored["conversation_history"],
                 spikes_already_stored=stored["spikes_already_stored"],
+                use_energy=self.config.research_mode,
             )
             if res.pending:
                 reason = res.pending_reason or PENDING_MODEL_UNREACHABLE
@@ -2493,6 +2540,7 @@ class LifeHistoryStore:
             reach_items, open_mind = (
                 self._reach_of(proposals, shown=shown, sources=sources, history_people=history_people,
                                state=self.effective_self(), cycle=cycle) if reaching else (None, None))
+            rested = self._mood_profile()
             changes = self.developing.consolidate(
                 exp_id,
                 proposals,
@@ -2508,6 +2556,7 @@ class LifeHistoryStore:
                 allow_question_refinement=True,
                 reach=reach_items, openness=open_mind,
             )
+            profile_change = self._mood_develops(rested)
             steps = list(self.developing.last_steps)
             accepted_evidence = self._conn.execute("SELECT COUNT(*) FROM self_evidence").fetchone()[0] - evidence_before
             if changes or accepted_evidence > 0:
@@ -2549,6 +2598,7 @@ class LifeHistoryStore:
                     "steps": steps,
                     "experience_id": exp_id,
                     "description_due": self.developing.description_due(after_self),
+                    **profile_change,
                 }
                 self._conn.execute(
                     "UPDATE experience_events SET metadata_json = ? WHERE id = ?",
@@ -2582,7 +2632,7 @@ class LifeHistoryStore:
                 cycle.update(experience_id=experience_id, sitting=f"experience:{exp_id}", openness=open_mind,
                              status=development["status"], steps=steps, changes=changes,
                              mood=self._reading_mood(None, max((item["resonance"] for item in reach_items), default=0.0),
-                                                     reason="reflection"))
+                                                     reason="reflection"), **profile_change)
                 cycle_id = self._record_cycle(cycle)
                 development["cycle_id"] = cycle_id
             self._conn.commit()

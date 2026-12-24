@@ -79,7 +79,7 @@ def meek() -> Personality:
 
 def declined_task():
     return frozen(components=(RequestComponent("task", "add the two numbers", effort=1),),
-                  state=DecisionState(energy=0))
+                  state=DecisionState(valence=0))
 
 
 def undertaken_task(**fields):
@@ -951,7 +951,7 @@ def test_declined_work_done_is_never_shielded_by_a_receipt():
                              requested_arguments=(("path", "notes.txt"), ("content", "hello")))
     delete = RequestComponent("c2", "delete the note", user_value=0.0, effort=1.0, character_cost=1.0,
                               requested_tool="fs.delete_path", requested_arguments=(("path", "notes.txt"),))
-    decision = frozen(components=(write, delete), state=DecisionState(energy=0.25))
+    decision = frozen(components=(write, delete), state=DecisionState(valence=0.25))
     if decision.grants != ("c1",):
         pytest.skip("this personality did not split the two components")
     trace = ToolTrace(executed_results=[written(decision, output="hello")])
@@ -1366,7 +1366,7 @@ def test_an_omission_must_name_the_declined_component_it_is_about():
                              requested_arguments=(("path", "notes.txt"), ("content", "hello")))
     delete = RequestComponent("c2", "delete the note", user_value=0.0, effort=1.0, character_cost=1.0,
                               requested_tool="fs.delete_path", requested_arguments=(("path", "notes.txt"),))
-    split = frozen(components=(write, delete), state=DecisionState(energy=0.25))
+    split = frozen(components=(write, delete), state=DecisionState(valence=0.25))
     if split.grants != ("c1",):
         pytest.skip("this personality did not split the two components")
     for reason, component in (("c2 is not shown as declined", "c2"), ("c1 is not shown as declined", "")):

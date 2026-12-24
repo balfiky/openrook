@@ -1,4 +1,22 @@
 // Shared by the owner-only Study and Changes pages.
+
+// How things stand with a person. From willingness-1.14 on, hurt has a slow part and a pace it fades at.
+export const STANDING = {
+  injury: "injury", h_tail: "injury, slow part", grievance: "grievance", r_tail: "grievance, slow part",
+  pace: "pace of fading", trust: "trust", closeness: "closeness", resentment: "resentment",
+};
+
+// Where a mood rests, how far it swings, and how long half of the way back takes.
+function moodProfile(profile) {
+  return "rests at " + profile.home.toFixed(3) + ", swing \u00d7" + profile.gain.toFixed(3)
+    + ", halfway back in " + profile.half_life_hours.toFixed(2) + " h";
+}
+
+export function moodProfileChange(change) {
+  return "This changed how its mood works. Before: " + moodProfile(change.before)
+    + ". After: " + moodProfile(change.after) + ".";
+}
+
 export function learningCycle(cycle, el) {
   const box = el("div", "life-list");
   const label = (value) => String(value || "").replaceAll("_", " ");
@@ -33,6 +51,7 @@ export function learningCycle(cycle, el) {
     }
     box.append(row);
   }
+  if (cycle.mood_profile) box.append(el("p", "study-text", moodProfileChange(cycle.mood_profile)));
   const detail = el("details");
   detail.append(el("summary", "", "Before and after, and history shown"),
     el("pre", "output study-raw", JSON.stringify({
@@ -45,16 +64,17 @@ export function learningCycle(cycle, el) {
 export function lookBack(result, el) {
   const box = el("div", "life-list");
   const readable = (value) => String(value).replaceAll("_", " ");
-  const decimal = (value) => Number(value).toFixed(3);
+  const decimal = (value) => typeof value === "number" ? value.toFixed(3) : "—";
   box.append(el("p", "muted", [result.person, readable(result.status), result.reason && readable(result.reason)]
     .filter(Boolean).join(" · ")));
   const relationships = el("table", "study-table");
   const heading = el("tr");
   heading.append(el("th", "", "Relationship"), el("th", "", "Before"), el("th", "", "After"));
   relationships.append(heading);
-  for (const key of ["injury", "grievance", "trust", "closeness", "resentment"]) {
+  for (const [key, name] of Object.entries(STANDING)) {
+    if (!(key in result.after)) continue;
     const row = el("tr");
-    row.append(el("th", "", key), el("td", "", decimal(result.before[key])), el("td", "", decimal(result.after[key])));
+    row.append(el("th", "", name), el("td", "", decimal(result.before[key])), el("td", "", decimal(result.after[key])));
     relationships.append(row);
   }
   box.append(relationships);

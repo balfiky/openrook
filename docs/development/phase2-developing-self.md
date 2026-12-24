@@ -159,6 +159,9 @@ owned pursuits and unfinished granted plans supply commitments. A grant advancin
 that same commitment is not charged for displacing it. Supported request references
 now supply character benefits/dislike costs, while unsupported benefits remain zero.
 The empty allocation remains available. Resource-backed rest can select silence.
+(What this document says of energy and rest holds for research mode and for decisions of
+earlier policies. Since `willingness-1.14` ordinary mode has neither, see
+[Round M](round-m-mood.md).)
 
 The frozen decision retains proposals, selected intention, topic/evidence references,
 alternative utilities and contributions. Conversational self intentions cannot grant

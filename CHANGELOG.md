@@ -4,6 +4,96 @@ All notable changes to OpenRook are documented here.
 
 ## Unreleased — OpenRook and experience-grounded autonomy
 
+### Round M — Mood, forgiveness and effort (`willingness-1.14`)
+
+How a character's feelings move with time, in ordinary mode. The formulas, the reasons and every
+measured table are in `docs/development/round-m-mood.md`. Research mode stays on `willingness-1.6`
+with its energy, its `rest`, its prompts, views and records. Decisions of earlier policies replay
+unchanged (`tests/fixtures/decisions_willingness_1_4.json` through `_1_14.json`).
+
+Hurt that fades along the logarithm of time (McCullough et al., 2010):
+
+- Keep a fast and a slow pool of each injury and grievance, which both fade exponentially
+  (`core/willingness.py::decay_injury_pools`), so the same time takes off the same amount however
+  often the state is looked at. Half is still gone after about as long as before; a week later more
+  is left.
+- Let hurt fade faster with a person who means more to the character (`relationship_pace`: closeness
+  and its attachment drive, never below half its own pace). The pace is set where a decision or a
+  look-back writes the relationship and stands until the next one.
+- Keep the pools and the pace in version 4 of the relationship state. A state stored before is
+  loaded in its own version, fades by the law of that version, and is split into pools only at its
+  first write, so a grudge that was already let go of does not come back.
+- Let a second insult add to a grievance by the injury still left when it comes, and not by the one last
+  stored, so that it weighs the same whether or not anything looked at the state in between. Earlier
+  versions of the state keep their law.
+
+A mood of its own (the DynAffect account: Kuppens, Oravecz and Tuerlinckx, 2010):
+
+- Give each character its own resting mood, swing and pace of return, from its calm, warmth,
+  attachment drive and forgiveness as they stand now (`core/mood_profile.py`). Nothing is stored and
+  the owner has no setting for it. A setting a character does not hold is neutral, and an authored
+  zero is a zero. Until now everyone rested at 0.50 and was halfway back in thirty minutes. The
+  shipped presets rest at 0.38 to 0.60 and are halfway back in 1.3 to 17.3 hours.
+- Set the profile before any time passes for the mood, on every path: a turn, a wake, an offer of the
+  owner's, a reading, a restored conversation, and the time the app was switched off. A new character
+  starts where its mood rests. When it develops, the time before the change passes by the mood it had.
+- Let that time pass before a document, letter or skill the owner offers is decided on. Until now it was
+  decided on in the mood of the last thing that had happened, however long ago that was.
+- Move the mood and the bonding by what a message changes in the hurt, and not by what time had already
+  taken off it. Until now a greeting days after an insult lifted the mood above where it rests.
+- Scale what it lives through by its swing: a hurt, a tool's result, a step of its own in a chat, a
+  look back (which records the mood as it leaves it) and the tone of what it reads. The tone of a
+  message is exempt, because its weight already counts how calm the character is.
+- Read emotion labels against where the mood rests, so every character is neutral at rest. Give the
+  writer the resting value as data (`valence_at_rest`). Show the mood on both cards in Settings >
+  Character.
+- Add a fifth preset, "Sensitive realist" (`melancholic`), and a glossary line for the value `depth`.
+
+No reserve of energy:
+
+- Price effort by the mood: at the highest valence an effort costs what it did with all of the energy,
+  and more the lower the mood is (`core/willingness.py::effort_price`, `mood_effort_factor`). Work asked
+  for, plans, steps and subjects of its own and everything undertaken at once are priced this way, and
+  nothing is ruled out, cut short or put off for want of energy.
+- Take nothing from energy and restore nothing outside research mode (`EmotionalEngine.uses_energy`):
+  no drain by messages, events, tools, digestion or activity of its own, no "exhausted" or "irritable"
+  label for a low number, and no part of it in affect or in how it works with tools. Affect reads
+  valence against where the mood rests. Energy or a rest saved by an earlier version still loads and
+  changes nothing.
+- Drop `rest` from a turn and from a wake. Closing a thread stands on the mood (`state:mood`) or on a
+  pursuit of its own; at rest the mood does not press for it, and a thread that has run its course
+  still leaves room for a subject of its own.
+- Let each message of its own that a person has not answered cost its pride something when it considers
+  writing again (`UNANSWERED_PRICE`), once: at the wake that chooses to write, or in the message itself
+  when that is word of a plan.
+
+What the owner sees:
+
+- Name energy nowhere outside research mode: not in the prompts of the reader, the writer, the reviewer,
+  the private thought, the proposals of its own steps or the digests, not in `self.snapshot_state`, and
+  not in `/debug`, the `/v1` and owner routes, the debug views, Observability or Telegram's commands
+  (`EmotionalEngine.mood`). They show valence with where it rests, and judge it from there.
+- Remove the Rest button from Settings > Testing, and `/rest`, `/admin/rest`, `/v1/sessions/rest` and
+  `/v1/owner/sessions/rest` with it: they answer 404. `OpenRookClient.rest_session()`
+  (`interface/client.py`), which called one of them, is gone too. A research run still answers 409 to
+  `/rest`, `/sessions/rest` and `/v1/sessions/rest`.
+- Record in the study log what a turn, a wake, a message of its own or an offer did to the mood (`mood`:
+  valence before and after, and the profile), how things stood with the person (`relationship_state`:
+  injury and grievance with their slow pools, the pace, trust, closeness, resentment and scrutiny; the
+  same details for each person a wake weighed), and the mood profile before and after a development
+  that moved a setting it follows from. The Study page shows them.
+
+Simulations:
+
+- Add `openrook_tools/mood_sim.py`: how the presets' moods rest, swing and return (`--mood`), how a hurt
+  fades (`--forgiveness`), and the difference between passing time every minute and once.
+- Name the policy (`--policy`) in the simulations of its days, plans, own steps, talk and requests, with
+  rows for a low mood where a character used to be tired and with the fifth preset. `life_sim.py --day`
+  prints ten days of wakes, alone and with a friend who never answers. `--policy willingness-1.13` prints
+  the earlier tables unchanged. The table of moods in `learning_sim.py` counts the swing.
+- Bring the tables of its days, plans, own steps, offered study and looks back in `docs/development/` up to
+  this policy.
+
 ### Round H4 — Talk that fits (`willingness-1.13`)
 
 - Price a subject of its own by whether it fits the turn: `core/self_intent.py::subject_parts`

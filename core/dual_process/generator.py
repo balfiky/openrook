@@ -23,6 +23,7 @@ from core.character_vector import (
     is_undigested_experience,
 )
 from core.memory.prompt_limits import MEMORY_PROMPT_LIMIT, RELATIONSHIP_DETAIL_LIMIT
+from core.mood_profile import mood_profile_from_self
 from core.policy_versions import PolicyFeature, has_policy_feature
 from core.types import LongTermEntry, PipelineContext, RelationshipContext, SemanticMemoryEntry
 from core.willingness import INTENTION_OPENNESS_KINDS, proposal_dict
@@ -495,6 +496,11 @@ def build_system_prompt(ctx: PipelineContext) -> str:
         continuous_state.pop("acquaintance", None)
         if research:
             continuous_state.pop("unfinished_plan_load", None)
+        else:
+            continuous_state.pop("energy", None)   # there is none (willingness-1.14)
+        resting = _resting_valence(ctx)
+        if resting is not None:
+            continuous_state["valence_at_rest"] = resting
         concealed_subjects = (
             {} if research else _concealed_subjects_by_component(d, withheld_records)
         )
@@ -706,12 +712,23 @@ def _get_person_name(ctx: PipelineContext) -> str:
     return "unknown"
 
 
+def _resting_valence(ctx: PipelineContext) -> float | None:
+    """Where this character's mood is at home, given as data beside where it is now; research has none."""
+    if ctx.research_mode or not ctx.developing_self:
+        return None
+    return mood_profile_from_self(ctx.developing_self).home
+
+
 def _build_modulator_section(ctx: PipelineContext) -> str:
     if not ctx.modulator_snapshot:
         return ""
+    resting = _resting_valence(ctx)
     lines = ["## Current Emotional State"]
     for mod, val in ctx.modulator_snapshot.items():
-        lines.append(f"- {mod}: {val:.2f}")
+        if mod == "energy" and not ctx.research_mode:
+            continue   # only a research character has any
+        lines.append(f"- {mod}: {val:.2f}" + (
+            f" (rests at {resting:.2f})" if mod == "valence" and resting is not None else ""))
     lines.append("")
     return "\n".join(lines)
 

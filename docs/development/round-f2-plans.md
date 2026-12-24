@@ -2,8 +2,12 @@
 
 Round F2 (item F.3 of [goal-followup-plan.md](goal-followup-plan.md)) adds multi-step plans that
 the character can take on for a person or start for its own interests, keep on its own agenda
-across turns and wakes, carry out under explicit permission gates, put off when depleted or busy,
-or stop partway when another side outweighs the weight of its promise.
+across turns and wakes, carry out under explicit permission gates, put off when something else
+matters more, or stop partway when another side outweighs the weight of its promise.
+
+Since `willingness-1.14` ([Round M](round-m-mood.md)) there is no reserve of energy a plan has to fit into:
+its effort is priced by the mood. The text and the tables below describe that policy. Earlier
+decisions replay with the energy they had.
 
 Research mode is untouched: it stays on `RESEARCH_POLICY_VERSION` (`willingness-1.6`), never reads
 or creates `plan_offer`, never offers plan intentions on chat turns or wakes, and keeps identical
@@ -44,8 +48,8 @@ research pinned to `willingness-1.6` so stored decisions replay under the policy
   intention openness draw slots introduced in `willingness-1.9`.
 - **Taking on a plan (`accept_plan`):** Priced jointly with the plan's task components. Selecting
   `accept_plan` grants all `plan_steps` (and prices commitment overhead `plan_length`, `plan_effort`,
-  and `unfinished_plans`, offset by `plan_follow_through`, while checking single-turn energy only
-  against the `plan_turn_carry` immediate steps). Allocations without `accept_plan` forbid granting
+  and `unfinished_plans`, offset by `plan_follow_through`; before `willingness-1.14` the
+  `plan_turn_carry` immediate steps also had to fit into the energy left). Allocations without `accept_plan` forbid granting
   only trailing deferred steps (`plan_steps[max(1, plan_turn_carry):]`), so across every
   `plan_basis` the leading steps this turn can carry remain grantable as ordinary components without
   taking the plan on, preserving all three outcomes (*take on*, *decline*, *do only what this turn
@@ -64,7 +68,7 @@ research pinned to `willingness-1.6` so stored decisions replay under the policy
     - Impatient, low-loyalty character (`loyalty=0.15, honesty=0.40, patience=0.20, continuity=0.25,
       competence=0.30` -> `duty=0.2625, persistence=0.245`) for a stranger (`bond=0.10`): **0.217**
       utility units to drop (`0.130` at 0% done, `0.304` at 100%).
-- **Stopping partway (`drop_plan`):** Effort `0.0` (always feasible, even when depleted). Pays
+- **Stopping partway (`drop_plan`):** Effort `0.0` (always feasible, whatever the mood). Pays
   `-promise_price` against relief terms (`resentment_relief = 0.75 * resentment`, `absence_relief`, `stalled_relief`,
   `risk_relief`, `load_relief`, and `waning_interest` for self plans). No rule lists reasons; a
   real reason is simply a state where the other side outweighs the promise.
@@ -114,7 +118,7 @@ study records the learning cycle and closes the plan. Contact is a separate wake
   `outermost_json_object` and `response_facts` truncation checks, `own_tool_permission`,
   `tool_action_costs`, `ACTION_SATED`, and `_develop_from_own_results` / `_develop_from_pursuit`.
 - At wakes, `propose_own_plan` runs only when `should_propose_own_plan` shows a multi-step plan is
-  reachable under the character's personality (`plan_drive`, `patience`), interest strength, energy,
+  reachable under the character's personality (`plan_drive`, `patience`), interest strength, mood,
   and `unfinished_plan_load` against competing wake options. In chat, `propose_conversation_action`
   accepts an optional `"plan"` beside `"action"` in the same single call.
 - Both `PLAN_PROPOSAL_SYS_PROMPT` and `ACTION_PROPOSAL_SYS_PROMPT` list and describe structured JSON
@@ -133,11 +137,12 @@ study records the learning cycle and closes the plan. Contact is a separate wake
 
 ## 6. Offline simulation (`openrook_tools/plan_sim.py`)
 
-Run with `python3 -m openrook_tools.plan_sim --trials 500 --seed 20261204` using the real
+Run with `python3 -m openrook_tools.plan_sim` (400 trials for each cell, seed 20261204), using the real
 `wake_options`, `decide_wake`, `own_plan_motives`, `should_propose_own_plan`, and
 `build_own_plan_proposal` (no model), with live wake state (`reflect=True`, `person_matters`
-grievance entries, `taken_up` satiation, energy drain and rest/idle recovery, `life_actions_per_wake = 3`,
-and `settle()` decay of injury and resentment between 15-minute wakes):
+grievance entries, `taken_up` satiation, `life_actions_per_wake = 3`, and `settle()` decay of injury
+and resentment between 15-minute wakes). A low mood is 0.25 below where the character's mood rests.
+`--policy willingness-1.13` prints the tables with energy:
 
 ### Five-step plan taken on for a person (share finished / put off / dropped)
 
@@ -145,38 +150,47 @@ and `settle()` decay of injury and resentment between 15-minute wakes):
 | --- | --- | ---: | ---: | ---: |
 | steady | on good terms | 100.0% | 0.0% | 0.0% |
 | steady | silent for a week | 100.0% | 0.0% | 0.0% |
-| steady | mistreated after step 2 | 73.8% | 0.0% | 26.2% |
-| steady | depleted | 0.0% | 100.0% | 0.0% |
+| steady | mistreated after step 2 | 84.8% | 0.0% | 15.2% |
+| steady | low mood | 100.0% | 0.0% | 0.0% |
 | operator | on good terms | 100.0% | 0.0% | 0.0% |
-| operator | silent for a week | 100.0% | 0.0% | 0.0% |
-| operator | mistreated after step 2 | 0.0% | 0.0% | 100.0% |
-| operator | depleted | 0.0% | 100.0% | 0.0% |
+| operator | silent for a week | 99.8% | 0.0% | 0.2% |
+| operator | mistreated after step 2 | 0.8% | 0.0% | 99.2% |
+| operator | low mood | 100.0% | 0.0% | 0.0% |
 | researcher | on good terms | 100.0% | 0.0% | 0.0% |
 | researcher | silent for a week | 100.0% | 0.0% | 0.0% |
-| researcher | mistreated after step 2 | 100.0% | 0.0% | 0.0% |
-| researcher | depleted | 0.0% | 100.0% | 0.0% |
+| researcher | mistreated after step 2 | 99.8% | 0.0% | 0.2% |
+| researcher | low mood | 100.0% | 0.0% | 0.0% |
 | mentor | on good terms | 100.0% | 0.0% | 0.0% |
 | mentor | silent for a week | 100.0% | 0.0% | 0.0% |
-| mentor | mistreated after step 2 | 99.6% | 0.0% | 0.4% |
-| mentor | depleted | 0.0% | 100.0% | 0.0% |
+| mentor | mistreated after step 2 | 100.0% | 0.0% | 0.0% |
+| mentor | low mood | 100.0% | 0.0% | 0.0% |
+| melancholic | on good terms | 100.0% | 0.0% | 0.0% |
+| melancholic | silent for a week | 98.0% | 0.0% | 2.0% |
+| melancholic | mistreated after step 2 | 12.8% | 0.0% | 87.2% |
+| melancholic | low mood | 100.0% | 0.0% | 0.0% |
 
 ### Giving itself a multi-step plan across interest strengths (share started)
 
 | Preset | w=0.20 | w=0.40 | w=0.60 | w=0.80 | w=0.95 |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| steady | 0.0% | 0.0% | 4.6% | 38.0% | 68.6% |
-| operator | 0.0% | 0.0% | 0.0% | 0.0% | 9.0% |
-| researcher | 0.0% | 11.2% | 86.6% | 100.0% | 100.0% |
-| mentor | 0.0% | 1.6% | 27.4% | 75.0% | 93.6% |
+| steady | 0.0% | 0.0% | 4.5% | 38.2% | 70.5% |
+| steady, low mood | 0.0% | 0.0% | 5.5% | 39.2% | 76.8% |
+| operator | 0.0% | 0.0% | 0.0% | 0.0% | 11.0% |
+| operator, low mood | 0.0% | 0.0% | 0.0% | 0.2% | 12.8% |
+| researcher | 0.0% | 11.0% | 87.2% | 100.0% | 100.0% |
+| researcher, low mood | 0.0% | 8.2% | 89.8% | 100.0% | 100.0% |
+| mentor | 0.0% | 1.2% | 28.2% | 77.0% | 94.5% |
+| mentor, low mood | 0.0% | 0.0% | 29.0% | 77.8% | 95.2% |
+| melancholic | 0.0% | 0.0% | 0.0% | 11.5% | 44.0% |
+| melancholic, low mood | 0.0% | 0.0% | 0.0% | 13.8% | 48.8% |
 
-**What the tables show:**
-All four presets finish 100% of accepted five-step plans on good terms and after a week of silence
-(with 3 actions per wake and satiation on competing `contact`), while putting them off 100% of the
-time when starting depleted (`energy=0.10`, resting rather than breaking their promise within 8
-wakes). After mistreatment at step 2 (`injury=0.7, grievance=0.5` decaying via `settle()` across
-wakes), proud low-loyalty `operator` drops 100% of the time, balanced `steady` drops 26.2% and
-finishes 73.8%, forgiving `mentor` drops 0.4%, and calm patient `researcher` never drops (100%
-finished across all three non-depleted states). For plans of its own, initiation scales smoothly with
-interest strength and authored curiosity/persistence (`researcher` leads from moderate interests,
-`mentor` and `steady` engage on stronger interests, and low-curiosity impatient `operator` starts a
-plan only 9.0% of the time at `w=0.95`).
+**What the tables show:** Every preset finishes its plans on good terms and in a low mood, and nothing is put
+off (3 actions per wake, satiation on competing `contact`). After a week of silence the two presets
+whose mood rests low drop a few. After mistreatment at step 2 (`injury=0.7, grievance=0.5` decaying
+via `settle()` across wakes) the proud, impatient `operator` drops nearly all of them and `melancholic`
+most, balanced `steady` finishes 84.8%, and the forgiving `mentor` and the patient `researcher` drop almost
+none. For plans of its own, starting grows smoothly with interest strength and authored
+curiosity and persistence: `researcher` leads from moderate interests, `mentor` and `steady` engage on
+stronger ones, `melancholic` on the strongest, and low-curiosity, impatient `operator` starts one
+in 11.0% of the cases at `w=0.95`. How a low mood changes this is in
+[Round M](round-m-mood.md#plans).

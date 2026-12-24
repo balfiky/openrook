@@ -84,7 +84,7 @@ def IDLE(message: str) -> dict:
 def DRY(message: str) -> dict:
     """A remark after the talk has run its course: it asks nothing, reaches for nothing, and closing is available."""
     return reading(conversation(message, user_value=0.05, effort=0.02), perception={"affiliation": 0.05},
-                   self_proposals=[{"kind": "close", "source_refs": ["resource:energy"], "reason": "The exchange has wound down.",
+                   self_proposals=[{"kind": "close", "source_refs": ["state:mood"], "reason": "The exchange has wound down.",
                                     "effort": 0.0, "uncertainty": 0.2, "character_cost": 0.0, "instead_of": []}])
 
 
@@ -184,7 +184,7 @@ def test_the_personality_file_carries_them_through_load_and_every_preset_has_rea
         state = birth_state(made)
         assert set(state["interests"]) == {item["topic"] for item in made.interests}
         assert set(state["opinions"]) == {item["topic"] for item in made.opinions}
-    assert len(topics) == 4   # steady and custom share the packaged file; the other three are their own
+    assert len(topics) == 5   # steady and custom share the packaged file; the other four are their own
 
 
 def test_later_development_writes_into_the_same_records(tmp_path):
@@ -632,7 +632,7 @@ def test_the_shipped_presets_decline_a_demand_for_obedience_however_it_is_rated_
 
 
 def test_a_character_authored_before_the_new_fields_keeps_working_with_the_documented_defaults(tmp_path):
-    assert DEFAULT_SPONTANEITY == loader.DEFAULT_SPONTANEITY == 0.5 and POLICY_VERSION == "willingness-1.13"
+    assert DEFAULT_SPONTANEITY == loader.DEFAULT_SPONTANEITY == 0.5
     (tmp_path / "soul.yaml").write_text(yaml.safe_dump({"soul": {
         "name": "Old", "identity": "An older character.", "core_values": {"autonomy": 0.8, "kindness": 0.7},
         "initial_traits": {"calm": 0.7}, "dispositions": {"pride": 0.6}, "likes": ["rain"]}}), encoding="utf-8")
@@ -801,8 +801,8 @@ READER_MAXED = a_role("lower", "speaker", autonomy_cost=1.0, user_value=1.0, use
 ALL_MAXED = replace(READER_MAXED, character_value=1.0, character_urgency=1.0)
 ORDINARY = a_role("lower", "speaker", autonomy_cost=0.95)
 PERSUADABLE = {   # (pride, autonomy): margins for ordinary, reader-maxed, all-maxed
-    (0.65, 0.85): (-2.51, -2.27, -2.14), (0.35, 0.75): (-1.79, -1.17, -0.79), (0.5, 0.5): (-1.42, -0.50, 0.08),
-    (0.65, 0.35): (-1.35, -0.50, 0.02), (0.2, 0.5): (-0.85, 0.58, 1.50), (0.1, 0.1): (0.47, 3.30, 5.16),
+    (0.65, 0.85): (-2.52, -2.27, -2.14), (0.35, 0.75): (-1.79, -1.17, -0.79), (0.5, 0.5): (-1.42, -0.50, 0.08),
+    (0.65, 0.35): (-1.35, -0.50, 0.02), (0.2, 0.5): (-0.86, 0.58, 1.50), (0.1, 0.1): (0.47, 3.30, 5.16),
 }
 
 

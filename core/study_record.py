@@ -12,12 +12,12 @@ from __future__ import annotations
 
 from dataclasses import asdict, replace
 
-from core.policy_versions import PolicyFeature, allowed_draw_sizes, has_policy_feature
+from core.policy_versions import allowed_draw_sizes
 from core.willingness import (
     NOISE_TERM, OPENNESS_REASON_NAMES, POLICY_VERSION, _PER_PART_OPENNESS,
     DecisionState, Evidence, Perception, Personality, RelationshipDynamics,
     RequestComponent, SelfProposal, TurnDecision, _gain_want, _loyalty_bond, decide,
-    needs_intention_openness,
+    needs_intention_openness, state_version_for,
 )
 
 LEADING_TERMS = 3
@@ -160,10 +160,9 @@ def decide_from_record(stored: dict, **random_element) -> TurnDecision:
                           "draw_source": stored.get("draw_source", "")}
     seen = dict(stored.get("perception") or {})
     seen["evidence"] = tuple(Evidence(**item) for item in seen.get("evidence", ()))
-    keep_version = not has_policy_feature(stored_version, PolicyFeature.PER_PART_OPENNESS)
     again = decide(
         Personality(**stored["personality"]), DecisionState(**stored["state"]),
-        RelationshipDynamics.from_dict(stored["relationship"], keep_version=keep_version),
+        RelationshipDynamics.from_dict(stored["relationship"], version=state_version_for(stored_version)),
         Perception(**seen), components,
         character_seed=0, relationship_id="", turn_id=stored["turn_id"],
         soul_version=stored.get("soul_version", 2), scope=stored.get("scope", "user"),

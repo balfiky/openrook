@@ -15,6 +15,7 @@ import pytest
 from tests._fakes import MockLLMBackend
 from pipeline import CognitivePipeline
 from core.willingness import Evidence, Perception
+from runtime.config import RuntimeConfig
 
 
 # ---------------------------------------------------------------------------
@@ -133,12 +134,13 @@ class TestTrustAsymmetry:
 
 
 # ---------------------------------------------------------------------------
-# 4. Energy drain
+# 4. A heavy conversation
 # ---------------------------------------------------------------------------
 
-class TestEnergyDrain:
-    def test_energy_drains_under_load(self):
-        pipe = _pipe()
+class TestUnderLoad:
+    @pytest.mark.parametrize("research", [False, True])
+    def test_only_research_mode_has_an_energy_that_drains(self, research):
+        pipe = CognitivePipeline(llm_backend=MockLLMBackend(), runtime_config=RuntimeConfig(research_mode=research))
         emotional_messages = [
             "I'm so angry right now!",
             "This is incredible, amazing work!",
@@ -159,11 +161,17 @@ class TestEnergyDrain:
         for msg in emotional_messages:
             pipe.process(msg, user_id="alice")
 
-        energy = _snap(pipe)["energy"]
-        assert 0 < energy < 1
+        energy = pipe.engine.state.energy
         result = pipe.process("Calculate 2+2", "alice")
-        assert result.debug.turn_decision.state.energy <= energy + 0.001
-        assert result.debug.energy_after < energy
+        if research:
+            assert 0 < energy < 1
+            assert result.debug.turn_decision.state.energy <= energy + 0.001
+            assert result.debug.energy_after < energy
+        else:
+            # Since willingness-1.14 nothing is used up, and the sixteenth thing asked costs what the first did.
+            assert energy == 1.0 and result.debug.energy_after is None
+            assert "energy" not in result.debug.turn_decision.to_dict()["state"]
+            assert result.debug.turn_decision.grants
 
 
 # ---------------------------------------------------------------------------

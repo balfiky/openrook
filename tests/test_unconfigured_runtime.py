@@ -81,13 +81,13 @@ async def test_inspection_never_constructs_backend(unconfigured_client, path):
     factory.assert_not_called()
 
 
-@pytest.mark.parametrize("path", ["/rest", "/v1/sessions/rest", "/session/end", "/v1/sessions/end"])
+@pytest.mark.parametrize("path", ["/session/end", "/v1/sessions/end"])
 @pytest.mark.asyncio
 async def test_idle_session_actions_need_no_backend(unconfigured_client, path):
     client, factory = unconfigured_client
     result = await client.post(
         path,
-        json={"platform": "web", "user_id": "admin", "chat_id": "admin", "hours": 1},
+        json={"platform": "web", "user_id": "admin", "chat_id": "admin"},
         headers=owner_headers(),
     )
     assert result.status_code == 200, result.text

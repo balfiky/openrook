@@ -521,11 +521,10 @@ class TestPipelineToolMemoryIntegration:
         assert resp.debug.turn_decision.relationship.h > 0
         assert resp.debug.turn_decision.relationship.r > 0
         assert resp.response.startswith("I am exhausted and we are wasting time.")
-        before = resp.debug.modulator_snapshot["energy"]
         task = pipe.process("find me top AI books released after March 2026", user_id="u1")
         granted = any(c.granted and c.component.kind == "task" for c in task.debug.turn_decision.components)
         assert granted or not task.debug.tool_trace.executed_results
-        assert task.debug.modulator_snapshot["energy"] <= before
+        assert "energy" not in task.debug.modulator_snapshot
         assert not any(item.description == "Bounded hostility residue" for item in pipe.engine.active_unresolved())
 
     def test_failed_tool_writes_long_term(self):

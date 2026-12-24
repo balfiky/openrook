@@ -479,7 +479,8 @@ class TestCommands:
                     status_msg = client.sent_messages[-1]["text"]
                     assert "arousal" in status_msg
                     assert "valence" in status_msg
-                    assert "energy" in status_msg
+                    assert "(rests at 0.50)" in status_msg
+                    assert "energy" not in status_msg.lower()
                 finally:
                     await manager.shutdown()
 

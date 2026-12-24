@@ -113,7 +113,7 @@ memory and are specific to the backend configuration; a restart or configuration
 change may return the status to “Not tested.” Opening Settings may list models
 but does not generate a reply.
 
-Tools, profile/memory inspection, rest, and idle session actions work before
+Tools, profile/memory inspection, and idle session actions work before
 model selection. Session backends and native tool clients are constructed only
 when generation is requested; opening these views does not require a model.
 Expected generation failures return HTTP 503 with `detail`, `llm_error`
@@ -144,7 +144,7 @@ conversation and the debug record says the reading was unavailable.
 
 The chat bar has no session buttons. An idle conversation is digested into
 memory automatically before its session is evicted, and a chat user's reply
-carries nothing internal (no debug record, no mood). **End session**, **Rest**,
+carries nothing internal (no debug record, no mood). **End session**,
 **Reset session** and **Memory wipe** are in **Settings > Testing** (owner area).
 End session consolidates the conversation and clears short-term context; stored
 memories and preferences remain. Reload restores the current, unended
@@ -162,10 +162,11 @@ keeps technical identifiers as small secondary text for debugging.
 Restored messages contain text only; explanation cards are available for
 replies received on the current page.
 
-Mood and energy are shown only in **Settings > Testing** (the owner area).
-**Rest (1hr)** there applies simulated recovery to modeled energy and mood; it does
-not wait an hour. Rest, End session, Reset session (typed `RESET <session_key>`) and
-Memory wipe (typed `DELETE <platform>:<user_id>`) need the owner token.
+The mood is shown to the owner only (**Settings**, **Study**, Observability and Telegram's
+`/state`), with where it rests for this character. Time passes for it by itself and there is
+no rest button.
+End session, Reset session (typed `RESET <session_key>`) and Memory wipe
+(typed `DELETE <platform>:<user_id>`) need the owner token.
 
 For terminal chat use `openrook`; `/help` is immediate and does not call a model.
 Terminal setup lists this command alongside the browser launch commands.
@@ -425,7 +426,7 @@ Important fields:
 | Field | Production guidance |
 |-------|---------------------|
 | `owner_token` | Required bearer token for the owner area: Study, Settings, `/admin/*`, `/debug`, `/config`, `/session/end`, `/v1/sessions/end`, the standalone debug port (`debug_host:debug_port`), the evaluation, backup, skills, life and research routes, the internal `/v1` routes and `include_debug`. Generated automatically at setup (shown once) or on first start for an already-set-up install without one (logged as file path only, never the token value). Can be rotated (`POST /admin/owner-token/rotate`) or replaced with a typed value, never cleared. Never falls back to `api_key`, and the owner token is not accepted for chat when `api_key` is set. Owner pages keep it in `sessionStorage` (`openrook_owner_token`) without falling back to the chat token. |
-| `life_enabled` | Whether the character has a life of its own between conversations (default on): it wakes now and then and decides for itself whether to do nothing, rest, reflect, pursue something with its own tools, or write to a person first. It never wakes while someone is talking to it, while it is being archived or replaced, or without a model. |
+| `life_enabled` | Whether the character has a life of its own between conversations (default on): it wakes now and then and decides for itself whether to do nothing, reflect, pursue something with its own tools, or write to a person first. It never wakes while someone is talking to it, while it is being archived or replaced, or without a model. |
 | `life_wake_interval_seconds` | How often it may wake (default 900). |
 | `life_calls_per_hour` | A hard cap on the model calls its own life makes per hour (default 30); chat turns have their own budgets. |
 | `life_actions_per_wake` | The most tool actions one wake may take (default 3). Its own tool use stays within the tool permission level the owner set. |

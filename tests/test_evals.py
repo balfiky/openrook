@@ -415,7 +415,7 @@ class TestIntegrationScenarios:
         assert result.passed, _failures(result)
         assert len(result.turn_results) == 3
 
-    def test_energy_drain(self):
+    def test_sustained_conversation_uses_nothing_up(self):
         scenario = emotional_core_scenarios()[3]
         result = run_scenario(scenario)
         assert result.passed, _failures(result)
@@ -482,7 +482,7 @@ class TestIntegrationScenarios:
         result = run_scenario(scenario)
         assert result.passed, _failures(result)
 
-    def test_proactive_suppressed_low_energy(self):
+    def test_proactive_suppressed_for_someone_distant_in_the_lowest_mood(self):
         scenario = proactive_scenarios()[1]
         result = run_scenario(scenario)
         assert result.passed, _failures(result)
@@ -501,7 +501,7 @@ class TestIntegrationScenarios:
 class TestCalibrationScenarios:
     """Integration tests for Phase 10 calibration boundary scenarios."""
 
-    def test_persistence_low_energy(self):
+    def test_persistence_low_resolution(self):
         scenario = calibration_scenarios()[0]
         result = run_scenario(scenario)
         assert result.passed, _failures(result)

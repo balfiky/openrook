@@ -171,6 +171,7 @@ def test_presets_assign_expected_self_preservation_values():
         "operator": 0.65,
         "researcher": 0.55,
         "mentor": 0.4,
+        "melancholic": 0.6,
     }
 
 
@@ -285,7 +286,7 @@ def test_terminal_setup_draft_failure_prints_readable_message_and_uses_steady_pr
     answers = iter([
         "", "", "", "", "", "n", "n", "n",   # data dir, ollama, url, key, model, no check, no telegram, no tools
         "Wren",                              # custom name
-        "6",                                 # Draft from description
+        "7",                                 # Draft from description
         "A quiet archivist who keeps careful track of old ledgers.",
         "n",                                 # accept steady preset defaults without further edits
     ])
@@ -331,7 +332,7 @@ def test_terminal_setup_drafts_shows_and_edits_before_birth(tmp_path, monkeypatc
     answers = iter([
         "", "", "", "", "", "n", "n", "n",   # data dir, ollama, url, key, model, no check, no telegram, no tools
         "",                                  # default name -> lets draft supply Maren
-        "6",                                 # Draft from description
+        "7",                                 # Draft from description
         "A quiet archivist who keeps careful track of old ledgers.",
         "",                                  # accept drafted name Maren
         "y",                                 # edit self_preservation, spontaneity, interests, opinions

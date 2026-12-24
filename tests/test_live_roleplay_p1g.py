@@ -137,11 +137,11 @@ def test_trust_goodwill_persists_without_inventing_reliability(tmp_path):
         restored.close()
 
 
-def test_warm_optional_comparison_controls_fatigue_and_seed_without_erasing_raw_observation():
+def test_warm_optional_comparison_controls_mood_and_seed_without_erasing_raw_observation():
     personality = replace(Personality(), pride=0.95, patience=0.2)
-    request = RequestComponent("favor", "suggest three titles", user_value=0.6, effort=0.18)
+    request = RequestComponent("favor", "suggest three titles", user_value=0.6, effort=0.3)
     records = []
-    for state, turn in [(DecisionState(), "2"), (DecisionState(energy=0.4, trust=0.53, bonding=0.58), "10")]:
+    for state, turn in [(DecisionState(), "2"), (DecisionState(valence=0.1, trust=0.53, bonding=0.58), "10")]:
         decision = decide(personality, state, RelationshipDynamics(), Perception(), (request,),
             character_seed=4, relationship_id="alice", turn_id=turn)
         records.append({"tags": ["optional_favor"], "metrics": {"task_willingness": decision.components[0].willingness},
