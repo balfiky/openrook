@@ -364,6 +364,15 @@ def quoted_in(span: str, text: str) -> bool:
     return _run_in(tokens(span), tokens(text))
 
 
+def copied_from(words: str, text: str) -> bool:
+    """Whether a piece of writing says nothing but a stretch of ``text``, however it is punctuated.
+
+    What :func:`quoted_in` tells, and also where there is no word to compare: a
+    message that is a question mark is copied by the same question mark.
+    """
+    return quoted_in(words, text) or bool(words.strip()) and fold(words) == fold(text)
+
+
 def backs_claim(span: str, text: str) -> bool:
     """Whether ``span`` is a quotation of ``text`` that can carry a claim about it.
 
@@ -400,6 +409,45 @@ def locate(span: str, text: str) -> tuple[int, int] | None:
                for index in range(size)):
             return placed[start][1], placed[start + size - 1][2]
     return None
+
+
+def _meet(one: tuple[str, ...], other: tuple[str, ...]) -> bool:
+    """Whether one run of words holds the other, or ends with the words the other begins with."""
+    return _run_in(one, other) or _run_in(other, one) or any(
+        one[-size:] == other[:size] or other[-size:] == one[:size]
+        for size in range(1, min(len(one), len(other))))
+
+
+_TAKEN = "\ue000"    # stands in a copy of a text for each character that belongs to another part of it
+
+
+def own_words(span: str, others: Iterable[str], text: str = "") -> str | None:
+    """What one part of a message says in words that belong to none of these other parts.
+
+    ``span`` itself when it stands apart from all of them in ``text``. Where it
+    overlaps one, the stretch they share is left out, and nothing (an empty
+    text) may be left. None when it cannot be told: a part stands nowhere in the
+    text, or ``span`` stands apart and still repeats what another part says.
+    Without the text the words alone are compared, and a part that meets another
+    has nothing that is known to be its own.
+    """
+    others = tuple(others)
+    if not all(other.strip() for other in others):
+        return None
+    if not text:
+        return "" if any(_meet(tokens(span), tokens(other)) for other in others) else span
+    place, taken = locate(span, text), [locate(other, text) for other in others]
+    if place is None or None in taken:
+        return None
+    rest = text
+    for start, end in taken:
+        rest = rest[:start] + _TAKEN * (end - start) + rest[end:]
+    apart = locate(span, rest) is not None
+    own = span if apart else " \u2026 ".join(
+        piece.strip() for piece in rest[place[0]:place[1]].split(_TAKEN) if tokens(piece))
+    if any(quoted_in(other, own) for other in others):
+        return None if apart else ""
+    return own
 
 
 def _composed(text: str) -> str:

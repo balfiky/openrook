@@ -148,7 +148,8 @@ none of it is on the path from the message to the decision and its execution.
    - **Work nothing offered can do.** `unavailable` says, for a task that names no capability,
      what the work needs that none of the offered capabilities does. It is a list that is
      empty unless it applies. The component is then not feasible, and the need is kept as a
-     capability gap.
+     capability gap. An ordinary reading also says beside it whether the reply alone can do the
+     work (`reply_suffices`); where it can, nothing is missing, and the entry is removed as a slip.
    - **Reproduction and plan relation.** `reproduce` stands for a task, when it is the
      person's own text from an earlier turn or a part of this message that leaves the asking
      out. A `plan` relation stands when a plan is running, the component's `source_span` is a
@@ -429,7 +430,8 @@ servers, which means every property is required and no other is allowed
   - `reproduce`: the text a task asks to be given back word for word, `{"reproduce"}`.
   - `ends`: the last words of a long `source_span` or of a long text to give back,
     `{"ends_of", "last_words"}`.
-  - `unavailable`: what the work needs that nothing offered does, `{"unavailable"}`.
+  - `unavailable`: what the work needs that nothing offered does, and whether the reply alone can
+    do the work after all, `{"unavailable", "reply_suffices"}` (research: the text alone).
   - `disclosure_links`: one link of an openness fact, `{"link_kind", "link_value"}`.
 - **Long text is never copied whole.** It is given by its first and last words (point 4).
 - **New field names are their own.** The vocabulary guard excuses the reading's field names
@@ -516,6 +518,7 @@ the older paragraphs (value effects, apologies, tone) are as they were, and the 
 | Component `tool` (`name`, `arguments` with `value` and `end`, `generate`) | The component's capability names (feasibility; the capability check of point 4; which granted tasks reach tool selection); the committed operation (`requested_tool`, `requested_arguments`) and its grant; the session's learning executor; the generated-file writer; tool selection for what is left open, and the bound on it |
 | Component `reproduce` | The copy checks of the reply, for a task the decision undertook (`core/dignity.py::requested_copy`) |
 | Component `unavailable` | Feasibility (the component cannot be granted); what the writer and the reviewer are told is missing; the capability gap behind the character's wish for a skill |
+| … `reply_suffices` (ordinary readings) | Whether that entry stands at all (`core/appraisal.py::_unfolded`): `true` removes it, so none of the above follows |
 | Component `plan` (only while a plan is running) | Plan continuation (`continuation_of`) and the plan's status for the writer |
 | Component `evidence_refs` | `_component_terms` (competing interests and commitments); `core/self_intent.py` |
 | `tone.arousal`, `valence`, `intensity` | Contagion; self-observation (`valence`) |

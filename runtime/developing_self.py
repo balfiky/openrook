@@ -11,7 +11,7 @@ import json
 import math
 import sqlite3
 from dataclasses import asdict, is_dataclass
-from typing import Any
+from typing import Any, Iterable
 
 from config.loader import DEFAULT_SELF_PRESERVATION, SoulConfig
 from core.clock import clock as time
@@ -189,6 +189,18 @@ def birth_state(soul: SoulConfig | dict) -> dict:
                    for name, value in payload.get("drives", {}).items()},
         "opinions": opinions, "interests": interests, "preferences": preferences, "attitudes": {}, "style": style,
     }
+
+
+def newest(items: Iterable[str], size: int, born: Iterable[str] = ()) -> list[str]:
+    """The newest ``size`` of a record's items, each once and oldest first.
+
+    What the record was born with (``born``) is never among those dropped, wherever
+    it stands: what came later gives way to it, all but the newest.
+    """
+    items, born = list(dict.fromkeys(items)), frozenset(born)
+    room = max(1, size - sum(item in born for item in items))
+    kept = [item for item in items if item not in born][-room:]
+    return [item for item in items if item in born or item in kept]
 
 
 def project_self(state: dict, person_id: str = "") -> dict:
@@ -466,6 +478,7 @@ class DevelopingSelf:
         self._ensure_changes_table()
         now: float | None = None   # read once, and only when a slow step in ordinary mode needs it
         birth_soul: dict | None = None
+        birth_records: dict | None = None   # the records that soul started, for the reasons they came with
         if reach is not None:
             self._ensure_reach_column()
             self._ensure_habituation_table()
@@ -753,8 +766,14 @@ class DevelopingSelf:
                 gathered = SLOW_COUNTS_AS * max(1.0, abs(size) / SLOW_STEP) if resonance else SLOW_COUNTS_AS
             else:
                 supporting = len({row[3] for row in earlier if row[0] > 0})
+                authored = None
+                if not self.preserve_legacy_drive_priors:
+                    if birth_records is None:
+                        birth_soul = birth_soul or self.birth()["soul"]
+                        birth_records = birth_state(birth_soul)
+                    authored = birth_records[domain].get(key, {}).get("reasons", [])
                 kind, size = self._fast_step(state, domain, key, raw, certainty, side, leaning, experience_id,
-                                             reason, supporting)
+                                             reason, supporting, authored)
                 gathered = abs(size)
             after = state.get("self_preservation") if top_disposition else state[domain].get(key)
             if after == before:
@@ -904,12 +923,17 @@ class DevelopingSelf:
 
     @staticmethod
     def _fast_step(state: dict, domain: str, key: str, proposal: dict, certainty: float, side: int,
-                   leaning: float, experience_id: int, reason: str, supporting: int) -> tuple[str, float]:
+                   leaning: float, experience_id: int, reason: str, supporting: int,
+                   authored: list[str] | None = None) -> tuple[str, float]:
         """One sitting on a fast record. Returns what happened and its signed size.
 
         ``side`` is +1 for the record and -1 against it, whichever way the
         record's own weight points. ``supporting`` is how many separate sittings
-        stood behind the record before this one.
+        stood behind the record before this one. ``authored`` are the reasons
+        the birth record gives for it. While the record holds the mark of its
+        birth, neither that mark nor those reasons are dropped for later ones;
+        a record that was removed and formed again is not an authored one.
+        None (research) leaves both lists to their size alone.
         """
         record = state[domain].get(key)
         ref = f"experience:{experience_id}"
@@ -975,8 +999,9 @@ class DevelopingSelf:
             changed_questions = DevelopingSelf._apply_question_changes(record, proposal)
             if changed_questions and size == 0.0 and kind == "strengthened":
                 kind = "questions_updated"
-        record["reasons"] = list(dict.fromkeys([*record.get("reasons", []), reason]))[-8:]
-        record["evidence_refs"] = list(dict.fromkeys([*record.get("evidence_refs", []), ref]))[-12:]
+        born = authored is not None and "birth" in record.get("evidence_refs", [])
+        record["reasons"] = newest([*record.get("reasons", []), reason], 8, authored if born else ())
+        record["evidence_refs"] = newest([*record.get("evidence_refs", []), ref], 12, ("birth",) if born else ())
         return kind, size
 
     @staticmethod

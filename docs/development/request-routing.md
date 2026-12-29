@@ -149,6 +149,11 @@ turn matches the user's text against wording. All of that code is deleted from t
      schema never makes a reader write a filler. A bare string there is not that list: it is
      dropped and recorded (`reading:shape:<id>.unavailable`), because no rule can tell "none"
      or "N/A" from a real statement in every language.
+   - Outside research each entry also answers one closed question, `reply_suffices`: whether the
+     reply alone, with no capability, can do the work or answer the question after all. When it
+     can, nothing is missing. The entry is removed and recorded, the task stays feasible and no
+     gap is kept. `false`, or an entry without the answer, stands as described here. The question
+     is asked only beside something said to be missing, so no other reading pays for it.
    - Such a component is **not feasible** (`feasible = False`): the decision cannot grant it,
      however much the person wants it. Nothing is executed or selected for it.
    - The writer and the reviewer are told the same thing as data: the component carries
@@ -370,6 +375,7 @@ is removed and recorded, and **the reading is not asked for again**.
 | `reading:reproduction_whole:<id>` | A reproduction that takes in the whole of what asks for it | no |
 | `reading:unavailable_not_task:<id>` | `unavailable` on a component that is not a task | no |
 | `reading:unavailable_with_capability:<id>` | `unavailable` on a task that names an offered capability | no |
+| `reading:unavailable_reply_suffices:<id>` | `unavailable` whose own entry says that the reply alone can do the work (`reply_suffices: true`) | no |
 | `reading:capability_ignored:<id>:<name>` | A capability named beside one complete tool request | no |
 
 `capability:unavailable:<id>` is not a removal: it carries what the reading said is missing for

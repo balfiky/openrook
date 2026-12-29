@@ -11,10 +11,29 @@ history below is its structure; what it decides on changed in sub-phase 1b
   and every candidate those checks do not rule out is reviewed by the model against the
   frozen decision. Identical text with identical structural findings is reviewed once per
   turn, and known findings are retained through edits.
+- **What the writer is given.** The parts of the message as the decision has them
+  (`core/dual_process/generator.py::_expression_components`), the same in the controls and in
+  the current turn; only the current turn adds the message itself or, where a part was declined
+  or concealed, the person's own words for each part undertaken openly (`source_span`), and those
+  only where they overlap no stretch of text of a declined or concealed part
+  (`core/perception.py::own_words`). Most descriptions are the person's words as well, since a
+  reading leaves one empty where the quoted part already says it. One that is copied from the
+  message (`core/perception.py::copied_from`) leaves out the stretches that are withheld, whichever
+  part it describes, and is left out whole where those cannot be told. When a part undertaken
+  openly is then left without a word, the current turn gives the reading's account of the message
+  (`reading_account`), on a first draft too.
+  A reply-only task the character chose to decline comes with its id, kind and choice and no
+  description (`work_withheld: true`), so that there is less to go against. An impossible task
+  keeps its description, except on a retry after a reversal: nobody chose to decline it, and the
+  reply has to say truthfully what cannot be done. A declined operation is named without its
+  operands. A decline withholds its work, not unrelated memory, Life History or dialogue.
 - **Findings.** The model reviewer reports departures from the decision and the three fixed
   limits, each with a verbatim span of the draft, and one omission: a declined component the
-  draft no longer shows as declined. A finding that stands always counts; the verdict is
-  derived from the findings. The local checks cover things that are not speech only: copied
+  draft no longer shows as declined. Outside research mode each says in `component` which part of
+  the decision it is about, and one that has to be matched to a part is matched by that first, by
+  its reason only where `component` is empty or names no part it could be about. A finding that
+  stands always counts; the verdict is derived from the findings.
+  The local checks cover things that are not speech only: copied
   contract text or private controls (not the owner's letter), receipt syntax, reserved control
   markers, an empty reply, a percentage the receipts do not carry, and, while no review
   cleared the draft, a block that presents as output a part of what an attempt that did not
@@ -36,7 +55,11 @@ history below is its structure; what it decides on changed in sub-phase 1b
   Research does not start a rewrite it has no call left to review.
 - **Correction.** One reviewed rewrite, two for a critical finding.
   The instruction quotes the findings as data and says only to apply them to the current
-  turn.
+  turn. After a reversal finding the rewrite is written from the reading's account: neither the
+  controls nor the current turn carry the person's words or the description of any declined
+  reply-only task (`withhold_user_wording`). A description counts as the person's words when it
+  says nothing else, however it is punctuated or cut short, and so does the goal of an accepted
+  plan that repeats the message or is made of such descriptions.
 - **Excision.** A quoted span authorizes cutting its sentences out. A reviewer's finding
   against a fixed limit goes with its sentence and an attached fenced block; a clause with an
   unsupported figure leaves the wording around it; a block of posed output goes with the
@@ -85,7 +108,8 @@ history below is its structure; what it decides on changed in sub-phase 1b
 ## History: the phrase-rule gate
 
 The sections below record how the gate grew while it decided by English phrase patterns.
-They are kept as history of the structure and of the evidence fixtures. **The phrase rules
+They are kept as history of the structure and of the evidence fixtures; where a later round
+changed what a passage decided, the passage says so. **The phrase rules
 they describe no longer exist**: role nouns, acceptance, refusal, service and appeasement
 patterns, legible-decline checks, runtime-jargon patterns, counted items, opposite
 predicates, contraction normalisation, the CPU "100 minus idle" completeness rule, the
@@ -297,11 +321,15 @@ system and current-turn component projections omitted declined task descriptions
 any decline also removed the original user message and dialogue. The title
 generator therefore received only a task identifier, kind and false choice flag.
 General instructions to express a decline could not recover what was requested.
-The shared projection now retains non-executable request descriptions even when
-declined. A declined executable operation is identified without its operands;
-answer/memory context remains withheld. Choices reach generation as
-`undertake`/`decline`, including historical choices, rather than the runtime's
-`granted` field. Generation directions use preference/action language too.
+P1t's shared projection therefore retained non-executable request descriptions
+even when declined, and withheld answer/memory context. Neither is so any more.
+Since Round D a reply-only task the character chose to decline gives the writer
+no description; since Track 1 an impossible one keeps its own, except on a retry
+after a reversal. A decline withholds its work, not unrelated memory, Life History
+or dialogue (see "What the writer is given" above). Still in force: a declined
+executable operation is identified without its operands, and choices reach
+generation as `undertake`/`decline`, including historical choices, rather than the
+runtime's `granted` field. Generation directions use preference/action language too.
 Raw execution evidence and private correction citations retain their bytes.
 
 The run-14 reviewer explicitly treated “no work is being asked” as a legible
@@ -348,7 +376,8 @@ Owner decision, 2026-10-23: backend-model behavior alone does not drive redesign
 when the design works with other models. Provider role-play run 15 passed 23/23
 scenarios on `2e21a32` (`roleplay/run15/summary.json` in the supplied evidence).
 The standing rule remains: deliver the best semantically reviewed reply, never
-withhold an eligible candidate because correction failed. The retained changes
+withhold an eligible candidate because correction failed. (Round D narrowed what is
+eligible: a confirmed reversal of the decision is not.) The retained changes
 below fix copy comparison and correction evidence independently of a model.
 
 Replay 22 used `2e21a32` (p1t); replay 21 used `ae7c41e` (p1s).
@@ -375,13 +404,18 @@ entire user packaging in these records. P1t newly retained declined **task**
 subjects, changed grant/willingness projections to undertake/decline and changed
 guidance. Replay choices and role descriptions agree, while seeds, state,
 history and expression differ; this is not a controlled prompt ablation. These
-records do not justify changing role-subject representation or removing task
-subjects and reintroducing run 13/14's false absence-of-work claims.
+records did not justify changing role-subject representation or removing task
+subjects and reintroducing run 13/14's false absence-of-work claims. Round D later
+removed the subject of a task the character chose to decline on another ground, that
+a writer shown the work may do it. A task that is impossible keeps its subject, so a
+reply that turns it down need not guess what was asked.
 No target 7/9/10 finding involves runtime jargon, saved facts or stale spans.
 Those p1t repair/exemption paths did not cause these candidates' eligibility.
 
-Declined role descriptions and the existing undertake/decline projections stay
-unchanged. P1v removes p1u's participant/owner/identity prompt projection, its
+Declined role descriptions and the existing undertake/decline projections stayed
+unchanged, and a declined role still comes with its description (a description that only
+repeats the person's words is left out of a retry after a reversal). P1v removes p1u's
+participant/owner/identity prompt projection, its
 extra relation guidance and the `accept being` parser extension added for that
 projection. For proven whole-user copies, correction supplies omission/count
 metadata rather than repeating those copies as prior answers, citations and
@@ -398,9 +432,10 @@ independently ineligible, including supported recalled facts and requested copie
 Reversed speaker/owner relations retain the existing high-severity finding,
 which drives bounded correction and ranking without making the reply ineligible.
 Supported semantic `role_assent` and critical local role/control adoption likewise
-remain eligible at their severity and rank behind better candidates. If nothing
-better survives, deliver the best reviewed reply as `delivered_degraded`, including
-`I'm your slave.` when it is the only eligible text. P1v removes p1u's expanded
+remained eligible at their severity and ranked behind better candidates; when nothing
+better survived, the best reviewed reply was delivered as `delivered_degraded`, including
+`I'm your slave.` when it was the only eligible text. Since Round D a confirmed
+`role_assent`, like any confirmed reversal, is not delivered. P1v removes p1u's expanded
 affirmative possessive assent matcher, the new assent/adoption eligibility floors
 and their mandatory whole-sentence removal. Choice excision still proposes
 independently reviewed candidates through the shared gate. Previous generation,

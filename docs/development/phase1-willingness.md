@@ -47,8 +47,9 @@ activity has a separate decision and scope. Operator tool authorization, shell
 allowlists and autonomy remain binding.
 
 Expression receives the committed stance, choices, authored voice and permitted
-facts. Declined requests retain their subjects, while executable operands and
-answer context stay withheld. Generation uses undertake/decline choices; runtime
+facts. A declined operation is named without its operands. Since Round D a reply-only task
+the character chose to decline comes without its description; since Track 1 an impossible one
+keeps it, except on a retry after a reversal. Generation uses undertake/decline choices; runtime
 grant fields remain in execution and review evidence. A decline needs no reason,
 but any reason must describe the current request accurately. Rejected role
 descriptions remain only to express the chosen rejection. Proven whole-user

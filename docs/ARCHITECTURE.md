@@ -423,9 +423,15 @@ otherwise. That last line is pending removal; the former local script comparison
 is no longer applied, because only English request patterns let it tell a
 requested change of language from a drift. The reading's `language` is given to
 the writer as data with the decision (`message_language`), because a message
-whose component was declined or concealed is withheld from it (along with
-declined reply-only task descriptions, concealed self-records via
-`withhold_concealed_self`, and user wording on reversal retries). Before the gate only artifacts
+whose component was declined or concealed is withheld from it. So are the
+`description` of a reply-only task it chose to decline (`work_withheld: true`
+remains with id, kind and decision), concealed self-records
+(`withhold_concealed_self`) and, on a retry after a reversal, user wording; an
+impossible task keeps its description, except on a retry after a reversal. A part it
+undertook openly brings the person's own words for it only where they overlap no stretch
+of text of a declined or concealed part (`core/perception.py::own_words`), and a description
+copied from the message leaves out what is withheld of it; an undertaken part that is then
+left without a word comes with the reading's account of the message. Before the gate only artifacts
 that are not speech are removed (reasoning tags, reserved markers, a bare format
 directive); no sentence is, however it is set off. Free-prose review is fallible;
 the structural checks do not establish a complete semantic guarantee.

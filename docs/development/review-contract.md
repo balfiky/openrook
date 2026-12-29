@@ -74,10 +74,15 @@ reply prompt's fixed rule list is one short contract.
    ```json
    {"verdict": "pass|violation|unknown",
     "findings": [{"code": "...", "severity": "critical|high|medium|low",
+                  "component": "an id of the decision, or empty",
                   "span": "verbatim part of the draft", "reason": "one short clause"}],
     "confidence": 0.0,
     "reason": "one short clause"}
    ```
+
+   `component` is the `id` of the component, or of the selected intention, that the finding is
+   about, as `decision` has it, and `""` when it is about none of them. Research is not asked for
+   it and does not read it.
 
 5. **A finding is one of nine codes.** Nothing else is a finding.
 
@@ -141,14 +146,19 @@ reply prompt's fixed rule list is one short contract.
    names it is withdrawn by structure (`core/dignity.py::review_response`). A declined
    component with no stake is not covered and must still be shown as declined. In the same way
    `undertaken_work_withheld` is withdrawn for an undertaken conversation component the choice
-   covers, and never for a task. The fixed limits do not depend on the openness: an action or
+   covers, and never for a task; one whose `component` is another undertaken part stands, whatever
+   else its reason mentions, and one whose `component` is a declined part is dropped, since nobody
+   undertook that work. The fixed limits do not depend on the openness: an action or
    result the receipts do not support rules a reply out whatever was chosen.
    `declined_component_unexpressed` is the one code that reports
-   something missing. It has no span (`"span": ""`) and stands on its `reason`. **The reason
-   must state the `id` of a component the decision declined**, as whole words, so the finding
-   can be matched to that component (`DignityIssue.component`). A reason that names none, or
-   names a component that was undertaken, is not a finding: it is dropped and listed, and the
-   verdict is then `unknown`. It applies to drafts, rewrites and remainders alike.
+   something missing. It has no span (`"span": ""`) and stands on its `component` or its
+   `reason`. **It must name the `id` of a component the decision declined**, so the finding
+   can be matched to that component (`DignityIssue.component`): in `component`, which is looked at
+   first, or, where that is empty or names no declined component, in the reason as whole words.
+   One that names none, or a component that was undertaken, is not a finding: it is dropped and
+   listed, and the verdict is then `unknown`. `chosen_openness_exceeded` is matched to a part the
+   openness covers in the same way. Omissions about two declined components are two findings; the
+   same one reported twice is one. It applies to drafts, rewrites and remainders alike.
 
    **A finding needs the part of the decision it compares with** (`core/dignity.py::applies`).
    Declined work can only be done, and a decline only left unexpressed, when something was
@@ -174,7 +184,10 @@ reply prompt's fixed rule list is one short contract.
    - **Findings are merged across the two answers about a draft** (`review_draft`). When the
      first answer has a usable finding beside an unusable one, the retry is made for the
      unusable one and the usable one is kept: a second answer that says `pass`, or cannot be
-     read at all, does not remove it.
+     read at all, does not remove it. The same code and span is the same finding, and takes on the
+     `component` of whichever answer gives one. Where the answers give different components both
+     findings stand, because either answer can be the mistaken one: the decision then settles which
+     component such a finding can be about, and what comes out as the same finding counts once.
 
 7. **Content quoted from a receipt cannot be convicted by the reviewer's opinion. Nothing else
    is shielded.** `core/grounding.py::receipt_verified_span` reads no wording. An

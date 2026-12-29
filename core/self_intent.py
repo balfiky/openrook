@@ -49,7 +49,10 @@ from core.dual_process.generator import LLMBackend
 from core.inference_errors import ResearchBudgetExceeded, ResearchStudyLimit
 from core.mood_profile import mood_profile_from_self
 from core.policy_versions import PolicyFeature, has_policy_feature
-from core.types import AffectState, AgencyDecision, PlanOffer, SelfIntent, TaskStatus, ToolCategory
+from core.request_routing import held_operands
+from core.types import (
+    PLAN_GOAL_SEPARATOR, AffectState, AgencyDecision, PlanOffer, SelfIntent, TaskStatus, ToolCategory,
+)
 from core.willingness import (
     MAX_PROPOSALS,
     OWN_SUBJECT,
@@ -159,6 +162,8 @@ ACQUAINTED = 3.0
 INTEREST_EFFORT = 0.1
 # Matches core.own_life.SATED so in-conversation actions and between-chats pursuits share satiation.
 ACTION_SATED = 0.5
+# How precisely the strength of a motive is given to the model that may propose a step.
+MOTIVE_DECIMALS = 3
 # Matches core.task_planning limits so plan offers and self-plan proposals share the same bounds.
 PLAN_MAX_STEPS = 5
 PLAN_TURN_CARRY = 3
@@ -796,6 +801,37 @@ def tool_action_costs(
     return unit(base_eff), unit(base_risk), unit(base_unc)
 
 
+def requested_tools(components: Iterable[Any]) -> frozenset[str]:
+    """The capabilities the parts of this message ask for, granted or not.
+
+    Each is granted or declined on the part that asks for it. No new step and no
+    new plan of the character's own in the same turn uses one of them, whatever
+    its arguments. A plan that is already under way may use the same tool for
+    something else: it is held to the operation itself (:func:`asks_for_step`).
+    """
+    return frozenset(name for component in components
+                     for name in (component.requested_tool, *component.capability_requirements) if name)
+
+
+def asks_for_step(components: Iterable[Any], step: Any) -> bool:
+    """Whether a part of this message asks for the very operation of a plan's step, granted or not.
+
+    The same tool with the same arguments. A task that names its tool without
+    committing an operation asks for the step when every operand the reading
+    verified for that tool, at least one, is the step's.
+    """
+    arguments = dict(step.arguments or {})
+    for component in components:
+        if component.requested_tool:
+            if component.requested_tool == step.tool_name and dict(component.requested_arguments) == arguments:
+                return True
+            continue
+        held = {name: value for tool, name, value in held_operands(component) if tool == step.tool_name}
+        if held and held.items() <= arguments.items():
+            return True
+    return False
+
+
 def _interest_touched_keys(
     current_self: dict,
     components: tuple,
@@ -858,7 +894,9 @@ def action_state_motives(
 
     Pure modelled state and structured reading fields only — never reads raw
     message wording. Every motive is sated by ``ACTION_SATED ** taken_up[ref]``
-    using the same satiation records as between-chats activity.
+    using the same satiation records as between-chats activity. One whose value
+    and urgency have both faded to nothing at the precision the proposer is
+    given (``MOTIVE_DECIMALS``) is no motive.
     """
     taken_up = taken_up or {}
     motives: dict[str, ActionMotive] = {}
@@ -867,7 +905,8 @@ def action_state_motives(
     curiosity_pull = 0.5 * (personality.curiosity + curiosity_drive)
 
     def _add(motive: ActionMotive) -> None:
-        if motive.value <= 0.0 and motive.urgency <= 0.0:
+        # What the proposer would be shown as nothing is no reason to act, and none to ask it.
+        if round(motive.value, MOTIVE_DECIMALS) <= 0.0 and round(motive.urgency, MOTIVE_DECIMALS) <= 0.0:
             return
         prev = motives.get(motive.ref)
         if prev is None or (motive.value, motive.urgency) > (prev.value, prev.urgency):
@@ -1159,7 +1198,7 @@ def action_proposal_input(
                 "ref": m.ref,
                 "kind": m.kind,
                 "summary": m.summary[:240],
-                "strength": round(float(m.value), 3),
+                "strength": round(float(m.value), MOTIVE_DECIMALS),
             }
             for m in motives[:8]
         ],
@@ -1195,13 +1234,16 @@ def build_action_proposal(
     motives: tuple[ActionMotive, ...],
     *,
     capability_lookup: Callable[[str], Any] | None = None,
+    allowed_tool_names: Iterable[str] | None = None,
 ) -> tuple[SelfProposal | None, ActionMotive | None, str]:
     """Convert one parsed model action dict into a ``SelfProposal(kind="act")``.
 
     Costs (effort, risk, uncertainty) come exclusively from the tool registry
     metadata (category and requires_network). Motive strength comes exclusively
     from modelled state (``motives``). Neither depends on whether the motive is
-    curiosity, care or grievance.
+    curiosity, care or grievance. ``allowed_tool_names`` are the tools that were
+    offered: any other is refused here, whatever the answer names (None: the
+    caller offered no list).
     """
     if not isinstance(raw_action, dict) or not motives:
         return None, None, "invalid_action"
@@ -1210,6 +1252,8 @@ def build_action_proposal(
     if not isinstance(tool_name, str) or not tool_name.strip():
         return None, None, "missing_tool_name"
     tool_name = tool_name.strip()
+    if allowed_tool_names is not None and tool_name not in frozenset(allowed_tool_names):
+        return None, None, "disallowed_tool"
     if arguments is None:
         arguments = {}
     if not isinstance(arguments, dict):
@@ -1293,7 +1337,12 @@ def propose_conversation_action(
     (:func:`should_propose_action`), when no backend is available, or when the
     action-proposal allowance is spent. When the call fails or cools down, no
     action proposal is produced and nothing stands in for it.
+
+    A tool this message asks for (:func:`requested_tools`) is neither offered
+    nor accepted, for a step or for a plan of its own.
     """
+    asked = requested_tools(components)
+    tool_specs = [spec for spec in tool_specs if spec.get("name") not in asked]
     reading_topics = (
         ()
         if getattr(appraisal, "provenance", "") == UNAVAILABLE
@@ -1417,7 +1466,7 @@ def propose_conversation_action(
             plan_motive=plan_motive,
         )
     proposal, motive, err = build_action_proposal(
-        raw_action, motives, capability_lookup=capability_lookup,
+        raw_action, motives, capability_lookup=capability_lookup, allowed_tool_names=allowed_names,
     )
     if proposal is None:
         return ActionProposalOutcome(
@@ -1887,7 +1936,13 @@ def conversation_plan_proposals(
     policy_version: str = POLICY_VERSION,
 ) -> tuple[SelfProposal, ...]:
     """Build deterministic plan proposals (``accept_plan``, ``continue_plan``, ``drop_plan``)
-    for a conversation turn's decision."""
+    for a conversation turn's decision.
+
+    A plan is not offered to go on where a step it would carry out in this turn is what a
+    part of the message asks for (:func:`asks_for_step`): declined there, it must not run
+    here, and granted there, it must not run twice. The plan stays as it is and can go on
+    in a later turn or at a wake.
+    """
     taken_up = taken_up or {}
     self_tools_avail = tools_available if self_tools_available is None else bool(self_tools_available)
     out: list[SelfProposal] = []
@@ -1913,7 +1968,7 @@ def conversation_plan_proposals(
                 turn_carry = min(max(0, len(step_comps) - 1), PLAN_TURN_CARRY)
             else:
                 turn_carry = 0
-            goal = plan_offer.plan_goal or "; ".join(c.description for c in step_comps)[:240]
+            goal = plan_offer.plan_goal or PLAN_GOAL_SEPARATOR.join(c.description for c in step_comps)[:240]
             out.append(SelfProposal(
                 id=f"self:accept_plan:{step_comps[0].id}",
                 kind="accept_plan",
@@ -1968,6 +2023,9 @@ def conversation_plan_proposals(
         next_eff, next_risk, next_unc, rem_eff = plan_step_costs(plan, capability_lookup)
         plan_ref = f"plan:{plan_id}"
         for_person = owner_kind == "person"
+        # As many as ``CognitivePipeline._execute_chat_continue_plan`` runs in one turn.
+        next_steps = remaining[:PLAN_TURN_CARRY if for_person else 1]
+        asked_here = any(asks_for_step(components, step) for step in next_steps)
         explicit_cont_ids = tuple(cont_by_plan.get(plan_id, ()))
         sated_count = max(0.0, float(taken_up.get(plan_ref, 0.0)))
         retry_cost = unit(0.25 * min(2.0, sated_count)) if stalled else 0.0
@@ -1977,7 +2035,7 @@ def conversation_plan_proposals(
             refs = tuple(dict.fromkeys((plan_ref, person_ref)))
             # Only offer self-initiated continue_plan when the user didn't already reference this plan
             # explicitly (continue or status) on this turn.
-            if (not getattr(rec, "is_learning", False) and plan_id not in referenced_plans
+            if (not getattr(rec, "is_learning", False) and plan_id not in referenced_plans and not asked_here
                     and next_eff <= limit and (tools_available or not step_tools)):
                 sated_val = unit(0.20 * ACTION_SATED ** sated_count)
                 out.append(SelfProposal(
@@ -2037,7 +2095,7 @@ def conversation_plan_proposals(
                 if isinstance(irec, dict):
                     interest_w = _weight(irec.get("weight", 0.5))
             refs = tuple(dict.fromkeys(r for r in (plan_ref, interest_key) if r))
-            if next_eff <= limit and (self_tools_avail or not step_tools):
+            if not asked_here and next_eff <= limit and (self_tools_avail or not step_tools):
                 eff_val = unit(interest_w * ACTION_SATED ** sated_count)
                 out.append(SelfProposal(
                     id=f"self:continue_plan:{plan_id}",

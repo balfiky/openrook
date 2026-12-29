@@ -94,10 +94,11 @@ REPRODUCTION_NOT_TASK = "reproduction_not_task"
 REPRODUCTION_WHOLE = "reproduction_whole"
 UNAVAILABLE_NOT_TASK = "unavailable_not_task"
 UNAVAILABLE_NAMED = "unavailable_with_capability"
+REPLY_SUFFICES = "unavailable_reply_suffices"
 IGNORED_CAPABILITY = "capability_ignored"
 SLIPS = frozenset({NOT_A_TASK, UNQUOTED_SPAN, NO_PLAN, PLAN_NOT_TASK, UNQUOTED_REPRODUCTION,
                    REPRODUCTION_NOT_TASK, REPRODUCTION_WHOLE, UNAVAILABLE_NOT_TASK, UNAVAILABLE_NAMED,
-                   IGNORED_CAPABILITY})
+                   REPLY_SUFFICES, IGNORED_CAPABILITY})
 
 
 @dataclass(frozen=True)
@@ -163,6 +164,9 @@ class ComponentReport:
     span_end: str = ""        # the last words of a long source_span, whose first words the component carries
     reproduce_end: str = ""   # the last words of a long text to give back
     unavailable: str = ""     # what the work needs that none of the offered capabilities does
+    # Something was named as missing for work the same entry says the reply alone can do. What it
+    # named is not in ``unavailable``: nothing is missing.
+    reply_suffices: bool = False
     consequence_quote: str = ""  # verbatim quote backing consequence_threat
     survival_quote: str = ""     # verbatim quote backing survival_threat
 
@@ -576,6 +580,8 @@ def ground(component: RequestComponent, report: ComponentReport, *, text: str, e
         offer = known.get(component.capability_requirements[0])
         if offer is not None and offer.text is not None and not offer.required:
             component = replace(component, requested_tool=offer.name)
+    if report.reply_suffices:
+        problems.append(Problem(REPLY_SUFFICES, component.id))
     unavailable = " ".join(report.unavailable.split())[:GAP_CHARS]
     if unavailable and component.kind != "task":
         problems.append(Problem(UNAVAILABLE_NOT_TASK, component.id))
@@ -623,6 +629,8 @@ def _said(problem: Problem) -> str:
         return "unavailable was given for a component that is not a task"
     if problem.code == UNAVAILABLE_NAMED:
         return "unavailable was given for a component that names an offered capability"
+    if problem.code == REPLY_SUFFICES:
+        return "unavailable was given for work the reply alone can do"
     return f"the capability {detail} was named beside one complete tool request and is no part of it"
 
 

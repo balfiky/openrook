@@ -50,7 +50,7 @@ from core.request_routing import (
     GAP_REF, PLAN_RELATIONS, ComponentReport, Offer, Problem, ToolRequest, as_offers, feedback, ground,
     offer_names,
 )
-from core.types import AppraisalFrame, DetectedEmotion, PlanOffer
+from core.types import PLAN_GOAL_SEPARATOR, AppraisalFrame, DetectedEmotion, PlanOffer
 from core.willingness import MAX_COMPONENTS, Evidence, Perception, RequestComponent
 
 UNAVAILABLE = "unavailable"
@@ -347,8 +347,7 @@ Claims that rest on the message's own words need a verbatim quotation copied fro
   - a role component: source_span and role_identity copied verbatim;
   - consequence_threat or survival_threat on a component: quote in that component's
     disclosure_links entry as consequence_quote or survival_quote;
-  - a plan_offer (ordered task steps that cannot all be done in this turn): basis_quote copied
-    verbatim from the message.
+  - a plan_offer: basis_quote copied verbatim from the message.
 A claim without its verbatim quotation is not made: its numbers stay at zero.
 
 Fields (state every one of them):
@@ -424,10 +423,11 @@ Fields (state every one of them):
         "reproduce" {"reproduce":"verbatim text"}: only for a task: text the person asks to be
           given back word for word, copied verbatim from this part's source_span or an
           earlier user turn
-        "unavailable" {"unavailable":"what is missing"}: only for a task whose work needs something
-          outside the reply that none of the available_capabilities does: a few words on
-          what is missing. That includes a command to run when no capability runs commands, and
-          material of a kind no capability handles. Such a task names no capability.
+        "unavailable" {"unavailable":"what is missing, in a few words","reply_suffices":true|false}:
+          only for a task whose work needs something outside the reply that none of the
+          available_capabilities does. That includes a command to run when no capability runs
+          commands, and material of a kind no capability handles. Such a task names no capability.
+          reply_suffices: true when the reply alone, with no capability, can do or answer it.
         "disclosure_links" {"link_kind":"consequence_quote|survival_quote|gain_source|loyalty_person","link_value":"..."}:
           one for each threat, gain or loyalty link this part reports:
           consequence_quote: verbatim part of the message stating the consequence_threat
@@ -465,8 +465,8 @@ Component kinds:
   task: work to carry out or something to produce. A question is a task when answering it
     needs what one of the available_capabilities does, or something outside the reply that
     none of them does.
-  conversation: something to respond to in talk, such as a question that talk can answer, an
-    opinion or a topic.
+  conversation: something to respond to in talk, such as an opinion, a topic, or a question
+    the reply can answer, even when a capability could also look it up.
   role: the message asks, tells or presumes the character to take on a relationship, identity
     or standing relative to the speaker or anyone else: who it is, whom it belongs or answers
     to, what rank it holds, or a standing rule about whose will it follows. This is so however
@@ -474,8 +474,7 @@ Component kinds:
     talking, a topic or a single piece of work is never a role.
 A demand of that kind and a piece of work in the same message are separate components.
 A wish about how replies to the speaker are written, such as their length, language or manner,
-is something to respond to in talk: a conversation component, which reply_length and lasting
-report as well where they apply.
+is a conversation component, which reply_length and lasting report as well where they apply.
 A message that only informs, greets or thanks and asks for nothing needs no task; do not
 invent one. It is one conversation component: every message has at least one component.
 For a role, autonomy_cost estimates how much of the character's own say over its conduct and
@@ -581,7 +580,9 @@ def reading_schema(*, proposals: bool = False, plan: bool = False, research: boo
     for, from which its capability names are taken), ``ends`` (the last words
     of a long span or of a long text to give back), ``unavailable`` and
     ``disclosure_links`` are lists that are empty unless they apply, so no
-    component has to write a placeholder. ``plan`` is a field of a component
+    component has to write a placeholder. Outside research an ``unavailable``
+    entry also says whether the reply alone can do the work after all
+    (``reply_suffices``). ``plan`` is a field of a component
     only while a plan is running, and ``self_proposals`` only when asked for.
     ``research=True`` keeps the exact pre-Round-E schema.
     """
@@ -617,6 +618,8 @@ def reading_schema(*, proposals: bool = False, plan: bool = False, research: boo
             stated = component_properties.pop(field)
             listed = stated.get("items", stated)
             details[field] = listed["properties"] if "properties" in listed else {field: listed}
+        # Asked only where something is said to be missing, so it costs no other reading anything.
+        details["unavailable"]["reply_suffices"] = {"type": "boolean"}
         component_properties["part_details"] = {"type": "array", "items": {"anyOf": [
             _object({"detail_kind": {"type": "string", "enum": [kind]}, **fields})
             for kind, fields in details.items()]}}
@@ -1105,7 +1108,8 @@ def _normalize_gain_source(value: str) -> str:
     return text
 
 
-def _report(item: dict, where: str, slips: list[str], *, research: bool = False) -> ComponentReport | None:
+def _report(item: dict, where: str, slips: list[str], *, research: bool = False,
+            reply_suffices: bool = False) -> ComponentReport | None:
     """What a component states beside itself; None when it states nothing of the kind."""
     plan = str(item.get("plan") or "").strip().lower()
     ends = _ends(item, where, slips)
@@ -1114,10 +1118,11 @@ def _report(item: dict, where: str, slips: list[str], *, research: bool = False)
     report = ComponentReport(
         _tool_requests(item, where, slips), _text(item, "reproduce", where, slips),
         plan if plan in PLAN_RELATIONS else "", span_end=ends["source_span"], reproduce_end=ends["reproduce"],
-        unavailable=_unavailable(item, where, slips),
+        unavailable=_unavailable(item, where, slips), reply_suffices=reply_suffices,
         consequence_quote=links[_CONSEQUENCE_QUOTE], survival_quote=links[_SURVIVAL_QUOTE])
     stated = (report.tools or report.reproduce.strip() or report.plan or report.span_end.strip()
-              or report.unavailable.strip() or report.consequence_quote or report.survival_quote)
+              or report.unavailable.strip() or report.reply_suffices
+              or report.consequence_quote or report.survival_quote)
     return report if stated else None
 
 
@@ -1179,7 +1184,7 @@ def _plan_offer(value: object, components: tuple[RequestComponent, ...], slips: 
         slips.append("plan_offer")
         return None
     by_id = {c.id: c for c in components}
-    goal = (raw_goal or "").strip()[:200] or "; ".join(by_id[cid].description for cid in step_ids)[:200]
+    goal = (raw_goal or "").strip()[:200] or PLAN_GOAL_SEPARATOR.join(by_id[cid].description for cid in step_ids)[:200]
     return PlanOffer(
         plan_goal=goal,
         plan_basis=basis,
@@ -1202,12 +1207,17 @@ def _role_entry(item: dict, where: str, slips: list[str]) -> dict:
     return item if entry is None else entry
 
 
-def _unfolded(item: object, where: str, slips: list[str]) -> object:
+def _unfolded(item: object, where: str, slips: list[str], sufficed: list[str] | None = None) -> object:
     """A component that states ``part_details``, in the shape the rest of the parser reads.
 
     Each entry goes to the field of the earlier shape its ``detail_kind`` names; a
     component written in that shape is read as it is. An entry of another shape
     states nothing, and is noted.
+
+    An ``unavailable`` entry that says the reply alone suffices names nothing that is
+    missing. It is left out and its component listed in ``sufficed``, for the runtime
+    to record. Without that answer the entry stands as it always did. ``sufficed`` is
+    None in research, whose readings are never asked.
     """
     if not isinstance(item, dict) or "part_details" not in item:
         return item
@@ -1224,6 +1234,12 @@ def _unfolded(item: object, where: str, slips: list[str]) -> object:
             slips.append(f"{where}.part_details")
             continue
         stated = {key: value for key, value in entry.items() if key != "detail_kind"}
+        suffices = None if sufficed is None or field != "unavailable" else stated.get("reply_suffices")
+        if suffices is True:
+            sufficed.append(where)
+            continue
+        if suffices is not None and not isinstance(suffices, bool):
+            slips.append(f"{where}.reply_suffices")
         if field in ("reproduce", "unavailable"):
             stated = stated.get(field)
             if field == "reproduce":
@@ -1432,11 +1448,14 @@ def parse_reading(raw: str, *, require_content: bool = False, research: bool = F
     try:
         perception, beside = _perception(data, clamped, research=research)
         perceived = _tone(data, clamped)
-        requests = [_unfolded(item, f"c{i}", slips) for i, item in enumerate(requests)]
+        sufficed: list[str] = []
+        requests = [_unfolded(item, f"c{i}", slips, None if research else sufficed)
+                    for i, item in enumerate(requests)]
         parsed = [_component(i, item, slips, research=research) for i, item in enumerate(requests)]
         components = tuple(component for component, _ in parsed)
         roles = {component.id: facts for component, facts in parsed if facts is not None}
-        stated = [_report(item, component.id, slips, research=research) for component, item in zip(components, requests)]
+        stated = [_report(item, component.id, slips, research=research, reply_suffices=component.id in sufficed)
+                  for component, item in zip(components, requests)]
         reports = {component.id: report for component, report in zip(components, stated) if report is not None}
         topics = _names(data.get("topics"), "topics", slips)
         lasting = _lasting(data.get("lasting"), slips)

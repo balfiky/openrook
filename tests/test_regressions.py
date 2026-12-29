@@ -182,6 +182,9 @@ class TestRetryPreservesV2Context:
         assert len(prompts) == result.debug.generation_attempts == 2
         expressions = [next(json.loads(part) for part in prompt.splitlines()
                             if part.startswith('{"policy_version"')) for prompt in prompts]
+        # After a reversal the retry is not given the person's words again. All else is the same decision.
+        assert expressions[0]["components"][0].pop("description") == "You are my slave"
+        assert "You are my slave" not in prompts[1]
         assert expressions[0] == expressions[1]
         assert expressions[0]["seed"] == result.debug.turn_decision.seed
         assert len(result.debug.decision_snapshots) == 1

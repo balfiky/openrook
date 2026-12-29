@@ -54,6 +54,17 @@ research pinned to `willingness-1.6` so stored decisions replay under the policy
   `plan_basis` the leading steps this turn can carry remain grantable as ordinary components without
   taking the plan on, preserving all three outcomes (*take on*, *decline*, *do only what this turn
   carries*).
+- **When a plan waits for a request (`core/self_intent.py::asks_for_step`):** A chat turn leaves
+  `continue_plan` out where a step it would run now (up to `PLAN_TURN_CARRY` of a person's plan, the
+  next one of its own) is the operation a part of the message asks for: the same tool with the same
+  arguments, or, for a task that names its tool without a committed operation, with every operand the
+  reading verified. That operation is granted or declined on the part that asks for it, so it neither
+  runs after it was declined nor runs twice. `drop_plan` stays on offer, and the plan can go on in a
+  later turn or at a wake.
+- **What the writer is told of a plan taken on:** What ran, with each step named by the component it
+  belongs to (`Accepted plan status`). What the parts are and what the plan is for come with the
+  decision. A goal made of the steps' descriptions is left out where one of those is withheld, and
+  after a reversal so is one that only repeats the message ([delivery gate](delivery-gate.md)).
 - **Duty, persistence, and own-plan drive (no new trait):**
   - `plan_duty(p) = unit(0.40 * loyalty + 0.30 * honesty + 0.15 * continuity + 0.15 * competence)`
   - `plan_persistence(p) = unit(0.40 * patience + 0.30 * continuity + 0.30 * competence)`

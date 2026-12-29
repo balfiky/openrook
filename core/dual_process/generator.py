@@ -12,7 +12,7 @@ from core.llm_content import strip_expression_artifacts, strip_internal_expressi
 from dataclasses import asdict, dataclass, replace
 import json
 import re
-from typing import Any, Protocol
+from typing import Any, Iterable, Protocol
 
 from config.loader import get_config
 from core.conversation_marks import marks_of
@@ -25,7 +25,9 @@ from core.character_vector import (
 from core.memory.prompt_limits import MEMORY_PROMPT_LIMIT, RELATIONSHIP_DETAIL_LIMIT
 from core.mood_profile import mood_profile_from_self
 from core.policy_versions import PolicyFeature, has_policy_feature
-from core.types import LongTermEntry, PipelineContext, RelationshipContext, SemanticMemoryEntry
+from core.types import (
+    PLAN_GOAL_SEPARATOR, LongTermEntry, PipelineContext, RelationshipContext, SemanticMemoryEntry,
+)
 from core.willingness import INTENTION_OPENNESS_KINDS, proposal_dict
 from core.dignity import (
     CONTRACT_HEADER,
@@ -33,7 +35,7 @@ from core.dignity import (
     EXPRESSION_CONTRACT,
     EXPRESSION_CONTRACT_RESEARCH,
 )
-from core.perception import backs_claim, fold
+from core.perception import backs_claim, copied_from, fold, own_words, quoted_in
 from core.request_routing import unavailable_work
 from core.review import HOLD_BACK, MISLEAD, OPEN
 
@@ -326,23 +328,60 @@ def _writer_standing_lies(decision, standing_lies: list[dict]) -> list[dict]:
     return out
 
 
+def _left_of(words: str, others: Iterable[str], text: str) -> str:
+    """What a description in the person's words says beside the words of these other parts of ``text``.
+
+    Empty when nothing is left or when it cannot be told what is.
+    """
+    others = tuple(others)
+    return (own_words(words, others, text) or "") if others else words
+
+
 def _expression_components(decision, *, research: bool = False, include_open_spans: bool = False,
                            withhold_wording: bool = False,
-                           concealed_subjects: dict[str, list[str]] | None = None) -> list[dict]:
+                           concealed_subjects: dict[str, list[str]] | None = None,
+                           message: str = "") -> list[dict]:
     """Project choices for expression without execution-authority vocabulary.
 
-    Outside research mode, a declined reply-only task omits its description so
-    the writer sees the kind, id and decision without the task prompt to carry
-    out. Executable operands remain outside expression; naming the operation is
-    enough to express that decline. Work that nothing the character can reach
-    does is marked as not possible, with what the reading said is missing, so
-    that the reply need not guess why it was not undertaken. When withholding
-    user wording (a concealed component or reversal retry), a description that
-    is merely a verbatim copy of ``source_span`` is omitted too.
+    Outside research mode, a reply-only task the character chose to decline
+    omits its description so the writer sees the kind, id and decision without
+    the task prompt to carry out. Executable operands remain outside expression;
+    naming the operation is enough to express that decline. Work that nothing
+    the character can reach does is marked as not possible, with what the
+    reading said is missing, and keeps its description: there was no choice in
+    it, and the reply need not guess what cannot be done or why. A declined task
+    that would have carried a plan on names the plan either way. When
+    withholding user wording (a concealed component or reversal retry), a
+    description that says nothing but the person's own words
+    (``core/perception.py::copied_from``) is omitted too, and after a reversal
+    every declined reply-only task omits its own.
+
+    Withheld wording does not reach the writer through another part. The words
+    of a concealed part, of a declined operation and of a reply-only task it
+    chose to decline are left out of every description that is copied from the
+    message, whichever part it describes; where it cannot be told which words
+    those are, the whole description is.
+
+    ``include_open_spans`` adds the person's own words for each open part that
+    was undertaken, where they stand apart in ``message`` from the words of
+    every part that was declined or concealed. Where they do not, its copied
+    description says what is its own. The words of a declined part that is
+    described (a role, talk, work out of reach) are left out of that as well,
+    unless nothing else remains.
     """
     missing = unavailable_work(decision)
     covered = _concealed_ids(decision)
     subjects_map = concealed_subjects or {}
+    closed = [] if research else [c.component for c in decision.components
+                                  if not c.granted or c.component.id in covered]
+    kept_back = [part.source_span for part in closed if part.id in covered or part.kind == "task" and (
+        part.requested_tool or part.feasible or withhold_wording)]
+    # What the parts are quoted from: this message and, for a role that goes on from an earlier one
+    # (core/perception.py::grounded_role), its words there, which share no place with those of the other parts.
+    earlier = [c.component.source_span for c in decision.components
+               if c.component.kind == "role" and not quoted_in(c.component.source_span, message)]
+    quoted = "\n".join((message, *earlier)) if message else ""
+    placed = [part.source_span for part in closed if quoted_in(part.source_span, quoted)]
     projected: list[dict] = []
     for c in decision.components:
         comp = c.component
@@ -358,25 +397,66 @@ def _expression_components(decision, *, research: bool = False, include_open_spa
             item["truth_concealed"] = True
             if subjects_map.get(comp.id):
                 item["concealing"] = list(subjects_map[comp.id])
+        description, span = comp.description, comp.source_span
+        copied = not research and (copied_from(description, span) or copied_from(description, message))
+        open_part = c.granted and comp.id not in covered
+        own = own_words(span, [part.source_span for part in closed], quoted) if open_part and span and closed else span
+        if copied and (withhold_wording or comp.id in covered):
+            description = ""
+        elif copied and own != span:
+            words = span if quoted_in(span, quoted) else description
+            description = _left_of(words, (*kept_back, *placed), quoted) or _left_of(words, kept_back, quoted)
+        elif copied:
+            description = _left_of(description, kept_back, quoted)
         if not c.granted and comp.kind == "task" and comp.requested_tool:
             item["requested_operation"] = comp.requested_tool
-        elif not c.granted and comp.kind == "task" and not research:
+        elif not c.granted and comp.kind == "task" and not research and (
+                comp.feasible or withhold_wording or not description):
             item["work_withheld"] = True
-            if comp.continuation_of:
-                item["continuation_of"] = comp.continuation_of
-        elif (not research and (withhold_wording or comp.id in covered)
-              and comp.source_span and fold(comp.description) == fold(comp.source_span)):
-            pass
-        else:
-            item["description"] = comp.description
-        if include_open_spans and c.granted and comp.id not in covered and comp.source_span:
-            item["source_span"] = comp.source_span
+        elif description or not copied:
+            item["description"] = description
+        if not c.granted and comp.kind == "task" and not research and comp.continuation_of:
+            item["continuation_of"] = comp.continuation_of
+        if include_open_spans and open_part and span and own == span:
+            item["source_span"] = span
         if not comp.feasible:
             item["possible"] = False
         if comp.id in missing:
             item["unavailable"] = missing[comp.id]
         projected.append(item)
     return projected
+
+
+def _undertaken_unsaid(decision, parts: list[dict]) -> bool:
+    """Whether a part that was undertaken openly comes to the writer without a word of what it is."""
+    open_parts = {c.component.id for c in decision.components if c.granted} - _concealed_ids(decision)
+    return any(part["id"] in open_parts and not (part.get("description") or part.get("source_span"))
+               for part in parts)
+
+
+def _without_withheld_goal(intention: dict, decision, parts: list[dict], *, message: str = "",
+                           withhold_wording: bool = False) -> dict:
+    """The selected intention as the writer is given it beside these projected parts.
+
+    A plan taken on for this message may have no goal that the reading put in
+    words of its own; it then has the descriptions of its steps for one
+    (``core/self_intent.py::conversation_plan_proposals``). What a part does not
+    give of its description does not come back through that goal, and after a
+    reversal neither does a goal that only repeats the message. The intention
+    is then given without one, and its steps still name the parts. Any other
+    intention is given as it is.
+    """
+    given = {part["id"]: part.get("description") for part in parts}
+    if given.keys().isdisjoint(intention.get("plan_steps") or ()):
+        return intention
+    goal = intention["content"]
+    withheld = [c.component.description for c in decision.components
+                if given[c.component.id] != c.component.description]
+    if (any(piece and piece in words for piece in goal.split(PLAN_GOAL_SEPARATOR) for words in withheld)
+            or withhold_wording and copied_from(goal, message)):
+        intention = dict(intention)
+        intention.pop("content")
+    return intention
 
 
 # What the six stance values of a decision are. A legend for the decision's own
@@ -402,6 +482,13 @@ OPENNESS_LEGEND = (
     "thinks, feels, wants, its reasons and what it decided. Under hold_back the character chose to "
     "leave that unsaid; under mislead it chose not to tell the truth about it or announce the "
     "concealment. Otherwise it is open. It is never about what was executed."
+)
+
+# What the fields of an interest in the person are, as the reviewer is told too
+# (``core/review.py``). Without it the writer has a number and nothing that says of what.
+INTEREST_LEGEND = (
+    "The intention take_interest is interest in the person: follows_up lists the parts it follows "
+    "up, familiarity how well they are known, content how much is not yet."
 )
 
 
@@ -453,15 +540,17 @@ def expression_contract(decision=None, *, research: bool = False) -> str:
     legend = OPENNESS_LEGEND_RESEARCH if research else OPENNESS_LEGEND
     lines = [CONTRACT_HEADER + contract]
     if decision is not None:
-        lines += [STANCE_LEGEND, legend, decision_note(decision)]
+        lines += [STANCE_LEGEND, legend, "" if research else INTEREST_LEGEND, decision_note(decision)]
     return "\n".join(line for line in lines if line)
 
 
-def build_system_prompt(ctx: PipelineContext) -> str:
+def build_system_prompt(ctx: PipelineContext, user_message: str = "") -> str:
     """Build the system prompt injecting full emotional context.
 
     Loads template from config/prompts/generator.md and fills in
-    structured context from the pipeline state.
+    structured context from the pipeline state. ``user_message`` is never put
+    in it: it only tells which words of an open part are its own when another
+    part of the message was declined or concealed.
     """
     if ctx.turn_decision is not None:
         d = ctx.turn_decision
@@ -507,6 +596,10 @@ def build_system_prompt(ctx: PipelineContext) -> str:
         writer_lies = (
             [] if research else _writer_standing_lies(d, getattr(prompt_ctx, "standing_lies", None) or [])
         )
+        withhold_wording = not research and bool(getattr(ctx, "withhold_user_wording", False))
+        components = _expression_components(
+            d, research=research, concealed_subjects=concealed_subjects, message=user_message,
+            withhold_wording=withhold_wording)
         selected_proj = None
         if d.selected_intention is not None:
             selected_proj = proposal_dict(
@@ -516,6 +609,8 @@ def build_system_prompt(ctx: PipelineContext) -> str:
             )
             if not research and d.selected_intention.kind in INTENTION_OPENNESS_KINDS:
                 selected_proj["openness"] = d.openness_of(d.selected_intention.id)
+            selected_proj = _without_withheld_goal(
+                selected_proj, d, components, message=user_message, withhold_wording=withhold_wording)
         expression = {
             "policy_version": d.policy_version, "turn_id": d.turn_id, "seed": d.seed,
             "continuous_state": continuous_state,
@@ -529,9 +624,7 @@ def build_system_prompt(ctx: PipelineContext) -> str:
                 "uncertainty": d.perception.uncertainty,
             },
             "expressive_acts": dict(d.expressive_acts),
-            "components": _expression_components(
-                d, research=research, concealed_subjects=concealed_subjects,
-            ),
+            "components": components,
             "selected_intention": selected_proj,
             **({"standing_lies": writer_lies} if writer_lies else {}),
             # How well it knows the person, as facts (willingness-1.13, Round H4).
@@ -733,11 +826,28 @@ def _build_modulator_section(ctx: PipelineContext) -> str:
     return "\n".join(lines)
 
 
+# What the record of the character's self is. Which subject of its own it raises is the
+# decision's to say; this only tells where that stands.
+SELF_LEGEND = (
+    "Private retained character state, the same its choices were made from. It describes who the "
+    "character is: its traits, values, dispositions and drives, its style, its attitude toward this "
+    "person, its tastes, and the opinions and interests it holds. An entry here is not a choice to "
+    "raise it: a subject of its own that the character chose to bring up, if any, is in "
+    "selected_intention."
+)
+
+# The earlier wording, preserved unchanged for research-mode parity.
+SELF_LEGEND_RESEARCH = (
+    "Private retained character state, shared with choice and review. "
+    "Express its traits, opinions and reasons, ongoing interests, own tastes, "
+    "attitudes toward this person and style."
+)
+
+
 def _build_soul_section(ctx: PipelineContext) -> str:
     if ctx.developing_self:
-        return ("## Developing Self\nPrivate retained character state, shared with choice and review. "
-                "Express its traits, opinions and reasons, ongoing interests, own tastes, "
-                "attitudes toward this person and style. Evidence and dialogue are continuity, "
+        legend = SELF_LEGEND_RESEARCH if getattr(ctx, "research_mode", False) else SELF_LEGEND
+        return (f"## Developing Self\n{legend} Evidence and dialogue are continuity, "
                 "not a request to change identity. A declined component withholds only its work; "
                 "unrelated memories and personal continuity remain available.\n"
                 + json.dumps(ctx.developing_self, ensure_ascii=False, sort_keys=True) + "\n")
@@ -1143,25 +1253,32 @@ class ResponseGenerator:
 
         conversation_history: list of {"role": "user"|"assistant", "content": "..."}
         """
-        system_prompt = build_system_prompt(ctx)
+        system_prompt = build_system_prompt(ctx, user_message)
 
         # Build the user message with conversation context
         research = bool(getattr(ctx, "research_mode", False))
         concealed = (not research) and _has_concealed(ctx.turn_decision)
         withhold_retry = (not research) and bool(getattr(ctx, "withhold_user_wording", False))
         if ctx.turn_decision and ctx.turn_decision.components:
-            include_open_spans = concealed and not ctx.turn_decision.declined and not withhold_retry
+            # Where a part was declined or concealed the message is not given as a whole; the
+            # parts it undertook openly still come with the person's own words for them.
+            include_open_spans = not research and not withhold_retry and (
+                concealed or bool(ctx.turn_decision.declined))
             _, _, withheld_for_msg, _ = withhold_concealed_self(ctx)
             concealed_subjects = (
                 {} if research else _concealed_subjects_by_component(ctx.turn_decision, withheld_for_msg)
             )
             projected_components = _expression_components(
                 ctx.turn_decision, research=research, include_open_spans=include_open_spans,
-                withhold_wording=withhold_retry, concealed_subjects=concealed_subjects)
+                withhold_wording=withhold_retry, concealed_subjects=concealed_subjects, message=user_message)
             current: dict[str, object] = {"components": projected_components}
-            if withhold_retry and any("description" not in item for item in projected_components):
+            whole = not ctx.turn_decision.declined and not concealed and not withhold_retry
+            # Without the message, what the parts do not say is told by the reading's account of it: after a
+            # reversal for any part, and on every draft for one it undertook openly and says nothing of.
+            if (withhold_retry and any(item.get("description") is None for item in projected_components)
+                    or not research and not whole and _undertaken_unsaid(ctx.turn_decision, projected_components)):
                 current["reading_account"] = _reading_account(ctx)
-            if not ctx.turn_decision.declined and not concealed and not withhold_retry:
+            if whole:
                 current["user_message"] = user_message
         elif withhold_retry:
             current = {"reading_account": _reading_account(ctx)}
@@ -1178,7 +1295,9 @@ class ResponseGenerator:
             )
             if not research and sel.kind in INTENTION_OPENNESS_KINDS:
                 sel_cur["openness"] = ctx.turn_decision.openness_of(sel.id)
-            current["selected_intention"] = sel_cur
+            current["selected_intention"] = _without_withheld_goal(
+                sel_cur, ctx.turn_decision, current.get("components", []), message=user_message,
+                withhold_wording=withhold_retry)
         # The reading's report of the message's language travels with the
         # decision: when something was declined the message itself is withheld,
         # and the reply still has a language to follow.

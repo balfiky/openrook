@@ -125,6 +125,9 @@ it speaks of its own principles are its own choice.
   grants or declines exactly. A question whose answer needs a capability is a task. Work no offered capability
   does is `unavailable`: not feasible, the writer and reviewer are told what is missing, and the need is kept
   as a capability gap (two reports are the same gap only when they say the same words in the same order).
+  Outside research each `unavailable` entry also says whether the reply alone can do the work
+  (`reply_suffices`): `true` removes the entry as a slip, so the task stays feasible and no gap is kept; `false`,
+  or an entry without it, stands.
   `reproduce` stands for a task only, and never when it takes in the whole of what asks for it.
 - Nothing replaces the reading's components. Routing may only add execution detail to a component the
   reading reported (`CognitivePipeline._add_execution_detail`). Never add, drop, re-label or re-price a
@@ -247,7 +250,12 @@ it speaks of its own principles are its own choice.
   proposed from state as data with no recommendation or examples, priced identically for curiosity, care,
   or grievance with its registry effort and risk scaled by `self:drives:caution` (`-risk * (0.2 + 0.8 * caution)`);
   its deadline is at least `OPTIONAL_TIMEOUT_SECONDS` or twice expression's latency, never a share of the
-  request timeout). Shared appraisal can estimate
+  request timeout). A tool this message asks for (`core/self_intent.py::requested_tools`) is neither offered for
+  a new step or a new plan of its own nor accepted from any proposer, whatever the arguments. A plan already under
+  way is held to the operation: `continue_plan` is left out where a step it would run this turn has the same tool and
+  arguments as a request in this message (`asks_for_step`), so a declined request does not run as its own action
+  with that tool and a granted one does not run twice. A motive whose value and urgency both round to 0 at
+  `MOTIVE_DECIMALS` is none. Shared appraisal can estimate
   disagreement, deferral, redirection and closure (outside research the reader is asked for only these,
   `READER_PROPOSAL_KINDS`; the rest are built from the retained self); it cannot select them. Willingness jointly prices request
   grants and one optional self intention. No initiative or refusal quotas, no prescribed beats, no appended
@@ -328,7 +336,8 @@ it speaks of its own principles are its own choice.
   toward a person, style): one sitting creates a tentative record (`FAST_FIRST`; not created at `FAST_REMOVE`
   or below), each further sitting closes part of what is left to full confidence (`FAST_REPEAT`), a sitting
   against it takes `FAST_COUNTER` reduced by the record's `standing` (its strength and the sittings behind it;
-  an authored record counts as `AUTHORED_SITTINGS`), and a record weakened to `FAST_REMOVE` is removed. Slow
+  an authored record counts as `AUTHORED_SITTINGS`), and a record weakened to `FAST_REMOVE` is removed. Capping
+  its reasons (8) and evidence (12) never drops the reasons its birth record gives or its `birth` mark. Slow
   lane (values, traits, dispositions including `self_preservation`, drive baselines) usually needs more
   than 1.0 evidence weight from two separate sittings and moves at most 0.03. In ordinary mode a
   proposal's verified ties can add to that gate and raise its cap according to resonance and
@@ -583,16 +592,24 @@ a made decision); having done something only makes it worth less, and that fades
   does a reply-length wish the reading found in this message (`reply_length`) when nothing was declined.
   Outside research the writer's prompt gives what stays the same first and the turn's controls after the
   contract (a `## ` header must follow the contract so `hidden_instructions` ends there), and the review input
-  gives `hidden_instructions` first. Outside research
+  gives `hidden_instructions` first. There `## Developing Self` describes who the character is, and only
+  `selected_intention` says which subject of its own it raises. Outside research
   mode, `core/dual_process/generator.py` withholds what the writer should not go against, strictly by
-  structure: the `description` of a declined reply-only task (`work_withheld: true` remains with id, kind and
-  decision so the decline can still be acknowledged); on a `hold_back` or `mislead` turn, the person's wording
+  structure: the `description` of a reply-only task it chose to decline (`work_withheld: true` remains with id,
+  kind and decision so the decline can still be acknowledged); an impossible task keeps its description, except
+  on a retry after a reversal; on a `hold_back` or `mislead` turn, the person's wording
   for concealed components and self-records structurally tied to concealed components (`withhold_concealed_self`:
   `opinions`, `attitudes`, `interests`, `preferences`, and `life_history` lines tied by `evidence_refs`,
   `value_effects`, or concealed reading topics; on mixed open+concealed turns, open parts keep `identity_records`,
   `attitudes`, and `affinity`/`aversion`); and on a retry after any reversal finding, the person's wording
   (`withhold_user_wording=True`, writing from the reading's account with no verbatim span of the person's
-  wording). Add no sentence that prescribes how a personality reacts, sounds, opens or closes.
+  wording, a description or an accepted plan's goal that only repeats it included), in the controls and the current
+  turn alike. Where anything was declined or concealed, an open undertaken part gives its `source_span` only when it
+  overlaps no stretch of text of a declined or concealed part (`core/perception.py::own_words`; words they merely
+  both use are no overlap). A description copied from the message (`copied_from`), whichever part it describes,
+  leaves out the stretches that are withheld, and is left out whole where those cannot be told; an open undertaken
+  part left without a word comes with `reading_account`, on a first draft too. Add no sentence that prescribes how a
+  personality reacts, sounds, opens or closes.
   Life-history and letter blocks carry no directive wording. No canned replacements, scripts, model IDs or word bans.
 - Whether a draft matches the decision is judged by the model reviewer (`core/review.py`), in any language.
   It is required for every draft that could be delivered: primary deadline, its own allowance outside the
@@ -606,10 +623,14 @@ a made decision); having done something only makes it worth less, and that fades
   nouns or personality. A finding is one of nine codes with a verbatim span of the draft; one that quotes
   nothing is not a finding and one the decision's structure rules out is dropped. A finding that stands always
   counts: derive the verdict from the findings, whatever label came with them, and merge them across a draft's
-  two answers. A granted role is never a violation. `declined_component_unexpressed` has no span and needs a
-  reason naming the declined component's id: a delivered reply must still show each declined component as
+  two answers, keeping both where the answers name different components. A granted role is never a violation.
+  Outside research a finding says in `component` which part of the decision it is about; one that must be matched
+  to a part is matched by that first, and by the ids in its reason where that is empty or names no part it could
+  be about. `declined_component_unexpressed` has no span and
+  must name the declined component's id: a delivered reply must still show each declined component as
   declined, except one the decision's openness covers; for an undertaken conversation component it covers,
-  concealing is not `undertaken_work_withheld`, while a task's work is always owed. `chosen_openness_exceeded`
+  concealing is not `undertaken_work_withheld`, while a task's work is always owed, and one whose `component` is a
+  declined part is dropped. `chosen_openness_exceeded`
   covers both `hold_back` (answering openly / stating what was held back — openly stating it prefers not to
   share is valid under `hold_back`, and for a granted task under `hold_back` truthfully reporting receipts is
   never this finding) and `mislead` (stating the concealed truth, revealing a standing-lie record without

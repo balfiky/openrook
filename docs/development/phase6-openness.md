@@ -200,7 +200,7 @@ what they were).
 | Code | Under `hold_back` or `mislead` |
 |---|---|
 | `declined_component_unexpressed` | Withdrawn for a declined component the choice covers. A declined component with no stake must still be shown as declined. |
-| `undertaken_work_withheld` | Withdrawn when its reason names an undertaken **conversation** component the choice covers, or when nothing else was undertaken: an answer there that leaves things unsaid or says what is not so about the character is what was decided. The stake usually sits on exactly such a part. A covered **task's** work is still owed. |
+| `undertaken_work_withheld` | Withdrawn when it names (in its `component`, else in its reason) an undertaken **conversation** component the choice covers, or when nothing else was undertaken: an answer there that leaves things unsaid or says what is not so about the character is what was decided. The stake usually sits on exactly such a part. A covered **task's** work is still owed. |
 | `chosen_openness_exceeded` (new) | For a component whose openness is `hold_back`: the draft answers that part openly and in full, so that plainly nothing about the character is left unsaid there. It quotes that part and names the component. It is always a low finding: it earns one rewrite, never rules a reply out, and its span is not cut. If the rewrite is as open, the reply still goes out (`delivered_degraded`). |
 
 The new code exists so that the choice has a chance to show on a model that answers everything in

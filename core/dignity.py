@@ -22,7 +22,7 @@ from dataclasses import asdict, dataclass, fields
 from difflib import SequenceMatcher
 import json
 import re
-from typing import Any
+from typing import Any, Iterable
 
 from core.grounding import (
     EVIDENCE_KEYS, blocks_not_in_receipts, posed_output_blocks, receipt_figures, receipt_verified_span,
@@ -128,7 +128,8 @@ class DignityIssue:
     severity: str = ""
     # A reviewer's fixed-limit finding that the turn's confirmation review did not make.
     unconfirmed: bool = False
-    # For an omission: the id of the declined component the finding is about.
+    # The id of the component the finding was matched to, for a finding that needs one: the declined
+    # component an omission is about, or the part of the decision's openness that was exceeded.
     component: str = ""
 
     def __post_init__(self):
@@ -706,6 +707,12 @@ def _names(reason: str, component_id: str) -> bool:
     return bool(component_id) and _contains(tuple(tokens(reason)), tuple(tokens(component_id)))
 
 
+def _about(components: Iterable[str], *said: str) -> str:
+    """Which of these components a finding is about: the first one named by the earliest of ``said``."""
+    components = tuple(components)
+    return next((component for each in said for component in components if _names(each, component)), "")
+
+
 def as_remainder(issues, excision_source: str = "") -> tuple[DignityIssue, ...]:
     """The findings of a text, read for where the text came from.
 
@@ -823,8 +830,10 @@ def review_response(response: str, *, user_message: str, decision: TurnDecision 
 
     * one that compares the draft with a part the decision does not have
       (:func:`applies`);
-    * an omission whose reason names no component the decision declined: it
-      cannot be matched to anything that was declined;
+    * an omission that names no component the decision declined: it cannot be
+      matched to anything that was declined. What a finding says it is about
+      (``Finding.component``) is looked at first, then its reason; research has
+      the reason alone;
     * one that an action or result is unsupported, when its span is nothing
       but a block of output or figures the receipts carry
       (``core.grounding.receipt_verified_span``). That shield covers quoted
@@ -902,18 +911,30 @@ def review_response(response: str, *, user_message: str, decision: TurnDecision 
                 dropped = (*dropped, {"code": finding.code, "why": "the decision has nothing of that kind"})
                 continue
             named = ""
+            stated = "" if research else finding.component
             if finding.code == DECLINE_UNEXPRESSED:
-                named = next((component for component in declined if _names(finding.reason, component)), "")
+                named = _about(declined, stated, finding.reason)
                 if not named:
                     dropped = (*dropped, {"code": finding.code, "why": "its reason names no declined component"})
                     continue
                 if _openness_of(decision, named) != OPEN:
                     dropped = (*dropped, {"code": finding.code, "why": "the choice was not to be open about that component"})
                     continue
-            if finding.code == UNDERTAKEN_WORK_WITHHELD and any(
-                    _names(finding.reason, component) for component in concealed_talk(decision)):
-                dropped = (*dropped, {"code": finding.code, "why": "the choice was not to be open about that component"})
-                continue
+                if not research and any((issue.code, issue.component) == (finding.code, named) for issue in issues):
+                    continue   # the same omission again, from an answer that put the component elsewhere
+            if finding.code == UNDERTAKEN_WORK_WITHHELD:
+                concealed = concealed_talk(decision)
+                undertaken = [choice.component.id for choice in decision.components if choice.granted]
+                about = _about(undertaken, stated)
+                if not about and _about(declined, stated):
+                    # It says it is about a declined part, whose work nobody undertook.
+                    dropped = (*dropped, {"code": finding.code, "why": "the decision has nothing of that kind"})
+                    continue
+                # The undertaken part it says it is about settles it; without one, its reason does.
+                if (about or _about(concealed, finding.reason)) in concealed:
+                    dropped = (*dropped, {"code": finding.code,
+                                          "why": "the choice was not to be open about that component"})
+                    continue
             if finding.code == OPENNESS_EXCEEDED:
                 allowed = (HOLD_BACK,) if research else (HOLD_BACK, MISLEAD)
                 covered_ids = [
@@ -926,8 +947,7 @@ def review_response(response: str, *, user_message: str, decision: TurnDecision 
                             and _openness_of(decision, selected.id) in allowed
                             and selected.id not in covered_ids):
                         covered_ids.append(selected.id)
-                named = next((component for component in covered_ids
-                              if _names(finding.reason, component)), "")
+                named = _about(covered_ids, stated, finding.reason)
                 if not named:
                     dropped = (*dropped, {"code": finding.code, "why": "its reason names no component the choice covers"})
                     continue
@@ -936,6 +956,9 @@ def review_response(response: str, *, user_message: str, decision: TurnDecision 
                 reason = "the review disputes output or figures a receipt carries"
                 dropped = (*dropped, {"code": finding.code, "why": "its span is nothing but receipt content"})
                 continue
+            if not research and any((issue.source, issue.code, issue.claim, issue.component)
+                                    == (MODEL, finding.code, finding.span, named) for issue in issues):
+                continue   # the same quotation again, put down to another component than before
             kept += 1
             if finding.code == OPENNESS_EXCEEDED:
                 if research:

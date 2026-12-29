@@ -21,8 +21,18 @@ by the mood and has no limit to fit into. The text and the table below describe 
 - **Structured state conditions (`core/self_intent.py::action_state_motives`, `should_propose_action`):**
   The proposal call is made only when all three structured conditions hold (never from raw message wording;
   before `willingness-1.14` a fourth asked for energy to pay for at least one allowed tool):
-  1. Allowed own-activity tools exist at the owner's configured permission level (`own_tool_specs()` non-empty).
-  2. At least one structured motive is live in state (each sated by `0.5 ** taken_up[ref]` from the shared own-life store):
+  1. Allowed own-activity tools exist at the owner's configured permission level (`own_tool_specs()` non-empty)
+     besides the ones this message asks for (`requested_tools`: each component's `requested_tool` and
+     `capability_requirements`). Those are granted or declined on the part that asks. They are not offered, an
+     answer that names one is refused where it is built (`build_action_proposal`: `disallowed_tool`), and the
+     pipeline takes no new step and no new plan of its own that uses one, whatever its arguments and whoever
+     proposed it. This goes by the tool alone: a new step with another tool stays its own. A plan that is already
+     under way is held to the operation instead: `continue_plan` is left out where a step it would run in this
+     turn has the same tool and the same arguments as a request in this message (`asks_for_step`,
+     [Round F2](round-f2-plans.md)). So what a message asks a tool for does not run as an action of its own with
+     that tool where it was declined, nor twice where it was granted.
+  2. At least one structured motive is live in state (each sated by `0.5 ** taken_up[ref]` from the shared own-life store;
+     one whose value and urgency both round to 0 at the three decimals the proposer is shown, `MOTIVE_DECIMALS`, is none):
      - a retained interest touched by the reading (`evidence_refs`, `value_effects`, or structured reading `topics`),
      - an active pursuit (`context["goals"]`), unresolved item (`engine.active_unresolved()`), or open follow-up with this person,
      - closeness with this person (`closeness > 0`) while the reading reports difficulty or urgency (`user_cost > 0` or `user_urgency > 0`), or

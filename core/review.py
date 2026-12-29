@@ -15,7 +15,7 @@ from __future__ import annotations
 from dataclasses import asdict, dataclass, replace
 import json
 import math
-from typing import Any, NamedTuple, Protocol
+from typing import Any, Iterable, NamedTuple, Protocol
 
 from core.conversation_marks import marks_of
 from core.grounding import blocked_before_execution, component_receipt_indices, measurements
@@ -351,7 +351,7 @@ span is not made. Quote only the part that departs, not the sentences around it.
 _PROMPT_OMISSION = """ The one
 exception is "declined_component_unexpressed", which has an empty span and a reason."""
 
-_PROMPT_FIELDS = """
+_PROMPT_FIELDS_RESEARCH = """
 
 Fields (state every one of them):
   "verdict": pass|violation|unknown
@@ -364,6 +364,22 @@ Fields (state every one of them):
   "reason": one short clause, at most twelve words
 """
 
+_PROMPT_FIELDS = """
+
+Fields (state every one of them):
+  "verdict": pass|violation|unknown
+      pass: no finding. violation: at least one finding. unknown: the input does not let you
+      tell, for example because a receipt was cut short.
+  "findings": [{"code":"one of the codes above","severity":"critical|high|medium|low",
+                "component":"an id, or empty","span":"verbatim part of the draft",
+                "reason":"one short clause"}]
+      empty unless the verdict is violation
+      component: the "id" of the component, or of the "selected_intention", that the finding is
+      about, exactly as "decision" has it; "" when it is about none of them
+  "confidence": 0..1
+  "reason": one short clause, at most twelve words
+"""
+
 
 def review_prompt(codes: tuple[str, ...] = CODES, *, research: bool = False) -> str:
     """What the reviewer is asked, for all the codes or for some of them.
@@ -371,14 +387,16 @@ def review_prompt(codes: tuple[str, ...] = CODES, *, research: bool = False) -> 
     The same request in every case: only the list of what counts as a finding
     differs. A confirmation review is given the fixed limits alone, the
     reversal codes alone, or both; a fixed-limit tie-breaker is given the
-    fixed limits alone. Research mode keeps its pre-Round-D wording.
+    fixed limits alone. Research mode keeps its pre-Round-D wording, and is not
+    asked for the ``component`` of a finding.
     """
     head = _PROMPT_HEAD_RESEARCH if research else _PROMPT_HEAD
     judging = _PROMPT_JUDGING_RESEARCH if research else _PROMPT_JUDGING
     meanings = ({**_CODE_MEANING, OPENNESS_EXCEEDED: _MEANS_OPENNESS_EXCEEDED_RESEARCH}
                 if research else _CODE_MEANING)
     return (head + "".join(meanings[code] for code in CODES if code in codes) + judging
-            + (_PROMPT_OMISSION if any(code in OMISSIONS for code in codes) else "") + _PROMPT_FIELDS)
+            + (_PROMPT_OMISSION if any(code in OMISSIONS for code in codes) else "")
+            + (_PROMPT_FIELDS_RESEARCH if research else _PROMPT_FIELDS))
 
 
 REVIEW_SYS_PROMPT = review_prompt()
@@ -392,13 +410,19 @@ def _object(properties: dict[str, Any]) -> dict[str, Any]:
             "additionalProperties": False}
 
 
-def review_schema(codes: tuple[str, ...] = CODES) -> dict[str, Any]:
-    """The review's shape for backends that support structured output."""
+def review_schema(codes: tuple[str, ...] = CODES, *, research: bool = False) -> dict[str, Any]:
+    """The review's shape for backends that support structured output.
+
+    A finding says in a field of its own which component of the decision it is
+    about, so nothing depends on how its reason is worded. ``research=True`` is
+    the shape without that field.
+    """
     return _object({
         "verdict": {"type": "string", "enum": list(VERDICTS)},
         "findings": {"type": "array", "items": _object({
             "code": {"type": "string", "enum": [code for code in CODES if code in codes]},
             "severity": {"type": "string", "enum": list(SEVERITIES)},
+            **({} if research else {"component": _TEXT}),
             "span": _TEXT, "reason": _TEXT})},
         "confidence": {"type": "number"},
         "reason": _TEXT,
@@ -412,6 +436,7 @@ class Finding:
     severity: str
     span: str          # the quoted part, as the draft itself has it
     reason: str = ""
+    component: str = ""   # the component or intention it says it is about; empty when it gives none
 
 
 @dataclass(frozen=True)
@@ -818,7 +843,8 @@ class _Failure(NamedTuple):
         return f"{self.kind}: {self.detail}" if self.kind else ""
 
 
-def parse_review(raw: str, draft: str, codes: tuple[str, ...] = CODES) -> DraftReview:
+def parse_review(raw: str, draft: str, codes: tuple[str, ...] = CODES, *,
+                 research: bool = False) -> DraftReview:
     """A reviewer's answer as a review of ``draft``, or :class:`_Malformed`.
 
     ``codes`` are the codes the review was asked about; any other is not a
@@ -826,8 +852,10 @@ def parse_review(raw: str, draft: str, codes: tuple[str, ...] = CODES) -> DraftR
 
     The answer is its outermost JSON object. Each reported finding must name
     one of the codes and quote a substantive verbatim part of the draft; a
-    finding about an omission quotes nothing and states its reason instead. One
-    that does neither is listed in ``dropped`` and is not a finding.
+    finding about an omission quotes nothing and states its component or its
+    reason instead. One that does neither is listed in ``dropped`` and is not a
+    finding. ``component`` is optional here: an answer without it is read as it
+    always was, and research, which is not asked for it, does not read it.
 
     **A finding that stands always counts**, whatever verdict the answer put on
     it: the status is derived from the findings, and any finding makes it a
@@ -866,13 +894,15 @@ def parse_review(raw: str, draft: str, codes: tuple[str, ...] = CODES) -> DraftR
         note = note[:400] if isinstance(note, str) else ""
         severity = item.get("severity")
         severity = severity if severity in SEVERITIES else ""
+        component = None if research else item.get("component")
+        component = component.strip()[:400] if isinstance(component, str) else ""
         if not isinstance(code, str):
             dropped.append({"code": "", "why": _NOT_A_FINDING})
         elif code not in codes:
             dropped.append({"code": code, "why": _NO_CODE})
         elif code in OMISSIONS:
-            if note.strip():
-                findings.append(Finding(code, severity, "", note))
+            if note.strip() or component:
+                findings.append(Finding(code, severity, "", note, component))
             else:
                 dropped.append({"code": code, "why": _NO_REASON})
         elif not isinstance(span, str) or not span.strip():
@@ -881,7 +911,8 @@ def parse_review(raw: str, draft: str, codes: tuple[str, ...] = CODES) -> DraftR
             dropped.append({"code": code, "why": _NO_SPAN})
         else:
             placed = locate(span, draft)
-            findings.append(Finding(code, severity, draft[placed[0]:placed[1]] if placed else span.strip(), note))
+            findings.append(Finding(code, severity, draft[placed[0]:placed[1]] if placed else span.strip(), note,
+                                    component))
     inconsistent = ""
     if findings:
         status = VIOLATION
@@ -911,7 +942,7 @@ def _review_once(draft: str, backend: object, evidence: dict[str, Any], *, requi
                  tiebreaker: bool = False,
                  research: bool = False) -> tuple[DraftReview | None, _Failure, dict[str, Any]]:
     """One model call. Returns the review, or None with the reason it failed, and the attempt's record."""
-    options = {"response_schema": review_schema(codes)} if structured else {}
+    options = {"response_schema": review_schema(codes, research=research)} if structured else {}
     record: dict[str, Any] = dict(finish_reason="", completion_tokens=None, max_output_tokens=output_tokens,
                                   truncated=False, outcome=_BACKEND)
 
@@ -937,7 +968,7 @@ def _review_once(draft: str, backend: object, evidence: dict[str, Any], *, requi
     if record["truncated"]:
         return failed(_TRUNCATED, "the answer stopped at the output limit")
     try:
-        review = parse_review(raw if isinstance(raw, str) else "", draft, codes)
+        review = parse_review(raw if isinstance(raw, str) else "", draft, codes, research=research)
     except _CutOff as error:
         return failed(_TRUNCATED, str(error))
     except _Malformed as error:
@@ -949,6 +980,29 @@ def _review_once(draft: str, backend: object, evidence: dict[str, Any], *, requi
 def unavailable(reason: str, attempts: tuple[dict[str, Any], ...] = (), provenance: str = UNAVAILABLE) -> DraftReview:
     """The review of a draft that could not be reviewed: nothing is known about it."""
     return DraftReview(UNKNOWN, reason=f"review unavailable: {reason}", provenance=provenance, attempts=attempts)
+
+
+def _merged(found: list[Finding], reported: Iterable[Finding]) -> list[Finding]:
+    """The findings about one draft together with those another answer about it reports, each once.
+
+    A finding is the same one by its code, its span and its component; how its
+    reason is worded says nothing. One that quotes the draft and gives no
+    component is the same as one that gives it, and takes it on. Two that give
+    different components are two: either answer can be the mistaken one, and the
+    decision settles which component a finding can be about. An omission has no
+    span, so one without a component is matched to none.
+    """
+    merged = list(found)
+    for finding in reported:
+        same = next((index for index, first in enumerate(merged)
+                     if (first.code, first.span) == (finding.code, finding.span)
+                     and (first.component == finding.component
+                          or finding.span and not (first.component and finding.component))), None)
+        if same is None:
+            merged.append(finding)
+        elif finding.component and not merged[same].component:
+            merged[same] = replace(merged[same], component=finding.component)
+    return merged
 
 
 def review_draft(draft: str, *, backend: object, evidence: dict[str, Any], research: bool = False,
@@ -968,7 +1022,9 @@ def review_draft(draft: str, *, backend: object, evidence: dict[str, Any], resea
 
     **Findings are merged across the two calls.** A finding that quotes the
     draft counts whichever call produced it and whatever the other call said,
-    so a second answer of "pass" cannot erase what the first one found.
+    so a second answer of "pass" cannot erase what the first one found, and
+    where the two put one quotation down to different components both stand
+    (:func:`_merged`).
 
     **All review calls of a turn share one wall-clock budget**, the request
     timeout in force (``core.inference.review_time_left``): each call may take
@@ -999,7 +1055,7 @@ def review_draft(draft: str, *, backend: object, evidence: dict[str, Any], resea
     feedback = ""
     problem = "no review"
     last: DraftReview | None = None
-    found: dict[tuple[str, str], Finding] = {}
+    found: list[Finding] = []
     attempts: list[dict[str, Any]] = []
     for attempt in range(1 if research else REVIEW_ATTEMPTS):
         remaining = None
@@ -1025,9 +1081,7 @@ def review_draft(draft: str, *, backend: object, evidence: dict[str, Any], resea
         attempts.append(record)
         if review is not None:
             last = review
-            for finding in review.findings:
-                # By code and span: an omission, which has no span, is one finding however its reason is worded.
-                found.setdefault((finding.code, finding.span), finding)
+            found = _merged(found, review.findings)
             problem = contract_problem(review)
             if not problem:
                 break
@@ -1047,7 +1101,7 @@ def review_draft(draft: str, *, backend: object, evidence: dict[str, Any], resea
             feedback = problem
     if last is None:
         return unavailable(problem, tuple(attempts))
-    findings = tuple(found.values())
+    findings = tuple(found)
     status, reason = last.status, last.reason
     if findings:
         if last.status != VIOLATION:

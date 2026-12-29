@@ -23,6 +23,11 @@ what the character should come to think.
   is (see "Standing" below). A record weakened to almost nothing is removed.
 - An interest, opinion, taste, attitude or tendency that does not exist cannot be weakened; that item
   is rejected.
+- A record keeps its newest 8 reasons and the newest 12 sittings behind it. What it was born with is
+  never among those dropped: the reasons the birth record gives for it, and its `birth` mark, which is
+  what makes it stand as an authored record (`newest`). At least the newest later reason is always kept
+  beside them. A record that was removed and formed again is not an authored one. Research keeps the
+  newest alone.
 
 **Slow lane:** values, traits, temperament and drive baselines. At zero resonance a change needs
 more than 1.0 evidence weight, at most 0.6 from one sitting, and one step is at most 0.03.

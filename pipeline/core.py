@@ -140,7 +140,7 @@ from core.dual_process.generator import (
 from core.self_intent import (
     conversation_plan_proposals, conversation_proposals, conversation_sources, familiarity,
     ground_conversation_allocation, interest_proposal, propose_conversation_action, propose_self_intents,
-    reader_estimates, unfinished_plan_load,
+    reader_estimates, requested_tools, unfinished_plan_load,
 )
 from openrook_tools.builtin.self_actions import SelfActionContext
 from core.dual_process.tool_loop import (
@@ -2076,16 +2076,17 @@ class CognitivePipeline(OwnLifeMixin):
         rec.events.extend(step_evs)
         st.plan_events.extend(step_evs)
         self._save_plan_record(rec)
+        # Its steps are parts of this message, so each names its part. What the part is, and what the plan
+        # is for, the writer is given with the decision and no further than the decision gives it.
         plan_summary = {
             "plan_id": plan.id,
-            "goal": plan.goal,
             "status": plan.status.value,
             "steps_done": plan.steps_completed,
             "steps_total": len(plan.steps),
             "steps": [
                 {
                     "id": s.id,
-                    "description": s.description,
+                    "component": comp.id,
                     "tool": s.tool_name,
                     "status": s.status.value,
                     **({"output": bound_tool_output(s.result.output)}
@@ -2093,7 +2094,7 @@ class CognitivePipeline(OwnLifeMixin):
                     **({"error": bound_tool_output(s.result.error)}
                        if s.result is not None and not s.result.success and bound_tool_output(s.result.error) else {}),
                 }
-                for s in plan.steps
+                for s, comp in zip(plan.steps, step_comps)
             ],
         }
         summaries.append(
@@ -3917,7 +3918,8 @@ class CognitivePipeline(OwnLifeMixin):
                     ))
                 if (has_policy_feature(policy_version, PolicyFeature.SELF_ACTION)
                         and self._action_proposer is not None and self._tool_executor is not None):
-                    tool_specs = self.own_tool_specs()
+                    asked = requested_tools(components)
+                    tool_specs = [spec for spec in self.own_tool_specs() if spec["name"] not in asked]
                     own_dir = "own" if self.own_folder() else ""
                     outcome = self._action_proposer(
                         backend=self._llm_backend_fast,
@@ -3945,10 +3947,13 @@ class CognitivePipeline(OwnLifeMixin):
                         policy_version=policy_version,
                     )
                     st.self_action_proposal = outcome
-                    if outcome is not None and outcome.proposal is not None:
-                        extra_proposals.append(outcome.proposal)
-                    if outcome is not None and getattr(outcome, "plan_proposal", None) is not None:
-                        extra_proposals.append(outcome.plan_proposal)
+                    # What this message asks for is granted or declined on the part that asks. No new
+                    # step or plan of its own with the same tool enters the choice, whoever proposed it.
+                    # A plan already under way is held to the operation (``asks_for_step``): it does not
+                    # go on where its next step is the same tool with the same arguments.
+                    extra_proposals.extend(
+                        own for own in (getattr(outcome, "proposal", None), getattr(outcome, "plan_proposal", None))
+                        if own is not None and asked.isdisjoint((own.tool_name, *own.plan_tools)))
                 if extra_proposals:
                     extra_ids = {p.id for p in extra_proposals}
                     kept = [p for p in proposals if p.id not in extra_ids]

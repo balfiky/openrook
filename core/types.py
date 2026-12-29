@@ -329,6 +329,10 @@ class DetectedEmotion:
 # Appraisal
 # ---------------------------------------------------------------------------
 
+# Stands between the descriptions of the steps where a plan has no other goal than those.
+PLAN_GOAL_SEPARATOR = "; "
+
+
 @dataclass(frozen=True)
 class PlanOffer:
     """Multi-step work reported by the reading that cannot all be completed in one turn."""

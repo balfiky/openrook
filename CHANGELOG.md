@@ -4,6 +4,53 @@ All notable changes to OpenRook are documented here.
 
 ## Unreleased — OpenRook and experience-grounded autonomy
 
+### Track 1 — What the parts of a turn agree on
+
+The reading, the writer, the reviewer, the character's own steps and its development now hold the same
+account of a turn. The policy stays `willingness-1.14` and stored decisions replay unchanged. Research mode
+keeps its prompts, schemas and behavior.
+
+- Ask, beside anything a reading calls missing, whether the reply alone can do the work (`reply_suffices` in
+  the `unavailable` entry of `part_details`; no other reading pays for it). When it can, the entry is removed
+  and recorded (`reading:unavailable_reply_suffices:<id>`): the task stays feasible, and no capability gap is
+  kept or taken up at a wake. `false`, or an entry without the answer, stands as before. A question the reply
+  can answer is conversation, even when a capability could also look it up.
+- Tell the writer what an impossible task was: it keeps its description, except on a retry after a reversal. A
+  reply-only task the character chose to decline still comes without one. A declined continuation names its plan
+  either way.
+- After a reversal withhold from the controls what the current turn withholds, so neither carries the person's
+  words. That holds for a description that is cut short or lacks a mark (`core/perception.py::copied_from`), and for
+  the goal of an accepted plan that is made of such descriptions. What ran of the plan is reported by the parts its
+  steps belong to.
+- Give the writer the person's own words for a part undertaken openly on a turn that declined something, as on
+  one that concealed something, and only where they overlap no stretch of text of a declined or concealed part
+  (`core/perception.py::own_words`). Until now an open part could bring back words of a concealed one.
+- Leave withheld words out of every description that is copied from the message, whichever part it describes, an
+  impossible task or a declined role included. Where that leaves nothing to say what was undertaken, give the
+  writer the reading's account of the message (`reading_account`), which only a rewrite had until now.
+- Have each review finding say which component it is about (`component`). A finding that has to be matched to a
+  part is matched by that first, and by its reason only where it is empty or names no part it could be about.
+  Until now, when a reason did not spell out an id, an unexpressed decline or an exceeded openness was dropped
+  and a chosen concealment counted as withheld work. Omissions about two declined parts are two findings, and so
+  is one quotation that a draft's two answers put down to different components: a wrong id in one of them no longer
+  loses what the other got right. Work reported as withheld on a part that was declined is no finding.
+- Keep a tool this message asks for out of every new step and new plan of the character's own in the same turn
+  (`core/self_intent.py::requested_tools`): it is not offered, an answer that names it is refused, and the
+  pipeline holds any proposer to the same. Leave out `continue_plan` where a step it would run now has the same tool
+  and arguments as a request in this message (`asks_for_step`). Until now a declined request could run as an action
+  of its own, and a granted one could run twice.
+- Take a motive whose strength and urgency both round to 0 at the precision the proposer is shown for none, so
+  a grievance that has faded away asks for no model call.
+- Describe the developing self to the writer as who the character is, and leave what it raises to
+  `selected_intention`. Say beside the decision what the fields of an interest in the person are
+  (`INTEREST_LEGEND`).
+- Keep the reasons a record was born with, and its `birth` mark, when its lists are capped
+  (`runtime/developing_self.py::newest`). Until now twelve sittings took the mark away, and the record stopped
+  standing as an authored one. A record that had already lost its `birth` mark or its authored reasons in an earlier
+  save is not repaired retroactively: it stays as it was saved.
+- Bring `docs/development/delivery-gate.md` up to Round D and to this round, with the contract documents these
+  changes touch.
+
 ### Round M — Mood, forgiveness and effort (`willingness-1.14`)
 
 How a character's feelings move with time, in ordinary mode. The formulas, the reasons and every

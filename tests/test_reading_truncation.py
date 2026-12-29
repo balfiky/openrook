@@ -587,7 +587,7 @@ def test_the_reading_asks_only_for_what_is_consumed():
                for variant in component["part_details"]["items"]["anyOf"]}
     assert details == {"role": ["role_identity", "standing", "whose_say"],
                        "tool": ["name", "arguments", "generate"], "reproduce": ["reproduce"],
-                       "ends": ["ends_of", "last_words"], "unavailable": ["unavailable"],
+                       "ends": ["ends_of", "last_words"], "unavailable": ["unavailable", "reply_suffices"],
                        "disclosure_links": ["link_kind", "link_value"]}
     assert list(properties["plan_offer"]["items"]["properties"]) == [
         "plan_goal", "plan_basis", "basis_quote", "step_components"]
