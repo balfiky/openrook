@@ -113,13 +113,17 @@ class LongTermEntry:
     activation: float = 0.0  # ACT-R activation score (computed at retrieval)
 
 
+# A lasting fact a person stated about themselves, as the reading quoted it and as memory keeps it.
+PERSON_FACT = "person_fact"
+
+
 @dataclass
 class SemanticMemoryEntry:
     """Explicit semantic memory for facts, preferences, decisions, and episodes."""
 
     id: int | None = None
     timestamp: float = field(default_factory=time.time)
-    kind: str = "episode"  # episode | preference | decision | fact
+    kind: str = "episode"  # episode | preference | decision | fact | person_fact
     source_person: str = ""
     topic: str = ""
     summary: str = ""
@@ -402,7 +406,8 @@ class AppraisalFrame:
     plan_relations: tuple[tuple[str, str], ...] = ()    # continue | status, for the running plan
     unavailable: tuple[tuple[str, str], ...] = ()       # what a task needs that nothing offered does
     # What the message states that is meant to last, as the reading quotes it:
-    # (preference | decision, verbatim span). Memory keeps each as a typed record.
+    # (preference | decision | person_fact, verbatim span). Memory keeps each as a typed record.
+    # Research has no person_fact.
     lasting: tuple[tuple[str, str], ...] = ()
     about_self: bool = False                            # asks about the character's own past and development
     topics: tuple[str, ...] = ()                        # up to three spans of the message naming its subject
@@ -586,6 +591,9 @@ class PipelineContext:
     values: ValueHierarchy = field(default_factory=ValueHierarchy)
     retrieved_memories: list[LongTermEntry] = field(default_factory=list)
     semantic_memories: list[SemanticMemoryEntry] = field(default_factory=list)
+    # What is kept of this person by its kind and not found by a query: their standing wish about
+    # reply length and what they have said about themselves (non-research only).
+    standing_memories: list[SemanticMemoryEntry] = field(default_factory=list)
     life_history_context: dict[str, Any] = field(default_factory=dict)
     skill_context: dict[str, Any] = field(default_factory=dict)
     short_term_history: list[ShortTermEntry] = field(default_factory=list)
@@ -612,6 +620,8 @@ class PipelineContext:
     last_intake_receipt: str = ""
     research_mode: bool = False
     withhold_user_wording: bool = False
+    # The machine's local date and time as the turn began (core/clock.py::local_moment); none in research.
+    local_time: str = ""
     generator_prompt: str | None = None
     # Matched standing-lie records for this person bearing on this turn's parts
     # (non-research only; placed in private controls so the writer stays consistent

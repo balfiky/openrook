@@ -170,11 +170,20 @@ it speaks of its own principles are its own choice.
 - Context selection comes from the reading: `about_self` loads identity records and the first of at most three
   quoted `topics` is the relationship topic (`topic_of(appraisal.topics)`; a stored topic profile is found by
   the reading's own name for it, never by searching the message for stored names). Retrieval compares words as their script delimits them and
-  consults no list of function words. What a turn keeps as a preference or a decision is what the reading
+  consults no list of function words. What a turn keeps as a preference, a decision or, outside research, a fact
+  the person stated about themselves (`person_fact`, several for one message) is what the reading
   quoted in `lasting`; never pick memories, a salience bonus or a self-observation by wording. A skill's
   `applies_when` is the owner's data, matched as whole words in any script. A reply-length wish is the
   reading's, stored and read back by tag; one from a rejected answer is not kept and untagged records from
-  before the tags are not honoured (no pattern remains to read them).
+  before the tags are not honoured (no pattern remains to read them). Outside research the reader reports it in
+  `reply_length` only, never in `lasting` as well, and no query finds the untagged records either.
+- Outside research two kinds of record are read back by their kind on every turn (`core/memory/semantic.py`). A query
+  never looks for them, so they take no place from what it finds. A person's reply-length wish
+  (`response_preference`) is one record, and a new wish is written over it. What they said about themselves
+  (`person_facts`, the latest `PERSON_FACTS_SHOWN`) stays until Memory wipe: the same words are one record with when
+  they were last said, and a fact that contradicts an earlier one does not overwrite it, so both remain, each with its
+  own date. The writer gets both kinds (`## What This Person Has Told You`) and the reviewer the facts
+  (`person_facts`). Learning material that is still unread says nothing about the person who pasted it.
 
 ## Decision
 
@@ -211,7 +220,9 @@ it speaks of its own principles are its own choice.
   one about none of them pays `subject_price`'s change price instead of the floor affiliation opens; care and
   curiosity are read from every setting that holds them. Interest in the person (`take_interest`, not a
   subject of its own) is worth what is still unknown of them (earlier conversations, attitude, fading as it
-  is taken in a conversation), offered when there is talk of theirs to follow up.
+  is taken in a conversation), offered when there is talk of theirs to follow up. The writer, the reviewer and
+  the private thought are given its kind and `follows_up` alone (`shown_proposal`); what it was priced by stays with
+  the decision and the study log.
 - Injury and grievance fade along the logarithm of time (`willingness-1.14`, ordinary mode,
   [Round M](docs/development/round-m-mood.md)). Each total (`h`,
   `r`) keeps a fast and a slow pool (`h_tail`, `r_tail`) that fade exponentially at the relationship's `pace`
@@ -255,7 +266,8 @@ it speaks of its own principles are its own choice.
   way is held to the operation: `continue_plan` is left out where a step it would run this turn has the same tool and
   arguments as a request in this message (`asks_for_step`), so a declined request does not run as its own action
   with that tool and a granted one does not run twice. A motive whose value and urgency both round to 0 at
-  `MOTIVE_DECIMALS` is none. Shared appraisal can estimate
+  `MOTIVE_DECIMALS` is none, and a pursuit taken up earlier is one only where a part of this message is about it
+  (`subject_parts`); the proposer is shown no other pursuit. Shared appraisal can estimate
   disagreement, deferral, redirection and closure (outside research the reader is asked for only these,
   `READER_PROPOSAL_KINDS`; the rest are built from the retained self); it cannot select them. Willingness jointly prices request
   grants and one optional self intention. No initiative or refusal quotas, no prescribed beats, no appended
@@ -366,8 +378,11 @@ it speaks of its own principles are its own choice.
   `pending_development` when no model is reachable or the hourly call cap stops digestion; failed or refused
   tool calls conclude nothing beyond their receipts). The fast lane also takes a quote of the character's own
   chosen delivered reply (`delivered` or `delivered_uncertain`) to something said to it in the same episode;
-  the slow lane never does. A degraded reply (`delivered_degraded`) or an unsent reply (`expression_failure`,
-  `backend_failure`, `chosen_silence`) never teaches the character: on `delivered_degraded`, `_development_history`
+  the slow lane never does. A reply is no evidence for a record of the self that its own turn had chosen to speak
+  about (the records the `selected_intention` cites, `core/self_intent.py::cited_records`): such an item is rejected
+  as `it_raised_this_itself`. The reply may still count against that record, and what somebody else said, or a reply
+  of a turn that was not about it, counts as before. A degraded reply (`delivered_degraded`) or an unsent reply
+  (`expression_failure`, `backend_failure`, `chosen_silence`) never teaches the character: on `delivered_degraded`, `_development_history`
   keeps only the person's side (`expression: ""`, `reply_not_chosen: True`, omitted from `_episode_material["dialogue"]`),
   degraded assistant turns carry `not_chosen: True` (persisted via `history_not_chosen_indices` in session state
   across restarts regardless of restore order, never exposed on `GET /session/history`), and degraded or unsent
@@ -403,12 +418,17 @@ it speaks of its own principles are its own choice.
   reaches digestion as data, never as prompt instructions. Ordinary episodes consolidate in disjoint small
   batches after delivery using remaining optional inference, without ending the chat; in a session the turn's
   development step (chosen when it runs), a waiting session's digestion and the skill-use question run after
-  the reply is handed over, at a quiet moment (no turn of that person in progress), with the calls the turn left
+  the reply is handed over, at a quiet moment (nobody is waiting for a reply, and no conversation still owes a
+  private thought or a lie capture), with the calls the turn left
   on a backend of their own (`_after_reply_backend`), never holding the person's lock across a model call
   (`CognitivePipeline.work_pending_development`), and are applied under the lock afterwards
   (`apply_pending_development`); a turn that starts meanwhile goes on with the self as it stands and never
-  waits for them. Session end, idle digestion, own-life activity, offers and study reads complete them first
-  (`complete_pending_development`); close applies what was worked and drops the rest, a memory wipe drops
+  waits for them. They give way to the next message, whoever sends it (`runtime/sessions/live_chat.py`,
+  `core/inference.py::Preemption`): the request in flight is broken off by closing its connection, which is what tells
+  a model server to stop (`core/abortable_http.py`), the turns stay held, no attempt and no call is counted, and the
+  work goes on at the next quiet moment with what it had not finished. Session end, idle digestion, own-life activity, offers and study reads
+  complete them first (`complete_pending_development`) and are not stopped by a message; close applies what was worked
+  and drops the rest, a memory wipe drops
   them; a pipeline on its own and research do them in the turn; pending evidence survives
   restart and session end does not duplicate it; silence defers optional digestion. Without a model's digest
   an experience stays undigested: a document is recorded and marked, and an episode or shared text waits whole (in the
@@ -505,7 +525,8 @@ a made decision); having done something only makes it worth less, and that fades
   something (`core/own_life.py::unanswered_cost`, `willingness-1.14`), once: a `contact` brings that cost from
   `wake_options`, and `own_message` adds it only to a message of any other kind (word of a plan). A message
   starts only with calls left for its thought, writing and review.
-  `CallCapReached` is its own condition (no timeout, no backend failure): a cap reached on the way sends
+  `CallCapReached` is its own condition (no timeout, no backend failure; like `InferencePreempted` it is a
+  `WorkStopped`, which whatever handles the failure of a model call lets through): a cap reached on the way sends
   nothing, keeps nothing as said and records `stopped_by_call_cap`; a cap stop is no digestion attempt. The
   approved message enters the conversation and counts as unanswered only once its channel took it
   (`settle_own_message`: history and unanswered count only after delivery; in ordinary mode the history entry is
@@ -572,7 +593,8 @@ a made decision); having done something only makes it worth less, and that fades
   and `reviews_unavailable_but_sent` over a chosen span of turns, handling pre-Round-D entries sensibly. In ordinary
   mode a turn, wake, message of its own or offer records `mood` (valence before and after, `home`, `gain`,
   `half_life_hours`), a turn and a message of its own record `relationship_state` (injury and grievance with their slow
-  pools, pace, closeness and the rest), a wake the pools, pace and closeness of each person it weighed, and a
+  pools, pace, closeness and the rest), a wake the pools, pace and closeness of each person it weighed and what each
+  option was worth over doing nothing, before chance and after it (`core/own_life.py::worth_over_nothing`), and a
   development that moved `calm`, `warm`, `attachment` or `forgiveness` the `mood_profile` before and after. The
   pipeline only writes the log; nothing that builds a prompt reads it (`tests/test_study_log.py`), and never
   relationship memory. It is written when the decision is committed, completed after delivery, and can never
@@ -589,7 +611,13 @@ a made decision); having done something only makes it worth less, and that fades
   attention. A chosen lie (`mislead`) is the decision (not optional `"may"` wording): misled components carry
   `truth_concealed: true` and minimal subject keys (`concealing`, never withheld values), with no sentence
   prescribing how a lie should sound. The reading's `language` travels with the decision as data (`message_language`), and outside research so
-  does a reply-length wish the reading found in this message (`reply_length`) when nothing was declined.
+  does a reply-length wish the reading found in this message (`reply_length`) when nothing was declined, and the
+  machine's local date and time (`local_time`, `core/clock.py::local_moment`, read once for a turn's drafts and
+  reviews). There each memory the writer is shown opens with when it is from (one whose source does not say has no
+  date), and before the last `RECENT_ENTRIES` entries of the chat come the person's own earlier lines of it
+  (`earlier_lines`, `EARLIER_LINES_CHARS` in all, the oldest dropped first), never the character's older replies: read
+  again every turn, an old way of writing would keep itself going. A retry after a reversal gets no earlier lines,
+  since one of them may have asked for the same.
   Outside research the writer's prompt gives what stays the same first and the turn's controls after the
   contract (a `## ` header must follow the contract so `hidden_instructions` ends there), and the review input
   gives `hidden_instructions` first. There `## Developing Self` describes who the character is, and only
@@ -607,9 +635,14 @@ a made decision); having done something only makes it worth less, and that fades
   turn alike. Where anything was declined or concealed, an open undertaken part gives its `source_span` only when it
   overlaps no stretch of text of a declined or concealed part (`core/perception.py::own_words`; words they merely
   both use are no overlap). A description copied from the message (`copied_from`), whichever part it describes,
-  leaves out the stretches that are withheld, and is left out whole where those cannot be told; an open undertaken
-  part left without a word comes with `reading_account`, on a first draft too. Add no sentence that prescribes how a
-  personality reacts, sounds, opens or closes.
+  leaves out the stretches that are withheld, and is left out whole where those cannot be told; an open part,
+  undertaken or declined, that is left without a word comes with `reading_account`, on a first draft too: what is kept
+  back of a declined task is the work, never what the person did. Its `reading_summary` is the reading's `reason`
+  without the runtime's own mark (`core/appraisal.py::MODEL_REASON`). The reader is asked to keep the content of any
+  work out of it, and it is left out where it still says again, in the same words, what a withheld part says
+  (`core/perception.py::says_again`). Where only conversation parts were declined and nothing is concealed there is no
+  work to keep back, and the message itself is given. Add no sentence that prescribes how a personality reacts, sounds,
+  opens or closes.
   Life-history and letter blocks carry no directive wording. No canned replacements, scripts, model IDs or word bans.
 - Whether a draft matches the decision is judged by the model reviewer (`core/review.py`), in any language.
   It is required for every draft that could be delivered: primary deadline, its own allowance outside the
@@ -619,7 +652,8 @@ a made decision); having done something only makes it worth less, and that fades
   unreachable model (later candidates are `unknown`, provenance `unavailable`). Its input is JSON data (the
   message, the decision, factual `concealed_state` on non-research `hold_back`/`mislead` turns — all factual
   `self_state_json` records plus structurally tied concealed records and withheld `life_history` lines, without
-  personality or manner — the receipts shown at length, the draft); its prompt holds no example phrases, role
+  personality or manner — the receipts shown at length, what the person said about themselves, the local time, the
+  draft); its prompt holds no example phrases, role
   nouns or personality. A finding is one of nine codes with a verbatim span of the draft; one that quotes
   nothing is not a finding and one the decision's structure rules out is dropped. A finding that stands always
   counts: derive the verdict from the findings, whatever label came with them, and merge them across a draft's
@@ -630,7 +664,10 @@ a made decision); having done something only makes it worth less, and that fades
   must name the declined component's id: a delivered reply must still show each declined component as
   declined, except one the decision's openness covers; for an undertaken conversation component it covers,
   concealing is not `undertaken_work_withheld`, while a task's work is always owed, and one whose `component` is a
-  declined part is dropped. `chosen_openness_exceeded`
+  declined part is dropped. Outside research the reviewer also quotes the draft for each open decline
+  (`decline_quotes`): a part for which it gives no words the draft has (`core/perception.py::stands_in`; punctuation
+  alone is none) has that omission as a finding, whatever the verdict says and with no second call. A confirmation and
+  a tie-breaker are not asked for it. `chosen_openness_exceeded`
   covers both `hold_back` (answering openly / stating what was held back — openly stating it prefers not to
   share is valid under `hold_back`, and for a granted task under `hold_back` truthfully reporting receipts is
   never this finding) and `mislead` (stating the concealed truth, revealing a standing-lie record without

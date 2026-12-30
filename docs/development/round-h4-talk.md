@@ -109,10 +109,14 @@ known for months would be priced as strangers for their first few conversations
 after the update. For someone met since, every turn is in a recorded
 conversation and nothing is added.
 
-The writer receives it as data (kind, `follows_up`, `familiarity`, how much is
-unknown). The review is told in one describing sentence what the kind and its
-fields are. The private thought is told the same. The Study page shows it as
-interest in the person, not as a subject of its own (`self_initiated` excludes it).
+The writer, the review and the private thought receive it as data: its kind and
+`follows_up`, and nothing else (`core/willingness.py::shown_proposal`). Each is told
+in one describing sentence what the two are. How well the person is known and how
+much of them is not is what the option was priced by, and it stays with the
+decision and the study log: beside a conversation, a familiarity of 0 says that the
+character knows nothing of the person, also to one that remembers them well. The
+Study page shows the whole option, as interest in the person and not as a subject
+of its own (`self_initiated` excludes it).
 
 ## Acquaintance and own messages
 

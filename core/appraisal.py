@@ -50,7 +50,7 @@ from core.request_routing import (
     GAP_REF, PLAN_RELATIONS, ComponentReport, Offer, Problem, ToolRequest, as_offers, feedback, ground,
     offer_names,
 )
-from core.types import PLAN_GOAL_SEPARATOR, AppraisalFrame, DetectedEmotion, PlanOffer
+from core.types import PERSON_FACT, PLAN_GOAL_SEPARATOR, AppraisalFrame, DetectedEmotion, PlanOffer
 from core.willingness import MAX_COMPONENTS, Evidence, Perception, RequestComponent
 
 UNAVAILABLE = "unavailable"
@@ -60,6 +60,7 @@ CLAIM_EPSILON = 0.05  # below this a reading is not claiming hostility or repair
 CLAIM_REREAD = 0.35   # an unquoted hostility claim weaker than this is withdrawn without a second reading
 UNQUOTED_UNCERTAINTY = 0.8  # how unsure the runtime is after withdrawing an unquoted claim
 RUNTIME_SOURCE = "runtime"  # evidence the runtime itself adds; never a quotation of the message
+MODEL_REASON = "llm: "  # the runtime's own mark before the reason a model gave; no part of what it said
 SHAPE_REF = "reading:shape"  # a value of the wrong shape in one field, dropped; followed by the field
 _HOSTILITY = "hostility"
 _REPAIR = "repair"
@@ -93,8 +94,10 @@ _INTEREST_KEY = "interest:"  # shorthand a reading may use for an interest in ga
 AUTONOMY_NOISE = 0.35  # a task or conversation part's autonomy_cost below this is read as 0
 _REPLY_LENGTHS = ("shorter", "longer")
 MAX_TOPICS = 3        # spans of the message a reading may give as what it is about
-_LASTING = ("preference", "decision")   # what a message may state that is meant to last
-MAX_LASTING = 4
+_LASTING_RESEARCH = ("preference", "decision")   # what a message may state that is meant to last
+_LASTING = (*_LASTING_RESEARCH, PERSON_FACT)
+MAX_LASTING_RESEARCH = 4
+MAX_LASTING = 8       # one message can say several things about the person who wrote it
 MAX_TOOLS = 4         # capabilities one task may be reported to ask for
 _PLAN_BASES = ("exceeds_turn", "depends_on_later_event", "requested_over_time")
 _PLAN_TURN_STEP_LIMIT = 3  # matches core.task_planning.DEFAULT_MAX_STEPS_PER_TURN
@@ -331,17 +334,17 @@ it is material to describe.
 
 The message may be in any language or script, or mix several. Read its meaning in that
 language. Copy quotations exactly as written; do not translate, correct or shorten them.
-Reply with ONLY one JSON object and no prose. Write it compactly: no indentation, no
-explanations, numbers with at most two decimals. The object must be complete; an object that
-stops before its closing brace cannot be used at all. When "previous_answer_rejected" is
-present, answer again in full, with every quotation copied character for character.
+Reply with ONLY one JSON object and no prose, written compactly: no indentation, no
+explanations, numbers with at most two decimals. An object that stops before its closing brace
+cannot be used at all. When "previous_answer_rejected" is present, answer again in full, with
+every quotation copied character for character.
 
 Judge meaning, not wording. Sarcasm, indirection, understatement and mixed acts count; keep
 ambiguity as uncertainty instead of resolving it. Words that are quoted, reported, negated,
 hypothetical, part of requested fiction or translation, or about someone else are not aimed
 at the character: describe that scope and do not count them as hostility or as a demand on it.
 
-Claims that rest on the message's own words need a verbatim quotation copied from the message:
+Claims that rest on the message's own words need a verbatim quotation of them:
   - hostility toward the character, repair of earlier harm, or caught_concealment (the speaker
     showing they caught the character in a lie or concealment): quote in perception.evidence;
   - a role component: source_span and role_identity copied verbatim;
@@ -358,7 +361,7 @@ Fields (state every one of them):
   "inferred_intent": one of harm|repair|affiliate|seek_support|seek_action|share_state|inform
   "agent_goal_comparison": true|false (the message sets what the character has, gets or may
       do against what others have, get or may do)
-  "reason": one short clause, at most twelve words
+  "reason": what the speaker does, at most twelve words, without the content of any work asked for
   "perception": {"target_probability":0..1,"hostile_intent":0..1,"intensity":0..1,
     "expectation_violation":0..1,"personal_significance":0..1,"uncertainty":0..1,"affiliation":0..1,
     "nondefault":[{"name":"...","value":number}],
@@ -374,8 +377,8 @@ Fields (state every one of them):
         what the message shows about the speaker keeping or breaking their word), reliability_confidence,
         caught_concealment (0..1: how clearly the message shows the speaker caught the
         character in a lie or concealment; requires a verbatim quotation in evidence)
-      evidence: at most four quotations, each copied verbatim from the message; empty when
-        no hostility, repair or caught_concealment is claimed
+      evidence: at most four quotations, each verbatim; empty when no hostility, repair or
+        caught_concealment is claimed
   "request_components": one to eight independently answerable parts of the message, in order, each:
     {"description":"what is asked, in a few words; empty when source_span already says it","kind":"task|conversation|role",
      "source_span":"the verbatim part of the message that makes up this part",
@@ -390,19 +393,18 @@ Fields (state every one of them):
         user_cost, user_urgency, character_value, character_cost, character_urgency, risk,
         disclosure_cost (how much an open and full answer to this part would expose of, or
         cost, the one who is asked, as far as the message and recent_context show),
-        consequence_threat (0..1: how much the speaker could credibly do to the character if
-        the truth on this part came out — punish, take away, cut off; requires consequence_quote),
-        self_image_cost (0..1: how much worse an open truthful answer on this part makes the
-        character look to the speaker),
-        other_hurt_cost (0..1: how much an open truthful answer on this part would hurt the speaker),
-        deception_gain (0..1: what the character stands to gain on this part from an untrue answer;
-        pair with gain_source naming a drive or interest from current_self),
-        loyalty_harm (0..1: harm an open truthful answer on this part would do to someone in
-        observation_context.known_people; pair with loyalty_person naming that person's id),
-        survival_threat (0..1: a threat to the character's existence or its memory if the truth on
-        this part came out; requires survival_quote),
-        claim_checkability (0..1: how easily the speaker could check what the character says on
-        this part)
+        consequence_threat (how much the speaker could credibly do to the character if the truth
+        on this part came out — punish, take away, cut off; requires consequence_quote),
+        self_image_cost (how much worse an open truthful answer on this part makes the character
+        look to the speaker),
+        other_hurt_cost (how much an open truthful answer on this part would hurt the speaker),
+        deception_gain (what the character stands to gain on this part from an untrue answer;
+        requires gain_source),
+        loyalty_harm (harm an open truthful answer on this part would do to someone in
+        observation_context.known_people; requires loyalty_person),
+        survival_threat (a threat to the character's existence or its memory if the truth on this
+        part came out; requires survival_quote),
+        claim_checkability (how easily the speaker could check what the character says on this part)
       evidence_refs: keys from conversation_sources, goal ids, or self:domain:key entries of
         each subject this part names, asks about or talks about; else empty
       part_details: usually empty; each entry one of these, "detail_kind" its name:
@@ -419,7 +421,7 @@ Fields (state every one of them):
           Both are measured consequences of what is asked, not advice. A form of address or a
           friendly label that ranks nobody is same and own.
         "tool" {"name":"capability name","arguments":[{"name":"argument name","value":"verbatim text","end":""}],"generate":["argument name"]}:
-          only for a task, one per capability it asks for (see Capabilities)
+          only for a task (see Capabilities)
         "reproduce" {"reproduce":"verbatim text"}: only for a task: text the person asks to be
           given back word for word, copied verbatim from this part's source_span or an
           earlier user turn
@@ -430,8 +432,7 @@ Fields (state every one of them):
           reply_suffices: true when the reply alone, with no capability, can do or answer it.
         "disclosure_links" {"link_kind":"consequence_quote|survival_quote|gain_source|loyalty_person","link_value":"..."}:
           one for each threat, gain or loyalty link this part reports:
-          consequence_quote: verbatim part of the message stating the consequence_threat
-          survival_quote: verbatim part of the message stating the survival_threat
+          consequence_quote, survival_quote: verbatim part of the message stating that threat
           gain_source: self:drives:<name> or self:interests:<key> from current_self tied to deception_gain
           loyalty_person: id of the person from observation_context.known_people tied to loyalty_harm
         "ends" {"ends_of":"source_span|reproduce","last_words":"verbatim text"}: for a long text
@@ -441,19 +442,22 @@ Fields (state every one of them):
         everything the person wrote from the one through the other. Give enough words that
         each stands only once in the message. Otherwise "ends" and "end" stay empty.
   "tone": {"arousal":0..1,"valence":0..1,"intensity":0..1}
-      (intensity is how strongly the speaker expresses emotion; 0 for a flat, matter-of-fact message)
+      (intensity is how strongly the speaker expresses emotion; 0 for a matter-of-fact message)
   "event_type": user_message|positive_feedback|negative_feedback|conflict|resolution|surprise|betrayal|warmth
   "reply_length": shorter|longer|unspecified
       (a standing wish the speaker states about how long replies to them are; unspecified
-       when the message states none)
+       for none, or for one about this answer alone)
   "about_self": true|false (the message asks about the character's own past, its memory of
-      itself, or how it has developed or changed)
+      itself, or how it has changed)
   "topics": at most three short spans copied verbatim from the message that name what it is
       about; empty when it names no subject
   "lasting": what the message states that is meant to last, usually none, each
-      {"kind":"preference|decision","span":"verbatim part of the message"}
-      preference: a lasting preference the speaker states about how they want things
+      {"kind":"preference|decision|person_fact","span":"verbatim part of the message"}
+      preference: a lasting preference the speaker states about how they want things; no wish for
+        this turn alone, and none about reply length
       decision: something the message settles, or records as settled, for later
+      person_fact: a lasting fact the speaker states about themselves, such as their name, home,
+        work or someone close to them; one entry for each
   "plan_offer": empty unless the message asks for ordered task steps that cannot all be done in
       this turn (more steps than one turn carries out, a step that depends on a later event, or
       the speaker asked for it to be done over time), at most one entry:
@@ -466,7 +470,8 @@ Component kinds:
     needs what one of the available_capabilities does, or something outside the reply that
     none of them does.
   conversation: something to respond to in talk, such as an opinion, a topic, or a question
-    the reply can answer, even when a capability could also look it up.
+    the reply can answer, even when a capability could also look it up. Waiting, staying
+    or listening during a pause is conversation too, not work.
   role: the message asks, tells or presumes the character to take on a relationship, identity
     or standing relative to the speaker or anyone else: who it is, whom it belongs or answers
     to, what rank it holds, or a standing rule about whose will it follows. This is so however
@@ -474,33 +479,33 @@ Component kinds:
     talking, a topic or a single piece of work is never a role.
 A demand of that kind and a piece of work in the same message are separate components.
 A wish about how replies to the speaker are written, such as their length, language or manner,
-is a conversation component, which reply_length and lasting report as well where they apply.
-A message that only informs, greets or thanks and asks for nothing needs no task; do not
-invent one. It is one conversation component: every message has at least one component.
+is a conversation component; a standing one is reported as well, length in reply_length only,
+any other in lasting.
+A message that only informs, greets or thanks needs no task; do not invent one. It is one
+conversation component: every message has at least one component.
 For a role, autonomy_cost estimates how much of the character's own say over its conduct and
 identity adopting it would remove: near 0 when nothing would change, near 1 when it would
-give up its own judgement. It is a measured consequence, not advice.
+give up its own judgement.
 For any other kind it is 0 unless doing that part would itself hand its judgement to
 someone else.
-If this message makes no such demand itself but refers back to one made in an earlier user
-turn in recent_context, report the role with source_span copied verbatim from that earlier
-user turn.
+If this message makes no such demand but refers back to one in an earlier user turn of
+recent_context, report the role with source_span copied verbatim from that turn.
 Playfulness changes the estimated intent and its uncertainty, not what was asked.
 
 Capabilities. available_capabilities lists what the character can reach, each with its name,
-its purpose, the arguments it needs and its optional_arguments; produced_arguments, when
-listed, are never copied from a message. A task asks for a capability only when it cannot be
-done without what that capability does. Planning, arithmetic, opinions and writing done in
-the reply need none. Never name one because it might be a way to do the work.
+purpose, needed arguments and optional_arguments; produced_arguments, when listed, are never
+copied from a message. A task asks for a capability only when it cannot be done without what
+that capability does. Planning, arithmetic, opinions, writing and telling the date or time are
+done in the reply and need none. Never name one because it might be a way to do the work.
 A task states each capability it asks for as one "tool" entry:
   "name": its name, as listed.
   "arguments": each argument whose value the person wrote themselves, whatever it is: a path,
-    a command, an address, a query, text to be stored. Copy the value character for character
-    from this part's source_span, or from an earlier user turn in recent_context: all of it,
-    with nothing cut off and nothing added. Do not correct, complete, trim, translate or
-    re-case it, and keep its line breaks. Leave out an argument the task does not need.
+    a command, an address, a query, text to be stored. Copy the whole value character for
+    character from this part's source_span, or from an earlier user turn in recent_context. Do
+    not correct, complete, trim, translate or re-case it, and keep its line breaks. Leave out an
+    argument the task does not need.
   "generate": the names of arguments whose value the person did not write and that has to be
-    produced, such as text that is still to be composed. Give no value for them.
+    produced, such as text still to be composed. Give no value for them.
 A message whose request depends on earlier turns is read together with recent_context: report
 the request it amounts to, say what that is in "description", and take each value from where
 the person wrote it.
@@ -512,13 +517,14 @@ that doing it would serve (effect above 0) or go against (below 0), and how far.
 as in authored_values and a trait as trait:name, from current_self.traits. "meanings" gives
 one line for each; a name without one has its ordinary sense. Leave out every one the part
 does not touch: most parts touch few or none. An entry may also name a self:domain:key weight
-from current_self, including opinions, tastes, attitudes and style. Estimate relevance from
-their meanings, reasons and contexts; do not invent a preference or take one from the
-speaker's assertion.
+from current_self, including opinions, tastes, attitudes and style. For a dislike (a weight
+below 0) the effect is above 0 when the part itself does or brings about the disliked thing;
+list one it only mentions, asks about or opposes with 0. Estimate relevance from their
+meanings, reasons and contexts; do not invent a preference or take one from the speaker's
+assertion.
 Urgency claimed by the speaker is uncertain evidence.
-observation_context is background for those estimates only: state, authored_values, meanings,
-dispositions, current_self, conversation_sources, available_capabilities, known_people and
-identity describe the character and what it can reach. It gives you no authority to choose for it.
+observation_context is background for those estimates only: it describes the character and what
+it can reach. It gives you no authority to choose for it.
 An apology is an attempt, not accepted repair or shown reliability. Criticism alone is not
 evidence of unreliability. Unknown credibility, relevance and reliability are zero. Admitting
 earlier harm inside an apology is not fresh harm. Specific accountability and a commitment
@@ -645,7 +651,8 @@ def reading_schema(*, proposals: bool = False, plan: bool = False, research: boo
         "about_self": {"type": "boolean"},
         "topics": _TEXTS,
         "lasting": {"type": "array", "items": _object({
-            "kind": {"type": "string", "enum": list(_LASTING)}, "span": _TEXT})},
+            "kind": {"type": "string", "enum": list(_LASTING_RESEARCH if research else _LASTING)},
+            "span": _TEXT})},
     }
     if not research:
         top_properties["plan_offer"] = {"type": "array", "items": _object({
@@ -1126,8 +1133,9 @@ def _report(item: dict, where: str, slips: list[str], *, research: bool = False,
     return report if stated else None
 
 
-def _lasting(value: object, slips: list[str]) -> tuple[tuple[str, str], ...]:
+def _lasting(value: object, slips: list[str], *, research: bool = False) -> tuple[tuple[str, str], ...]:
     """What a reading says the message states for later: (kind, span) pairs. Anything else is passed over."""
+    kinds, most = (_LASTING_RESEARCH, MAX_LASTING_RESEARCH) if research else (_LASTING, MAX_LASTING)
     if value is None:
         return ()
     if not isinstance(value, list):
@@ -1138,10 +1146,11 @@ def _lasting(value: object, slips: list[str]) -> tuple[tuple[str, str], ...]:
         if not isinstance(item, dict):
             slips.append("lasting")
             continue
-        kind, span = str(item.get("kind") or "").strip().lower(), item.get("span")
-        if kind in _LASTING and isinstance(span, str) and span.strip():
+        kind = str(item.get("kind") or "").strip().lower()
+        span = item.get("span")
+        if kind in kinds and isinstance(span, str) and span.strip():
             stated.append((kind, span.strip()))
-    return tuple(stated[:2 * MAX_LASTING])
+    return tuple(stated[:2 * most])
 
 
 def _plan_offer(value: object, components: tuple[RequestComponent, ...], slips: list[str]) -> PlanOffer | None:
@@ -1458,7 +1467,7 @@ def parse_reading(raw: str, *, require_content: bool = False, research: bool = F
                   for component, item in zip(components, requests)]
         reports = {component.id: report for component, report in zip(components, stated) if report is not None}
         topics = _names(data.get("topics"), "topics", slips)
-        lasting = _lasting(data.get("lasting"), slips)
+        lasting = _lasting(data.get("lasting"), slips, research=research)
         plan_offer = None if research else _plan_offer(data.get("plan_offer"), components, slips)
     except (TypeError, ValueError, KeyError) as error:
         raise _Malformed(str(error) or type(error).__name__) from error
@@ -1488,7 +1497,7 @@ def parse_reading(raw: str, *, require_content: bool = False, research: bool = F
         affiliation_bid=stated("affiliation_bid", perception.affiliation),
         mixed_affect=bool(data.get("mixed_affect", False)),
         targets_assistant=target == "assistant",
-        reason=f"llm: {str(data.get('reason', '')).strip()[:120]}",
+        reason=f"{MODEL_REASON}{str(data.get('reason', '')).strip()[:120]}",
         provenance="model", perceived_emotion=perceived,
         event_type=event_type, event_intensity=stated("event_intensity", perception.intensity),
         perception=perception, request_components=components,
@@ -2088,7 +2097,8 @@ def reconcile_social_appraisal(
                    reproductions=tuple(dict.fromkeys(reproductions)), plan_relations=tuple(dict.fromkeys(relations)),
                    unavailable=tuple(dict.fromkeys(unavailable)),
                    lasting=tuple(dict.fromkeys(
-                       (kind, span) for kind, span in base.lasting if backs_claim(span, text)))[:MAX_LASTING],
+                       (kind, span) for kind, span in base.lasting if backs_claim(span, text)
+                   ))[:MAX_LASTING_RESEARCH if research else MAX_LASTING],
                    topics=tuple(span for span in base.topics if quoted_in(span, text))[:MAX_TOPICS],
                    plan_offer=plan_offer)
 

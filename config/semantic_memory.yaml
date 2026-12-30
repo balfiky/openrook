@@ -5,6 +5,7 @@ semantic_memory:
   backend: sqlite
   retrieval_limit: 5
   write_raw_turns: true
+  # What a person states about how they want things, and about themselves (their name, home, work).
   write_preferences: true
   write_decisions: true
   mempalace_path: ~/.mempalace/palace

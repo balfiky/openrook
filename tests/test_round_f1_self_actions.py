@@ -1320,8 +1320,10 @@ def test_open_question_motives_use_live_state_and_ignore_legacy_context_question
             created_at=datetime.now(timezone.utc), intensity=0.75, decay_rate=0.05,
         ),
     )
+    # The pursuit is a reason to act where a part of the message is about it.
+    about_it = replace(comp, evidence_refs=("goal:conversation:self:interests:magnetars",))
     motives_live = action_state_motives(
-        me, live_ctx, p, DecisionState(energy=0.9), RelationshipDynamics(), (comp,),
+        me, live_ctx, p, DecisionState(energy=0.9), RelationshipDynamics(), (about_it,),
         unresolved_items=unresolved,
     )
     refs = {m.ref for m in motives_live}
@@ -1329,7 +1331,7 @@ def test_open_question_motives_use_live_state_and_ignore_legacy_context_question
     assert "unresolved:u1" in refs
     payload_live = action_proposal_input(
         current_self=me, context=live_ctx, personality=p, state=DecisionState(energy=0.9),
-        relationship=RelationshipDynamics(), appraisal=AppraisalFrame(), components=(comp,),
+        relationship=RelationshipDynamics(), appraisal=AppraisalFrame(), components=(about_it,),
         motives=motives_live, tool_specs=[], unresolved_items=unresolved,
     )
     q_refs = {q["ref"] for q in payload_live["open_questions"]}

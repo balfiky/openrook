@@ -8,9 +8,9 @@ from __future__ import annotations
 
 from typing import Any
 
+from core.abortable_http import make_abortable, post_with_deadline
 from core.inference import (
-    call_with_deadline, output_token_limit, request_timeout, requested_output_tokens, reviewing_expression,
-    sampling_parameters,
+    output_token_limit, request_timeout, requested_output_tokens, reviewing_expression, sampling_parameters,
 )
 from core.llm_content import reply_text
 
@@ -56,7 +56,7 @@ class ChatCompletionsClient:
         session.close()
 
     def _new_session(self) -> requests.Session:
-        session = requests.Session()
+        session = make_abortable(requests.Session())
         session.headers.update({
             "Authorization": f"Bearer {self._api_key}",
             "Content-Type": "application/json",
@@ -97,13 +97,8 @@ class ChatCompletionsClient:
         # Retry once on connection error (server closes idle keep-alive connections)
         def post():
             limit = request_timeout(self._timeout)
-            session = self._session
-            return call_with_deadline(
-                lambda: session.post(url, json=payload, timeout=limit),
-                limit,
-                on_expire=self._abandon_session,
-                timeout_error=requests.ReadTimeout,
-            )
+            return post_with_deadline(
+                self._session, url, limit, on_expire=self._abandon_session, json=payload, timeout=limit)
 
         try:
             resp = post()

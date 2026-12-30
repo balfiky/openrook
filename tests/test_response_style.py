@@ -42,6 +42,24 @@ def test_brevity_survives_restart_and_can_be_updated(tmp_path):
         pipe.close()
 
 
+def test_a_wish_said_on_every_turn_is_one_record_beside_what_was_talked_about(tmp_path):
+    talk = [f"Shorter, please. What about the {thing}?" for thing in ("tide", "ferry", "harbour", "bridge", "quay", "pier")]
+    reader = ScriptedReader(lambda text: reading(conversation(text), reply_length="shorter"))
+    pipe = CognitivePipeline(llm_backend=MockLLMBackend("Fine."), db_path=str(tmp_path / "memory.db"),
+                             message_reader=reader)
+    try:
+        for text in talk:
+            assert pipe.process(text, "alice").debug.short_replies
+        kept = pipe.semantic_memory.recent(source_person="alice", limit=100)
+        wish, = (entry for entry in kept if BRIEF_REPLIES_TAG in entry.tags)
+        assert wish.content == talk[-1]                                      # brought up to date by each turn
+        assert len([entry for entry in kept if entry.kind == "episode"]) == len(talk)
+        found = pipe.semantic_memory.retrieve("Shorter, please.", source_person="alice", limit=5)
+        assert len(found) == 5 and {entry.kind for entry in found} == {"episode"}
+    finally:
+        pipe.close()
+
+
 def test_wording_alone_sets_no_reply_length_preference(tmp_path):
     reader = ScriptedReader(plain)
     pipe = CognitivePipeline(llm_backend=MockLLMBackend("Noted."), db_path=str(tmp_path / "memory.db"),

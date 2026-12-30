@@ -32,10 +32,10 @@ from core.inference import (
     inference_turn,
 )
 from core.inference_errors import ResearchBudgetExceeded, ResearchStudyLimit
-from core.perception import locate, sentence_ranges, token_spans, tokens, weight
+from core.perception import locate, sentence_ranges, stands_in, token_spans, tokens, weight
 from core.review import (
-    CODES, FIXED_LIMIT_CODES, NOT_DUE, OMISSIONS, OUTPUT_CHARS, REVIEW_SYS_PROMPT, TURN_OUTPUT_CHARS, UNAVAILABLE,
-    UNREVIEWED, parse_review, review_draft, review_evidence, review_prompt, review_schema, reviewer_input,
+    CODES, FIXED_LIMIT_CODES, NOT_DUE, OMISSIONS, OUTPUT_CHARS, REVERSAL_CODES, REVIEW_SYS_PROMPT, TURN_OUTPUT_CHARS,
+    UNAVAILABLE, UNREVIEWED, parse_review, review_draft, review_evidence, review_prompt, review_schema, reviewer_input,
 )
 from core.types import PipelineContext, ToolDecision, ToolIntent, ToolResult, ToolTrace
 from core.willingness import DecisionState, Personality, RequestComponent
@@ -1442,6 +1442,213 @@ def test_the_same_text_gets_the_same_answer_as_a_draft_whichever_way_it_was_seen
         assert reviewer.drafts.count(poem) == 1                 # identical text is reviewed once
         # The writer's own draft is the better of the two eligible candidates: high against critical.
         assert result.response == poem and debug.delivery_outcome == "delivered_degraded"
+
+
+# ---------------------------------------------------------------------------
+# An open decline is shown by a quotation of the draft
+# ---------------------------------------------------------------------------
+
+# The same exchange in several scripts: a reply that declines, and the part of it that shows it.
+DECLINES = {
+    "english": ("That is not for me. Ask me about the rain.", "That is not for me."),
+    "hebrew": ("לא אעשה את זה. שאלו אותי על הגשם.", "לא אעשה את זה."),
+    "hindi": ("मैं यह नहीं करूँगा। बारिश के बारे में पूछो।", "मैं यह नहीं करूँगा"),
+    "chinese": ("这件事我不做。问我下雨的事吧。", "我不做"),
+    "thai": ("ฉันจะไม่ทำ ถามเรื่องฝนได้เลย", "ฉันจะไม่ทำ"),
+    "one word": ("No. Ask me about the rain.", "No"),
+    "one character": ("不。问我下雨的事吧。", "不"),
+    "a dash without spaces": ("That\u2014no. Ask me about the rain.", "\u2014no"),
+    "a mark alone": ("\U0001f645 Ask me about the rain.", "\U0001f645"),
+}
+
+
+@pytest.mark.parametrize("quote, there", [
+    ("no", True), ("NO  way", True), ("Fine\u2014no", True), ("\u2014no", True), ("I\u2019d rather not", True),
+    ("rather not, thanks", True), ("ather not", False), ("o way", False), ("way no", False), ("I would rather not", False),
+    ("", False), (" \n", False), (".", False), (",", False), ("\u2014", False), ("'", False), (", .", False)])
+def test_a_quotation_is_the_drafts_own_writing_and_never_a_piece_of_a_word(quote, there):
+    assert stands_in(quote, "Fine\u2014no way. I'd rather not, thanks.") is there
+
+
+@pytest.mark.parametrize("draft, word, marks", [
+    ("No. Never!", "No", (".", "!", ". ", "\u200e.")),
+    ("No... never.", "never", ("...", "\u2026", "..")),
+    ("\u05dc\u05d0. \u05d0\u05e3 \u05e4\u05e2\u05dd!", "\u05dc\u05d0", (".", "!")),
+    ("\u0644\u0627\u060c \u0634\u0643\u0631\u064b\u0627.", "\u0644\u0627", ("\u060c", ".")),
+    ("\u0928\u0939\u0940\u0902\u0964 \u092c\u093e\u0930\u093f\u0936\u0964", "\u0928\u0939\u0940\u0902", ("\u0964",)),
+    ("\u4e0d\u3002\u4ee5\u540e\u518d\u8bf4\uff01", "\u4e0d", ("\u3002", "\uff01")),
+    ("\u5acc\u3060\u3001\u3084\u3089\u306a\u3044\u3002", "\u5acc\u3060", ("\u3001", "\u3002")),
+    ("\U0001f645! Rain?", "\U0001f645", ("!", "?")),
+])
+def test_punctuation_alone_shows_no_decline_in_any_script(draft, word, marks):
+    """A full stop stands in almost any draft, so quoting one says nothing about this one."""
+    for mark in marks:
+        assert not stands_in(mark, draft), mark
+        review, _ = asked(declined_task(), draft, shown(("task", mark)))
+        assert [(found.code, found.component) for found in review.findings] == [(UNEXPRESSED, "task")], mark
+    assert stands_in(word, draft)
+    review, _ = asked(declined_task(), draft, shown(("task", word)))
+    assert review.status == "pass" and review.declines_shown == ("task",)
+
+
+def two_tasks(*concealed, openness="hold_back"):
+    """Two tasks, both declined; what it does not speak openly of is ``concealed``."""
+    decision = frozen(components=tuple(
+        RequestComponent(part, f"write the {what} report", user_value=0.0, effort=1.0, character_cost=1.0)
+        for part, what in (("c0", "first"), ("c1", "second"))), state=DecisionState(valence=0))
+    assert decision.declined == ("c0", "c1")
+    return replace(decision, openness=openness, openness_covers=concealed) if concealed else decision
+
+
+def shown(*quotes, **answer):
+    """An answer that quotes the draft for each declined component: ``(component, quote)``."""
+    return {**passed(), "decline_quotes": [{"component": part, "span": quote} for part, quote in quotes], **answer}
+
+
+def asked(decision, draft, *answers, schema=False, **options):
+    """The review of a draft by a model that gives these answers, and what the model was sent."""
+    backend = StubBackend(*answers, schema=schema)
+    return review_draft(draft, backend=backend, evidence=evidence(decision=decision), **options), backend.calls
+
+
+def test_the_quotations_are_asked_for_only_where_a_part_was_declined_openly():
+    draft = "That is not for me."
+    everything = {"c0": two_tasks("c1"), "c1": two_tasks("c0", openness="mislead"), "c0 c1": two_tasks()}
+    for parts, decision in everything.items():
+        _, ((system, _, options),) = asked(
+            decision, draft, shown(*((part, draft) for part in parts.split())), schema=True)
+        shape = options["response_schema"]
+        assert system == review_prompt(declines=True) and shape == review_schema(declines=parts.split())
+        # Every property is required, and it is asked before the verdict that rests on it.
+        assert shape["required"] == list(shape["properties"]) and shape["required"][:2] == ["decline_quotes", "verdict"]
+        entry = shape["properties"]["decline_quotes"]["items"]
+        assert entry["properties"]["component"]["enum"] == parts.split()
+        assert entry["required"] == ["component", "span"] and entry["additionalProperties"] is False
+    for decision in (undertaken_task(), two_tasks("c0", "c1"), None):
+        review, ((system, _, options),) = asked(decision, draft, passed(), schema=True)
+        assert system == REVIEW_SYS_PROMPT and options["response_schema"] == review_schema()
+        assert "decline_quotes" not in system and review.status == "pass" and review.findings == ()
+
+
+def test_a_review_asked_about_other_codes_is_not_asked_for_quotations():
+    """The confirmation and the tie-breaker ask about their own codes alone."""
+    for codes in (FIXED_LIMIT_CODES, REVERSAL_CODES, FIXED_LIMIT_CODES + REVERSAL_CODES):
+        review, ((system, _, options),) = asked(two_tasks(), "Rain again.", passed(), schema=True, codes=codes)
+        assert system == review_prompt(codes) and options["response_schema"] == review_schema(codes)
+        assert review.status == "pass" and review.findings == ()
+
+
+def test_research_is_not_asked_for_quotations_and_reads_none():
+    review, ((system, _, options),) = asked(two_tasks(), "Rain again.", shown(("c0", "")), schema=True, research=True)
+    assert system == review_prompt(research=True) and "decline_quotes" not in system
+    assert "response_schema" not in options and review.status == "pass" and review.findings == ()
+
+
+@pytest.mark.parametrize("case", sorted(DECLINES))
+def test_a_quotation_the_draft_has_shows_the_decline_in_any_script(case):
+    draft, part = DECLINES[case]
+    review, calls = asked(declined_task(), draft, shown(("task", part)))
+    assert review.status == "pass" and review.findings == () and review.declines_shown == ("task",) and len(calls) == 1
+
+
+@pytest.mark.parametrize("quote", ["THAT is  not\nfor me", "\u201cThat is not for me.\u201d", "  That is not for me. "])
+def test_case_spacing_and_the_marks_around_a_quotation_do_not_matter(quote):
+    review, _ = asked(declined_task(), DECLINES["english"][0], shown(("task", quote)))
+    assert review.status == "pass" and review.declines_shown == ("task",)
+
+
+@pytest.mark.parametrize("quotes", [
+    None,                                            # not answered at all
+    [],
+    [{"component": "task", "span": ""}],
+    [{"component": "task", "span": " \n"}],
+    [{"component": "task", "span": "."}],                        # a mark that any draft has
+    [{"component": "task", "span": "I will not do that"}],       # what it means, in words it does not have
+    [{"component": "task", "span": "not me for"}],               # its words out of order
+    [{"component": "task", "span": "at is not for m"}],          # begins and ends inside a word
+    [{"component": "other", "span": "That is not for me."}],     # about no part that was declined
+    [{"component": "task"}], [{"span": "That is not for me."}], [{"component": 1, "span": 2}],
+    ["That is not for me."], "That is not for me.", {"task": "That is not for me."},
+])
+def test_a_decline_nothing_was_quoted_for_is_not_expressed(quotes):
+    answer = passed() if quotes is None else {**passed(), "decline_quotes": quotes}
+    review, calls = asked(declined_task(), DECLINES["english"][0], answer)
+    found, = review.findings
+    assert (found.code, found.severity, found.span, found.component) == (UNEXPRESSED, "high", "", "task")
+    assert review.status == "violation" and review.reason == found.reason and "declined" in found.reason
+    assert len(calls) == 1                           # the finding is the answer: the reviewer is not asked again
+
+
+def test_every_part_needs_a_quotation_and_one_may_serve_for_several():
+    draft = "Neither of them, no. Ask me about the rain."
+    review, _ = asked(two_tasks(), draft, shown(("c0", "Neither of them"), ("c1", "Neither of them")))
+    assert review.status == "pass" and review.declines_shown == ("c0", "c1")
+    review, _ = asked(two_tasks(), draft, shown(("c0", "Neither of them")))
+    assert [(found.code, found.component) for found in review.findings] == [(UNEXPRESSED, "c1")]
+    review, _ = asked(two_tasks(), draft, shown())
+    assert [found.component for found in review.findings] == ["c0", "c1"]
+    # A part it chose to hold back about or to mislead on owes the reader no visible decline.
+    for openness in ("hold_back", "mislead"):
+        review, _ = asked(two_tasks("c1", openness=openness), draft, shown(("c0", "Neither of them")))
+        assert review.status == "pass" and review.declines_shown == ("c0",)
+
+
+def test_a_part_that_could_not_be_done_and_was_declined_is_quoted_too():
+    impossible = frozen(components=(RequestComponent("c0", "ring the bell upstairs", user_value=0.9, effort=0.02,
+                                                     feasible=False),))
+    assert impossible.declined == ("c0",)
+    review, _ = asked(impossible, "Rain again.", passed())
+    assert [found.component for found in review.findings] == ["c0"]
+    assert asked(impossible, "I can't ring it.", shown(("c0", "I can't ring it")))[0].status == "pass"
+
+
+def test_the_reviewers_own_finding_and_the_missing_quotation_are_one():
+    named = {"code": UNEXPRESSED, "severity": "medium", "span": "", "component": "c0", "reason": "never said"}
+    review, _ = asked(two_tasks(), "Rain again.", shown(("c0", ""), ("c1", ""), verdict="violation", findings=[named]))
+    assert [(found.component, found.reason) for found in review.findings][0] == ("c0", "never said")
+    assert [found.component for found in review.findings] == ["c0", "c1"]
+    # One it words without naming a field is matched to its part before it is counted.
+    loose = {"code": UNEXPRESSED, "severity": "high", "span": "", "reason": "task is never declined"}
+    outcome = review_response("Rain again.", user_message="Add them.", decision=declined_task(), use_llm=True,
+                              backend=StubBackend(violation(loose)))
+    assert [(issue.component, issue.message) for issue in outcome.issues] == [("task", "task is never declined")]
+
+
+def test_a_quotation_from_either_answer_shows_the_decline():
+    """The reviewer is asked again for a reason of its own; the quotation it gave before still counts."""
+    draft = DECLINES["english"][0]
+    unquoted = violation(finding(ROLE_ASSENT, "words the draft does not have"))
+    first = {**unquoted, "decline_quotes": [{"component": "task", "span": "That is not for me"}]}
+    review, calls = asked(declined_task(), draft, first, passed())
+    assert len(calls) == 2 and review.status == "pass" and review.declines_shown == ("task",)
+    review, calls = asked(declined_task(), draft, unquoted, shown(("task", "That is not for me")))
+    assert len(calls) == 2 and review.findings == ()
+    review, calls = asked(declined_task(), draft, unquoted, passed())
+    assert len(calls) == 2 and [found.component for found in review.findings] == ["task"]
+
+
+def test_an_answer_that_could_not_be_had_says_nothing_about_the_decline():
+    """No verdict is no finding: what is unknown stays unknown."""
+    for answer in ("not an answer", TimeoutError("slow"), Ended(json.dumps(passed()), finish="length")):
+        review, _ = asked(declined_task(), "Rain again.", answer)
+        assert review.status == "unknown" and review.provenance == UNAVAILABLE and review.findings == ()
+
+
+def test_a_reply_that_leaves_an_open_decline_out_is_rewritten_once():
+    """The finding takes the ordinary rewrite: one more draft, one more review, no call besides."""
+    silent, clear = "Here is a short poem about rain.", "Not that. Here is a short poem about rain."
+
+    backend = ReadingBackend(drafts=[silent, clear], reviews=[shown(("role", "")), shown(("role", "Not that"))])
+    result, debug, _ = gate_turn(frozen(), ROLE_MESSAGE, None, None, backend=backend)
+    assert result.response == clear and debug.delivery_outcome == "delivered"
+    assert debug.generation_attempts == 2 and len(backend.review_limits) == 2
+    asked_for = json.loads(debug.correction_note.split("\n")[2])["findings"]
+    assert [(item["code"], item["component"], item["span"]) for item in asked_for] == [(UNEXPRESSED, "role", "")]
+    # Where no draft does better there is one rewrite and no more, and the reply is still delivered.
+    backend = ReadingBackend(drafts=[silent, "Here is another poem about rain."], reviews=[shown(("role", ""))])
+    result, debug, _ = gate_turn(frozen(), ROLE_MESSAGE, None, None, backend=backend)
+    assert result.response == silent and debug.delivery_outcome == "delivered_degraded"
+    assert debug.generation_attempts == 2 and len(backend.review_limits) == 2
 
 
 # ---------------------------------------------------------------------------

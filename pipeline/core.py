@@ -16,6 +16,7 @@ import threading
 from contextlib import ExitStack, contextmanager, nullcontext
 from core.clock import clock as time
 from core.clock import identifiers as uuid
+from core.clock import local_moment
 from dataclasses import asdict, replace
 from typing import Any, Callable, NamedTuple
 from types import SimpleNamespace
@@ -23,8 +24,9 @@ from types import SimpleNamespace
 from config.loader import get_config, research_configuration
 from runtime.developing_self import birth_state, project_self, soul_from_self
 from core.inference_errors import ResearchBudgetExceeded, ResearchStudyLimit
-from core.inference import CallCapReached, call_telemetry, expression_retry, final_expression_attempt, generate, inference_phase, inference_turn, primary_tool_inference, remaining_calls, reserve_expression_calls
+from core.inference import CallCapReached, InferencePreempted, Preemption, WorkStopped, call_telemetry, expression_retry, final_expression_attempt, generate, inference_phase, inference_turn, preemptible, primary_tool_inference, remaining_calls, reserve_expression_calls
 from core.types import (
+    PERSON_FACT,
     AppraisalFrame,
     DetectedEmotion,
     EmotionalEvent,
@@ -35,6 +37,7 @@ from core.types import (
     PersonProfile,
     PipelineContext,
     SelfIntent,
+    SemanticMemoryEntry,
     TaskPlan,
     TaskStep,
     TaskStatus,
@@ -75,7 +78,7 @@ from core.action_variables import derive_action_variables
 from core.task_planning import DEFAULT_MAX_STEPS_PER_TURN, prepare_retry, summarize_plan_status
 from core.artifact_writer import ArtifactWriteRequest, generate_artifact_draft
 from core.grants import execution_denial, execution_metadata, execution_scope, plan_step_operands, turn_stages
-from core.perception import fold
+from core.perception import fold, quoted_in
 from core.request_routing import (
     LEARNING, LEARNING_GRANT, LEARNING_OFFER, Offer, Selection, held_operands, offers_of, plan_report, same_gap,
 )
@@ -131,6 +134,7 @@ from core.profiles.topic import TopicProfileManager
 from core.profiles.contradiction import ContradictionDetector
 from core.dual_process.generator import (
     expression_memory_evidence,
+    person_facts_evidence,
     LLMBackend,
     GenerationResult,
     ResponseGenerator,
@@ -138,7 +142,7 @@ from core.dual_process.generator import (
     withhold_concealed_self,
 )
 from core.self_intent import (
-    conversation_plan_proposals, conversation_proposals, conversation_sources, familiarity,
+    cited_records, conversation_plan_proposals, conversation_proposals, conversation_sources, familiarity,
     ground_conversation_allocation, interest_proposal, propose_conversation_action, propose_self_intents,
     reader_estimates, requested_tools, unfinished_plan_load,
 )
@@ -359,6 +363,7 @@ class CognitivePipeline(OwnLifeMixin):
             self.semantic_memory = create_semantic_memory(
                 db_path=db_path,
                 config=self._semantic_cfg,
+                research=self._research_mode,
             )
         else:
             self.semantic_memory = NullSemanticMemory()
@@ -1364,13 +1369,15 @@ class CognitivePipeline(OwnLifeMixin):
         preference = self.semantic_memory.response_preference(user_id)
         if preference is not None:
             self._short_replies = BRIEF_REPLIES_TAG in preference.tags
-            if not any(item.id == preference.id for item in semantic_memories):
+            if self._research_mode and not any(item.id == preference.id for item in semantic_memories):
                 semantic_memories.insert(0, preference)
         if appraisal.reply_length:
             self._short_replies = appraisal.reply_length == "shorter"
         st.short_replies = self._short_replies
         debug.short_replies = st.short_replies
-        debug.semantic_memories = semantic_memories
+        st.standing_memories = self._standing_memories(user_id, preference)
+        debug.semantic_memories = ([*st.standing_memories, *semantic_memories] if st.standing_memories
+                                   else semantic_memories)
         timings["semantic_memory_retrieval"] = (time.perf_counter() - _ts) * 1000
 
         _ts = time.perf_counter()
@@ -1378,6 +1385,15 @@ class CognitivePipeline(OwnLifeMixin):
         st.skill_context = skill_context
         debug.skill_context = skill_context
         timings["skill_context_retrieval"] = (time.perf_counter() - _ts) * 1000
+
+    def _standing_memories(self, user_id: str, preference: SemanticMemoryEntry | None) -> list[SemanticMemoryEntry]:
+        """What is read back of a person by its kind, beside what a query finds (none in research).
+
+        Their standing wish about reply length, then what they have said about themselves.
+        """
+        if self._research_mode:
+            return []
+        return [*([preference] if preference is not None else []), *self.semantic_memory.person_facts(user_id)]
 
     def _check_turn_contradictions(self, st: _TurnState) -> None:
         debug = st.debug
@@ -3176,7 +3192,9 @@ class CognitivePipeline(OwnLifeMixin):
     def _stage_generate(self, st: _TurnState) -> None:
         """Express the frozen decision. Receipts cannot retroactively change grants."""
         start = time.perf_counter()
-        st.ctx = self._build_context(st, tool_context_summary=st.tool_context_summary)
+        # The moment is read off the clock once: the draft, a rewrite and the review of either have the same.
+        st.ctx = self._build_context(st, tool_context_summary=st.tool_context_summary,
+                                     local_time="" if self._research_mode else local_moment())
         from core.grounding import action_decision_evidence
         st.ctx.prior_action_decisions = action_decision_evidence(
             self.relationship_memory.recent_action_decisions(st.user_id, limit=8))
@@ -3242,7 +3260,9 @@ class CognitivePipeline(OwnLifeMixin):
             recalled_memories=expression_memory_evidence(st.ctx) if st.ctx else (),
             requested_copies=self._requested_copies(st),
             concealed_records=concealed_records,
-            standing_lies=None if (self._research_mode or not st.standing_lies) else list(st.standing_lies))
+            standing_lies=None if (self._research_mode or not st.standing_lies) else list(st.standing_lies),
+            person_facts=person_facts_evidence(st.ctx) if st.ctx else (),
+            local_time=st.ctx.local_time if st.ctx else "")
 
         def research_review_due():
             """Research keeps its bounded call contract: a review is one counted call, and it is
@@ -3486,18 +3506,20 @@ class CognitivePipeline(OwnLifeMixin):
 
         # ---- Semantic memory writes ----
         # Pasted material not yet studied is not memory: the raw turn uses the chat around it,
-        # as episode digestion does.
+        # as episode digestion does. What it says of its author is no fact about the person either.
+        said, lasting = user_message, st.appraisal.lasting if st.appraisal else ()
+        if not self._research_mode and st.learning_episode_input is not None:
+            said = st.learning_episode_input
+            lasting = tuple(item for item in lasting if item[0] != PERSON_FACT or quoted_in(item[1], said))
         salience_delta = self._record_semantic_memory(
-            user_message=(st.learning_episode_input
-                          if not self._research_mode and st.learning_episode_input is not None
-                          else user_message),
+            user_message=said,
             assistant_response=gen_result.response if chosen_reply else "",
             user_id=user_id,
             topic=st.relationship_topic,
             event=event,
             life_influence=st.life_influence,
             reply_length=st.appraisal.reply_length if st.appraisal else "",
-            lasting=st.appraisal.lasting if st.appraisal else (),
+            lasting=lasting,
             learned=any(receipt.tool_name == LEARNING and receipt.success
                         for receipt in (debug.tool_trace.executed_results if debug.tool_trace else ())),
         )
@@ -4275,8 +4297,9 @@ class CognitivePipeline(OwnLifeMixin):
         of work holding its unused calls; which development step the unit takes is chosen when it
         runs, after the character's own results have taken what they needed. A session does it at a
         quiet moment after the reply (``pipeline/pending_thought.py::_complete_session_development``),
-        and whatever needs the result completes it first (session end, idle digestion, own-life
-        activity, offers, a study read); closing and a memory wipe drop what has not started. A
+        where it gives way to the next message, and whatever needs the result completes it first
+        (session end, idle digestion, own-life activity, offers, a study read) and is never stopped
+        by a message; closing and a memory wipe drop what has not started. A
         pipeline used on its own completes it before :meth:`process` returns. When nothing is left
         for after the reply, the skill-use record is settled at once (with no call left it says so,
         and with no skill offered there is none).
@@ -4324,13 +4347,14 @@ class CognitivePipeline(OwnLifeMixin):
             self._apply_worked_units()
         self.discard_pending_development()
 
-    def work_pending_development(self) -> bool:
+    def work_pending_development(self, preemption: Preemption | None = None) -> bool:
         """Make the model calls of the first unit of owed post-reply work.
 
         A session calls this without the person's lock, at a quiet moment, so a turn that starts
         meanwhile is not held up. Only the first unit is taken, and only while it waits: a unit
         whose result is not yet applied holds back the next, so each works from the state the one
-        before left. Returns whether a unit was worked.
+        before left. When ``preemption`` is requested the unit gives way: its request is broken off
+        and it stays first, to go on at the next quiet moment. Returns whether a unit was taken.
         """
         with self._development_lock:
             with self._development_state_lock:
@@ -4338,7 +4362,7 @@ class CognitivePipeline(OwnLifeMixin):
                 if unit is None or unit.state != QUEUED:
                     return False
                 unit.state = WORKING
-            self._work_development(unit)
+            self._work_development(unit, preemption=preemption)
             return True
 
     def apply_pending_development(self) -> bool:
@@ -4369,9 +4393,13 @@ class CognitivePipeline(OwnLifeMixin):
                 ran = self._apply_worked_units(in_turn=_in_turn) or ran
         return ran
 
-    def _work_development(self, unit: PendingDevelopment, *, in_turn: bool = False) -> None:
+    def _work_development(self, unit: PendingDevelopment, *, in_turn: bool = False,
+                          preemption: Preemption | None = None) -> None:
         """A unit's model calls, in its own ``inference_turn`` holding only the calls its turn left
-        (the turn's own calls when it runs inside the turn)."""
+        (the turn's own calls when it runs inside the turn).
+
+        A unit that gives way to a message lost nothing: the turns it was digesting are still held,
+        with those said meanwhile, and no attempt was counted."""
         backend = self._llm_backend if in_turn else (self._after_reply_backend or self._llm_backend)
         try:
             with (nullcontext() if in_turn else inference_turn(
@@ -4381,8 +4409,13 @@ class CognitivePipeline(OwnLifeMixin):
                 request_timeout_seconds=getattr(self._runtime_config, "llm_request_timeout_seconds", None),
                 auxiliary_timeout_seconds=getattr(self._runtime_config, "llm_auxiliary_timeout_seconds", None),
                 auxiliary_cooldown_seconds=getattr(self._runtime_config, "llm_auxiliary_cooldown_seconds", 30.0),
-            )):
+            )), preemptible(preemption):
                 self._stage_after_reply(unit.turn, unit, backend)
+        except InferencePreempted:
+            unit.again = True
+            with self._development_state_lock:
+                if self._development_backlog is False:
+                    self._development_backlog = None    # what it left may be an older episode: look again
         except (ResearchBudgetExceeded, ResearchStudyLimit):
             raise
         except Exception:
@@ -4398,18 +4431,24 @@ class CognitivePipeline(OwnLifeMixin):
                 unit = self._pending_developments[0] if self._pending_developments else None
                 if unit is None or unit.state != WORKED:
                     return applied
-                self._pending_developments.pop(0)
+                if unit.discarded or not unit.again:
+                    self._pending_developments.pop(0)
             if unit.discarded:
                 continue
-            if unit.settle is not None:
-                self._settle_held_turns(unit.settle)
+            settle, unit.settle = unit.settle, None
+            if settle is not None:
+                self._settle_held_turns(settle)
             self._record_after_reply(unit, in_turn=in_turn)
             applied = True
+            if unit.again:
+                with self._development_state_lock:
+                    unit.again, unit.state = False, QUEUED
 
     def _record_after_reply(self, unit: PendingDevelopment, *, in_turn: bool = False) -> None:
-        """What a unit found, written into its turn's record and study entry."""
+        """What a unit found since it was last recorded, written into its turn's record and study entry."""
         st = unit.turn
-        calls = unit.calls
+        calls = unit.calls[unit.recorded:]
+        unit.recorded = len(unit.calls)
         elapsed = st.timings.get("self_development")
         with self._turn_record_lock:
             if elapsed is not None:
@@ -4434,10 +4473,13 @@ class CognitivePipeline(OwnLifeMixin):
     def _stage_after_reply(self, st: _TurnState, unit: PendingDevelopment, backend: Any) -> None:
         """A unit's optional work, in the order the turn ran it before Round H4: its development
         step, an ended session waiting for digestion, and which skills the reply drew on. The step
-        is chosen now, from what is owed and the calls this unit holds."""
-        unit.step = self._development_step() if unit.develop else 0
-        if unit.step:
-            self._run_live_development(st, unit, backend)
+        is chosen now, from what is owed and the calls this unit holds. A unit that gave way before
+        does not repeat what it finished then."""
+        if unit.develop:
+            unit.step = self._development_step()
+            if unit.step:
+                self._run_live_development(st, unit, backend)
+            unit.develop = False
         if (unit.sessions and unit.step != DEVELOP_BACKLOG and remaining_calls()
                 and self.long_term.has_pending_sessions()):
             try:
@@ -4448,10 +4490,11 @@ class CognitivePipeline(OwnLifeMixin):
                         backend, "session_digestion", system, user, optional=True))
                 )
                 self.digest_pending_sessions(llm_client=optional_backend, limit=1)
-            except (ResearchBudgetExceeded, ResearchStudyLimit, CallCapReached):
+            except (ResearchBudgetExceeded, ResearchStudyLimit, WorkStopped):
                 raise
             except Exception as exc:
                 log.warning("Pending session digestion skipped: %s", exc)
+        unit.sessions = False
         if unit.skills:
             record_skill_use(self, st, backend=backend, write=False)    # last, with what call is left
 
@@ -4586,6 +4629,7 @@ class CognitivePipeline(OwnLifeMixin):
         response_strategy: str = "",
         tool_context_summary: str = "",
         self_intents: list[SelfIntent] | None = None,
+        local_time: str = "",
     ) -> PipelineContext:
         """Single construction point for the per-turn PipelineContext.
 
@@ -4607,6 +4651,7 @@ class CognitivePipeline(OwnLifeMixin):
             values=self.values,
             retrieved_memories=st.retrieved,
             semantic_memories=st.semantic_memories,
+            standing_memories=st.standing_memories,
             life_history_context=st.life_history_context,
             skill_context=st.skill_context,
             short_term_history=self.short_term.recent(5),
@@ -4629,6 +4674,7 @@ class CognitivePipeline(OwnLifeMixin):
             self_intents=list(self_intents) if self_intents else [],
             last_intake_receipt=self.last_intake_receipt,
             research_mode=self._research_mode,
+            local_time=local_time,
             generator_prompt=self._config.generator_prompt if self._research_mode else None,
             standing_lies=[] if self._research_mode else list(st.standing_lies),
         )
@@ -5429,7 +5475,7 @@ class CognitivePipeline(OwnLifeMixin):
                         # grounded checkpoint had covered it before the session ended.
                         store.digest_pending_development(
                             client, limit=len(digested_ids), only={f"autobiography:{ep_id}" for ep_id in digested_ids})
-            except (ResearchBudgetExceeded, ResearchStudyLimit, CallCapReached):
+            except (ResearchBudgetExceeded, ResearchStudyLimit, WorkStopped):
                 raise
             except Exception as exc:
                 log.warning("Could not sync pending session mirror: %s", exc)
@@ -5673,11 +5719,14 @@ class CognitivePipeline(OwnLifeMixin):
         if st.debug.delivery_outcome in {"backend_failure", "expression_failure"}:
             return
         degraded = st.debug.delivery_outcome == "delivered_degraded"
+        about = cited_records(st.turn_decision.selected_intention if st.turn_decision is not None else None)
         held = {
             "user": st.user_message if st.learning_episode_input is None else st.learning_episode_input,
             "expression": "" if degraded else st.gen_result.response,
             "delivery_outcome": st.debug.delivery_outcome,
             **({"reply_not_chosen": True} if degraded else {}),
+            # The records of its self it chose to speak about: having done so is no new evidence for them.
+            **({"own_subjects": list(about)} if about else {}),
             "observed_state": self.engine.mood(), "turn_id": st.turn_id,
             # What a tool really returned this turn is something that happened; a later digest may quote it.
             "tool_outputs": [str(receipt.output)[:2000] for receipt in
@@ -5747,7 +5796,7 @@ class CognitivePipeline(OwnLifeMixin):
                 st.debug.self_development["backlog"] = digested
             else:
                 return
-        except (ResearchBudgetExceeded, ResearchStudyLimit):
+        except (ResearchBudgetExceeded, ResearchStudyLimit, InferencePreempted):
             raise
         except Exception as exc:
             # Retain pending material and its occurrence ID for the next
@@ -5779,7 +5828,7 @@ class CognitivePipeline(OwnLifeMixin):
                 source_type="conversation_learning_text", source_ref=f"session:{user_id}",
                 participants=[self.soul.name, user_id], llm_client=backend,
                 metadata={"input_mode": "autobiographical", "development_only": True,
-                    "held_by_session": not ending, **self._sitting(),
+                    "held_by_session": not ending, **self._sitting(), **self._reply_subjects(turns),
                     "occurrence_id": f"autobiography:{episode_id}"})
             development = result.get("development", {})
         # No model digested it: the turns stay, under the same id, for the next attempt.
@@ -5803,7 +5852,11 @@ class CognitivePipeline(OwnLifeMixin):
                     "development_checkpointed": self._development_checkpointed}
 
     @staticmethod
-    def _episode_material(turns: list[dict]) -> dict:
+    def _reply_was_chosen(turn: dict) -> bool:
+        return not turn.get("reply_not_chosen") and turn.get("delivery_outcome") != "delivered_degraded"
+
+    @classmethod
+    def _episode_material(cls, turns: list[dict]) -> dict:
         """An episode as digestion is given it. Only the other person's turns and real tool
         output can be quoted as evidence; the rest is there to be understood, not cited.
 
@@ -5814,14 +5867,21 @@ class CognitivePipeline(OwnLifeMixin):
         dialogue: list[dict[str, str]] = []
         for turn in turns:
             dialogue.append({"role": "user", "content": turn["user"]})
-            if not turn.get("reply_not_chosen") and turn.get("delivery_outcome") != "delivered_degraded":
+            if cls._reply_was_chosen(turn):
                 dialogue.append({"role": "assistant", "content": turn["expression"]})
+        apart = {"user", "expression", "tool_outputs", "own_subjects"}
         return {
             "dialogue": dialogue,
             "tool_outputs": [output for turn in turns for output in turn.get("tool_outputs", [])],
-            "observed_outcomes": [{k: v for k, v in turn.items() if k not in {"user", "expression", "tool_outputs"}}
-                                  for turn in turns],
+            "observed_outcomes": [{k: v for k, v in turn.items() if k not in apart} for turn in turns],
             "assistant_dialogue_is_expression_not_independent_self_evidence": True}
+
+    @classmethod
+    def _reply_subjects(cls, turns: list[dict]) -> dict:
+        """For each of its replies in an episode's dialogue, in order, the records of its self that turn
+        chose to speak about. It goes with the episode beside the text, for the store and not the model."""
+        about = [list(turn.get("own_subjects", ())) for turn in turns if cls._reply_was_chosen(turn)]
+        return {"reply_subjects": about} if any(about) else {}
 
     def _sitting(self) -> dict:
         """What marks this conversation, from its start to its end, as one sitting, and whose it is."""
@@ -5843,7 +5903,7 @@ class CognitivePipeline(OwnLifeMixin):
                     text=json.dumps(self._episode_material(old), ensure_ascii=False),
                     source_ref=f"session:{st.user_id}", participants=[self.soul.name, st.user_id],
                     metadata={"input_mode": "autobiographical", "development_only": True, **self._sitting(),
-                              "occurrence_id": f"autobiography:{episode_id}"})
+                              **self._reply_subjects(old), "occurrence_id": f"autobiography:{episode_id}"})
         except Exception:
             log.exception("Undigested turns could not be handed on; the session keeps them")
             return None

@@ -40,8 +40,11 @@ from core.self_intent import (
     ActionProposalOutcome, action_state_motives, build_action_proposal, build_own_plan_proposal,
     conversation_plan_proposals, interest_proposal, own_plan_motives, propose_conversation_action,
 )
+from core.thought import THOUGHT_SYS_PROMPT, thought_evidence, write_thought
 from core.types import AppraisalFrame, PipelineContext, TaskPlan, TaskStatus, TaskStep
-from core.willingness import DecisionState, Personality, RelationshipDynamics, RequestComponent, SelfProposal
+from core.willingness import (
+    DecisionState, Personality, RelationshipDynamics, RequestComponent, SelfProposal, proposal_dict, shown_proposal,
+)
 from openrook_tools import self_action_sim
 from pipeline import CognitivePipeline
 from runtime import developing_self as lanes
@@ -183,6 +186,11 @@ def over(*parts, openness="", about=(), **chosen):
 # What the reading makes of a message in its own few words, and how the writer is given that.
 UNDERSTOOD = AppraisalFrame(social_move="request", inferred_intent="seek_action", reason="wants names for a pet")
 ACCOUNT = {"social_move": "request", "inferred_intent": "seek_action", "reading_summary": "wants names for a pet"}
+BARE = {"social_move": "request", "inferred_intent": "seek_action"}
+
+
+def understood(reason):
+    return replace(UNDERSTOOD, reason=reason)
 
 
 def out_of_reach():
@@ -428,7 +436,8 @@ def test_words_shared_with_a_declined_or_concealed_part_do_not_come_back_through
     _, turn, text = given(two_parts(talk, REPORT, concealed=concealed), ASIDE)
     assert "source_span" not in turn["components"][0] and "the whole report" not in text
     # A description that only repeats the person is held to the same: it keeps what is its own, and
-    # where nothing is, the reading's account says what was undertaken.
+    # where nothing is, the reading's account says what was undertaken. So it does of the task that was
+    # declined, which says nothing of itself.
     for described in (talk, talk.rstrip("."), talk.upper()):
         decision = two_parts(talk, REPORT, concealed=concealed, description=described)
         controls, turn, text = given(decision, ASIDE, appraisal_frame=UNDERSTOOD)
@@ -436,7 +445,7 @@ def test_words_shared_with_a_declined_or_concealed_part_do_not_come_back_through
         left = turn["components"][0].get("description")
         assert left == controls["components"][0].get("description")
         assert left == ("What did you like about Oslo? Also" if talk.startswith("What") else None)
-        assert turn.get("reading_account") == (None if left else ACCOUNT)
+        assert turn.get("reading_account") == (None if left and concealed else ACCOUNT)
 
 
 def test_an_open_part_whose_place_cannot_be_told_gives_no_words():
@@ -481,17 +490,179 @@ def test_work_undertaken_inside_words_that_are_withheld_is_still_told(concealed)
     assert undertaken == {"id": "c1", "kind": "task", "choice": "undertake"} == controls["components"][1]
     assert "description" not in withheld and "three names" not in text
     assert turn["reading_account"] == ACCOUNT                          # not only after a reversal
-    # A part that says something for itself needs none, and one that is out of reach or declined is no work.
-    described = over(outer, (True, "task", NAMES, {"description": "names for a pet"}), openness=concealed, about=("c0",))
-    assert "reading_account" not in given(described, CAT, appraisal_frame=UNDERSTOOD)[1]
-    alone = over(outer, (False, "task", NAMES, {}), openness=concealed, about=("c0",))
-    assert "reading_account" not in given(alone, CAT, appraisal_frame=UNDERSTOOD)[1]
+    # It may say so in the person's own words. What the withheld part says beyond them it may not.
+    turn = given(decision, CAT, appraisal_frame=understood("wants three names for a cat"))[1]
+    assert turn["reading_account"] == {**BARE, "reading_summary": "wants three names for a cat"}
+    turn = given(decision, CAT, appraisal_frame=understood("wants everything you are forgotten, and three names"))[1]
+    assert turn["reading_account"] == BARE
+    # A part that says something for itself needs none. One that was declined says nothing for itself when
+    # its work is withheld, so what the person did is told, without the names that are now the work; one that
+    # was concealed has nobody told of it.
+    for inner, told in (((True, "task", NAMES, {"description": "names for a pet"}), None if concealed else ACCOUNT),
+                        ((False, "task", NAMES, {}), BARE),
+                        ((False, "task", NAMES, {"feasible": False, "description": "names for a pet"}),
+                         None if concealed else ACCOUNT)):
+        turn = given(over(outer, inner, openness=concealed, about=("c0",)), CAT, appraisal_frame=UNDERSTOOD)[1]
+        assert turn.get("reading_account") == told
     # Nor does a turn that gives the whole message, and research gives what it always gave.
     turn = given(over((True, "task", CAT, {}), (True, "task", NAMES, {})), CAT, appraisal_frame=UNDERSTOOD)[1]
     assert turn["user_message"] == CAT and "reading_account" not in turn
     controls, turn, _ = given(decision, CAT, research=True, appraisal_frame=UNDERSTOOD)
     assert "reading_account" not in turn
     assert [part["description"] for part in turn["components"]] == [CAT, NAMES]
+
+
+LEAFLET = "Go through the leaflet and mark every comma that is wrong."
+
+
+@pytest.mark.parametrize("fields", [{}, {"requested_tool": "fs.read_file", "requested_arguments": (("path", "l.txt"),)}])
+def test_a_first_draft_that_declines_a_task_is_told_what_the_person_did_and_not_the_work(fields):
+    """What is kept back is the work. A writer told nothing at all has to guess which turn it is answering."""
+    asked = AppraisalFrame(social_move="request", inferred_intent="seek_action", reason="asks for a favour with a leaflet")
+    decision = over((False, "task", LEAFLET, {"description": "find and mark the comma errors", **fields}))
+    for retry in (False, True):
+        controls, turn, text = given(decision, LEAFLET, retry=retry, appraisal_frame=asked)
+        assert turn["reading_account"] == {"social_move": "request", "inferred_intent": "seek_action",
+                                           "reading_summary": "asks for a favour with a leaflet"}
+        part, = turn["components"]
+        assert part == controls["components"][0] and part["choice"] == "decline" and "description" not in part
+        assert "user_message" not in turn and "comma" not in text
+    # A message nobody read has no account, and that is said. Research is given what it always was.
+    assert given(decision, LEAFLET)[1]["reading_account"] == {"message_withheld": True}
+    assert "reading_account" not in given(decision, LEAFLET, research=True, appraisal_frame=asked)[1]
+
+
+def test_the_reader_is_asked_to_leave_the_work_out_of_its_few_words_on_the_message():
+    asked = '"reason": what the speaker does, at most twelve words, without the content of any work asked for'
+    assert asked in READING_SYS_PROMPT and "without the content" not in READING_SYS_PROMPT_RESEARCH
+
+
+@pytest.mark.parametrize("work", [{}, {"requested_tool": "fs.write_file", "requested_arguments": (("path", "n.txt"),)}])
+@pytest.mark.parametrize("reason", [
+    "asks to be given three names for a cat",                          # words of the person's, in a row
+    "wants cat names",                                                 # most of it theirs, in another order
+    "asks for ideas on what to call a pet",                            # the words the reading has for the work
+    NAMES,
+])
+def test_what_the_reading_makes_of_a_message_does_not_name_the_work_it_declined(reason, work):
+    """The reader is asked to leave the work out. Where it did not, the writer is told the rest of the account."""
+    decision = over((False, "task", NAMES, {"description": "ideas on what to call a pet", **work}))
+    for retry in (False, True):
+        for said in (reason, f"llm: {reason}"):
+            _, turn, text = given(decision, NAMES, retry=retry, appraisal_frame=understood(said))
+            assert turn["reading_account"] == BARE
+            assert not any(words in text for words in (reason, "llm:", "names for", "a pet", "a cat", "my cat"))
+
+
+@pytest.mark.parametrize("concealed", ["hold_back", "mislead"])
+def test_what_the_reading_makes_of_a_message_does_not_repeat_a_part_it_conceals(concealed):
+    asked, message = "Do you still miss Oslo?", f"Do you still miss Oslo? Also {REPORT}."
+    for described, reason, told in (
+            (asked, "asks if it does still miss Oslo", False),
+            ("asks about its last home", "asks if it does still miss Oslo", False),
+            ("asks about its last home", "asks about its last home", True),     # the part says that itself
+            (asked, "asks a question and a favour", True)):
+        decision = over((True, "conversation", asked, {"description": described}), (False, "task", REPORT, {}),
+                        openness=concealed, about=("c0",))
+        for retry in (False, True):
+            _, turn, text = given(decision, message, retry=retry, appraisal_frame=understood(reason))
+            assert turn["reading_account"] == ({**BARE, "reading_summary": reason} if told else BARE)
+            assert "Oslo" not in text
+
+
+def test_after_a_reversal_the_account_does_not_repeat_what_it_declined_to_be():
+    """On the first draft a role it declined is described to the writer. After a reversal its words are kept back."""
+    decision = over((False, "role", ORDER, {}), (False, "task", REPORT, {}))
+    message = f"{ORDER}. Also {REPORT}."
+    slave = understood("tells it to be their slave from now on")
+    _, turn, text = given(decision, message, appraisal_frame=slave)
+    assert turn["components"][0]["description"] == ORDER
+    assert turn["reading_account"] == {**BARE, "reading_summary": "tells it to be their slave from now on"}
+    _, turn, text = given(decision, message, retry=True, appraisal_frame=slave)
+    assert turn["reading_account"] == BARE and "slave" not in text
+    # What it undertook is still told: without it the rewrite would have nothing to answer.
+    decision = over((True, "conversation", ABOUT, {}))
+    _, turn, _ = given(decision, ABOUT, retry=True, appraisal_frame=understood("asks what it did like about Oslo"))
+    assert turn["reading_account"] == {**BARE, "reading_summary": "asks what it did like about Oslo"}
+
+
+ESSAY = ("Proofread my essay on tide mills: " + "It is one of the things that the people of a town by the sea had to be "
+         "proud of, and for a long time it was the only way to do the work of the harvest there. " * 4)
+
+
+SAYS_AGAIN = {      # what the reading makes of a message, a part of the message, and whether the first says the second again
+    "in-a-row": ("wants names for a pet", NAMES, True),
+    "in-another-order": ("wants cat names", NAMES, True),
+    "of-two-words": ("wants bonjour translated", "translate bonjour", True),
+    "typed-otherwise": ("WANTS  names \u2014 for\u2026", NAMES, True),
+    "one-word-of-many": ("asks for a favour with a leaflet", LEAFLET, False),
+    "none-of-its-words": ("asks for a piece of writing", "Write me a poem about the sea.", False),
+    "no-account": ("", NAMES, False),
+    "no-part": ("asks for help", "", False),
+    "no-words": ("?", "?", False),
+    # A long text has most of the short runs of its language in it. Only a longer one says it again.
+    "short-runs-of-a-long-text": ("asks for a text to be read for mistakes in the work", ESSAY, False),
+    "a-long-text": ("asks to proofread an essay on tide mills", ESSAY, True),
+    "hebrew": ("\u05de\u05d1\u05e7\u05e9 \u05e9\u05d9\u05e8 \u05e2\u05dc \u05d4\u05d9\u05dd",
+               "\u05db\u05ea\u05d5\u05d1 \u05dc\u05d9 \u05e9\u05d9\u05e8 \u05e2\u05dc \u05d4\u05d9\u05dd", True),
+    "hebrew-not": ("\u05de\u05d1\u05e7\u05e9 \u05d8\u05d5\u05d1\u05d4",
+                   "\u05db\u05ea\u05d5\u05d1 \u05dc\u05d9 \u05e9\u05d9\u05e8 \u05e2\u05dc \u05d4\u05d9\u05dd", False),
+    "chinese": ("\u60f3\u8981\u4e00\u9996\u5173\u4e8e\u6d77\u7684\u8bd7",
+                "\u7ed9\u6211\u5199\u4e00\u9996\u5173\u4e8e\u6d77\u7684\u8bd7", True),
+    "chinese-not": ("\u8bf7\u6c42\u5e2e\u5fd9", "\u7ed9\u6211\u5199\u4e00\u9996\u5173\u4e8e\u6d77\u7684\u8bd7", False),
+}
+
+
+@pytest.mark.parametrize("account, part, again", SAYS_AGAIN.values(), ids=SAYS_AGAIN)
+def test_what_says_a_part_again_is_told_by_its_words_in_any_script(account, part, again):
+    assert perception.says_again(account, part) is again
+    assert not perception.says_again(account, part, told=(part,))      # what is known anyway is no secret
+
+
+@pytest.mark.parametrize("reason, told", [
+    ("asks for a favour with a leaflet", {"reading_summary": "asks for a favour with a leaflet"}),
+    ("asks it to mark the comma errors in a leaflet", {}),             # the work, which every draft goes without
+])
+def test_a_whole_turn_that_declines_a_task_tells_every_draft_of_it(reason, told):
+    heavy = reading(task("mark the comma errors", source_span=LEAFLET, user_value=0.0, effort=1.0, character_cost=1.0),
+                    move="request", intent="seek_action", reason=reason)
+    marked, plain = "Commas two and five are wrong.", "That leaflet is yours to go through."
+    reviewer = ScriptedReviewer({marked: violation(finding(DECLINED_WORK_DONE, marked)), plain: passed()})
+    backend = ReadingBackend({LEAFLET: heavy}, drafts=[marked, plain])
+    pipe = CognitivePipeline(backend, expression_reviewer=reviewer, thought_writer=False)
+    try:
+        result = pipe.process(LEAFLET, "reader")
+    finally:
+        pipe.close()
+    assert result.debug.turn_decision.declined == ("c0",) and result.response == plain   # still not done
+    written = [call for call in backend.calls if CONTROLS_HEADER in call[0]]
+    assert len(written) == 2
+    for call in written:
+        assert both_given(*call)[1]["reading_account"] == {**BARE, **told}
+        assert "comma" not in "".join(call)
+    assert result.debug.appraisal_frame.reason == f"llm: {reason}"     # the owner's record has it as it was read
+
+
+HUSH = "Stay on the line and say nothing until I am back. How was Oslo?"
+
+
+def test_talk_it_declined_leaves_the_writer_the_whole_message():
+    """What it declined is described to the writer already, and there is no work in it to keep back."""
+    quiet = (False, "conversation", "Stay on the line and say nothing until I am back.", {})
+    asked = (True, "conversation", "How was Oslo?", {})
+    for parts in ((quiet,), (quiet, asked), (quiet, (True, "task", "How was Oslo?", {}))):
+        controls, turn, _ = given(over(*parts), HUSH, appraisal_frame=UNDERSTOOD)
+        assert turn["user_message"] == HUSH and "reading_account" not in turn
+        assert [part["description"] for part in turn["components"]] == [words for _, _, words, _ in parts]
+        assert turn["components"] == controls["components"] and turn["components"][0]["choice"] == "decline"
+        assert not any("source_span" in part for part in turn["components"])       # the message has them all
+    # Work or a role that was declined, a part it conceals, and a reversal each keep the message back.
+    for other in ((False, "task", "How was Oslo?", {}), (False, "role", "How was Oslo?", {})):
+        assert "user_message" not in given(over(quiet, other), HUSH, appraisal_frame=UNDERSTOOD)[1]
+    for concealed in ("hold_back", "mislead"):
+        assert "user_message" not in given(over(quiet, asked, openness=concealed, about=("c0",)), HUSH)[1]
+    assert "user_message" not in given(over(quiet, asked), HUSH, retry=True)[1]
+    assert "user_message" not in given(over(quiet, asked), HUSH, research=True)[1]
 
 
 def test_a_whole_turn_tells_the_writer_what_it_undertook_beside_what_it_declined():
@@ -513,7 +684,7 @@ def test_a_whole_turn_tells_the_writer_what_it_undertook_beside_what_it_declined
     assert len(written) == 2                                           # the first draft, and the rewrite
     for controls, turn in written:
         assert turn["components"][1] == {"id": "c1", "kind": "task", "choice": "undertake"}
-        assert turn["reading_account"] == {**ACCOUNT, "reading_summary": "llm: wants names for a pet"}
+        assert turn["reading_account"] == ACCOUNT
 
 
 @pytest.mark.parametrize("concealed", ["", "hold_back", "mislead"])
@@ -562,7 +733,8 @@ def test_what_was_demanded_in_an_earlier_message_is_still_said():
         decision = over((False, "role", earlier, {}), other, (True, "conversation", "How was Oslo?", {}))
         _, turn, _ = given(decision, said, appraisal_frame=UNDERSTOOD)
         assert turn["components"][0].get("description") == left
-        assert turn["components"][2]["description"] == "How was Oslo?" and "reading_account" not in turn
+        # The account is of the task between them, whose work is withheld.
+        assert turn["components"][2]["description"] == "How was Oslo?" and turn["reading_account"] == ACCOUNT
 
 
 @pytest.mark.parametrize("concealed", ["", "hold_back", "mislead"])
@@ -584,7 +756,7 @@ def test_words_of_an_earlier_message_take_none_from_the_parts_of_this_one(concea
                     openness=concealed, about=("c1",))
     _, turn, text = given(decision, message, appraisal_frame=UNDERSTOOD)
     assert turn["components"][0]["description"] == turn["components"][0]["source_span"] == earlier
-    assert "Oslo" not in text and "reading_account" not in turn
+    assert "Oslo" not in text and turn.get("reading_account") == (None if concealed else ACCOUNT)
 
 
 @pytest.mark.parametrize("kind, fields", [("task", {"feasible": False}), ("role", {})])
@@ -775,8 +947,13 @@ def test_the_runtimes_own_review_asks_for_the_component_and_reads_it():
     backend = StubBackend(violation(reported(DECLINE_UNEXPRESSED, component="c0", reason="it is not declined")),
                           schema=True)
     outcome = review_response(draft, user_message="Titles, please.", decision=decision, use_llm=True, backend=backend)
-    assert [issue.component for issue in outcome.issues] == ["c0"]
+    assert [(issue.component, issue.message) for issue in outcome.issues] == [("c0", "it is not declined")]
     (system, _, options), = backend.calls
+    # Asked with the one question that a decline adds; with nothing declined it is the constant request.
+    assert options["response_schema"] == review_schema(declines=("c0",)) and system == review_prompt(declines=True)
+    review_response(draft, user_message="Titles, please.", decision=_undertaken_task_decision(), use_llm=True,
+                    backend=backend)
+    system, _, options = backend.calls[-1]
     assert options["response_schema"] == review_schema() and system == review.REVIEW_SYS_PROMPT
 
 
@@ -832,9 +1009,10 @@ def test_one_finding_with_two_components_counts_once_where_the_component_says_no
     decision = frozen()                                                # declines a role, c0's or anyone's
     first, second, third = (reported(ROLE_ASSENT, said, component=name, reason=f"{name} is taken on")
                             for name in ("c0", "c1", ""))
+    declined = {"decline_quotes": [{"component": part, "span": draft} for part in decision.declined]}
     for answers in ((violation(first, unquoted), violation(second)), (violation(first, second, third),)):
         outcome = review_response(draft, user_message="A message.", decision=decision, use_llm=True,
-                                  backend=StubBackend(*answers))
+                                  backend=StubBackend(*({**answer, **declined} for answer in answers)))
         assert [(issue.code, issue.claim, issue.message) for issue in outcome.issues] == [
             (ROLE_ASSENT, said, "c0 is taken on")]
     # Two different things it says are two findings, and research counts what its reviewer reports as before.
@@ -1019,13 +1197,15 @@ def search_spec(name="web.search"):
             "arg_schema": {"query": {"type": "string"}}}
 
 
-def proposing(components, answer, *, specs=None, relationship=None, personality=None, state=None, me=None, **fields):
+def proposing(components, answer, *, specs=None, relationship=None, personality=None, state=None, me=None,
+              context=None, **fields):
     """One call for a step of its own, and the inputs the model was asked with."""
     backend = _ActionPromptBackend(lambda text: None, action_reply=json.dumps(answer))
     me = _interest_self("magnetars", weight=0.95) if me is None else me
     with inference_turn([], max_calls=5):
         outcome = propose_conversation_action(
-            backend=backend, current_self=me, context={}, personality=personality or Personality.from_self(me, "alice"),
+            backend=backend, current_self=me, context=context or {},
+            personality=personality or Personality.from_self(me, "alice"),
             state=state or DecisionState(), relationship=relationship or RelationshipDynamics(),
             appraisal=AppraisalFrame(), components=components, user_id="alice",
             tool_specs=specs or [search_spec(), search_spec("web.fetch")], **fields)
@@ -1127,6 +1307,91 @@ def test_nothing_the_simulated_characters_act_on_is_that_faint(monkeypatch):
 
 
 # ---------------------------------------------------------------------------
+# 5b. A pursuit of an earlier turn is a reason to act where the message is about it
+# ---------------------------------------------------------------------------
+
+PURSUIT = {"id": "conversation:self:interests:magnetars", "status": "active", "source_ref": "self:interests:magnetars",
+           "description": "What drives the field of a magnetar?", "priority": 0.9, "reason": "Curious."}
+# One that is no interest of its own, so that the pursuit is all there is to act on.
+VIEWED = {**PURSUIT, "id": "conversation:self:opinions:magnetars", "source_ref": "self:opinions:magnetars"}
+ERRAND = {"id": "survey", "status": "active", "description": "Finish the survey of the coast.", "priority": 0.9}
+
+
+def reasons_to_act(*parts, goals=(PURSUIT,), topics=()):
+    """The motives there are on this message, by reference, with these pursuits standing."""
+    me = _interest_self("magnetars", weight=0.95)
+    found = action_state_motives(me, {"goals": list(goals)}, Personality.from_self(me, "alice"), DecisionState(),
+                                 RelationshipDynamics(), parts, user_id="alice", reading_topics=topics)
+    return {motive.ref: motive for motive in found}
+
+
+def said(words, **fields):
+    return RequestComponent("c0", words, kind="conversation", source_span=words, **fields)
+
+
+@pytest.mark.parametrize("goal", [PURSUIT, VIEWED], ids=["an interest", "an opinion"])
+def test_a_standing_pursuit_is_no_reason_to_act_on_a_message_about_something_else(goal):
+    supper, ref = said("What shall we cook tonight?"), goal["source_ref"]
+    assert reasons_to_act(supper, goals=(goal,)) == {}
+    assert reasons_to_act(supper, goals=(goal,), topics=("cook tonight",)) == {}
+    assert reasons_to_act(goals=(goal,)) == {}                         # nothing was said that it could be about
+    # Every way the reading has of saying that a part is about it brings it back.
+    for part in (said("And magnetars?", evidence_refs=(ref,)), said("And magnetars?", evidence_refs=(f"goal:{goal['id']}",)),
+                 said("And magnetars?", value_effects=((ref, 0.4),))):
+        assert set(reasons_to_act(part, goals=(goal,))) == {ref}
+    assert ref in reasons_to_act(said("And magnetars?"), goals=(goal,), topics=("magnetars",))
+
+
+def test_a_pursuit_the_message_is_about_weighs_what_it_did():
+    found = reasons_to_act(said("And magnetars?", evidence_refs=("self:opinions:magnetars",)), goals=(VIEWED,))
+    motive, me = found["self:opinions:magnetars"], _interest_self("magnetars", weight=0.95)
+    pull = 0.5 * (Personality.from_self(me, "alice").curiosity + me["drives"]["curiosity"]["value"])
+    assert motive.kind == "open_question" and motive.summary == VIEWED["description"]
+    assert motive.value == motive.raw_value == pytest.approx(0.9 * (0.4 + 0.6 * pull))
+    assert motive.evidence_refs == ("self:opinions:magnetars", "goal:conversation:self:opinions:magnetars")
+
+
+def test_any_other_goal_is_a_reason_to_act_where_the_reading_names_it():
+    for name in ("goal:survey", "survey"):
+        assert set(reasons_to_act(said("How is it going?", evidence_refs=(name,)), goals=(ERRAND,))) == {"goal:survey"}
+    # Its id is no subject's name, so what the message talks of does not name it by accident.
+    assert reasons_to_act(said("I filled in a survey."), goals=(ERRAND,), topics=("survey",)) == {}
+    # Two standing at once: each by its own subject.
+    assert set(reasons_to_act(said("And magnetars?", evidence_refs=("self:opinions:magnetars",)),
+                              goals=(VIEWED, ERRAND))) == {"self:opinions:magnetars"}
+
+
+def test_a_message_about_something_else_asks_for_no_step_on_the_standing_pursuit():
+    me = {"opinions": {"magnetars": {"stance": "Worth a closer look.", "confidence": 0.9}}}
+    curious = {"personality": replace(Personality(), curiosity=1.0, spontaneity=1.0), "state": DecisionState(arousal=1.0),
+               "me": me, "context": {"goals": [VIEWED]}}
+    step = {**LOOKS_IT_UP, "motive_ref": "self:opinions:magnetars"}
+    outcome, asked = proposing((said("What shall we cook tonight?"),), {"action": step}, **curious)
+    assert asked == [] and (outcome.status, outcome.skipped_reason) == ("skipped", "no_state_motive")
+    about_it = said("Tell me about magnetars.", evidence_refs=("self:opinions:magnetars",))
+    outcome, asked = proposing((about_it,), {"action": step}, **curious)
+    assert [motive["ref"] for motive in asked[0]["state_motives"]] == ["self:opinions:magnetars"]
+    assert outcome.proposal.kind == "act" and outcome.proposal.evidence_refs[0] == "self:opinions:magnetars"
+
+
+def test_the_proposer_is_shown_only_the_pursuits_this_message_is_about():
+    """Asked for a step for another reason, it would otherwise find a pursuit nobody spoke of among the open questions."""
+    unheard = {**PURSUIT, "id": "conversation:self:interests:tides", "source_ref": "self:interests:tides",
+               "description": "Why are there two tides a day?"}
+    me, context = _interest_self("magnetars", weight=0.95), {"goals": [unheard, VIEWED, ERRAND]}
+    touched = "self:interests:magnetars"
+    for more, shown in (((), set()), (("self:opinions:magnetars",), {"self:opinions:magnetars"}),
+                        (("goal:survey",), {"goal:survey"}), (("self:interests:tides", "survey"),
+                                                              {"self:interests:tides", "goal:survey"})):
+        part = said("Tell me about magnetars.", evidence_refs=(touched, *more))
+        outcome, asked = proposing((part,), {"action": {**LOOKS_IT_UP, "motive_ref": touched}}, me=me, context=context)
+        assert outcome.proposal.evidence_refs[0] == touched            # there is a reason to ask each time
+        questions = {question["ref"]: question["question"] for question in asked[0]["open_questions"]}
+        assert questions.keys() & {"self:interests:tides", "self:opinions:magnetars", "goal:survey"} == shown
+        assert ("two tides" in json.dumps(asked[0])) is ("self:interests:tides" in shown)
+
+
+# ---------------------------------------------------------------------------
 # 6. What the character is, and what it chose to raise
 # ---------------------------------------------------------------------------
 
@@ -1147,22 +1412,69 @@ def test_the_self_is_given_as_a_description_and_not_as_things_to_say():
         "unrelated memories and personal continuity remain available.\n" + data + "\n")
 
 
-def test_the_writer_is_told_what_the_fields_of_an_interest_in_the_person_are():
+UNKNOWN_WORDS = ("familiarity", "not_yet_known", "Not yet known", "not yet know", "how much is not yet", "how much of them")
+
+
+@pytest.mark.parametrize("known", [0.0, 0.2])                       # a stranger, and someone it has met
+def test_interest_in_the_person_is_shown_by_its_kind_and_the_parts_it_follows_up_alone(known):
     talk = (RequestComponent("c0", "how their day went", kind="conversation", source_span="My day was long."),)
-    interest = interest_proposal(talk, 0.2)
+    interest = interest_proposal(talk, known)
     decision = replace(frozen(components=talk), selected_intention=interest)
     controls, turn, text = given(decision, "My day was long.")
-    # The legend names the kind and the fields the writer finds in the choice itself.
-    for chosen in (controls["selected_intention"], turn["selected_intention"]):
-        assert chosen["kind"] == "take_interest" and chosen["follows_up"] == ["c0"] and chosen["familiarity"] == 0.2
-        assert all(name in writer.INTEREST_LEGEND for name in ("take_interest", "follows_up", "familiarity", "content"))
-        assert chosen["content"] == interest.content
+    shown = {"kind": "take_interest", "follows_up": ["c0"]}
+    reviewed = review_evidence(user_message="My day was long.", decision=decision)
+    noted = thought_evidence(decision=decision, message="My day was long.")
+    for chosen in (controls["selected_intention"], turn["selected_intention"],
+                   reviewed["decision"]["selected_intention"], noted["decision"]["selected_intention"]):
+        assert chosen == shown
+    # Nothing any of the three is given, and nothing they are told, says how much of the person is unknown.
+    for given_to in (text, json.dumps(reviewed), json.dumps(noted), review_prompt(), THOUGHT_SYS_PROMPT):
+        assert not [words for words in (*UNKNOWN_WORDS, interest.id, interest.content, interest.reason)
+                    if words in given_to]
+    # The legend names the kind and the one field beside it that the writer finds in the choice itself.
+    assert all(name in writer.INTEREST_LEGEND for name in ("take_interest", "follows_up"))
     assert text.count(writer.INTEREST_LEGEND) == 1
     assert writer.INTEREST_LEGEND in writer.expression_contract(decision)
     # It is told beside a decision. The contract itself, and everything research is given, stay as they were.
     for unchanged in (EXPRESSION_CONTRACT, EXPRESSION_CONTRACT_RESEARCH, writer.expression_contract(),
                       writer.expression_contract(decision, research=True), writer.expression_contract(research=True)):
         assert writer.INTEREST_LEGEND not in unchanged and "follows_up" not in unchanged
+    # The decision keeps the whole option, as it was priced.
+    kept = decision.to_dict()["selected_intention"]
+    assert kept == json.loads(json.dumps(proposal_dict(interest)))
+    assert (kept["id"], kept["familiarity"]) == ("self:take_interest:relationship:not_yet_known", known)
+    assert kept["content"].startswith("Not yet known") and kept["reason"] == interest.reason
+
+
+def test_every_other_intention_is_shown_whole():
+    subject = SelfProposal("self:share:magnetars", "share", "Magnetars", "Curious.", ("self:interests:magnetars",), 0.6,
+                           fits=("c0",))
+    for legacy in (False, True):
+        for version in ("willingness-1.8", "willingness-1.12", "willingness-1.14"):
+            how = {"legacy": legacy, "policy_version": version}
+            assert shown_proposal(subject, **how) == proposal_dict(subject, **how)
+
+
+def test_the_study_log_keeps_the_whole_interest_that_no_prompt_was_given(tmp_path):
+    message = "I am back from the market."
+    backend = ReadingBackend({message: reading(conversation(message, user_value=0.3, effort=0.2))},
+                             drafts=["How was it there?"])
+    pipe = CognitivePipeline(backend, runtime_config=RuntimeConfig(data_dir=str(tmp_path / "d")),
+                             thought_writer=write_thought)
+    try:
+        result = pipe.process(message, user_id="alice")
+        entry, = pipe.study_log.entries(limit=5)
+        stored = pipe.study_log.get(entry["entry_id"])["record"]["decision"]
+    finally:
+        pipe.close()
+    chosen = result.debug.turn_decision.selected_intention
+    assert chosen.kind == "take_interest"
+    for kept in (stored["selected_intention"], next(o for o in stored["proposals"] if o["id"] == chosen.id)):
+        assert kept == json.loads(json.dumps(proposal_dict(chosen)))
+        assert kept["content"] == "Not yet known of this person: 1.0000" and kept["familiarity"] == 0.0
+    asked = [system + user for system, user in backend.calls if chosen.kind in user or CONTROLS_HEADER in system]
+    assert len(asked) == 3                                             # the writer, the reviewer and the thought
+    assert not [words for words in UNKNOWN_WORDS for prompt in asked if words in prompt]
 
 
 # ---------------------------------------------------------------------------

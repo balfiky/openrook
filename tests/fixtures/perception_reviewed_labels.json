@@ -464,6 +464,9 @@
   "unfinished_plans",
   "waning_interest"
  ],
+ "core/willingness.py::shown_proposal": [
+  "follows_up"
+ ],
  "core/willingness.py::subject_price": [
   "changing_the_subject",
   "listener_room",
@@ -546,10 +549,10 @@
  "pipeline/core.py::CognitivePipeline._episode_material": [
   "assistant_dialogue_is_expression_not_independent_self_evidence",
   "content",
-  "delivered_degraded",
   "dialogue",
   "expression",
   "observed_outcomes",
+  "own_subjects",
   "tool_outputs"
  ],
  "pipeline/core.py::CognitivePipeline._hand_on_old_turns": [
@@ -652,6 +655,9 @@
   "state_after",
   "tool_selection",
   "undertaken"
+ ],
+ "pipeline/core.py::CognitivePipeline._reply_was_chosen": [
+  "delivered_degraded"
  ],
  "pipeline/core.py::CognitivePipeline._run_deliberation_own_moves": [
   "accept_plan",

@@ -22,14 +22,14 @@ from core.grants import execution_denial, execution_scope
 from core.memory.study_log import OWN_ACTIVITY, StudyLog, study_log_path
 from core.own_life import (
     ACTIONS, BACKLOG, FOLLOW_UP, GRIEVANCE, PLAN, Matter, Person, action_of,
-    contact_target, decide_wake, faded, own_matters, sated, settle, wake_options,
+    contact_target, decide_wake, describe, faded, own_matters, sated, settle, wake_options,
 )
 from core.self_intent import conversation_proposals
 from core.study_record import counterfactual, decide_from_record
 from core.types import ModulatorState, TaskPlan, TaskStep, ToolCapability, ToolCategory, ToolResult
 from core.willingness import (
-    POLICY_VERSION, DecisionState, Perception, Personality, RelationshipDynamics, RequestComponent,
-    SelfProposal, decide, draw_size, turning_away,
+    POLICY_VERSION, STANCE_ACTS, DecisionState, Perception, Personality, RelationshipDynamics, RequestComponent,
+    SelfProposal, decide, draw_size, effort_price, proposal_terms, turning_away,
 )
 from openrook_tools import life_sim
 from pipeline import CognitivePipeline
@@ -137,6 +137,47 @@ def test_a_wake_is_one_decision_of_the_same_function_in_scope_self():
     stored = decision.to_dict()
     assert decide_from_record(stored).to_dict() == stored
     assert counterfactual(decision)["replay_matches"] is True
+
+
+@pytest.mark.parametrize("draw", [0.0, 1.0, -1.0, "mixed"])
+@pytest.mark.parametrize("valence", [0.5, 0.05])
+def test_each_option_of_a_wake_is_recorded_with_its_worth_over_doing_nothing(draw, valence):
+    state = DecisionState(valence=valence, arousal=0.9)
+    me = Personality.from_self({**ME, "spontaneity": 1.0}, "")
+    options = wake_options(ME, own_matters(ME, {}, 1.0), (FRIEND,), state, tools=True)
+    size = draw_size(0, len(options))
+    numbers = tuple((-1.0) ** n * n / size for n in range(size)) if draw == "mixed" else (draw,) * size
+    decision = decide_wake(me, state, options, character_seed=3, turn_id="wake:1", draw=numbers)
+    recorded = describe(options, decision)
+    assert len(options) == 3 and decision.noise_bound > 0
+    for number, (option, item) in enumerate(zip(options, recorded)):
+        # What the option brings and costs: nobody is spoken to, so nothing else is in its worth.
+        priced = sum(value for _, value in proposal_terms(option, me, state)) + effort_price(
+            -0.12 * option.effort ** 2, state, POLICY_VERSION)
+        chance = decision.noise_bound * numbers[STANCE_ACTS + number]
+        assert item["worth_over_nothing_without_draw"] == pytest.approx(priced, abs=1e-4)
+        assert item["worth_over_nothing"] == pytest.approx(priced + chance, abs=1e-4)
+    # The choice is the option worth most over doing nothing, or nothing where none is worth more than that.
+    for name, made in (("worth_over_nothing", decision),
+                       ("worth_over_nothing_without_draw", decide_from_record(decision.to_dict(), noise=0.0))):
+        best = max(recorded, key=lambda item: item[name])
+        assert (made.selected_intention.id if made.selected_intention else None) == (
+            best["id"] if best[name] > 0 else None)
+    # The fields an entry had before are the same, and without the decision there are no others.
+    before = [{key: value for key, value in item.items() if "nothing" not in key} for item in recorded]
+    assert before == describe(options) and set(before[0]) == {
+        "id", "kind", "value", "cost", "effort", "urgency", "uncertainty"}
+
+
+def test_an_option_that_could_not_be_taken_has_no_worth():
+    """Only an earlier policy rules one out: there it has to fit into what energy is left."""
+    state = DecisionState(energy=0.0)
+    option = SelfProposal("own:pursue:x", "pursue", "Look into it", "Curious.", ("self:interests:x",), 0.9, effort=1.0)
+    decision = decide_wake(Personality.from_self(ME, ""), state, (option,), character_seed=3, turn_id="wake:1",
+                           draw=(0.0,) * draw_size(0, 1), policy_version="willingness-1.13")
+    item, = describe((option,), decision)
+    assert dict(decision.proposal_utilities) == {option.id: None}
+    assert item["worth_over_nothing"] is None and item["worth_over_nothing_without_draw"] is None
 
 
 def test_each_of_the_five_things_comes_from_modelled_state_and_nothing_else():
@@ -434,6 +475,19 @@ async def test_a_newborn_has_a_life_before_anyone_has_written(tmp_path):
         assert entry["counterfactual"]["replay_matches"] is True
     finally:
         await manager.shutdown()
+
+
+def test_the_study_page_shows_what_each_option_was_worth_over_doing_nothing():
+    """The page reads the fields the record has, before chance and after it."""
+    page = (ROOT / "interface/static/study.js").read_text(encoding="utf-8")
+    option = SelfProposal("own:pursue:x", "pursue", "Look into it", "Curious.", ("self:interests:x",), 0.9, effort=0.3)
+    decision = decide_wake(Personality.from_self(ME, ""), DecisionState(), (option,), character_seed=3, turn_id="wake:1",
+                           draw=(0.0,) * draw_size(0, 1))
+    added = {key for item in describe((option,), decision) for key in item} - {
+        key for item in describe((option,)) for key in item}
+    assert added == {"worth_over_nothing", "worth_over_nothing_without_draw"}
+    assert all(f"number(option.{key})" in page for key in added)
+    assert "inside.append(optionsBlock(record.options, decision))" in page
 
 
 @pytest.mark.asyncio
@@ -1729,6 +1783,10 @@ def test_wake_where_chance_changed_outcome_to_nothing_has_thought_while_unchange
         assert moment.action == "nothing"
         entry = pipe.study_log.latest(kind=OWN_ACTIVITY)
         assert entry["noise_changed"] == 1
+        # The entry shows it: worth more than doing nothing before chance, and less after it.
+        without = entry["counterfactual"]["without_noise"]["selected_intention"]
+        worth = {item["id"]: item for item in entry["record"]["options"]}[without]
+        assert worth["worth_over_nothing_without_draw"] > 0 > worth["worth_over_nothing"]
         assert entry["thought_status"] == WRITTEN and entry["thought"] == "Chose to let it pass."
         assert len(asked) == 1 and asked[0]["moment"]["kind"] == "own_activity"
     finally:

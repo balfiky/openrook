@@ -34,12 +34,17 @@ by the mood and has no limit to fit into. The text and the table below describe 
   2. At least one structured motive is live in state (each sated by `0.5 ** taken_up[ref]` from the shared own-life store;
      one whose value and urgency both round to 0 at the three decimals the proposer is shown, `MOTIVE_DECIMALS`, is none):
      - a retained interest touched by the reading (`evidence_refs`, `value_effects`, or structured reading `topics`),
-     - an active pursuit (`context["goals"]`), unresolved item (`engine.active_unresolved()`), or open follow-up with this person,
+     - an active pursuit (`context["goals"]`) that a part of this message is about (`subject_parts`, the matching a
+       subject of its own goes by: the reading names the record or the goal for that part, or a quoted topic and the
+       record's key back each other). A pursuit taken up earlier stands for the rest of the conversation; on a message
+       about something else it is no reason to act, asks for no proposal call, and is not among the open questions the
+       proposer is shown when there is another reason to ask it,
+     - an unresolved item (`engine.active_unresolved()`) or open follow-up with this person,
      - closeness with this person (`closeness > 0`) while the reading reports difficulty or urgency (`user_cost > 0` or `user_urgency > 0`), or
      - live injury, grievance, or aversion (`h > 0`, `r > 0`, or `aversion > 0`).
   3. Willingness could plausibly select the action under the character's own random bound
      (`max_proposal_net + noise_bound(spontaneity, arousal) > 0`).
-- **Share of ordinary turns:** On ordinary neutral turns (no touched interest, no active open question or unresolved matter, no reported person difficulty, no injury or grievance), **0.0%** of turns make a proposal call across all five shipped presets (`steady`, `operator`, `researcher`, `mentor`, `melancholic`).
+- **Share of ordinary turns:** On ordinary neutral turns (no touched interest, no pursuit the message is about, no unresolved matter, no reported person difficulty, no injury or grievance), **0.0%** of turns make a proposal call across all five shipped presets (`steady`, `operator`, `researcher`, `mentor`, `melancholic`).
 - **Neutral prompt (`ACTION_PROPOSAL_SYS_PROMPT`):** Lists and describes the structured JSON data fields (interests, open questions, unresolved matters with this person, relationship figures, reading's structured terms, live state motives, allowed tools with one-line purposes and schemas, own folder, recent receipts). It never recommends acting, never suggests what a wronged character would do, and holds no examples of actions. Returning `{"action": null}` is complete and valid.
 
 ## 2. Pricing (`willingness-1.9`)
@@ -106,6 +111,6 @@ Run with `python3 -m openrook_tools.self_action_sim --turns 2000 --seed 20261203
 | melancholic | injured, live grievance | yes | 55.7% | 0.0% | 44.3% |
 | melancholic | low mood | no (unreachable_by_willingness) | 0.0% | 0.0% | 100.0% |
 
-Ordinary neutral turns (no touched interest, active pursuit/unresolved matter, reported difficulty, or injury/grievance): **0.0%** proposal calls across all five presets.
+Ordinary neutral turns (no touched interest, pursuit the message is about, unresolved matter, reported difficulty, or injury/grievance): **0.0%** proposal calls across all five presets.
 
 **What the table shows:** Action rates follow each character's authored personality and current state without quotas or special rules. `researcher` acts reliably on touched interests and unresolved open questions. `mentor` acts for a close person in difficulty and never on a grievance (0.0%). `steady` acts strongly on unresolved open questions and close difficulty, with occasional draw-driven actions on mild interests or grievances. `operator` rarely acts on casual interests or care. `melancholic` acts on open questions and, when wronged, in about half of the cases. In a low mood every rate falls, and the two presets whose mood rests lowest are not asked for a step at all. No preset makes a proposal call on an ordinary neutral turn.

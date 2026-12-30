@@ -34,7 +34,7 @@ from core.conversation_marks import marks_of
 from core.inference import generate, is_timeout, remaining_thought_calls, response_facts, thought_output_tokens
 from core.inference_errors import ResearchBudgetExceeded, ResearchStudyLimit
 from core.policy_versions import PolicyFeature, has_policy_feature
-from core.willingness import proposal_dict
+from core.willingness import shown_proposal
 
 PHASE = "private_thought"
 WRITTEN, MISSING, NOT_DUE = "written", "missing", "not_due"
@@ -192,7 +192,7 @@ def thought_evidence(*, decision: Any, name: str = "", message: str = "", recent
                 for choice in decision.components],
             "stance": asdict(decision.stance),
             "selected_intention": (
-                proposal_dict(
+                shown_proposal(
                     decision.selected_intention,
                     legacy=not has_policy_feature(
                         getattr(decision, "policy_version", ""), PolicyFeature.SELF_ACTION,

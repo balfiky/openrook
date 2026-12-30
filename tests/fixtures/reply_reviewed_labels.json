@@ -84,6 +84,10 @@
  "core/dual_process/generator.py::expression_memory_evidence": [
   "summary"
  ],
+ "core/dual_process/generator.py::person_facts_evidence": [
+  "last_said",
+  "said"
+ ],
  "core/dual_process/generator.py::prompt_memory_context": [
   "{retrieved_memories}"
  ],
@@ -131,6 +135,7 @@
   "covered_components",
   "decision_policy",
   "decision_turn_id",
+  "decline_quotes",
   "drop_plan",
   "energy",
   "execution_scope",

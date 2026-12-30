@@ -288,7 +288,7 @@ first; it is given no opening and no wording. A message that a fixed limit rules
 cap leaves enough calls for the whole path: its thought, the writing and one review. If the cap is
 reached on the way all the same (a rewrite, a second review), nothing is sent and nothing is kept
 as said; the message's entry says `stopped_by_call_cap` and the wake's says `stopped: call_cap`.
-The cap is its own condition (`core.inference.CallCapReached`): it is not a timeout, so a review it
+The cap is its own condition (`core.inference.CallCapReached`, a `WorkStopped`): it is not a timeout, so a review it
 refused is not an unavailable review that lets a draft out, and it is not a backend failure.
 
 **Only a message that arrived is said.** The approved message is handed to the person's channel
@@ -307,8 +307,10 @@ the decision is made and completed when the activity is over. It holds:
 
 - the frozen decision and its counterfactual (what it would have done with no random element);
 - the private thought (not asked for when it chose `nothing` without chance changing the outcome; written when chance changed the outcome to `nothing`);
-- `action`, the `options` it priced, the `agenda` and the `people` with how things stood: injury and
-  grievance, the slow part of each, the pace they fade at, trust, closeness and unanswered messages;
+- `action`, the `options` it priced, each with what it was worth over doing nothing before chance and after
+  it ([study log](study-log.md#what-a-wake-could-have-come-to)), the `agenda` and the `people` with how things
+  stood: injury and grievance, the slow part of each, the pace they fade at, trust, closeness and unanswered
+  messages;
 - `mood`: valence before and after, with where it rests, its swing and its half-life;
 - `receipts` of every tool call, `reflection`, `pursuit` (including what it `read`), `self_development`, `plan` or `message` as applies;
 - the model calls it made and how many are left this hour.

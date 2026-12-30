@@ -34,6 +34,12 @@ turn matches the user's text against wording. All of that code is deleted from t
    - **A question is a task when answering it needs a capability.** The prompt says so in
      general terms: a question whose answer needs what an offered capability does, or
      something outside the reply that none of them does, is a task, not conversation.
+   - **Waiting is conversation.** Being asked to wait, to stay or to listen during a pause is
+     something to respond to in talk (outside research the prompt says so). Nothing executes it,
+     so as a task it could only be reported as work that was not done.
+   - **Telling the date or time needs no capability.** The writer is given the machine's local date and
+     time, so the reader is told (outside research) that the reply does this by itself. Otherwise the
+     question would be work that nothing on offer does, and be turned down as impossible.
    - An entry without a name (a tool entry, or an argument) states nothing and is passed over.
      A strict server makes a reader write such placeholders; they do not sink the reading.
 
@@ -339,8 +345,25 @@ turn matches the user's text against wording. All of that code is deleted from t
 
 16. **What a turn keeps as memory comes from the reading** (`core/memory/semantic.py`).
     - `lasting` lists what the message states that is meant to last, each quoted verbatim: a
-      `preference` of the person, or a `decision`. A span that is not part of the message is
-      dropped. Memory keeps one record of each kind for a turn.
+      `preference` of the person, a `decision` or, outside research, a `person_fact`: something
+      they state about themselves. A span that is not part of the message is dropped. Memory keeps
+      one preference and one decision for a turn, and every personal fact.
+    - **Personal facts stay until Memory wipe.** Each is kept in the person's own words and nothing
+      beside them. The same words, however they were typed, are one record, which takes the date they
+      were last said. A new fact does not overwrite or remove one it contradicts: both remain, each
+      with its own date, until Memory wipe removes them with the rest of the person's database. The
+      latest 24 (`PERSON_FACTS_SHOWN`) are read back by their kind on every turn, in every later
+      conversation with this person, whatever the message is about, the latest last: the writer gets
+      them under `## What This Person Has Told You`, the reviewer as `person_facts`. The setting that
+      covers preferences covers them too (`write_preferences`). Pasted learning material that is still
+      unread states no fact about the person who pasted it.
+    - **One wish about reply length.** Outside research it is one record, written over in its place
+      when the person states it again or changes it. The reading reports it in `reply_length` only, so
+      it is not kept a second time as an ordinary preference. Neither it nor a personal fact is among
+      what a query finds, so they take none of the places other memories have (`_READ_BY_KIND`).
+      Tagged rows that earlier versions stored for the same wish are removed when it is next stated.
+      Rows from before the tags stay in the database, but no turn reads them back and no query finds
+      them (`_UNTAGGED_WISH`); only the owner's view of the stored memory shows them.
     - The English patterns that used to pick these out ("I prefer", "we decided", "let's") are
       deleted. A sentence nobody read as stating a preference stores none, in any language.
     - The salience bonus for a curious character applies when the turn took in learning

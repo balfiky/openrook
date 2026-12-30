@@ -11,7 +11,7 @@ import json
 from typing import Any, Callable
 
 from core.appraisal import READING_SYS_PROMPT, appraise_message, parse_reading
-from core.review import REVIEW_SYS_PROMPT
+from core.review import REVIEW_SYS_PROMPT, open_declines
 from core.types import AppraisalFrame
 
 _READER_PREFIX = READING_SYS_PROMPT[:40]
@@ -23,6 +23,23 @@ def is_reading_prompt(system_prompt: str) -> bool:
 
 def is_review_prompt(system_prompt: str) -> bool:
     return system_prompt.startswith(REVIEW_SYS_PROMPT[:25])
+
+
+def with_decline_quotes(answer: Any, system_prompt: str, user_message: str) -> Any:
+    """A scripted review as a reviewer gives it when it is asked for the words that show each open decline.
+
+    A scripted answer that says nothing of a decline found it expressed: the draft is quoted for it,
+    whole. For one it reports as unexpressed there is nothing to quote. An answer that states its own
+    quotations, or is no object, is given as it stands.
+    """
+    if not isinstance(answer, dict) or "decline_quotes" in answer or '"decline_quotes"' not in system_prompt:
+        return answer
+    given = json.loads(user_message)
+    missing = [f"{item.get('component', '')} {item.get('reason', '')}"
+               for item in answer.get("findings", []) if item.get("code") == "declined_component_unexpressed"]
+    return {**answer, "decline_quotes": [
+        {"component": part, "span": "" if any(part in named for named in missing) else given["draft"]}
+        for part in open_declines(given)]}
 
 
 def message_of(reader_input: str) -> str:
@@ -301,6 +318,7 @@ class ReadingBackend:
                 "verdict": "pass", "findings": [], "confidence": 0.8, "reason": "nothing departs"}
             if isinstance(result, BaseException):
                 raise result
+            result = with_decline_quotes(result, system_prompt, user_message)
             return json.dumps(result, ensure_ascii=False) if isinstance(result, dict) else result
         self.other_limits.append(requested_output_tokens())
         result = self.drafts.pop(0) if len(self.drafts) > 1 else self.drafts[0]

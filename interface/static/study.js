@@ -482,6 +482,27 @@ function peopleBlock(people) {
   return block("The people it knew", table);
 }
 
+// What a moment of its own could have come to: each option's worth over doing nothing, before and after chance.
+function optionsBlock(options, decision) {
+  const about = Object.fromEntries((decision.proposals || []).map((proposal) => [proposal.id, proposal.content]));
+  const chosen = decision.selected_intention ? decision.selected_intention.id : "";
+  const nothing = { id: "", kind: "nothing", worth_over_nothing_without_draw: 0, worth_over_nothing: 0 };
+  const table = el("table", "study-table");
+  const header = el("tr");
+  for (const name of ["Option", "Before chance", "After chance", ""]) header.append(el("th", "", name));
+  table.append(header);
+  for (const option of [nothing, ...options]) {
+    const row = el("tr");
+    row.append(
+      el("td", "study-text", option.kind.replaceAll("_", " ") + (about[option.id] ? ": " + about[option.id] : "")),
+      el("td", "", number(option.worth_over_nothing_without_draw)),
+      el("td", "", number(option.worth_over_nothing)),
+      el("td", "", option.id === chosen ? "chosen" : ""));
+    table.append(row);
+  }
+  return block("What it could do, and its worth over doing nothing", table);
+}
+
 // What development did with each item a digest proposed: which record it said it was, and what became of it.
 function developmentBlock(development) {
   const parts = [];
@@ -663,6 +684,7 @@ function renderDetail(entry) {
     choice.push("It chose to " + intention.kind + ": " + (intention.content || intention.reason || ""));
   }
   if (choice.length) inside.append(block("Its own choice", el("div", "study-text", choice.join(" "))));
+  if (Array.isArray(record.options) && record.options.length) inside.append(optionsBlock(record.options, decision));
   const known = decision.state && Array.isArray(decision.state.acquaintance) ? Object.fromEntries(decision.state.acquaintance) : null;
   if (known && Object.keys(known).length) inside.append(block("How well it knows them", pairs(known, Object.keys(known))));
   if (decision.stance) inside.append(block("Stance", pairs(decision.stance, Object.keys(decision.stance))));

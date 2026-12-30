@@ -123,7 +123,7 @@ Code entry point: `pipeline/core.py::CognitivePipeline.process`.
 | `_stage_deliberation` | Carry out granted components as the reading reported them (committed operation, plan continuation, learning intake, generated file, or model tool selection) and, separately in a `self` execution scope, any selected `act` intention gated by `own_tool_permission` without chat confirmation; shared executor and scoped receipts | None for a committed operation, an own `act`, or a task that names no capability; otherwise tool selection, a file draft or a learning digest |
 | `_stage_generate` | Express the committed continuous stance and grants; chosen silence skips generation | 0–1 |
 | `_stage_self_check` | Structural checks and the model's review of each draft against the frozen decision; severity ranking; bounded rewrites, quoted-span excision and one protected final delivery attempt | 1 for the review (up to 6), plus 0–4 rewrites |
-| `_stage_post_process` | Actual input/decision/delivery records, the energy drain (research mode only), bounded trust update, optional ordinary self-development and debug; chat turn's pre-reply private thought snapshot is queued to run after the reply returns (`pipeline/pending_thought.py`) | 0–1 (plus deferred private thought after reply return) |
+| `_stage_post_process` | Actual input/decision/delivery records, the energy drain (research mode only), bounded trust update, optional ordinary self-development and debug; chat turn's pre-reply private thought snapshot is queued to run after the reply returns (`pipeline/pending_thought.py`); in a session the development follows it once nobody waits for a reply, and gives way to the next message ([Round H4](development/round-h4-speed.md)) | 0–1 (plus deferred private thought after reply return) |
 
 Every user message is read by the model before choice
 ([reading contract](development/reading-contract.md)). The reading is required,
@@ -423,15 +423,21 @@ otherwise. That last line is pending removal; the former local script comparison
 is no longer applied, because only English request patterns let it tell a
 requested change of language from a drift. The reading's `language` is given to
 the writer as data with the decision (`message_language`), because a message
-whose component was declined or concealed is withheld from it. So are the
+with a declined task or role, or a concealed part, is withheld from it (one whose
+declined parts are all conversation is not). So are the
 `description` of a reply-only task it chose to decline (`work_withheld: true`
 remains with id, kind and decision), concealed self-records
 (`withhold_concealed_self`) and, on a retry after a reversal, user wording; an
 impossible task keeps its description, except on a retry after a reversal. A part it
 undertook openly brings the person's own words for it only where they overlap no stretch
 of text of a declined or concealed part (`core/perception.py::own_words`), and a description
-copied from the message leaves out what is withheld of it; an undertaken part that is then
-left without a word comes with the reading's account of the message. Before the gate only artifacts
+copied from the message leaves out what is withheld of it; an open part, undertaken or
+declined, that is then left without a word comes with the reading's account of the message, so
+the writer always knows what happened. The account goes without the reading's few words on the
+message where they repeat what is withheld. Outside research the writer is also given the
+machine's local date and time, dates on the memories it is shown, what the person has said about
+themselves and, except on a retry after a reversal, their earlier lines of the chat before its
+last ten entries. Before the gate only artifacts
 that are not speech are removed (reasoning tags, reserved markers, a bare format
 directive); no sentence is, however it is set off. Free-prose review is fallible;
 the structural checks do not establish a complete semantic guarantee.
@@ -532,7 +538,13 @@ study outputs, replay captures, and tool workspace files lie outside this
 boundary and may retain user-derived material.
 
 Within `openrook.db`, memory and semantic records sit alongside relationship
-events, open loops, and person/topic profiles. The shared self-model retains
+events, open loops, and person/topic profiles. Semantic records are episodes,
+stated preferences and decisions and, outside research, what a person has said
+about themselves in their own words. The last kind and the wish about reply length
+are read back by kind on every turn; a search for the message's words finds the
+others. A new wish is written over the old one. Something a person said about
+themselves is one record however often it is said, and stays beside a later one
+that contradicts it, both dated, until their data is deleted. The shared self-model retains
 assistant observations and extracted traits; Life History
 retains formative experiences and belief/drive revisions. Research storage
 additionally holds goals, actions, outcomes, learning, and checkpoints.
@@ -783,6 +795,10 @@ eval-only `mock` backend, used by the checked-in structural reports below. The L
 receives a rendered prompt containing current cognitive context. It does
 not own persistence, tool policy, auth policy, or session lifecycle.
 Important state stays inspectable outside prompt text.
+
+A request can be broken off while it waits for its answer (`core/abortable_http.py`):
+background learning uses this to give way to a message, and its connection is
+closed so that the model server can stop working on it. `codex` runs a call to its end.
 
 ## Auth And Tool Safety
 

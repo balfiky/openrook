@@ -322,6 +322,7 @@ class _TurnState:
     relationship_topic: str = ""
     relationship_context: RelationshipContext | None = None
     semantic_memories: list[SemanticMemoryEntry] = field(default_factory=list)
+    standing_memories: list[SemanticMemoryEntry] = field(default_factory=list)   # read back by kind; none in research
     skill_context: dict[str, Any] = field(default_factory=dict)
     contradiction_flags: list[str] = field(default_factory=list)
     affect_state: AffectState | None = None

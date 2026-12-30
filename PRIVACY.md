@@ -46,7 +46,7 @@ See the [migration guide](docs/OPENROOK_MIGRATION.md) for the upgrade procedure.
 | `open_loops` | `source_person`, `loop_kind`, `status`, `description`, `intensity` | Unresolved tension or pending follow-up |
 | `observations` | `entity_id`, `trait`, `value` | Behavioral observations for person and topic profiles |
 | `extracted_traits` | `entity_id`, `trait`, `score` | Rolled-up traits derived from observations |
-| `semantic_memories` | `source_person`, `kind`, `topic`, `summary`, `content` | Stated preferences, decisions, episodes, facts |
+| `semantic_memories` | `source_person`, `kind`, `topic`, `summary`, `content` | Stated preferences, decisions and episodes, and what people said about themselves (`kind` = `person_fact`), such as their name, home, work or people close to them |
 
 In the per-user `openrook.db`, `entity_id` values are either a user id (person
 profile) or a topic name (topic profile).
@@ -90,9 +90,13 @@ and other channels can restore it after idle eviction or runtime restart.
 These hot transcripts are cleared by `/new`,
 `/reset`, and explicit session-end operations. Separately, the `memories` table
 holds *distilled emotional summaries*, not full conversation logs. The
-`semantic_memories` table may quote short user statements verbatim when the
-user expresses a preference or fact (e.g., "I prefer concise replies") — review
-it before sharing a database.
+`semantic_memories` table quotes short user statements verbatim when the
+user states a preference, a decision or a lasting fact about themselves (e.g.,
+"I prefer concise replies", or where they live) — review it before sharing a
+database. The latest facts a person stated about themselves go into the prompt
+of every later turn with that person. `write_preferences: false` in
+`config/semantic_memory.yaml` stops both preferences and such facts from being
+stored, and deleting the user removes them with the rest of their database.
 
 After **End Session**, the browser keeps the ended transcript on the current
 page above a divider until reload. It does not save a browser transcript

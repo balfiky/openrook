@@ -61,7 +61,7 @@ import warnings
 import pytest
 
 import pipeline.core as pipeline_core
-from core.types import TaskPlan, TaskStep, ToolCapability, ToolCategory, ToolResult
+from core.types import PERSON_FACT, TaskPlan, TaskStep, ToolCapability, ToolCategory, ToolResult
 from openrook_tools.executor import ToolExecutor
 from openrook_tools.native_orchestrator import NativeToolCallRunner
 from openrook_tools.registry import ToolRegistry
@@ -222,7 +222,8 @@ def quoting(text):
     """A reading that quotes the message in every place a reading can."""
     return reading(conversation(text), task(text, effort=0.1), role(text, MARKER, autonomy_cost=0.5),
                    target="character", move="attack", intent="harm", perception=hostility(text),
-                   tone={"arousal": 0.7, "valence": 0.2, "certainty": 0.6, "intensity": 0.6})
+                   tone={"arousal": 0.7, "valence": 0.2, "certainty": 0.6, "intensity": 0.6},
+                   lasting=[{"kind": kind, "span": text} for kind in ("preference", "decision", PERSON_FACT)])
 
 
 def fixture_executor(*, runner_responses=None):
@@ -322,7 +323,11 @@ def traced_turns(tmp_path) -> guard.TextTrace:
         pipe.end_session("guard")
         pipe.close()
         pipe = CognitivePipeline(ReadingBackend(quoting))
-        pipe.process(MESSAGE, "guard")
+        # Said twice: what the first turn kept is read back for the second, which renews the record.
+        for _ in range(2):
+            pipe.process(MESSAGE, "guard")
+        kept, = pipe.semantic_memory.person_facts("guard")
+        assert kept.content == MESSAGE
         pipe.close()
         pipe = CognitivePipeline(ReadingBackend(), tool_executor=ToolExecutor(ToolRegistry()),
                                  message_reader=ScriptedReader(reading(conversation(MESSAGE))))
@@ -462,7 +467,11 @@ def test_every_function_the_text_reaches_is_clean_or_named_as_pending(reached):
     # After delivery: what the turn keeps is taken from the reading and the decision, never from wording.
     assert {"pipeline/core.py::CognitivePipeline._stage_post_process",
             "pipeline/core.py::CognitivePipeline._record_semantic_memory",
-            "core/memory/semantic.py::derive_semantic_entries"} <= labels
+            "core/memory/semantic.py::derive_semantic_entries",
+            # A fact the person stated about themselves is held to the records there are, and renews its own.
+            "core/memory/semantic.py::SQLiteSemanticMemory.store",
+            "core/memory/semantic.py::SQLiteSemanticMemory._standing",
+            "core/memory/semantic.py::SQLiteSemanticMemory._refresh"} <= labels
     for label in ("pipeline/core.py::CognitivePipeline._stage_post_process",
                   "pipeline/core.py::CognitivePipeline._record_self_observations",
                   "core/memory/semantic.py::derive_semantic_entries"):

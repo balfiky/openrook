@@ -82,6 +82,25 @@ when the character decided. No decision and no prompt reads them back.
 These entries hold no energy: neither in the decision's state nor as used up. An entry written earlier, and
 research mode, keep the fields they had.
 
+## What a wake could have come to
+
+A wake's entry lists every option it priced (`options`). Outside research mode each of them also says what it
+was worth over doing nothing (`core/own_life.py::worth_over_nothing`), beside the figures it always had:
+
+| Field | Meaning |
+|---|---|
+| `worth_over_nothing_without_draw` | before chance: the option in the same decision made again with no random element |
+| `worth_over_nothing` | after chance, with the draw the decision was made with |
+
+Doing nothing is worth what the moment is worth with no option in it. Nobody is being spoken to in a wake, so
+chance enters the worth of an option and never that of doing nothing, and the difference between the two fields
+is what chance did to that option. An option above 0 beats doing nothing, and the greatest one is what the wake
+takes. `null` stands for an option that could not be taken. Working it out calls no model and changes nothing;
+an entry written before has neither field.
+
+The Study page shows them as a table, "What it could do, and its worth over doing nothing", with doing nothing
+as the row at 0 and the chosen one marked.
+
 ## The counterfactual
 
 A decision keeps its random element: the draw (one number in [-1, 1] per stance act, request

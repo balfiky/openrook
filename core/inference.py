@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from contextvars import ContextVar
 from dataclasses import dataclass
 import inspect
@@ -30,6 +30,9 @@ _output_tokens = ContextVar("call_output_tokens", default=None)
 # A caller's own gate on every model call made inside it, whatever kind of call it is: the life
 # loop's hourly cap. The gate is called before each request and raises when none is left.
 _call_gate = ContextVar("model_call_gate", default=None)
+# What tells the model calls made inside to give way to a person's message; None for work that runs
+# to its end (:func:`preemptible`).
+_preemption = ContextVar("inference_preemption", default=None)
 OPTIONAL_TIMEOUT_SECONDS = 8.0
 AUXILIARY_TIMEOUT_THRESHOLD = 2
 AUXILIARY_COOLDOWN_SECONDS = 30.0
@@ -161,12 +164,78 @@ def inference_turn(calls, *, research=False, max_calls=None, request_timeout_sec
         _calls.reset(call_token)
 
 
-class CallCapReached(Exception):
+class WorkStopped(Exception):
+    """Work somebody stopped. It did not fail: what it was working on stays as it was, and no attempt is counted.
+
+    Whatever handles the failure of a model call lets this pass, up to whoever stopped the work.
+    """
+
+
+class CallCapReached(WorkStopped):
     """A caller's cap on model calls is used up; no request was made.
 
     It is its own condition: not a timeout (nothing waited on a model) and not a
     backend failure (no backend was asked). Work stopped by it is stopped, not failed.
     """
+
+
+class InferencePreempted(WorkStopped):
+    """Background work gave way to a person's message; it is taken up again at the next quiet moment.
+
+    Its request was broken off, or its next one was not made. It is its own condition: not a
+    timeout, not a backend failure, and no call of the work's allowance is spent on it.
+    """
+
+
+class Preemption:
+    """How background work is told to give way: :meth:`request` stops the model calls made inside :func:`preemptible`.
+
+    No further call is made. A request in flight is broken off where its transport can do that
+    (``abort`` of :func:`call_with_deadline`); any other finishes, and its answer is used.
+    ``request`` waits for nothing, so an event loop can call it.
+    """
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._aborts: list = []
+        self.requested = False
+
+    def request(self) -> None:
+        with self._lock:
+            self.requested = True
+            aborts, self._aborts = self._aborts, []
+        for abort in aborts:
+            try:
+                abort()
+            except Exception:
+                log.debug("Breaking off a request failed", exc_info=True)
+
+    def check(self) -> None:
+        if self.requested:
+            raise InferencePreempted("Background work gave way to a message")
+
+    @contextmanager
+    def breaking_off(self, abort):
+        """``abort`` is what breaks off the request made in the block, should this be requested meanwhile."""
+        with self._lock:
+            self.check()
+            self._aborts.append(abort)
+        try:
+            yield
+        finally:
+            with self._lock:
+                if abort in self._aborts:
+                    self._aborts.remove(abort)
+
+
+@contextmanager
+def preemptible(preemption: Preemption | None):
+    """The model calls made inside give way when ``preemption`` is requested; without one they run to their end."""
+    token = _preemption.set(preemption)
+    try:
+        yield
+    finally:
+        _preemption.reset(token)
 
 
 @contextmanager
@@ -193,7 +262,7 @@ def remaining_calls() -> int:
     limit = _limit.get()
     spent = sum(not (item.get("primary_tool", False) or item.get("reading", False) or item.get("review", False)
                      or item.get("thought", False) or item.get("lie_capture", False)
-                     or item.get("action_proposal", False))
+                     or item.get("action_proposal", False) or item.get("preempted", False))
                 for item in _calls.get() or [])
     return max(0, limit - spent - _reserved_calls.get()) if limit is not None else 1000000
 
@@ -431,7 +500,7 @@ def request_timeout(default: float) -> float:
     return min(default, limit) if limit is not None else default
 
 
-def call_with_deadline(call, seconds: float, *, on_expire=None, timeout_error=TimeoutError):
+def call_with_deadline(call, seconds: float, *, on_expire=None, timeout_error=TimeoutError, abort=None):
     """Run a blocking transport call with a hard wall-clock limit.
 
     Library read timeouts reset on every received byte, so a peer that trickles
@@ -439,9 +508,14 @@ def call_with_deadline(call, seconds: float, *, on_expire=None, timeout_error=Ti
     indefinitely. The call runs on a daemon worker; if it has not finished when
     the monotonic deadline passes, ``on_expire`` closes the transport and
     ``timeout_error`` is raised. The worker's late result is discarded.
+
+    ``abort`` breaks the request itself off, from another thread. It is used where the call belongs
+    to work that gives way (:func:`preemptible`): the request ends then, and
+    :class:`InferencePreempted` is raised at once, unless the answer had already come.
     """
     outcome: dict = {}
     done = threading.Event()
+    preemption = _preemption.get() if abort is not None else None
 
     def run() -> None:
         try:
@@ -451,13 +525,24 @@ def call_with_deadline(call, seconds: float, *, on_expire=None, timeout_error=Ti
         finally:
             done.set()
 
-    threading.Thread(target=run, name="llm-call", daemon=True).start()
-    if not done.wait(seconds):
+    def give_way() -> None:
+        try:
+            abort()
+        finally:
+            done.set()
+
+    with nullcontext() if preemption is None else preemption.breaking_off(give_way):
+        threading.Thread(target=run, name="llm-call", daemon=True).start()
+        finished = done.wait(seconds)
+    gave_way = preemption is not None and preemption.requested and "value" not in outcome
+    if gave_way or not finished:
         if on_expire is not None:
             try:
                 on_expire()
             except Exception:
                 log.debug("transport cleanup after deadline failed", exc_info=True)
+        if gave_way:
+            raise InferencePreempted("The request was broken off for a message")
         raise timeout_error(f"LLM request exceeded its {seconds:g}s wall-clock deadline")
     if "error" in outcome:
         raise outcome["error"]
@@ -627,6 +712,9 @@ def model_call(phase: str, *, optional=False, backend=None, primary_tool=False, 
         deadline = limit_seconds if deadline is None else min(deadline, limit_seconds)
     if _research.get():
         output_tokens = None  # a study's own bounded limits stand
+    preemption = _preemption.get()
+    if preemption is not None:
+        preemption.check()   # gives way before the request is made
     held = _call_gate.get()
     if held is not None:
         try:
@@ -639,11 +727,12 @@ def model_call(phase: str, *, optional=False, backend=None, primary_tool=False, 
     phase_token = _active_phase.set(phase)
     started = time.monotonic()
     status = "ok"
-    timed_out = unreached = False
+    timed_out = unreached = preempted = False
     try:
         yield
     except Exception as error:
         status = type(error).__name__
+        preempted = isinstance(error, InferencePreempted)
         timed_out = is_timeout(error)
         unreached = is_transport_failure(error)
         raise
@@ -688,6 +777,8 @@ def model_call(phase: str, *, optional=False, backend=None, primary_tool=False, 
                 item["transport_failure"] = True
         if recovery:
             item["delivery_recovery"] = True
+        if preempted:
+            item["preempted"] = True   # it gave way: no call of the allowance is spent on it
         if deadline is not None:
             item["timeout_seconds"] = deadline
         if output_tokens is not None:
@@ -701,7 +792,7 @@ def model_call(phase: str, *, optional=False, backend=None, primary_tool=False, 
         # Exception messages can contain URLs, headers, prompts, or credentials.
         # Log only the purpose, elapsed time, and exception class.
         purpose = "tool_loop" if phase == "tool_selection" else phase
-        logger = log.info if status == "ok" else log.warning
+        logger = log.info if status == "ok" or preempted else log.warning
         logger("LLM call purpose=%s phase=%s duration_ms=%.1f status=%s timeout=%s",
                purpose, phase, elapsed, status, timed_out)
         _timeout.reset(token)

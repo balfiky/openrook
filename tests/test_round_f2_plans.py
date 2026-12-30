@@ -1020,6 +1020,8 @@ def test_policy_replay_simulation_and_research_mode_parity(tmp_path):
         wake_rec = pipe.end_wake(moment, delivered="Quiet note.")
         assert sorted({o.kind for o in moment.options}) == _PRE_F2_KEYS["wake_option_kinds"]
         assert sorted(wake_rec.keys()) == _PRE_F2_KEYS["wake_record_keys"]
+        assert {key for option in wake_rec["options"] for key in option} == {
+            "id", "kind", "value", "cost", "effort", "urgency", "uncertainty"}
         assert sorted(wake_rec["decision"].keys()) == _PRE_F2_KEYS["decision_keys"]
     finally:
         pipe.close()

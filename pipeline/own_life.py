@@ -35,6 +35,7 @@ from core.action_variables import derive_action_variables
 from core.affect import resolve_affect
 from core.clock import clock as time
 from core.clock import identifiers as uuid
+from core.clock import local_moment
 from core.conversation_marks import OWN_MESSAGE, UNANSWERED
 from core.dual_process.generator import prompt_memory_context
 from core.dual_process.tool_loop import _refusal_receipt, continue_plan, plan_step_gate
@@ -644,7 +645,8 @@ class OwnLifeMixin:
             }
             for rec in (moment.plans or ())
         ]
-        record.update({"action": moment.action, "options": describe(moment.options),
+        record.update({"action": moment.action,
+                       "options": describe(moment.options, None if self._research_mode else moment.decision),
                        "agenda": [asdict(m) for m in moment.matters],
                        "people": [{"key": p.key, "name": p.name, "injury": p.dynamics.h, "grievance": p.dynamics.r,
                                    "trust": p.trust, "absence_seconds": round(p.absence),
@@ -1547,16 +1549,17 @@ class OwnLifeMixin:
             return self._own_message_stopped(st)   # the cap refused its thought: the path cannot be completed
         semantic = self.semantic_memory.retrieve(intention.content, source_person=user_id,
                                                  limit=self._semantic_cfg.retrieval_limit)
-        debug.semantic_memories = semantic
+        standing = self._standing_memories(user_id, self.semantic_memory.response_preference(user_id))
+        debug.semantic_memories = [*standing, *semantic]
         ctx = PipelineContext(
             modulator_snapshot=self.engine.mood(), soul_profile=self.soul,
             developing_self=st.developing_self, person_profile=person,
             self_profile=self.self_profile.get_profile(), relationship_context=None,
-            semantic_memories=semantic, life_history_context=st.life_history_context,
+            semantic_memories=semantic, standing_memories=standing, life_history_context=st.life_history_context,
             skill_context=self._load_skill_context(), turn_decision=decision,
             agency_decision=st.agency_decision, tool_context_summary=tool_context,
             last_intake_receipt=self.last_intake_receipt,
-            research_mode=self._research_mode)
+            research_mode=self._research_mode, local_time="" if self._research_mode else local_moment())
         relationship = self.relationship_memory.build_context(user_id)
         if not relationship.is_empty():
             ctx.relationship_context = relationship

@@ -4,6 +4,78 @@ All notable changes to OpenRook are documented here.
 
 ## Unreleased — OpenRook and experience-grounded autonomy
 
+### Batch 1 — What a turn knows, and learning that gives way
+
+Fixes to what the writer, the reviewer and the private thought are told in a turn, to what is kept of a person, and
+to when the character learns. The policy stays `willingness-1.14` and stored decisions replay unchanged. Research
+mode keeps its prompts, schemas and behavior.
+
+What a turn is told:
+
+- Give the writer, the reviewer and the private thought an interest in the person as its kind and the parts it
+  follows up, and nothing else (`core/willingness.py::shown_proposal`). How well the person is known, and how much of
+  them is not, is what priced the option; it stays with the decision and the Study log. Read as text, a familiarity
+  of 0 said that the character knew nothing of the person it was talking with.
+- Always tell the writer what happened. An open part, declined or undertaken, that would reach it without a word of
+  what it is comes with the reading's account of the message, from the first draft on. Until now a turn whose only
+  task was declined left the writer with an id and a kind. The work itself is withheld as before: the reader is asked
+  to keep it out of the few words it has for the message, and they are left out of the account where they still say
+  again what is withheld (`core/perception.py::says_again`: the same words, in any script).
+- Give the writer the message where only conversation was declined and nothing is concealed: there is no work in it to
+  keep back.
+- Give the writer and the reviewer the machine's local date and time (`local_time`), and open each memory the writer
+  is shown with when it is from. A memory found through MemPalace, which does not say when it is from, gets no date.
+  The clock is read once for a turn's drafts and reviews. The reader is told that telling the date or time needs no
+  capability, so the question is not turned down as impossible.
+- Give the writer the person's own earlier lines of the chat, before the ten entries it has in full (up to 4,000
+  characters, the oldest dropped first). The character's older replies stay out, so that an old way of writing does
+  not keep itself going. A rewrite after a reversal gets no earlier lines, since one of them may have asked for the
+  same.
+- Say three things plainly to the reader. An effect above 0 on a dislike means that the part does or brings about what
+  is disliked; one that is only mentioned, asked about or opposed is listed with 0, because a dislike that a part cites
+  without an effect is charged in full. Waiting, staying or listening during a pause is conversation. A wish about this
+  one answer is neither a standing reply length nor a lasting preference. The prompt stays within its length limit.
+
+What is kept of a person:
+
+- Keep what a person states about themselves. The reading quotes it (`lasting`, the new kind `person_fact`, up to eight
+  entries for a message instead of four), memory holds the same words once with the date they were last said, and the
+  latest 24 reach the writer (`## What This Person Has Told You`) and the reviewer (`person_facts`) on every turn, by
+  their kind and not by a search. A fact that contradicts an earlier one does not overwrite it: both remain, each with
+  its date, until Memory wipe removes them. `write_preferences` covers them.
+- Keep one record of a person's wish about reply length and bring it up to date in its place. It no longer takes one
+  of the five places a search of memory has, and neither does a wish kept before the records were tagged. The reader
+  reports it in `reply_length` only, so that it is not kept a second time as a preference. Until now each turn that
+  stated the wish stored it again.
+
+What is checked, and what counts as a reason or as evidence:
+
+- Have the reviewer quote, for every component declined openly, the part of the draft that shows it
+  (`decline_quotes`). A part without a quotation the draft really has is `declined_component_unexpressed`, whatever
+  the verdict says, and costs at most the ordinary rewrite. Punctuation alone is no quotation. Until now a reviewer
+  could pass a draft that never declined.
+- Let a pursuit taken up earlier be a reason for an action of its own only where a part of this message is about it,
+  by the matching a subject of its own already goes by. The proposer is shown no other pursuit among the open
+  questions. The bound of the gate is unchanged. Until now one pursuit could ask for a proposal on every later turn of
+  the chat.
+- Do not let a reply of its own strengthen a record that the same turn had chosen to speak about
+  (`it_raised_this_itself`). What the other person said, and its reply of a turn that was not about the record, count as
+  before.
+
+Learning gives way to the chat:
+
+- Start background learning only when nobody is waiting for a reply and no conversation still owes a private thought
+  or a lie capture.
+- Stop it when a message arrives, whoever sends it. The request in flight is broken off by closing its connection
+  (`core/abortable_http.py`), which until now nothing did: closing the session left it running at the server. The turns
+  it was digesting stay held for the next quiet moment, and no attempt, call or cooldown is counted. Session end, idle
+  digestion, wakes, offers and Study reads run it to its end as before.
+
+What the owner sees:
+
+- Record what each option of a wake was worth over doing nothing, before chance and after it
+  (`worth_over_nothing_without_draw`, `worth_over_nothing`), and show both on the Study page.
+
 ### Track 1 — What the parts of a turn agree on
 
 The reading, the writer, the reviewer, the character's own steps and its development now hold the same

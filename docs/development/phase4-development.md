@@ -112,6 +112,14 @@ An item needs a reason, a kind of evidence that is an observation, and a quote.
   to something said to it in the same episode. A view it argued or a question it asked is how it
   responded to a real experience, and that is what shows an opinion formed or an interest taken. The
   step records which it was (`quoted`: `what_was_said_to_it` or `its_own_reply`).
+- **No echo.** A reply is no evidence for a record its own turn had chosen to speak about. When the
+  turn's selected intention shared or pursued an opinion, the reply says that opinion because it was
+  chosen to be said, and counting it would strengthen the record each time it is raised. Each held turn
+  therefore keeps the records its intention cited (`own_subjects`, `core/self_intent.py::cited_records`),
+  and an item that supports one of them with nothing but such a reply is rejected as
+  `it_raised_this_itself`. The records are compared, never the words. The same reply may still count
+  against that record, or for another one; so may what the other person said in that turn, and a reply
+  of a turn that was not about the record.
 - The slow lane takes no quote of its own words: a value, trait, disposition or drive is shown only
   by what was said to it or returned by a tool.
 - Never a source: serialized state, a session summary, its own description, a draft that was not
@@ -177,7 +185,8 @@ digest that found nothing.
 
 Rejection reasons, as they appear in the study log: `unknown_record`, `no_record_answer`,
 `key_in_use`, `record_of_another_domain`, `not_a_record_of_the_self`, `not_an_observation`,
-`evidence_not_in_material`, `no_reason`, `no_confidence`, `too_uncertain_to_keep`, `no_leaning`,
+`evidence_not_in_material`, `it_raised_this_itself`, `no_reason`, `no_confidence`,
+`too_uncertain_to_keep`, `no_leaning`,
 `sitting_already_counted`, `material_already_counted`, `nothing_to_weaken`, `no_proposition`,
 `no_questions`, `person_not_present`, `no_change_stated`, `repeated_in_digest`, `unknown_domain`,
 `no_key`.
@@ -310,6 +319,8 @@ the reworded protocol is for the next live check.
   how reliably it answers with ids and leanings. That needs the live check in the plan.
 - Whether two things mean the same, and whether a quote really shows what the item claims, is the
   digest's judgement. A wrong answer moves a record by one bounded step per sitting.
+- The guard against an echo goes by record. When a digest files what the character repeated as a new
+  record under another key, nothing structural says that the two mean the same.
 - A person who comes back in many separate conversations, with a digest that agrees each time, does
   change the character. That is development, not an attack the runtime can tell apart.
 - A slow step can move up to 0.15 per experience. With no resonance its cap is 0.03. The same source

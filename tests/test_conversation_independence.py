@@ -7,7 +7,7 @@ from types import SimpleNamespace
 import pytest
 
 from config.loader import OpenRookConfig, SoulConfig, configuration_scope
-from core.appraisal import appraise_message_llm
+from core.appraisal import READING_SYS_PROMPT, appraise_message_llm, parse_reading
 from core.dignity import review_response
 from core.dual_process.generator import build_system_prompt
 from core.pipeline_features import PipelineFeatures
@@ -25,6 +25,7 @@ from runtime.developing_self import birth_state
 from runtime.life_history import LifeHistoryStore
 from runtime.research_store import ResearchStore
 from tests.policy_fakes import ExpressionBackend, VaryingExpressionBackend
+from tests.support.readings import conversation, reading
 from tests.support.readings import ScriptedReader, read_as
 from tests.test_developing_self import ingest, proposal
 
@@ -141,6 +142,21 @@ def test_feasible_benign_decline_from_taste_and_alternative_has_opportunity_cost
     outside = decide(personality, apart, RelationshipDynamics(), Perception(), (same,), noise=0, character_seed=0,
                      relationship_id="alice", turn_id="1")
     assert apart.opportunity_cost > 0 and outside.components[0].willingness < alone.components[0].willingness
+
+
+def test_a_dislike_that_is_only_mentioned_costs_nothing_where_the_reading_lists_it_with_nothing(soul):
+    """A part cites every subject it talks about, so its effect alone says whether it brings a dislike about."""
+    ref, message = "self:preferences:empty flattery", "Why do you hate empty flattery so much?"
+
+    def price(**stated):
+        frame = parse_reading(json.dumps(reading(conversation(message, evidence_refs=[ref], **stated))))
+        weighed = dict(choose(birth_state(soul), frame.request_components).components[0].contributions)
+        return weighed["character_cost"] + weighed["authored_values"]
+
+    assert price(value_effects=[{"name": ref, "effect": 0}]) == 0
+    assert price(value_effects=[{"name": ref, "effect": 0.6}]) == pytest.approx(-0.6)
+    assert price() == -1.0                         # left out of the effects, it is charged in full for being cited
+    assert "list one it only mentions, asks about or opposes with 0" in " ".join(READING_SYS_PROMPT.split())
 
 
 def test_resource_allocation_allows_interruption_rest_and_no_initiative(soul):

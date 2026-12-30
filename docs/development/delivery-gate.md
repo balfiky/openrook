@@ -13,15 +13,25 @@ history below is its structure; what it decides on changed in sub-phase 1b
   turn, and known findings are retained through edits.
 - **What the writer is given.** The parts of the message as the decision has them
   (`core/dual_process/generator.py::_expression_components`), the same in the controls and in
-  the current turn; only the current turn adds the message itself or, where a part was declined
-  or concealed, the person's own words for each part undertaken openly (`source_span`), and those
-  only where they overlap no stretch of text of a declined or concealed part
-  (`core/perception.py::own_words`). Most descriptions are the person's words as well, since a
+  the current turn; only the current turn adds the message itself or, where a task or a role was
+  declined or a part concealed, the person's own words for each part undertaken openly
+  (`source_span`), and those only where they overlap no stretch of text of a declined or concealed
+  part (`core/perception.py::own_words`). Where only conversation parts were declined and nothing is
+  concealed, the message is given: what they are is described to the writer anyway, and there is no
+  work to keep back. Most descriptions are the person's words as well, since a
   reading leaves one empty where the quoted part already says it. One that is copied from the
   message (`core/perception.py::copied_from`) leaves out the stretches that are withheld, whichever
-  part it describes, and is left out whole where those cannot be told. When a part undertaken
-  openly is then left without a word, the current turn gives the reading's account of the message
-  (`reading_account`), on a first draft too.
+  part it describes, and is left out whole where those cannot be told. When an open part, undertaken
+  or declined, is then left without a word, the current turn gives the reading's account of the message
+  (`reading_account`), on a first draft too: what is kept back of a declined task is the work, never
+  what the person did, and a writer that is told nothing of it answers some other turn. Part of that
+  account is the reading's own few words on the message (`reading_summary`). The reader is asked to
+  leave the content of any work out of them, and they are left out of the account where they still say
+  again what a withheld part says (`core/perception.py::says_again`): two words of it in a row, four
+  where it is a long text, or half of the words of the shorter of the two in any order. Words the
+  writer is given anyway do not count, nor do those of a part it undertook inside a withheld one,
+  which nothing else tells it. This finds the same words, in any script, and nothing more: what says
+  the same in other words stays in, and the review of the draft is then what guards the decline.
   A reply-only task the character chose to decline comes with its id, kind and choice and no
   description (`work_withheld: true`), so that there is less to go against. An impossible task
   keeps its description, except on a retry after a reversal: nobody chose to decline it, and the
@@ -31,7 +41,9 @@ history below is its structure; what it decides on changed in sub-phase 1b
   limits, each with a verbatim span of the draft, and one omission: a declined component the
   draft no longer shows as declined. Outside research mode each says in `component` which part of
   the decision it is about, and one that has to be matched to a part is matched by that first, by
-  its reason only where `component` is empty or names no part it could be about. A finding that
+  its reason only where `component` is empty or names no part it could be about. For each open
+  decline it also quotes the part of the draft that shows it; a part without a quotation the draft
+  has is that omission, whatever the verdict says ([review contract](review-contract.md)). A finding that
   stands always counts; the verdict is derived from the findings.
   The local checks cover things that are not speech only: copied
   contract text or private controls (not the owner's letter), receipt syntax, reserved control
@@ -57,9 +69,11 @@ history below is its structure; what it decides on changed in sub-phase 1b
   The instruction quotes the findings as data and says only to apply them to the current
   turn. After a reversal finding the rewrite is written from the reading's account: neither the
   controls nor the current turn carry the person's words or the description of any declined
-  reply-only task (`withhold_user_wording`). A description counts as the person's words when it
-  says nothing else, however it is punctuated or cut short, and so does the goal of an accepted
-  plan that repeats the message or is made of such descriptions.
+  reply-only task (`withhold_user_wording`), the account's few words repeat no declined part, a role
+  and talk included, and the person's earlier lines (those before the last ten entries of the chat)
+  are left out, since one of them may have asked for the same. A description counts as the person's
+  words when it says nothing else, however it is punctuated or cut short, and so does the goal of an
+  accepted plan that repeats the message or is made of such descriptions.
 - **Excision.** A quoted span authorizes cutting its sentences out. A reviewer's finding
   against a fixed limit goes with its sentence and an attached fenced block; a clause with an
   unsupported figure leaves the wording around it; a block of posed output goes with the

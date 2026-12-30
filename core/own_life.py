@@ -558,8 +558,37 @@ def matter_of(intention: SelfProposal) -> str:
     return refs[0] if refs else (intention.evidence_refs[0] if intention.evidence_refs else "")
 
 
-def describe(options: tuple[SelfProposal, ...]) -> list[dict[str, Any]]:
-    """The options as a record for the study log."""
-    return [{"id": o.id, "kind": o.kind, "value": round(o.character_value, 4), "cost": round(o.character_cost, 4),
-             "effort": o.effort, "urgency": round(o.urgency, 4), "uncertainty": round(o.uncertainty, 4)}
-            for o in options]
+def worth_over_nothing(decision: TurnDecision) -> dict[str, tuple[float | None, float | None]]:
+    """What each option of a wake was worth beyond doing nothing, by its id: before chance, and after it.
+
+    Before chance is the same decision made again without its random element. Doing nothing is worth what
+    the moment is worth with no option in it: nobody is there to be spoken to, so chance enters the worth of
+    an option and never that of doing nothing. None stands for an option that could not be taken.
+    """
+    def without_chance(options: tuple[SelfProposal, ...]) -> TurnDecision:
+        return decide(decision.personality, decision.state, decision.relationship, decision.perception, (),
+                      character_seed=0, relationship_id="self", turn_id=decision.turn_id,
+                      soul_version=decision.soul_version, scope=decision.scope, proposals=options, noise=0.0,
+                      policy_version=decision.policy_version)
+
+    nothing = without_chance(()).utility
+    before = dict(without_chance(decision.proposals).proposal_utilities)
+    return {name: tuple(None if worth is None else worth - nothing for worth in (before[name], after))
+            for name, after in decision.proposal_utilities}
+
+
+def describe(options: tuple[SelfProposal, ...], decision: TurnDecision | None = None) -> list[dict[str, Any]]:
+    """The options as a record for the study log.
+
+    With the wake's ``decision``, also what each was worth over doing nothing (:func:`worth_over_nothing`).
+    """
+    record = [{"id": o.id, "kind": o.kind, "value": round(o.character_value, 4), "cost": round(o.character_cost, 4),
+               "effort": o.effort, "urgency": round(o.urgency, 4), "uncertainty": round(o.uncertainty, 4)}
+              for o in options]
+    if decision is not None:
+        worth = worth_over_nothing(decision)
+        for item in record:
+            before, after = worth[item["id"]]
+            item["worth_over_nothing_without_draw"] = None if before is None else round(before, 4)
+            item["worth_over_nothing"] = None if after is None else round(after, 4)
+    return record

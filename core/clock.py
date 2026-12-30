@@ -60,6 +60,25 @@ class datetime(SystemDateTime):
         return cls.fromtimestamp(clock.time(), timezone.utc).replace(tzinfo=None)
 
 
+def local_moment() -> str:
+    """The machine's local date and time now, as it is given to the writer and the reviewer.
+
+    One reading of the clock: the weekday, the date, the minute and how far local time is from UTC.
+    """
+    now = datetime.now().astimezone()
+    return f"{now:%A, %Y-%m-%d %H:%M} (UTC{now.isoformat(timespec='minutes')[-6:]})"
+
+
+def when(timestamp: float) -> str:
+    """The local date and minute of a stored moment, or nothing where there is none to tell."""
+    if not timestamp:
+        return ""
+    try:
+        return f"{datetime.fromtimestamp(timestamp):%Y-%m-%d %H:%M}"
+    except (OverflowError, OSError, ValueError):   # not a moment in time
+        return ""
+
+
 @contextmanager
 def capture(replay: dict[str, Any] | None = None):
     existing = _recording.get()

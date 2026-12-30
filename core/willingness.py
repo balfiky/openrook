@@ -540,6 +540,20 @@ def proposal_dict(proposal: SelfProposal, *, legacy: bool = False,
     return data
 
 
+def shown_proposal(proposal: SelfProposal, *, legacy: bool = False,
+                   policy_version: str = POLICY_VERSION) -> dict[str, Any]:
+    """A selected proposal as the writer, the reviewer and the private thought are given it.
+
+    Interest in the person is its kind and the parts it follows up, and nothing else. How well
+    they are known and how much of them is not is what the option was priced by: read as text
+    beside a conversation it says the character knows nothing of the person it is talking with.
+    The decision and the study log keep the whole option (:func:`proposal_dict`).
+    """
+    if proposal.kind == TAKE_INTEREST:
+        return {"kind": proposal.kind, "follows_up": list(proposal.follows_up)}
+    return proposal_dict(proposal, legacy=legacy, policy_version=policy_version)
+
+
 @dataclass(frozen=True)
 class Stance:
     engagement: float = 0.5

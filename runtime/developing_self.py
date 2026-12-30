@@ -428,6 +428,7 @@ class DevelopingSelf:
                     quality: float, influence: float, person_ids: list[str] | None = None,
                     sources: list[str] | None = None, shown: list[dict] | None = None,
                     sitting: str | None = None, replies: list[str] | None = None,
+                    reply_subjects: list[list] | None = None,
                     source_sittings: dict[int, str] | None = None,
                     allow_question_refinement: bool = False,
                     reach: list | None = None, openness: float | None = None) -> list[dict]:
@@ -449,6 +450,12 @@ class DevelopingSelf:
         Serialized state, a summary, its own description and anything it said
         with nothing before it are never quoted. A passage counts once per
         record however it is quoted again.
+
+        No echo. ``reply_subjects`` holds, for each reply, the records
+        (``self:domain:key``) its turn had chosen to speak about. Such a reply
+        is no evidence for those records: it came from them. It may still count
+        against one, and what somebody else said, or what it said in a turn
+        that was not about the record, counts as before.
 
         Sittings. A sitting (one conversation from start to end, or one
         document) counts once for a record and once against it. So one sitting
@@ -492,6 +499,7 @@ class DevelopingSelf:
             for idx, source in enumerate(raw_sources)
             if isinstance(source, str) and source.strip()
         ]
+        own_replies = list(zip(replies or (), reply_subjects or [()] * len(replies or ())))
         sitting = sitting or f"experience:{experience_id}"
         default_material = fingerprint(" ".join(text.casefold().split()))
         changes, steps, seen = [], [], set()
@@ -578,15 +586,19 @@ class DevelopingSelf:
                     matched_material_text = source
                     break
             step["quoted"] = "what_was_said_to_it"
+            echo = False
             if not run and domain in FAST_DOMAINS:
-                for reply in replies or ():
+                for reply, spoke_of in own_replies:
                     if backs_claim(evidence, reply):
+                        if side > 0 and f"self:{domain}:{key}" in spoke_of:
+                            echo = True
+                            continue
                         run = quoted_run(evidence, reply)
                         matched_material_text = reply
                         break
                 step["quoted"] = "its_own_reply"
             if not run:
-                step["reason"] = "evidence_not_in_material"
+                step["reason"] = "it_raised_this_itself" if echo else "evidence_not_in_material"
                 del step["quoted"]
                 continue
             item_sitting = (

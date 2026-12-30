@@ -1,8 +1,37 @@
 """Tests for explicit semantic memory."""
 
+import pytest
+
 from config.loader import SemanticMemoryConfig
-from core.memory.semantic import SQLiteSemanticMemory, derive_semantic_entries
+from core.clock import clock, when
+from core.memory.semantic import (
+    MemPalaceSemanticMemory, SQLiteSemanticMemory, create_semantic_memory, derive_semantic_entries,
+)
 from core.types import SemanticMemoryEntry
+
+
+def found_in_a_palace(monkeypatch, *, research):
+    """What a query finds in the local store and in the palace beside it, by where each comes from."""
+    monkeypatch.setattr(MemPalaceSemanticMemory, "_load_searcher",
+                        staticmethod(lambda: lambda query, palace_path: ["A note about the kiln, years old."]))
+    memory = create_semantic_memory(":memory:", SemanticMemoryConfig(backend="mempalace"), research=research)
+    try:
+        memory.store(SemanticMemoryEntry(summary="The kiln cracked", source_person="alice", timestamp=1_000.0))
+        return {entry.source: entry for entry in memory.retrieve("kiln", source_person="alice")}
+    finally:
+        memory.close()
+
+
+def test_a_memory_from_the_palace_is_not_dated_today(monkeypatch):
+    """The palace does not say when a memory is from, and the writer reads a memory's date."""
+    today = clock.time()
+    found = found_in_a_palace(monkeypatch, research=False)
+    assert found["mempalace"].timestamp == 0.0 and when(found["mempalace"].timestamp) == ""
+    assert found["conversation"].timestamp == 1_000.0                  # what the local store holds keeps its own
+    # It is found as before: its place among the others was settled first. Research keeps the date it gave.
+    studied = found_in_a_palace(monkeypatch, research=True)
+    assert found["mempalace"].score == pytest.approx(studied["mempalace"].score)
+    assert list(found) == list(studied) and studied["mempalace"].timestamp >= today
 
 
 class TestSemanticMemory:
@@ -61,6 +90,19 @@ class TestSemanticMemory:
 
         assert [entry.kind for entry in entries] == ["episode"]
         assert "You have no master" in entries[0].content
+
+    def test_a_fact_a_person_states_is_a_kind_of_its_own(self):
+        """Apart from the episode and from a preference; the setting for preferences covers both."""
+        stated = (("preference", "no small talk"), ("person_fact", "I'm Robin"), ("person_fact", "I live in Oslo"))
+
+        def kept(**settings):
+            return [(entry.kind, entry.summary) for entry in derive_semantic_entries(
+                config=SemanticMemoryConfig(**settings), user_id="alice", lasting=stated,
+                user_message="I'm Robin, I live in Oslo, and no small talk.", assistant_response="Noted.")][1:]
+
+        assert kept() == [("preference", "User preference: no small talk"),
+                          ("person_fact", "I'm Robin"), ("person_fact", "I live in Oslo")]
+        assert kept(write_preferences=False) == []
 
     def test_a_memory_about_autonomy_is_retrieved_like_any_other(self):
         memory = SQLiteSemanticMemory(":memory:")

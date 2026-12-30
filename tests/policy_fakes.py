@@ -2,6 +2,7 @@
 import json
 
 from core.willingness import DecisionState, Perception, Personality, RelationshipDynamics, RequestComponent, decide
+from tests.support.readings import with_decline_quotes
 
 
 class ExpressionBackend:
@@ -22,6 +23,7 @@ class ExpressionBackend:
             result = self.reviews.pop(0) if self.reviews else {"status": "pass", "violations": [], "confidence": 0.8}
             if isinstance(result, Exception):
                 raise result
+            result = with_decline_quotes(result, system_prompt, user_message)
             return json.dumps(result) if isinstance(result, dict) else result
         result = self.drafts.pop(0) if len(self.drafts) > 1 else self.drafts[0]
         if isinstance(result, Exception):

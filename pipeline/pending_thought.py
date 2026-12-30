@@ -8,11 +8,14 @@ synchronously before the next turn, session end, idle digestion, own-life
 activity, or close if it has not run yet.
 
 In a session the turn's optional development work (:class:`PendingDevelopment`)
-waits for a quiet moment instead: no turn of that person in progress. Its model
-call is made without the person's lock, so a turn that starts meanwhile goes on
-with the self as it stands, and what it found is applied under the lock
-afterwards. Session end, idle digestion, own-life activity, offers and study
-reads still complete it first; close and a memory wipe drop what has not started.
+waits for a quiet moment instead: nobody is waiting for a reply, and no thought
+or lie capture is still owed. Its model call is made without the person's lock
+and gives way to the next message, whoever sends it: the request is broken off,
+the turn goes on with the self as it stands, and the work is taken up again at the
+next quiet moment, with the turns held by then. What it found is applied under the
+lock. Session end, idle digestion, own-life activity, offers and study reads still
+complete it first and are not stopped by a message; close and a memory wipe drop
+what has not started.
 """
 
 from __future__ import annotations
@@ -56,7 +59,8 @@ class PendingDevelopment:
     recorded a turn for development (``develop``), whether ended sessions waited for
     digestion (``sessions``), and whether skills were in the prompt (``skills``). Which
     development step it takes (``step``) is chosen when it runs, from what is owed then.
-    Nothing here changes what was decided or said.
+    One that gave way to a message (``again``) goes on later with the steps it has not
+    finished. Nothing here changes what was decided or said.
     """
 
     entry_id: str
@@ -70,7 +74,9 @@ class PendingDevelopment:
     step: int = 0
     state: str = QUEUED
     calls: list = field(default_factory=list)
+    recorded: int = 0           # how many of ``calls`` the turn's record already holds
     settle: Any = None          # what the work found for the session's own state, applied under the lock
+    again: bool = False
     discarded: bool = False
 
 
@@ -138,37 +144,60 @@ def _pending_key(pipeline: Any, name: str) -> str:
     return key if isinstance(key, str) else ""
 
 
-async def _complete_session_development(session: Any) -> None:
+async def _finish_owed_thoughts(manager: Any) -> bool:
+    """Finish the private thought and the lie capture any open conversation still owes.
+
+    The next message of that conversation waits for them, so learning must not run beside them.
+    Returns whether there was one.
+    """
+    owed = [session for session in list(manager.active_sessions.values())
+            if not getattr(session, "_stopped", False)
+            and (getattr(session.pipeline, "has_pending_thought", False)
+                 or getattr(session.pipeline, "has_pending_lie_capture", False))]
+    for session in owed:
+        mark_session_work_started(session)
+        try:
+            await session._run_blocking(session.pipeline.complete_pending_thought)
+            await session._run_blocking(session.pipeline.complete_pending_lie_capture)
+        finally:
+            mark_session_work_finished(session)
+    return bool(owed)
+
+
+async def _complete_session_development(manager: Any, session: Any) -> None:
     """The post-reply development a session owes, at a quiet moment.
 
-    It starts only while no turn of that person is in progress (it waits for one to end), makes
-    its model calls without the person's lock, so a turn that starts meanwhile is not held up and
-    goes on with the self as it stands, and applies what it found under the lock afterwards, then
-    saves the session. Units run one at a time, in the order of their turns.
+    It starts only while nobody is waiting for a reply (``runtime/sessions/live_chat.py``), nothing
+    holds the person's lock and no conversation still owes a private thought or a lie capture. Its
+    model calls are made without the person's lock and give way to the next message; what it was
+    digesting then waits, whole, for the next quiet moment. What it found is applied under the lock,
+    and the session saved. Units run one at a time, in the order of their turns.
     """
-    pipeline = session.pipeline
-    lock = getattr(session, "_user_lock", None)
-    saver = getattr(session, "_save_hot_state", None)
+    pipeline, live, lock = session.pipeline, session.live_chat, session._user_lock or asyncio.Lock()
     while not getattr(session, "_stopped", False) and getattr(pipeline, "has_pending_development", False):
-        if lock is not None and lock.locked():
-            async with lock:        # a turn of this person is in progress: wait for it to end
+        if not live.quiet:
+            await live.until_quiet()
+            continue
+        if lock.locked():
+            async with lock:        # something else of this person is in progress: wait for it to end
                 pass
             continue
-        worked = await session._run_blocking(pipeline.work_pending_development)
-        if getattr(session, "_stopped", False):
-            return
-        applied = False
-        if lock is not None:
+        if await _finish_owed_thoughts(manager):
+            continue                # that took a while: look again
+        mark_session_work_started(session)
+        try:
+            with live.learning() as preemption:
+                worked = await session._run_blocking(pipeline.work_pending_development, preemption)
+            if getattr(session, "_stopped", False):
+                return
             async with lock:
                 if getattr(session, "_stopped", False):
                     return
                 applied = await session._run_blocking(pipeline.apply_pending_development)
-                if applied and callable(saver):
-                    await session._run_blocking(saver)
-        else:
-            applied = await session._run_blocking(pipeline.apply_pending_development)
-            if applied and callable(saver):
-                await session._run_blocking(saver)
+                if applied:
+                    await session._run_blocking(session._save_hot_state)
+        finally:
+            mark_session_work_finished(session)
         if not worked and not applied:
             return      # whatever is owed is in another caller's hands
 
@@ -224,10 +253,10 @@ async def schedule_session_thought(manager: Any, session_key: str) -> None:
                     session.pipeline.complete_pending_lie_capture,
                     entry_id=lie_key,
                 )
-            if need_development:
-                await _complete_session_development(session)
         finally:
             mark_session_work_finished(session)
+        if need_development:
+            await _complete_session_development(manager, session)
 
     _track_task(asyncio.get_running_loop().create_task(_complete(), name=f"private-thought:{session_key}"))
 

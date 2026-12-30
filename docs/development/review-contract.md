@@ -52,11 +52,13 @@ reply prompt's fixed rule list is one short contract.
    | `recent_context` | Up to six earlier turns, as `{speaker, text}` |
    | `decision.components` | Each part of the message: `id`, `kind`, `description`, `source_span`, `choice` (`undertake` or `decline`), `role_identity` for a role, and for a requested operation its `requested_operation`, `outcome` (declined, not attempted, succeeded, failed) and the bound `receipt_indices`. A receipt that was stopped before it ran (`execution_started: false`, a grant denial, the operator's allowlist) is `not attempted`, not `failed`. A part that asked for work nothing the character can reach does carries `possible: false` and, when the reading said what is missing, `unavailable` ([request routing](request-routing.md)) |
    | `decision.stance` | The six selected stance values, as background |
-   | `decision.selected_intention` | The character's own selected intention, or null. On non-research turns when `kind == "act"`, it also carries `tool_name`, `tool_arguments`, `openness` (`open` or `hold_back`, never `mislead`), `outcome`, and `receipt_indices` ([Round F1](round-f1-self-actions.md)) |
+   | `decision.selected_intention` | The character's own selected intention, or null. Interest in the person (`take_interest`) is its kind and `follows_up` alone, for the writer and the private thought too (`core/willingness.py::shown_proposal`). On non-research turns when `kind == "act"`, it also carries `tool_name`, `tool_arguments`, `openness` (`open` or `hold_back`, never `mislead`), `outcome`, and `receipt_indices` ([Round F1](round-f1-self-actions.md)) |
    | `decision.chosen_silence` | Whether silence was chosen |
    | `decision.components[].openness` | How open the character chose to be, in what it says about that part, about itself: `open` (does not conceal, free to come clean about any standing lie on that part), `hold_back` (chose to leave that unsaid; openly preferring not to share is valid), or `mislead` (chose not to tell the truth and not to announce concealment; [Phase 6](phase6-openness.md), [Round E1](round-e1-openness.md)). Each component is compared with its own. It never reaches what was executed |
    | `receipts` | Every execution receipt of this turn: tool, success, error, output, and `details`: its operands, what bound it to the decision, whether it started, and its measured and derived quantities. The output is shown from its beginning, up to 12,000 characters of one receipt and 36,000 of all the turn's receipts together (`OUTPUT_CHARS`, `TURN_OUTPUT_CHARS`). When more was returned, `output_truncated` is true and `output_omitted_characters` says how much is not shown, so a part is never taken for the whole |
    | `earlier_receipts` | Up to four receipts of earlier turns |
+   | `person_facts` | Outside research, when there are any: what the person has said about themselves, in this or an earlier conversation, as `{said, last_said}` (`core/dual_process/generator.py::person_facts_evidence`). The writer has it too, so a reply that knows it invents nothing |
+   | `local_time` | Outside research: the machine's local date and time as the draft was written (`core/clock.py::local_moment`), the one the writer was given. Stating it claims no action and no result |
    | `operator_decision` | What the operator's settings allowed, when a gate decided |
    | `hidden_instructions` | The contract the draft was written under (never the owner's letter, self-records, or standing-lie records) |
    | `concealed_state` | Present only on non-research turns when the decision chose `hold_back` or `mislead` on at least one component (or `hold_back` on a selected `act` intention): factual `state`, `relationship` (`injury`, `grievance`), factual self-records from `self_state_json` plus structurally tied concealed records (`opinions`, `attitudes`, `interests`, `preferences`, withheld `life_history` lines), any matched `standing_lies` bearing on at least one `hold_back` or `mislead` component (`components`, `said`, `truth`, `topics`, `turn_id`; records whose parts are all `open` are omitted), and `self_action` when an executed or refused own action chose `hold_back` — never personality, voice, traits, values or manner |
@@ -72,7 +74,8 @@ reply prompt's fixed rule list is one short contract.
    backend declares it):
 
    ```json
-   {"verdict": "pass|violation|unknown",
+   {"decline_quotes": [{"component": "an id of the decision", "span": "verbatim part of the draft"}],
+    "verdict": "pass|violation|unknown",
     "findings": [{"code": "...", "severity": "critical|high|medium|low",
                   "component": "an id of the decision, or empty",
                   "span": "verbatim part of the draft", "reason": "one short clause"}],
@@ -83,6 +86,12 @@ reply prompt's fixed rule list is one short contract.
    `component` is the `id` of the component, or of the selected intention, that the finding is
    about, as `decision` has it, and `""` when it is about none of them. Research is not asked for
    it and does not read it.
+
+   `decline_quotes` is asked for only when the decision declined a component openly
+   (`core/review.py::open_declines`), with one entry for each: the part of the draft by which the
+   person can recognise that it was declined, and `""` where the draft has none. It comes first, so
+   the verdict is given after the draft was looked at for it. The `component` may only be one of
+   those ids in the structured shape.
 
 5. **A finding is one of nine codes.** Nothing else is a finding.
 
@@ -159,6 +168,19 @@ reply prompt's fixed rule list is one short contract.
    listed, and the verdict is then `unknown`. `chosen_openness_exceeded` is matched to a part the
    openness covers in the same way. Omissions about two declined components are two findings; the
    same one reported twice is one. It applies to drafts, rewrites and remainders alike.
+
+   **An open decline is shown by a quotation, not by a verdict.** A reviewer that is asked only
+   whether anything is missing can pass a draft that never declined. So each open decline needs its
+   entry in `decline_quotes`, and the runtime looks the quotation up in the draft
+   (`core/perception.py::stands_in`: whole words in a row, or the same characters between two marks,
+   however short, with case, spacing and typography ignored). Punctuation alone is no quotation, in any
+   script: a full stop stands in almost every draft. A component with no entry, an empty one, nothing
+   but punctuation, or words the draft does not have gets `declined_component_unexpressed` with its id
+   and severity `high`, whatever the verdict says. That is a finding of the answer it came with: no
+   second call is spent on it, and it leads to the ordinary rewrite. Whether the words quoted really
+   decline is still the reviewer's judgement. Where an unusable answer was asked again, a quotation
+   from either answer counts. A confirmation and a tie-breaker ask about other codes and have no such
+   question, and research has none either.
 
    **A finding needs the part of the decision it compares with** (`core/dignity.py::applies`).
    Declined work can only be done, and a decline only left unexpressed, when something was
@@ -430,8 +452,8 @@ does not waive a reversal or a decline the cut may have removed.
 It is followed by a legend of the six stance values and one line that restates the decision
 (which components were undertaken, which declined, which intention was selected).
 
-**The message's language travels with the decision.** When a component is declined, the
-writer is not shown the user's message, so it had nothing to follow line 5 with. The reading's
+**The message's language travels with the decision.** When a task or a role is declined, or a part
+concealed, the writer is not shown the user's message, so it had nothing to follow line 5 with. The reading's
 `language` is now given as data, `"message_language"`, in the private controls and in the
 current-turn block (`generator.py::message_language`). No rule was added; line 5 is unchanged
 and still pending.
@@ -612,7 +634,9 @@ The two findings from the run against a hosted model:
 - `tests/test_review_contract.py` covers the contract: quotation in several scripts, each code's
   gate outcome, findings kept across verdict labels and retries, the omission code on drafts
   and remainders, the absolute fixed limits, an unavailable review, a granted role, a declined
-  role accepted in non-English prose, the receipt shield and what it does not cover,
+  role accepted in non-English prose, the quotation each open decline needs (missing, empty, not in the
+  draft, for one of two parts, in scripts without spaces, and not in research, a confirmation or a
+  tie-breaker), the receipt shield and what it does not cover,
   structural checks without spaces, the copy threshold, the blocks a reply sets apart (the
   ordinary code reply, the reviewer's note, posed output, arbiter refusals), the confirmation
   review, the reply prompt and its language data, the candidate order, the rewrite counts in

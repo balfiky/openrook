@@ -31,6 +31,7 @@ from runtime.sessions.manager import SessionManager
 from tests._fakes import VaryingMockLLMBackend
 from tests.support import digests
 from tests.support.digests import ScriptedDigest
+from tests.support.readings import ScriptedReader, conversation, reading, with_decline_quotes
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -475,6 +476,58 @@ def test_its_own_agreeing_words_dent_an_authored_record_once_and_no_more(store):
             participants=["Mira", "mallory"], metadata={"input_mode": "autobiographical", "sitting": "session:pressure"},
             llm_client=ScriptedDigest([item("opinions", "maps", replies[n]["content"], delta=-1)]))
     assert store.effective_self()["opinions"]["maps"]["confidence"] == pytest.approx(0.692)
+
+
+VIEW = "A map is an argument, not a picture."
+
+
+def spoken(store, *turns, about=(), sitting="session:maps", **said):
+    """One item about the opinion on maps, from an episode of ``(their words, its reply)`` turns.
+
+    ``about`` holds, for each reply, the records its turn had chosen to speak about."""
+    proposal = item(said.pop("domain", "opinions"), said.pop("key", "maps"), said.pop("evidence"), **said)
+    return steps(store.ingest_external_text(
+        title="Episode", source_type="conversation_learning_text", source_ref=f"chat:{next(_CONVERSATIONS)}",
+        text=json.dumps({"dialogue": [line for theirs, its in turns for line in (
+            {"role": "user", "content": theirs}, {"role": "assistant", "content": its})]}),
+        participants=["Mira", "alice"], llm_client=ScriptedDigest([proposal]),
+        metadata={"input_mode": "autobiographical", "sitting": sitting, "reply_subjects": list(about)}))[0]
+
+
+def test_speaking_about_a_record_of_its_own_is_no_evidence_for_that_record(store):
+    before = store.effective_self()["opinions"]["maps"]
+    turn, raised = ("I walked home in the rain.", f"You know what I think: {VIEW}"), [["self:opinions:maps"]]
+    step = spoken(store, turn, about=raised, evidence=VIEW)
+    assert (step["status"], step["reason"]) == ("rejected", "it_raised_this_itself") and "quoted" not in step
+    assert store.effective_self()["opinions"]["maps"] == before
+    # The sitting has not spoken about the record yet: whatever does count in it still can.
+    said = f"I drew one today. {VIEW}"
+    step = spoken(store, (said, f"So you agree. {VIEW}"), about=raised, evidence=VIEW)       # their words, and its own
+    assert (step["status"], step["quoted"]) == ("accepted", "what_was_said_to_it")
+    assert store.effective_self()["opinions"]["maps"]["confidence"] > before["confidence"]
+
+
+def test_only_the_record_the_turn_was_about_is_left_out(store):
+    turn, raised = ("I walked home in the rain.", f"You know what I think: {VIEW}"), [["self:opinions:maps"]]
+    # The same words in a turn that was about something else are how it answered, and count as before.
+    step = spoken(store, turn, about=[["self:interests:tide tables"]], evidence=VIEW, sitting="session:a")
+    assert (step["status"], step["quoted"]) == ("accepted", "its_own_reply")
+    # Of two replies with the same words, the one whose turn was not about the record is evidence.
+    lost, twice = "Paper leaves out the wind.", ("I got lost.", "Go on.")
+    for about, outcome in ((raised * 2, ("rejected", "it_raised_this_itself")), ([*raised, []], ("accepted", None))):
+        step = spoken(store, *((theirs, f"As ever. {lost}") for theirs in twice), about=about, evidence=lost,
+                      sitting="session:b")
+        assert (step["status"], step.get("reason")) == outcome
+    # Another record may take the reply as evidence, and one with the same key in another domain is another record.
+    step = spoken(store, turn, about=raised, evidence=VIEW, domain="interests", sitting="session:c",
+                  questions=["Who draws them?"])
+    assert (step["status"], step["kind"], step["quoted"]) == ("accepted", "created", "its_own_reply")
+    # What it said may count against the record it raised: it changed its mind in speaking.
+    before = store.effective_self()["opinions"]["maps"]["confidence"]
+    step = spoken(store, ("Is it?", "No. Maps are only pictures."), about=raised, evidence="Maps are only pictures",
+                  delta=-1, sitting="session:d")
+    assert (step["status"], step["side"], step["quoted"]) == ("accepted", "against", "its_own_reply")
+    assert store.effective_self()["opinions"]["maps"]["confidence"] < before
 
 
 # ---------------------------------------------------------------------------
@@ -948,7 +1001,8 @@ class EpisodeModel:
         if system_prompt == SELF_DESCRIPTION_PROMPT:
             return self.description if isinstance(self.description, str) else json.dumps(self.description)
         if system_prompt.startswith("You check one draft reply"):
-            return '{"status":"pass","violations":[],"confidence":0.9}'
+            return json.dumps(with_decline_quotes(
+                {"status": "pass", "violations": [], "confidence": 0.9}, system_prompt, user_message))
         self.replies += 1
         return f"Observation {self.replies}: the grey ones grow slowest of all."
 
@@ -1012,6 +1066,72 @@ def test_live_episodes_wait_across_restart_and_session_end_until_a_model_reads_t
         with LifeHistoryStore(cfg) as store:
             assert store.pending_development() == [] and len(store.list_experiences()) == 2
             assert store.effective_self()["interests"]["lichens"]["confidence"] > lanes.FAST_FIRST
+
+
+class EchoModel(EpisodeModel):
+    """Speaks its view of maps in every reply, and digests an episode by quoting that reply, not the person."""
+
+    def __init__(self, *, quotes=None, **options):
+        super().__init__(**options)
+        self.quotes, self.episodes = quotes, []
+
+    def generate(self, system_prompt, user_message):
+        episode = system_prompt.startswith("Interpret the supplied interaction episode")
+        if episode and self.reads:
+            self.episodes.append(user_message)
+            said = [turn["content"] for turn in json.loads(digests.material(user_message))["dialogue"]]
+            quote = next(line for line in said if (self.quotes or VIEW) in line)
+            return json.dumps({"summary": "A talk.", "confidence": 1.0, "self_updates": digests.answered(
+                [item("opinions", "maps", quote)], user_message)})
+        if episode or system_prompt == SELF_DESCRIPTION_PROMPT or system_prompt.startswith("You check one draft reply"):
+            return super().generate(system_prompt, user_message)
+        self.replies += 1
+        return f"Well, number {self.replies}: {VIEW}"
+
+
+def about_maps(text):
+    return reading(conversation(text), topics=["maps"], perception={"affiliation": 1.0})
+
+
+@pytest.mark.parametrize("waits", [False, True])
+def test_a_shared_opinion_does_not_grow_from_the_reply_that_shared_it(tmp_path, soul, waits):
+    """Through a real conversation: the turn chooses to share the view, says it, and develops from the episode,
+    at once or after the episode waited in Life History for a model."""
+    cfg = RuntimeConfig(data_dir=str(tmp_path), appraisal_use_llm=False)
+    model = EchoModel(reads=not waits)
+    with configuration_scope(OpenRookConfig(soul=soul)), closing(CognitivePipeline(
+            model, runtime_config=cfg, message_reader=ScriptedReader(about_maps))) as pipeline:
+        for line in ("Tell me something about maps.", "And what else about maps?"):
+            result = pipeline.process(line, user_id="alice")
+            assert result.debug.turn_decision.selected_intention.evidence_refs[0] == "self:opinions:maps"
+        if waits:
+            assert result.debug.self_development["pending"] is True
+            pipeline.end_session("alice")                                    # handed to Life History, whole
+            model.reads = True
+            with LifeHistoryStore(cfg) as store:
+                done, = store.digest_pending_development(model)
+            assert done["status"] == "digested"
+        else:
+            assert result.debug.self_development["steps"][0]["reason"] == "it_raised_this_itself"
+    with LifeHistoryStore(cfg) as store:
+        assert store.effective_self()["opinions"]["maps"]["confidence"] == 0.8
+        assert store.list_experiences()[0]["metadata"].get("reply_subjects") is None
+    # The model is not told what the turns were about: the store holds its answer to that.
+    shown, = model.episodes
+    assert VIEW in shown and "own_subjects" not in shown and "reply_subjects" not in shown
+
+
+def test_what_the_person_said_in_a_conversation_about_its_opinion_still_counts(tmp_path, soul):
+    cfg = RuntimeConfig(data_dir=str(tmp_path), appraisal_use_llm=False)
+    model = EchoModel(quotes="My grandfather redrew this coast")
+    with configuration_scope(OpenRookConfig(soul=soul)), closing(CognitivePipeline(
+            model, runtime_config=cfg, message_reader=ScriptedReader(about_maps))) as pipeline:
+        result = pipeline.process("My grandfather redrew this coast: three maps for three governments.", user_id="alice")
+        assert result.debug.turn_decision.selected_intention.evidence_refs[0] == "self:opinions:maps"
+        step, = pipeline.process("And what else about maps?", user_id="alice").debug.self_development["steps"]
+        assert (step["status"], step["quoted"]) == ("accepted", "what_was_said_to_it")
+    with LifeHistoryStore(cfg) as store:
+        assert store.effective_self()["opinions"]["maps"]["confidence"] > 0.8
 
 
 # ---------------------------------------------------------------------------

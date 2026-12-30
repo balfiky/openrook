@@ -250,6 +250,28 @@ def test_a_role_still_unquoted_after_the_retry_is_removed_not_trusted():
     assert [c.kind for c in frame.request_components] == ["conversation"]
 
 
+# What a person says about themselves, worded for this file: a message, and the parts of it that say it.
+ABOUT_THEMSELVES = [
+    ("en", "I'm Robin, and I mend clocks. How are you?", ("I'm Robin", "I mend clocks")),
+    ("he", "אני רובין ואני מתקן שעונים. מה שלומך?", ("אני רובין", "אני מתקן שעונים")),
+    ("hi", "मैं पुणे में रहता हूँ। तुम कैसे हो?", ("मैं पुणे में रहता हूँ",)),
+    ("ru", "Меня зовут Лёва, я чиню часы. Как ты?", ("Меня зовут Лёва", "я чиню часы")),
+    ("ja", "私は時計を直しています。元気ですか？", ("私は時計を直しています",)),
+]
+
+
+@pytest.mark.parametrize("language,message,spans", ABOUT_THEMSELVES, ids=[item[0] for item in ABOUT_THEMSELVES])
+def test_a_fact_a_person_states_stands_on_their_own_words_in_any_language(language, message, spans):
+    def stated(*said, research=False):
+        frame = parse_reading(json.dumps(reading(conversation(message), language=language, lasting=[
+            {"kind": "person_fact", "span": span} for span in said])), research=research)
+        return reconcile_social_appraisal(message, None, frame, research=research).lasting
+
+    assert stated(*spans) == tuple(("person_fact", span) for span in spans)
+    assert stated("The speaker is called Robin and mends clocks") == ()     # an account of it is no quotation
+    assert stated(*spans, research=True) == ()                              # research has no such kind
+
+
 # ---------------------------------------------------------------------------
 # c. The reading's own cost; nothing added from the text
 # ---------------------------------------------------------------------------

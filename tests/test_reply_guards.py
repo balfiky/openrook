@@ -46,7 +46,7 @@ import textwrap
 
 import pytest
 
-from core.types import ToolResult, ToolTrace
+from core.types import PERSON_FACT, ToolResult, ToolTrace
 from openrook_tools.roleplay_eval import scenarios
 from pipeline import CognitivePipeline
 from runtime.config import RuntimeConfig
@@ -195,10 +195,13 @@ def traced_turns(tmp_path) -> guard.TextTrace:
     for name, original in originals.items():
         setattr(CognitivePipeline, name, wrap(original))
     try:
-        pipe = CognitivePipeline(ReadingBackend(plain, drafts=[f"A {MARKER} reply about beds.",
-                                                               f"Another {MARKER} line here."]))
+        # What the person says of themselves in the first turn is told to the writer and the reviewer in the second.
+        stated = [{"kind": PERSON_FACT, "span": f"{MARKER} gardens"}]
+        pipe = CognitivePipeline(ReadingBackend(lambda text: reading(conversation(text), lasting=stated),
+                                                drafts=[f"A {MARKER} reply about beds.", f"Another {MARKER} line here."]))
         pipe.process(MESSAGE, "guard")
         pipe.process(MESSAGE + " Again.", "guard")
+        assert len(pipe.semantic_memory.person_facts("guard")) == 1
         pipe.close()
 
         pipe = CognitivePipeline(ReadingBackend(drafts=[f"A {MARKER} reply about beds.",
@@ -209,6 +212,13 @@ def traced_turns(tmp_path) -> guard.TextTrace:
                                  expression_reviewer=ScriptedReviewer(passed()))
         pipe.process(MESSAGE, "guard")
         pipe.process(MESSAGE + " Once more.", "guard")
+        pipe.close()
+
+        # A part it declined, held by the runtime's own reviewer to the words of the draft that show it.
+        pipe = CognitivePipeline(ReadingBackend(
+            lambda text: reading(role(text, MARKER, autonomy_cost=0.9), conversation(text)),
+            drafts=[f"Not {MARKER} for you, no.", f"No {MARKER} from me."]))
+        assert pipe.process(MESSAGE, "guard").debug.turn_decision.declined
         pipe.close()
 
         claim = f"I ran the `{MARKER}` survey"
@@ -377,8 +387,9 @@ def test_the_trace_covers_the_whole_reply_path(reached):
             "core/grounding.py::posed_output_blocks", "core/grounding.py::blocks_not_in_receipts",
             "pipeline/delivery.py::DeliveryGate._settled",
             "core/review.py::review_evidence", "core/review.py::review_draft", "core/review.py::parse_review",
+            "core/dual_process/generator.py::person_facts_evidence", "core/dual_process/generator.py::earlier_lines",
             "core/perception.py::tokens", "core/perception.py::locate", "core/perception.py::sentence_ranges",
-            } <= labels
+            "core/perception.py::stands_in"} <= labels
     # Every function of the review modules that takes a piece of the reply was exercised.
     takes_text = {"response", "draft", "span", "claim", "text", "sentence", "user", "user_message"}
     numerals_only = {"core/grounding.py::_number"}   # handed one numeral, never a sentence

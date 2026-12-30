@@ -20,7 +20,7 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Callable
 
 from config.loader import get_config
-from core.inference import CallCapReached, OptionalInferenceCooldown, is_transport_failure
+from core.inference import OptionalInferenceCooldown, WorkStopped, is_transport_failure
 from core.inference_errors import ResearchBudgetExceeded, ResearchStudyLimit
 from core.types import EmotionalEvent, EventType, LongTermEntry
 from core.memory.short_term import ShortTermMemory
@@ -209,7 +209,7 @@ def _llm_summarizer(
 
     try:
         result_text = llm_client.generate(prompt, "Analyze this session.")
-    except (ResearchBudgetExceeded, ResearchStudyLimit, CallCapReached):
+    except (ResearchBudgetExceeded, ResearchStudyLimit, WorkStopped):
         raise
     except Exception as exc:
         if _is_model_unreachable(exc):

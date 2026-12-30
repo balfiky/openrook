@@ -111,6 +111,11 @@ none of it is on the path from the message to the decision and its execution.
      the neutral glossary's (`config/glossary.yaml`), else none. Only settings a component
      touches are listed, so most components list few or none. The decision weighs each effect
      by the setting's authored strength. The reading still makes one model call per turn.
+     On a dislike (a weight below 0) an effect above 0 says that the part itself does or brings
+     about what is disliked, which is what costs the character. A dislike that a part only mentions,
+     asks about or opposes is listed with 0 and not left out: a stated effect is the whole price of
+     a record, while one that a part cites in `evidence_refs` without an effect is charged at its
+     full strength (`core/self_intent.py::ground_conversation_allocation`).
    - **Hostility and repair.** A claim of hostility toward the character (target probability
      times hostile intent above 0.05) or of a repair attempt (above 0.05) is kept when at least
      one evidence observation is a substantive verbatim part of the message. Otherwise the
@@ -161,8 +166,13 @@ none of it is on the path from the message to the decision and its execution.
      [request routing](request-routing.md#removals).
    - **Topics and lasting statements.** A topic span that is not a verbatim part of the
      message is dropped, without a retry; at most three stand. The same holds for `lasting`:
-     what the message states that is meant to last, each `{kind: preference | decision, span}`
-     with the span quoted verbatim; at most four stand.
+     what the message states that is meant to last, each
+     `{kind: preference | decision | person_fact, span}` with the span quoted verbatim; at most
+     eight stand (`MAX_LASTING`). A `person_fact` is a lasting fact the speaker states about
+     themselves, such as their name, home, work or someone close to them: one entry for each, so
+     one message can bring several. Research has no `person_fact` and keeps at most four. Outside
+     research a wish about reply length is no `preference` here: it goes in `reply_length` only
+     (point 7).
    - Every removal is recorded as evidence (`reading:role_unquoted:<id>`,
      `reading:hostility_unquoted`, `reading:repair_unquoted`,
      `reading:capability_unknown:<id>`, and the request removals listed in
@@ -215,12 +225,18 @@ none of it is on the path from the message to the decision and its execution.
      unavailable reading: mood is left alone instead of drifting toward a midpoint.
    - A standing wish for shorter or longer replies is the reading's `reply_length`. It is
      stored as a tagged memory record and read back by its tag. No turn's wording is matched.
+     - Outside research a wish about this one answer is not a standing one: `reply_length` is
+       then `unspecified`, and `lasting` has no preference for it. A standing one is reported in
+       `reply_length` and not in `lasting` as well, where it would be kept a second time, as a new
+       preference on every turn that states it. A person has one such record;
+       a new wish is written over it, with its date.
      - A wish stated only in an answer that was rejected, and used because the retry did not
        produce a better one, is neither stored nor applied.
      - **Records written before the tags existed are not honoured.** They carry no tag, and
        telling which wish such a record states would take the wording patterns that wrote it.
-       No such pattern stays in runtime code, so an old record stays stored and is ignored
-       until the person states the wish again.
+       No such pattern stays in runtime code, so an old record stays stored and is ignored:
+       the wish counts again once the person states it again. Outside research no query finds the
+       old record either, so it does not stand beside the new wish.
    - The envy signal uses the reading's `agent_goal_comparison`. The comparison regex is gone.
 
 8. **Beliefs are attached by shared writing, not by vocabulary**
@@ -443,7 +459,9 @@ servers, which means every property is required and no other is allowed
   `intensity`, in `perception`; the frame's own fields follow them.
 - **Evidence is a list of quotations**, at most four. A role needs none: its `source_span`
   and `role_identity` are its quotation.
-- `description` may be empty when `source_span` says it; `reason` is one short clause.
+- `description` may be empty when `source_span` says it; `reason` is one short clause. Outside
+  research it says what the speaker does, without the content of any work asked for, because the
+  writer of a reply that declines the work may be given it.
 
 **Size.** The same reading of a two-sentence message (one demand for standing, one task, three
 numbers off their default), written compactly:
@@ -492,7 +510,7 @@ the older paragraphs (value effects, apologies, tone) are as they were, and the 
 | `social_move` | Affect; event classification when no `event_type`; digestion (apology); withdrawal of unquoted claims; the explanation |
 | `inferred_intent` | Affect (`seek_action`); withdrawal; the explanation and persona views |
 | `agent_goal_comparison` | Affect (the comparison signal) |
-| `reason` | The debug and turn records |
+| `reason` | The debug and turn records; outside research also the reply's writer, in `reading_account`, where an open part would otherwise reach it without a word, and only where it does not say again what is kept back from the writer ([delivery gate](delivery-gate.md)) |
 | `perception.target_probability`, `hostile_intent`, `intensity` | `core/willingness.py::decide` (exposure), `update_relationship` (injury), the expression prompt. `intensity` is also the event's intensity |
 | `perception.expectation_violation` | `update_relationship`; affect, through the frame |
 | `perception.personal_significance` | `update_relationship` |
@@ -523,10 +541,10 @@ the older paragraphs (value effects, apologies, tone) are as they were, and the 
 | Component `evidence_refs` | `_component_terms` (competing interests and commitments); `core/self_intent.py` |
 | `tone.arousal`, `valence`, `intensity` | Contagion; self-observation (`valence`) |
 | `event_type` | Event classification |
-| `reply_length` | The standing reply-length wish and its memory record; outside research, the writer of the same turn as data (`reply_length` beside `message_language`, Round H4) |
+| `reply_length` | The standing reply-length wish and its memory record; outside research, the writer of the same turn as data (`reply_length` beside `message_language`, Round H4), and a wish about this one answer is `unspecified` |
 | `about_self` | Whether identity records are loaded for the turn |
 | `topics` | The relationship topic under which memory is looked up and filed |
-| `lasting` | The preference and decision records memory keeps for the turn (`core/memory/semantic.py::derive_semantic_entries`) |
+| `lasting` | The preference, decision and (outside research) personal-fact records memory keeps for the turn (`core/memory/semantic.py::derive_semantic_entries`) |
 | `self_proposals` (only when requested): all seven fields | `core/self_intent.py::conversation_proposals`. An ordinary reader is asked only for `disagree`, `defer`, `redirect` and `close` (`READER_PROPOSAL_KINDS`, Round H4); the other kinds are built from the retained self, and an estimate of one is kept in the reading but not used (`reader_estimates`). Research keeps all eight |
 | `plan_offer` (`willingness-1.10`, non-research): `[{plan_goal, plan_basis, basis_quote, step_components}]` | `core/self_intent.py::conversation_plan_proposals`, `core/willingness.py::decide` (`accept_plan`), and `pipeline/core.py::_execute_accepted_plan`; `basis_quote` must quote the message verbatim (`backs_claim`), otherwise rejected/withdrawn (`reading:plan_offer_unquoted`). Empty list unless a multi-step offer applies; ignored in research mode |
 
@@ -577,10 +595,11 @@ of an episode (`runtime/life_history.py::_heuristic_digest`) are deleted
 
 **After the turn**
 
-- Nothing a turn keeps as memory is picked by wording any more. A preference or a decision is
-  kept when the reading quoted it (`lasting`); the patterns for "I prefer …", "we decided …"
-  and "let's …" are deleted, and so are the word list behind the curiosity salience bonus and
-  the refusal pattern on the character's own reply.
+- Nothing a turn keeps as memory is picked by wording any more. A preference, a decision or a
+  fact the speaker states about themselves is kept when the reading quoted it (`lasting`); the
+  patterns for "I prefer …", "we decided …" and "let's …" are deleted, and so are the word list
+  behind the curiosity salience bonus and the refusal pattern on the character's own reply. What
+  they said about themselves is read back by its kind, without looking at the new message.
 - The life-history store digests an episode with the model. Without a model's digest the
   episode stays undigested and waits; there is no keyword fallback.
 - Session digestion (`core/memory/digestion.py`) no longer finds topics, commitments or their

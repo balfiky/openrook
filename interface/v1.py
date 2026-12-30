@@ -652,6 +652,7 @@ def build_v1_router(
                 source_person=who,
                 topic=topic,
                 limit=limit,
+                whole_store=True,
             )
         else:
             entries = session.pipeline.semantic_memory.recent(

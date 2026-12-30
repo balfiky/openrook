@@ -15,6 +15,7 @@ from typing import Any, Awaitable, Callable, TypeVar
 from pipeline import CognitivePipeline, DebugState
 from runtime.learning_intake import PendingLearningIntake
 from runtime.llm.lazy import LazyLLMBackend
+from runtime.sessions.live_chat import LiveChat
 from runtime.sessions.persistence import (
     delete_conversation_history,
     save_conversation_history,
@@ -72,6 +73,9 @@ class UserSession:
     user_lock : asyncio.Lock | None
         Shared per-user lock that serializes DB access across sessions
         for the same user (different chat contexts).
+    live_chat : LiveChat | None
+        The messages being answered now in all of the character's sessions;
+        background learning gives way to them.
     """
 
     def __init__(
@@ -86,6 +90,7 @@ class UserSession:
         executor: Executor | None = None,
         session_key: str | None = None,
         user_lock: asyncio.Lock | None = None,
+        live_chat: LiveChat | None = None,
     ) -> None:
         self.session_key = session_key or rel_key
         self.rel_key = rel_key
@@ -108,6 +113,7 @@ class UserSession:
         self._drained.set()
         self._executor = executor
         self._user_lock = user_lock
+        self.live_chat = live_chat if live_chat is not None else LiveChat()
         self._save_lock = threading.Lock()
         self.last_debug: DebugState | None = None
         self.turn_index: int = 0
@@ -262,6 +268,7 @@ class UserSession:
 
         `max_queue` still means "max queued behind the active turn", so total
         accepted concurrent sends is `max_queue + 1` including the in-flight one.
+        Background learning gives way from the moment the message is accepted.
         """
         if self._stopped:
             raise RuntimeError(f"Session {self.session_key} is shutting down")
@@ -277,10 +284,11 @@ class UserSession:
         self.last_activity = time.time()
 
         try:
-            result = await self._run_reliably(
-                self._process_message_async(text),
-                name="session-send",
-            )
+            with self.live_chat.message():
+                result = await self._run_reliably(
+                    self._process_message_async(text),
+                    name="session-send",
+                )
             return result
         finally:
             self._pending_message_count = max(0, self._pending_message_count - 1)

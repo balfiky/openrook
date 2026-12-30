@@ -61,8 +61,10 @@ turn, before the reply was handed over. None of them changes the decision or the
   repeat after a crash is not counted twice.
 - In a session (`SessionManager` sets `development_after_reply`), the channels' hook
   (`schedule_session_thought`) runs it after the private thought and the lie capture, at a quiet
-  moment (`_complete_session_development`): it starts only while no turn of that person is in
-  progress, makes its calls without the person's lock (`work_pending_development`), and applies the
+  moment (`_complete_session_development`): it starts only while nobody is waiting for a reply and no
+  conversation still owes a private thought or a lie capture (it finishes those first: the next
+  message of their conversation waits for them, and learning beside them would slow both), makes its
+  calls without the person's lock (`work_pending_development`), and applies the
   result under the lock (`apply_pending_development`), then saves the session. A turn that starts
   while a unit waits or runs is not held up: it goes on with the self as it stands. The next turn
   still completes the last private thought and lie capture first (that rule is unchanged); it never
@@ -70,6 +72,23 @@ turn, before the reply was handed over. None of them changes the decision or the
   the same person has its own pipeline and queue but shares the person's lock and the character's
   self (review finding 4): its turns are not held up either, they read the self as it stands, and
   each pipeline applies its own result under that lock.
+- **It gives way to the next message**, whoever sends it and in whichever chat: one model answers all
+  of the character's conversations, so learning in one of them slows a reply in any other.
+  - A message counts from the moment its session accepts it until its turn is over
+    (`runtime/sessions/live_chat.py::LiveChat`, one for all sessions of the character). Accepting it
+    tells the learning under way to stop (`core/inference.py::Preemption`).
+  - The request in flight is broken off. Closing a `requests` session closes only idle connections, so
+    `core/abortable_http.py` keeps the socket a request uses and shuts that: the server sees the
+    connection close at once, over HTTP, TLS and a proxy alike, and the waiting call ends with
+    `InferencePreempted`. An answer that had already come is used. A backend whose call cannot be broken
+    off (the command-line one) finishes it, its answer is used, and no further call is made.
+  - Nothing is lost and nothing is counted. The held turns stay held and are digested with those said
+    meanwhile, the unit stays first in line and does not repeat a step it had finished, no attempt is
+    counted for an episode, an offer, a description or an ended session, and the call is not taken from
+    the unit's allowance. It is not a timeout and starts no cooldown. The telemetry shows it with
+    `preempted: true`.
+  - Only this quiet-moment work gives way. What completes it because it needs the result (the next
+    point) runs it to its end, whatever arrives meanwhile.
 - What needs the result completes it first, in order (`complete_pending_development`): session end,
   idle digestion, own-life activity and wakes (including reflection on held turns), offers and study
   reads. Close applies what was already worked and drops the rest
@@ -142,8 +161,9 @@ against 7,470 in run 3, inside the part that stays the same until development ru
 In the trial, a request to keep replies short was read as a task (`write concisely`, whose
 `value_effects` ran against the character's unfiltered trait) beside a conversation part, and both
 were declined. The reading did report `reply_length: shorter`, and memory stored the wish, but the
-writer of that turn never saw it: the stored wish reaches the prompt from the next turn on
-(`Semantic Memory`), and `short_replies` went only to the debug record. Two changes:
+writer of that turn never saw it: the stored wish reaches the prompt from the next turn on (then under
+`Semantic Memory`, now under `What This Person Has Told You`), and `short_replies` went only to the debug
+record. Two changes:
 
 - the writer's current turn carries the reading's `reply_length` as data beside `message_language`
   (`core/dual_process/generator.py::reply_length_wish`; not in research), but only when the decision
@@ -187,6 +207,8 @@ longer cut it before the life history and the contract. The decision's own note 
 the contract, and the controls' `## ` header follows it, so the contract the reviewer is shown
 (`core/dignity.py::hidden_instructions`) ends where it did and holds the same text. The review input
 gives that contract first, before the message and the decision (`core/review.py::review_evidence`).
+What is kept of the person by its kind changes seldom and stands with the parts before the contract; the
+local date and time change every minute and stand in the current turn and near the end of the review input.
 Research keeps both orders byte for byte. The server reports its prefix cache in 2,048-token blocks,
 so the gain shows only where the shared part crosses a block.
 
@@ -294,6 +316,13 @@ a standalone pipeline finishing it in `process`, the action proposal deadline, T
 stopping before the send, the console sign, the writer's identity records, and the bench offline
 on a copy (sources unchanged, no secret in the report, the after-reply times and what a reply at
 once would wait for).
+
+`tests/test_learning_gives_way.py`: a real local server sees the connection close when a request is
+broken off, for both clients and for a new and a kept-open connection; what a broken-off call costs
+(nothing), the deadline, an answer that came just in time and a request that was never sent; learning that
+gives way to a message in the same chat, in another one and from somebody else, waits for the thought and
+the lie capture, and digests the held turns together afterwards; and session end, idle digestion, a wake, an
+offer and a study read that run it to its end.
 
 Changed expectations: the reading contract's protocol test (four kinds; eight in research) and
 schema test (`vulnerability` only in research; `part_details` in an ordinary reading, the earlier

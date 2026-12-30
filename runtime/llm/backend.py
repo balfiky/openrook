@@ -14,8 +14,9 @@ from typing import Any
 
 import requests
 
+from core.abortable_http import make_abortable, post_with_deadline
 from core.provider_client import FastChatCompletionsClient
-from core.inference import call_with_deadline, output_token_limit, request_timeout, sampling_parameters
+from core.inference import output_token_limit, request_timeout, sampling_parameters
 from core.llm_content import reply_text
 from core.dual_process.generator import LLMBackend
 from runtime.security import validate_http_url
@@ -78,7 +79,7 @@ class OpenAICompatibleLLMBackend:
         self._research_single_attempt = True
 
     def _new_session(self) -> requests.Session:
-        session = requests.Session()
+        session = make_abortable(requests.Session())
         session.headers.update(self._headers)
         return session
 
@@ -87,7 +88,7 @@ class OpenAICompatibleLLMBackend:
         self._session = self._new_session()
 
     def _abandon_session(self) -> None:
-        """Drop the pool after a deadline so the stuck connection is never reused."""
+        """Drop the pool after a deadline or a broken-off request, so its connection is never reused."""
         session, self._session = self._session, self._new_session()
         session.close()
 
@@ -101,12 +102,8 @@ class OpenAICompatibleLLMBackend:
             extra = {"allow_redirects": False} if self._research_single_attempt else {}
             try:
                 # ``timeout`` alone is per-socket-read; the deadline bounds the whole call.
-                response = call_with_deadline(
-                    lambda: session.post(url, json=payload, timeout=limit, **extra),
-                    limit,
-                    on_expire=self._abandon_session,
-                    timeout_error=requests.ReadTimeout,
-                )
+                response = post_with_deadline(
+                    session, url, limit, on_expire=self._abandon_session, json=payload, timeout=limit, **extra)
             except requests.RequestException as error:
                 attempts.append(
                     {

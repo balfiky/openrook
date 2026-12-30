@@ -14,7 +14,7 @@ from __future__ import annotations
 import json
 from typing import Any
 
-from core.inference import generate, remaining_calls
+from core.inference import InferencePreempted, generate, remaining_calls
 from core.inference_errors import ResearchBudgetExceeded, ResearchStudyLimit
 
 SKILL_USE_PROMPT = (
@@ -67,11 +67,11 @@ def record_skill_use(pipeline: Any, st: Any, *, backend: Any = None, write: bool
     """Add which skills in the prompt the reply drew on to the turn's study entry.
 
     It runs after the reply is final and after the other optional work of the turn, with whatever
-    call is left, and it never raises. In a session the question is put to ``backend`` after the
+    call is left, and it never fails the turn. In a session the question is put to ``backend`` after the
     reply has been handed over, with that other optional work (``CognitivePipeline._defer_development``),
-    and ``write=False`` leaves the record for ``write_skill_use`` when that work is applied; a
-    pipeline used on its own does not return until it has finished. It is skipped when no call is
-    left. The record then says why it was not asked.
+    and ``write=False`` leaves the record for ``write_skill_use`` when that work is applied; there it can
+    give way to a message, and is asked later. A pipeline used on its own does not return until it has
+    finished. It is skipped when no call is left. The record then says why it was not asked.
     """
     offered = offered_skills(st.skill_context, research=bool(pipeline._research_mode))
     if not offered:
@@ -90,7 +90,7 @@ def record_skill_use(pipeline: Any, st: Any, *, backend: Any = None, write: bool
         try:
             answer = generate(pipeline._llm_backend if backend is None else backend, "skill_use", SKILL_USE_PROMPT,
                               json.dumps({"offered": offered, "reply": response}, ensure_ascii=False), optional=True)
-        except (ResearchBudgetExceeded, ResearchStudyLimit):
+        except (ResearchBudgetExceeded, ResearchStudyLimit, InferencePreempted):
             raise
         except Exception as error:
             record["reason"] = type(error).__name__

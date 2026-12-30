@@ -39,6 +39,7 @@ from runtime.learning_intake import (
     detect_learning_request,
     ingest_learning_from_message,
 )
+from runtime.sessions.live_chat import LiveChat
 from runtime.sessions.persistence import load_conversation_history, load_engine_state, load_session_files
 from runtime.sessions.user_session import UserSession
 
@@ -119,6 +120,7 @@ class SessionManager:
         self._sessions: dict[str, UserSession] = {}
         self._idle_timers: dict[str, asyncio.TimerHandle] = {}
         self._user_locks: dict[str, asyncio.Lock] = {}
+        self._live_chat = LiveChat()   # shared by every session: background learning gives way to anyone's message
         self._learning_lock = asyncio.Lock()
         self._lock = asyncio.Lock()
         self._accepting = True
@@ -632,6 +634,7 @@ class SessionManager:
             executor=self._executor,
             session_key=session_key,
             user_lock=self._get_or_create_user_lock(rel_key),
+            live_chat=self._live_chat,
         )
         if not self.config.research_mode:
             pipeline._component_observer = partial(self._observe_learning_component, session)

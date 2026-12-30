@@ -817,7 +817,8 @@ def review_response(response: str, *, user_message: str, decision: TurnDecision 
                     codes: tuple[str, ...] = CODES, confirmation: bool = False,
                     tiebreaker: bool = False, requested_copies=(),
                     concealed_records: dict[str, Any] | None = None,
-                    standing_lies: list[dict[str, Any]] | None = None, **_unused) -> ExpressionReview:
+                    standing_lies: list[dict[str, Any]] | None = None,
+                    person_facts=(), local_time: str = "", **_unused) -> ExpressionReview:
     """Review one draft against the frozen decision, the receipts and the chat so far.
 
     The structural checks always run. With ``use_llm`` (and a backend, or an
@@ -886,6 +887,7 @@ def review_response(response: str, *, user_message: str, decision: TurnDecision 
                                    draft_repetitions=repetitions,
                                    concealed_records=concealed_records,
                                    standing_lies=standing_lies,
+                                   person_facts=person_facts, local_time=local_time,
                                    research=research)
         # An ordinary review is asked as it always was; confirmation and tiebreaker mark themselves.
         asked: dict[str, Any] = {}

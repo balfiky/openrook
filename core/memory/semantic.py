@@ -3,6 +3,17 @@
 This layer complements emotional and relationship memory. It stores inspectable
 records and retrieves them with lightweight lexical scoring. When configured,
 it can also merge in external retrieval results from MemPalace.
+
+Two kinds of record are read back by their kind
+(:meth:`SQLiteSemanticMemory.response_preference`,
+:meth:`SQLiteSemanticMemory.person_facts`). A query does not look for them, so
+they take no place from what it finds. A person's wish about reply length is
+one record, and a new wish is written over it. What they have said about
+themselves stays until Memory wipe: the same words are one record, with the
+date they were last said, and a fact that contradicts an earlier one does not
+overwrite it, so both remain, each with its own date. Research keeps its
+earlier store: a row for every turn that states a wish, found by the same query
+as the rest.
 """
 
 from __future__ import annotations
@@ -16,14 +27,16 @@ from core.clock import clock as time
 from config.loader import SemanticMemoryConfig
 from core.life_influence import LifeInfluence, curiosity_salience_bonus
 from core.schema import ensure_schema_version
-from core.perception import MIN_TELLING_TEXTS, retrieval_words, telling
-from core.types import SemanticMemoryEntry
+from core.perception import MIN_TELLING_TEXTS, retrieval_words, telling, tokens
+from core.types import PERSON_FACT, SemanticMemoryEntry
 
 
 # A standing wish about reply length, as the reading reported it. The record
 # carries the wish as a tag; its text is never matched to recover it.
 BRIEF_REPLIES_TAG = "brief_replies"
 DETAILED_REPLIES_TAG = "detailed_replies"
+PERSON_FACTS_SHOWN = 24   # how many of the latest things a person said about themselves are read back
+PERSON_FACT_CHARS = 200   # of each
 
 # What a message states that is meant to last, as the reading quotes it
 # (``AppraisalFrame.lasting``): the kind of record each becomes, with the label
@@ -91,6 +104,9 @@ class NullSemanticMemory:
     def response_preference(self, source_person: str) -> SemanticMemoryEntry | None:
         return None
 
+    def person_facts(self, source_person: str, *, limit: int = PERSON_FACTS_SHOWN) -> list[SemanticMemoryEntry]:
+        return []
+
     def store(self, entry: SemanticMemoryEntry) -> int | None:
         return None
 
@@ -101,6 +117,7 @@ class NullSemanticMemory:
         source_person: str = "",
         topic: str = "",
         limit: int = 5,
+        whole_store: bool = False,
     ) -> list[SemanticMemoryEntry]:
         return []
 
@@ -120,10 +137,20 @@ class NullSemanticMemory:
         return None
 
 
+# Conditions on a row: it is the runtime's own tagged record of a wish about reply length, and it is
+# one of the records that are read back by their kind.
+_REPLY_LENGTH_WISH = "(kind = 'preference' AND (" + " OR ".join(
+    f"instr(tags_json, '{json.dumps(tag)}') > 0" for tag in (BRIEF_REPLIES_TAG, DETAILED_REPLIES_TAG)) + "))"
+_READ_BY_KIND = f"(kind = '{PERSON_FACT}' OR {_REPLY_LENGTH_WISH})"
+# The same wish as it was kept before it had a tag. Nobody reads back what it asked for.
+_UNTAGGED_WISH = "(kind = 'preference' AND topic = 'response_style')"
+
+
 class SQLiteSemanticMemory:
     """Canonical local semantic memory store."""
 
-    def __init__(self, db_path: str = ":memory:") -> None:
+    def __init__(self, db_path: str = ":memory:", *, research: bool = False) -> None:
+        self._research = research
         self._conn = sqlite3.connect(db_path, check_same_thread=False)
         self._conn.row_factory = sqlite3.Row
         self._create_tables()
@@ -165,6 +192,10 @@ class SQLiteSemanticMemory:
         self._conn.commit()
 
     def store(self, entry: SemanticMemoryEntry) -> int | None:
+        """Keep a record. One that stands already (:meth:`_standing`) is brought up to date in its place."""
+        standing = [] if self._research else self._standing(entry)
+        if standing:
+            return self._refresh(standing, entry)
         cursor = self._conn.execute(
             """
             INSERT INTO semantic_memories
@@ -190,6 +221,39 @@ class SQLiteSemanticMemory:
         self.write_count += 1
         return cursor.lastrowid
 
+    def _standing(self, entry: SemanticMemoryEntry) -> list[int]:
+        """The rows that hold what ``entry`` would say again, the latest first.
+
+        A person has one wish about reply length, whatever it says now. Something they said about
+        themselves is the same when it is the same words, however they were typed.
+        """
+        wish = self._conn.execute(f"SELECT {_REPLY_LENGTH_WISH} FROM (SELECT ? AS kind, ? AS tags_json)",
+                                  (entry.kind, json.dumps(entry.tags))).fetchone()[0]
+        if not entry.source_person or not (wish or entry.kind == PERSON_FACT):
+            return []
+        rows = self._conn.execute(
+            f"SELECT id, content FROM semantic_memories WHERE source_person = ? AND kind = ? AND {_READ_BY_KIND} "
+            "ORDER BY timestamp DESC, id DESC", (entry.source_person, entry.kind)).fetchall()
+        said = tokens(entry.content)
+        return [row["id"] for row in rows if wish or tokens(row["content"]) == said]
+
+    def _refresh(self, rows: list[int], entry: SemanticMemoryEntry) -> int:
+        """Write ``entry`` over the first of these rows and remove the others, which said the same."""
+        with self._conn:
+            self._conn.execute(
+                """
+                UPDATE semantic_memories
+                SET timestamp = ?, topic = ?, summary = ?, content = ?, source = ?,
+                    confidence = ?, salience = ?, tags_json = ?
+                WHERE id = ?
+                """,
+                (entry.timestamp, entry.topic, entry.summary, entry.content, entry.source,
+                 entry.confidence, entry.salience, json.dumps(entry.tags), rows[0]),
+            )
+            self._conn.executemany("DELETE FROM semantic_memories WHERE id = ?", [(row,) for row in rows[1:]])
+        self.write_count += 1
+        return rows[0]
+
     def retrieve(
         self,
         query: str,
@@ -197,12 +261,20 @@ class SQLiteSemanticMemory:
         source_person: str = "",
         topic: str = "",
         limit: int = 5,
+        whole_store: bool = False,
     ) -> list[SemanticMemoryEntry]:
+        """The records that fit a query best.
+
+        What is read back by its kind is not among them, and neither is a reply-length wish from before
+        the tags, unless the ``whole_store`` is asked for (the owner's search). Research always looks
+        through all of it.
+        """
+        found_by_query = "" if self._research or whole_store else f" AND NOT ({_READ_BY_KIND} OR {_UNTAGGED_WISH})"
         rows = self._conn.execute(
-            """
+            f"""
             SELECT *
             FROM semantic_memories
-            WHERE (? = '' OR source_person = ? OR source_person = '')
+            WHERE (? = '' OR source_person = ? OR source_person = ''){found_by_query}
             ORDER BY timestamp DESC
             LIMIT 250
             """,
@@ -216,7 +288,8 @@ class SQLiteSemanticMemory:
             # Too few memories of this person to show which words are common. The whole store
             # shows it: only how widely each word is used there is taken, never what it says.
             spread = [_entry_words(entry) for entry in map(self._row_to_entry, self._conn.execute(
-                "SELECT * FROM semantic_memories ORDER BY timestamp DESC LIMIT 250").fetchall())]
+                f"SELECT * FROM semantic_memories WHERE 1{found_by_query} ORDER BY timestamp DESC LIMIT 250"
+            ).fetchall())]
         query_words = telling(retrieval_words(query), spread)
         scored: list[tuple[float, SemanticMemoryEntry]] = []
         for entry in entries:
@@ -254,15 +327,24 @@ class SQLiteSemanticMemory:
 
     def response_preference(self, source_person: str) -> SemanticMemoryEntry | None:
         """Retrieve the latest explicit style preference independently of topic."""
+        row = self._conn.execute(
+            f"SELECT * FROM semantic_memories WHERE source_person = ? AND {_REPLY_LENGTH_WISH} "
+            "ORDER BY timestamp DESC, id DESC LIMIT 1", (source_person,),
+        ).fetchone()
+        return self._row_to_entry(row) if row is not None else None
+
+    def person_facts(self, source_person: str, *, limit: int = PERSON_FACTS_SHOWN) -> list[SemanticMemoryEntry]:
+        """What this person has said about themselves: the latest ``limit`` of it, the oldest first.
+
+        Read back by kind. No query and no topic decides which of it is known.
+        """
+        if not source_person:
+            return []
         rows = self._conn.execute(
-            "SELECT * FROM semantic_memories WHERE source_person = ? AND kind = 'preference' "
-            "ORDER BY timestamp DESC, id DESC", (source_person,),
-        )
-        for row in rows:
-            entry = self._row_to_entry(row)
-            if BRIEF_REPLIES_TAG in entry.tags or DETAILED_REPLIES_TAG in entry.tags:
-                return entry
-        return None
+            "SELECT * FROM semantic_memories WHERE source_person = ? AND kind = ? "
+            "ORDER BY timestamp DESC, id DESC LIMIT ?", (source_person, PERSON_FACT, limit),
+        ).fetchall()
+        return [self._row_to_entry(row) for row in reversed(rows)]
 
     def recent(
         self,
@@ -307,8 +389,8 @@ class SQLiteSemanticMemory:
 class MemPalaceSemanticMemory(SQLiteSemanticMemory):
     """Canonical local store plus optional MemPalace retrieval augmentation."""
 
-    def __init__(self, db_path: str, config: SemanticMemoryConfig) -> None:
-        super().__init__(db_path=db_path)
+    def __init__(self, db_path: str, config: SemanticMemoryConfig, *, research: bool = False) -> None:
+        super().__init__(db_path=db_path, research=research)
         self._palace_path = os.path.expanduser(config.mempalace_path)
         self._search_memories = self._load_searcher()
 
@@ -327,12 +409,14 @@ class MemPalaceSemanticMemory(SQLiteSemanticMemory):
         source_person: str = "",
         topic: str = "",
         limit: int = 5,
+        whole_store: bool = False,
     ) -> list[SemanticMemoryEntry]:
         local = super().retrieve(
             query,
             source_person=source_person,
             topic=topic,
             limit=limit,
+            whole_store=whole_store,
         )
         if not callable(self._search_memories):
             return local
@@ -362,6 +446,8 @@ class MemPalaceSemanticMemory(SQLiteSemanticMemory):
                 source_person=source_person,
                 topic=topic,
             )
+            if not self._research:
+                entry.timestamp = 0.0   # the palace does not say when it is from, and it is not from now
             external.append(entry)
 
         merged = {(entry.source, entry.summary): entry for entry in local}
@@ -378,13 +464,15 @@ class MemPalaceSemanticMemory(SQLiteSemanticMemory):
 def create_semantic_memory(
     db_path: str,
     config: SemanticMemoryConfig,
+    *,
+    research: bool = False,
 ):
     """Factory for semantic-memory backends."""
     if not config.enabled or config.backend == "none":
         return NullSemanticMemory()
     if config.backend == "mempalace":
-        return MemPalaceSemanticMemory(db_path=db_path, config=config)
-    return SQLiteSemanticMemory(db_path=db_path)
+        return MemPalaceSemanticMemory(db_path=db_path, config=config, research=research)
+    return SQLiteSemanticMemory(db_path=db_path, research=research)
 
 
 def derive_semantic_entries(
@@ -406,8 +494,8 @@ def derive_semantic_entries(
     wish about reply length that the reading of this message reported
     ("shorter", "longer" or nothing). ``lasting`` is what the reading says
     the message states for later, as (kind, verbatim span) pairs: a lasting
-    preference of the person, or something settled. ``learned`` says whether
-    the turn took in learning material.
+    preference of the person, something settled, or a fact about themselves.
+    ``learned`` says whether the turn took in learning material.
     """
     entries: list[SemanticMemoryEntry] = []
     now = time.time()
@@ -432,7 +520,6 @@ def derive_semantic_entries(
             )
         )
 
-    kept: set[str] = set()
     brief = {"shorter": True, "longer": False}.get(reply_length)
     if config.write_preferences and brief is not None:
         # The runtime's own tagged record of a wish about reply length. What the person said
@@ -446,16 +533,26 @@ def derive_semantic_entries(
             tags=["preference", "response_style", BRIEF_REPLIES_TAG if brief else DETAILED_REPLIES_TAG],
         ))
     wanted = {"preference": config.write_preferences, "decision": config.write_decisions}
-    for kind, span in lasting:
-        if kind in kept or not wanted.get(kind) or not span.strip():
-            continue   # one quoted record of each kind for one turn
-        kept.add(kind)
-        label, confidence, salience = _LASTING_RECORDS[kind]
-        entries.append(SemanticMemoryEntry(
-            timestamp=now, kind=kind, source_person=user_id, topic=topic,
-            summary=label + _trim(span, limit=120), content=user_message, source="conversation",
-            confidence=confidence, salience=max(base_salience, salience),
-            tags=[tag for tag in [topic, kind] if tag],
-        ))
+    quoted: list[tuple[int, SemanticMemoryEntry]] = []
+    for kind, (label, confidence, salience) in _LASTING_RECORDS.items():
+        # One quoted record of each kind for one turn: the first the reading gives.
+        place, span = next(((index, said) for index, (stated, said) in enumerate(lasting)
+                            if stated == kind and said.strip()), (0, ""))
+        if span and wanted[kind]:
+            quoted.append((place, SemanticMemoryEntry(
+                timestamp=now, kind=kind, source_person=user_id, topic=topic,
+                summary=label + _trim(span, limit=120), content=user_message, source="conversation",
+                confidence=confidence, salience=max(base_salience, salience),
+                tags=[tag for tag in [topic, kind] if tag],
+            )))
+    entries += [entry for _, entry in sorted(quoted, key=lambda item: item[0])]   # in the order they were stated
+    if config.write_preferences:
+        # As many as the message states, each in the person's own words and nothing beside them:
+        # the message they stood in is the episode's.
+        entries += [SemanticMemoryEntry(
+            timestamp=now, kind=PERSON_FACT, source_person=user_id,
+            summary=_trim(said, limit=PERSON_FACT_CHARS), content=said.strip(), source="conversation",
+            confidence=0.9, salience=max(base_salience, 0.7), tags=[PERSON_FACT],
+        ) for stated, said in lasting if stated == PERSON_FACT and said.strip()]
 
     return entries

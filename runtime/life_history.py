@@ -24,7 +24,7 @@ from typing import Any, Literal, Protocol
 
 from config.loader import DEFAULT_SELF_PRESERVATION, get_config, research_configuration
 from core.character_vector import is_legacy_evolution_event, is_undigested_experience
-from core.inference import CallCapReached, response_facts
+from core.inference import WorkStopped, response_facts
 from core.inference_errors import ResearchBudgetExceeded, ResearchStudyLimit
 from core.llm_content import CUT_OFF, outermost_json_object
 from core.memory.study_log import learning_cycle_names, redact_person_ties
@@ -1445,6 +1445,7 @@ class LifeHistoryStore:
             digest["digest_quality"] = "low"
             digest["undigested_reason"] = "no_usable_record_answer"
         metadata = dict(metadata)
+        subjects = _as_list(metadata.pop("reply_subjects", None))   # by reply, what that turn chose to speak about
         relationship = str(metadata.get("relationship") or "")
         source_person = str(metadata.get("source_person") or "")
         metadata["chunk_count"] = chunk_count
@@ -1520,6 +1521,7 @@ class LifeHistoryStore:
         # What a quote may be taken from: what was actually said to it or read by it.
         sources = [prepared_text]
         replies: list[str] = []
+        reply_subjects: list[list] = []
         if is_pursuit and not self.config.research_mode:
             # In a pursuit, only what successful tools returned can ground development.
             # The subject, thought, summary and current self are never sources.
@@ -1541,15 +1543,18 @@ class LifeHistoryStore:
             # formed a view or took an interest, for the fast lane only. A turn of its own with
             # nothing before it that it answers is a self-claim and is left out.
             answered = False
+            about = iter(subjects)
             for item in _as_list(material.get("dialogue")):
                 if not isinstance(item, dict):
                     continue
                 if item.get("role") == "user":
                     answered = bool(str(item.get("content", "")).strip())
-                elif item.get("role") == "assistant" and answered:
+                elif item.get("role") == "assistant":
+                    spoke_of = _as_list(next(about, None))
                     content = str(item.get("content", ""))
-                    if not item.get("not_chosen") and content.strip():
+                    if answered and not item.get("not_chosen") and content.strip():
                         replies.append(content)
+                        reply_subjects.append(spoke_of)
                     answered = False
         if (is_pursuit or is_episode) and not self.config.research_mode:
             excerpts = [item.strip()[:1200] for item in sources if isinstance(item, str) and item.strip()][:12]
@@ -1644,8 +1649,8 @@ class LifeHistoryStore:
                 changes = self.developing.consolidate(
                     experience_id, consolidated,
                     text=prepared_text, quality=digest["confidence"], influence=influence_weight,
-                    person_ids=participants, sources=sources, replies=replies, shown=shown,
-                    sitting=sitting, reach=reach_items, openness=open_mind,
+                    person_ids=participants, sources=sources, replies=replies, reply_subjects=reply_subjects,
+                    shown=shown, sitting=sitting, reach=reach_items, openness=open_mind,
                 )
                 profile_change = self._mood_develops(rested)
                 if cycle is not None:
@@ -2168,8 +2173,9 @@ class LifeHistoryStore:
             answer = _extract_json(llm_client.generate(SELF_DESCRIPTION_PROMPT, json.dumps(data, ensure_ascii=False)))
         except (ResearchBudgetExceeded, ResearchStudyLimit):
             raise
-        except CallCapReached:
-            # No model was asked: the cap on its own calls is no attempt, so the attempt is given back.
+        except WorkStopped:
+            # The cap on its own calls was reached, or it gave way to a message: that is no attempt,
+            # so the attempt is given back.
             try:
                 self._conn.execute("BEGIN IMMEDIATE")
                 self.developing.release_description()
@@ -2480,7 +2486,7 @@ class LifeHistoryStore:
                     return unavailable(problem, status="unusable_answer")
             else:
                 parsed = _extract_json(raw)
-        except (ResearchBudgetExceeded, ResearchStudyLimit, CallCapReached):
+        except (ResearchBudgetExceeded, ResearchStudyLimit, WorkStopped):
             raise
         except Exception as error:
             return unavailable(type(error).__name__)
@@ -4376,8 +4382,9 @@ def _try_llm_digest(
         if development_only and (not isinstance(parsed, dict) or not isinstance(parsed.get("self_updates"), list)):
             return None
         return parsed
-    except (ResearchBudgetExceeded, ResearchStudyLimit, CallCapReached):
-        # A cap on its own model calls asked no model: the episode was not tried and keeps its attempts.
+    except (ResearchBudgetExceeded, ResearchStudyLimit, WorkStopped):
+        # A cap on its own model calls, or giving way to a message: the episode was not tried and
+        # keeps its attempts.
         raise
     except Exception:
         return None

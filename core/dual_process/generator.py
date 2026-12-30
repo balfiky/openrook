@@ -15,6 +15,8 @@ import re
 from typing import Any, Iterable, Protocol
 
 from config.loader import get_config
+from core.appraisal import MODEL_REASON
+from core.clock import when
 from core.conversation_marks import marks_of
 from core.character_vector import (
     assemble_character_vector,
@@ -26,16 +28,16 @@ from core.memory.prompt_limits import MEMORY_PROMPT_LIMIT, RELATIONSHIP_DETAIL_L
 from core.mood_profile import mood_profile_from_self
 from core.policy_versions import PolicyFeature, has_policy_feature
 from core.types import (
-    PLAN_GOAL_SEPARATOR, LongTermEntry, PipelineContext, RelationshipContext, SemanticMemoryEntry,
+    PERSON_FACT, PLAN_GOAL_SEPARATOR, LongTermEntry, PipelineContext, RelationshipContext, SemanticMemoryEntry,
 )
-from core.willingness import INTENTION_OPENNESS_KINDS, proposal_dict
+from core.willingness import INTENTION_OPENNESS_KINDS, shown_proposal
 from core.dignity import (
     CONTRACT_HEADER,
     CONTROLS_HEADER,
     EXPRESSION_CONTRACT,
     EXPRESSION_CONTRACT_RESEARCH,
 )
-from core.perception import backs_claim, copied_from, fold, own_words, quoted_in
+from core.perception import backs_claim, copied_from, fold, own_words, quoted_in, says_again
 from core.request_routing import unavailable_work
 from core.review import HOLD_BACK, MISLEAD, OPEN
 
@@ -60,6 +62,7 @@ def prompt_memory_context(
 
     The character block is always included, even with a custom template.
     Explicit relationship details additionally appear with the memory section.
+    What is read back by its kind comes first and takes no place from what a query found.
     """
     template = ctx.generator_prompt if ctx.generator_prompt is not None else get_config().generator_prompt
     memory_section = ctx.turn_decision is not None or not template or "{retrieved_memories}" in template
@@ -78,7 +81,7 @@ def prompt_memory_context(
         relationship = None
     return (
         ctx.retrieved_memories[:MEMORY_PROMPT_LIMIT] if memory_section else [],
-        ctx.semantic_memories[:MEMORY_PROMPT_LIMIT],
+        [*ctx.standing_memories, *ctx.semantic_memories[:MEMORY_PROMPT_LIMIT]],
         relationship,
     )
 
@@ -89,6 +92,12 @@ def expression_memory_evidence(ctx: PipelineContext) -> tuple[dict, ...]:
     return tuple({"kind": getattr(memory, "kind", "episode"),
                   "summary": _trim_prompt_text(memory.summary, 300)}
                  for memory in [*semantic, *episodic])
+
+
+def person_facts_evidence(ctx: PipelineContext) -> tuple[dict, ...]:
+    """What the person has said about themselves, as review is given it: their words and when they last said them."""
+    return tuple({"said": _trim_prompt_text(memory.summary, 300), "last_said": when(memory.timestamp)}
+                 for memory in ctx.standing_memories if memory.kind == PERSON_FACT)
 
 
 def _component_openness(decision, component_id: str) -> str:
@@ -246,8 +255,40 @@ def withhold_concealed_self(
     return dev, life, withheld_records, withheld_weights
 
 
-def _reading_account(ctx: PipelineContext) -> dict:
-    """Compact factual account from the reading, without any verbatim span of the person's wording."""
+def _kept_back(decision, *, withhold_wording: bool = False) -> list:
+    """The parts whose words the writer is not given: those it conceals, and the tasks it declined that are work.
+
+    An impossible task, a role and talk that it declined are described to the writer. After a reversal
+    (``withhold_wording``) the words of every part it declined are kept back.
+    """
+    covered = _concealed_ids(decision)
+    return [c.component for c in decision.components if c.component.id in covered or not c.granted and (
+        withhold_wording or c.component.kind == "task" and (c.component.requested_tool or c.component.feasible))]
+
+
+def _tells_what_is_kept_back(summary: str, ctx: PipelineContext, parts: Iterable[dict]) -> bool:
+    """Whether the reading's few words on the message say again what a part says that is kept back.
+
+    What the writer reads in ``parts`` anyway gives nothing away. Neither do the words of a part it
+    undertook that lie inside one that is kept back: nothing else tells the writer what it undertook.
+    """
+    decision = ctx.turn_decision
+    if decision is None:
+        return False
+    told = [words for part in parts for words in (part.get("description"), part.get("source_span")) if words]
+    covered = _concealed_ids(decision)
+    undertaken = [c.component.source_span for c in decision.components if c.granted and c.component.id not in covered]
+    return any(says_again(summary, words, [*told, *(span for span in undertaken if quoted_in(span, part.source_span))])
+               for part in _kept_back(decision, withhold_wording=bool(ctx.withhold_user_wording))
+               for words in dict.fromkeys((part.description, part.source_span)))
+
+
+def _reading_account(ctx: PipelineContext, parts: Iterable[dict] = ()) -> dict:
+    """Compact factual account from the reading, without any verbatim span of the person's wording.
+
+    ``parts`` are the components as the writer is given them. The reading's few words on the message are
+    left out where they would tell the writer what is kept back from it.
+    """
     frame = ctx.appraisal_frame
     if frame is None:
         return {"message_withheld": True}
@@ -255,8 +296,9 @@ def _reading_account(ctx: PipelineContext) -> dict:
         "social_move": frame.social_move,
         "inferred_intent": frame.inferred_intent,
     }
-    if frame.reason:
-        account["reading_summary"] = frame.reason
+    summary = frame.reason.removeprefix(MODEL_REASON)
+    if summary and not _tells_what_is_kept_back(summary, ctx, parts):
+        account["reading_summary"] = summary
     return account
 
 
@@ -374,8 +416,8 @@ def _expression_components(decision, *, research: bool = False, include_open_spa
     subjects_map = concealed_subjects or {}
     closed = [] if research else [c.component for c in decision.components
                                   if not c.granted or c.component.id in covered]
-    kept_back = [part.source_span for part in closed if part.id in covered or part.kind == "task" and (
-        part.requested_tool or part.feasible or withhold_wording)]
+    kept_back = [] if research else [
+        part.source_span for part in _kept_back(decision, withhold_wording=withhold_wording)]
     # What the parts are quoted from: this message and, for a role that goes on from an earlier one
     # (core/perception.py::grounded_role), its words there, which share no place with those of the other parts.
     earlier = [c.component.source_span for c in decision.components
@@ -427,10 +469,10 @@ def _expression_components(decision, *, research: bool = False, include_open_spa
     return projected
 
 
-def _undertaken_unsaid(decision, parts: list[dict]) -> bool:
-    """Whether a part that was undertaken openly comes to the writer without a word of what it is."""
-    open_parts = {c.component.id for c in decision.components if c.granted} - _concealed_ids(decision)
-    return any(part["id"] in open_parts and not (part.get("description") or part.get("source_span"))
+def _unsaid(decision, parts: list[dict]) -> bool:
+    """Whether an open part, undertaken or declined, comes to the writer without a word of what it is."""
+    concealed = _concealed_ids(decision)
+    return any(part["id"] not in concealed and not (part.get("description") or part.get("source_span"))
                for part in parts)
 
 
@@ -484,11 +526,10 @@ OPENNESS_LEGEND = (
     "concealment. Otherwise it is open. It is never about what was executed."
 )
 
-# What the fields of an interest in the person are, as the reviewer is told too
-# (``core/review.py``). Without it the writer has a number and nothing that says of what.
+# What an interest in the person is, as the reviewer is told too (``core/review.py``). Its kind and
+# the parts it follows up are all of it that is shown (``core.willingness.shown_proposal``).
 INTEREST_LEGEND = (
-    "The intention take_interest is interest in the person: follows_up lists the parts it follows "
-    "up, familiarity how well they are known, content how much is not yet."
+    "The intention take_interest is interest in the person: follows_up lists the parts it follows up."
 )
 
 
@@ -602,7 +643,7 @@ def build_system_prompt(ctx: PipelineContext, user_message: str = "") -> str:
             withhold_wording=withhold_wording)
         selected_proj = None
         if d.selected_intention is not None:
-            selected_proj = proposal_dict(
+            selected_proj = shown_proposal(
                 d.selected_intention,
                 legacy=research or not has_policy_feature(d.policy_version, PolicyFeature.SELF_ACTION),
                 policy_version=d.policy_version,
@@ -659,7 +700,7 @@ def build_system_prompt(ctx: PipelineContext, user_message: str = "") -> str:
             # follows the contract, opened by the controls' own "## " header, where the contract the
             # reviewer is shown ends (core/dignity.py::hidden_instructions).
             parts = [*opening, _build_skill_section(prompt_ctx), operator, _build_life_history_section(prompt_ctx),
-                     expression_contract(d, research=research),
+                     _build_standing_memory_section(prompt_ctx), expression_contract(d, research=research),
                      controls, _build_tool_context_section(prompt_ctx), prompt_ctx.response_strategy, prior,
                      _build_memory_section(prompt_ctx), _build_semantic_memory_section(prompt_ctx),
                      _build_intake_receipt_section(prompt_ctx), identity]
@@ -675,7 +716,7 @@ def build_system_prompt(ctx: PipelineContext, user_message: str = "") -> str:
     topic_section = _build_topic_section(ctx)
     values_section = _build_values_section(ctx)
     memory_section = _build_memory_section(ctx)
-    semantic_memory_section = _build_semantic_memory_section(ctx)
+    semantic_memory_section = _build_standing_memory_section(ctx) + _build_semantic_memory_section(ctx)
     life_history_section = _build_life_history_section(ctx)
     skill_section = _build_skill_section(ctx)
     contradiction_section = _build_contradiction_section(ctx)
@@ -928,6 +969,12 @@ def _build_values_section(ctx: PipelineContext) -> str:
     return "\n".join(lines)
 
 
+def _dated(ctx: PipelineContext, timestamp: float) -> str:
+    """What a memory row opens with: when it is from, so that it is not taken for the present (not in research)."""
+    moment = "" if getattr(ctx, "research_mode", False) else when(timestamp)
+    return f"[{moment}] " if moment else ""
+
+
 def _build_memory_section(ctx: PipelineContext) -> str:
     if not ctx.retrieved_memories and (
         ctx.relationship_context is None or ctx.relationship_context.is_empty()
@@ -938,28 +985,44 @@ def _build_memory_section(ctx: PipelineContext) -> str:
         if ctx.relationship_context.summary:
             lines.append(f"- Relationship context: {_trim_prompt_text(ctx.relationship_context.summary, 200)}")
         for loop in ctx.relationship_context.active_loops[:RELATIONSHIP_DETAIL_LIMIT]:
-            lines.append(f"- Open loop: {_trim_prompt_text(loop.description, 200)} (intensity={loop.intensity:.2f})")
+            lines.append(f"- {_dated(ctx, loop.updated_at)}Open loop: {_trim_prompt_text(loop.description, 200)} "
+                         f"(intensity={loop.intensity:.2f})")
         for event in ctx.relationship_context.recent_events[:RELATIONSHIP_DETAIL_LIMIT]:
             label = event.event_kind.replace("_", " ")
-            lines.append(f"- Recent relationship event: {label} — {_trim_prompt_text(event.summary, 200)}")
+            lines.append(f"- {_dated(ctx, event.created_at)}Recent relationship event: {label} — "
+                         f"{_trim_prompt_text(event.summary, 200)}")
     for mem in ctx.retrieved_memories[:MEMORY_PROMPT_LIMIT]:
         spike_tag = " [SPIKE]" if mem.spike else ""
         summary = _trim_prompt_text(mem.summary, 300)
-        lines.append(f"- {summary} (valence={mem.emotional_valence:.2f}){spike_tag}")
+        lines.append(f"- {_dated(ctx, mem.timestamp)}{summary} (valence={mem.emotional_valence:.2f}){spike_tag}")
     lines.append("")
     return "\n".join(lines)
+
+
+def _semantic_rows(ctx: PipelineContext, memories: Iterable[SemanticMemoryEntry]) -> list[str]:
+    return [f"- {_dated(ctx, mem.timestamp)}{mem.kind.replace('_', ' ')}: {_trim_prompt_text(mem.summary, 300)}"
+            for mem in memories]
 
 
 def _build_semantic_memory_section(ctx: PipelineContext) -> str:
     if not ctx.semantic_memories:
         return ""
-    lines = ["## Semantic Memory"]
-    for mem in ctx.semantic_memories[:MEMORY_PROMPT_LIMIT]:
-        prefix = mem.kind.replace("_", " ")
-        summary = _trim_prompt_text(mem.summary, 300)
-        lines.append(f"- {prefix}: {summary}")
-    lines.append("")
-    return "\n".join(lines)
+    return "\n".join(["## Semantic Memory", *_semantic_rows(ctx, ctx.semantic_memories[:MEMORY_PROMPT_LIMIT]), ""])
+
+
+# What the rows of the section below are. It says nothing about what to do with them.
+STANDING_MEMORY_LEGEND = (
+    "Kept from this conversation and earlier ones: what this person wants of replies to them, and what "
+    "they said about themselves in their own words, each with when they last said it. The latest comes last."
+)
+
+
+def _build_standing_memory_section(ctx: PipelineContext) -> str:
+    """What is read back of this person by its kind, whatever the message is about (none in research)."""
+    if not ctx.standing_memories:
+        return ""
+    return "\n".join(["## What This Person Has Told You", STANDING_MEMORY_LEGEND,
+                      *_semantic_rows(ctx, ctx.standing_memories), ""])
 
 
 def _build_life_history_section(ctx: PipelineContext) -> str:
@@ -1212,6 +1275,34 @@ def _safe_prompt_float(value: object, default: float) -> float:
         return default
 
 
+RECENT_ENTRIES = 10          # entries of the conversation given in full, both sides of it
+EARLIER_LINES_CHARS = 4000   # what the person said before those, together
+EARLIER_LINE_CHARS = 400     # and one line of it
+EARLIER_LINES_HEADING = "What the person said earlier in this conversation, before the past dialogue (context only)"
+
+
+def earlier_lines(history: list[dict]) -> list[str]:
+    """What the person said in this conversation before its recent entries, the oldest first.
+
+    Their lines alone. The character's own older replies stay out: read again on every turn, a way
+    of writing it once had would keep itself going. The oldest lines are dropped once the rest take
+    up the room there is, a long one is cut, and of a turn that brought a text to study only what
+    was said around it counts, as in memory.
+    """
+    kept: list[str] = []
+    room = EARLIER_LINES_CHARS
+    for item in reversed(history[:-RECENT_ENTRIES]):
+        if item.get("role") != "user":
+            continue
+        line = _trim_prompt_text(item.get("episode_input", item.get("content")), EARLIER_LINE_CHARS)
+        if len(line) > room:
+            break
+        if line:
+            kept.append(line)
+            room -= len(line)
+    return kept[::-1]
+
+
 def _trim_prompt_text(value: object, max_chars: int) -> str:
     text = str(value or "").strip().replace("\n", " ")
     return text[: max_chars - 3].rstrip() + "..." if len(text) > max_chars else text
@@ -1260,10 +1351,13 @@ class ResponseGenerator:
         concealed = (not research) and _has_concealed(ctx.turn_decision)
         withhold_retry = (not research) and bool(getattr(ctx, "withhold_user_wording", False))
         if ctx.turn_decision and ctx.turn_decision.components:
-            # Where a part was declined or concealed the message is not given as a whole; the
-            # parts it undertook openly still come with the person's own words for them.
-            include_open_spans = not research and not withhold_retry and (
-                concealed or bool(ctx.turn_decision.declined))
+            # Where work or a role was declined, or a part concealed, the message is not given as a whole;
+            # the parts it undertook openly still come with the person's own words for them. Talk it
+            # declined is described to the writer and holds no work to keep back, so the message stays.
+            whole = not concealed and not withhold_retry and all(
+                c.granted or not research and c.component.kind == "conversation"
+                for c in ctx.turn_decision.components)
+            include_open_spans = not (research or withhold_retry or whole)
             _, _, withheld_for_msg, _ = withhold_concealed_self(ctx)
             concealed_subjects = (
                 {} if research else _concealed_subjects_by_component(ctx.turn_decision, withheld_for_msg)
@@ -1272,12 +1366,12 @@ class ResponseGenerator:
                 ctx.turn_decision, research=research, include_open_spans=include_open_spans,
                 withhold_wording=withhold_retry, concealed_subjects=concealed_subjects, message=user_message)
             current: dict[str, object] = {"components": projected_components}
-            whole = not ctx.turn_decision.declined and not concealed and not withhold_retry
             # Without the message, what the parts do not say is told by the reading's account of it: after a
-            # reversal for any part, and on every draft for one it undertook openly and says nothing of.
+            # reversal for any part, and on every draft for an open one. What is kept back of a task it
+            # declined is the work, never what the person did.
             if (withhold_retry and any(item.get("description") is None for item in projected_components)
-                    or not research and not whole and _undertaken_unsaid(ctx.turn_decision, projected_components)):
-                current["reading_account"] = _reading_account(ctx)
+                    or not research and not whole and _unsaid(ctx.turn_decision, projected_components)):
+                current["reading_account"] = _reading_account(ctx, projected_components)
             if whole:
                 current["user_message"] = user_message
         elif withhold_retry:
@@ -1286,7 +1380,7 @@ class ResponseGenerator:
             current = {"user_message": user_message}
         if ctx.turn_decision and ctx.turn_decision.selected_intention:
             sel = ctx.turn_decision.selected_intention
-            sel_cur = proposal_dict(
+            sel_cur = shown_proposal(
                 sel,
                 legacy=research or not has_policy_feature(
                     ctx.turn_decision.policy_version, PolicyFeature.SELF_ACTION,
@@ -1304,6 +1398,8 @@ class ResponseGenerator:
         current.update(message_language(ctx))
         if not research:
             current.update(reply_length_wish(ctx))
+            if ctx.local_time:
+                current["local_time"] = ctx.local_time
         if ctx.response_strategy:
             current["expression_guidance"] = ctx.response_strategy
         heading = "Current turn (respond to this):\n"
@@ -1314,7 +1410,7 @@ class ResponseGenerator:
             heading = "Current moment (the character writes first; no message was received):\n"
         full_message = heading + json.dumps(current, ensure_ascii=False)
         if conversation_history:
-            recent = conversation_history[-10:]
+            recent = conversation_history[-RECENT_ENTRIES:]
             marks = [{} if research else marks_of(item) for item in recent]
             clean_history = [
                 {"role": item.get("role", ""), "content": item.get("content", ""), **mark}
@@ -1327,6 +1423,11 @@ class ResponseGenerator:
                 past += ('; an entry with "own_message" is one the character wrote of its own accord,'
                          ' and "unanswered" means the person has not written since it')
             full_message = f"{past}:\n{history_text}\n\n{full_message}"
+            # After a reversal the request is kept from the writer, and an earlier line may have said it too.
+            earlier = [] if research or withhold_retry else earlier_lines(conversation_history)
+            if earlier:
+                full_message = (f"{EARLIER_LINES_HEADING}:\n{json.dumps(earlier, ensure_ascii=False)}\n\n"
+                                f"{full_message}")
 
         raw_response = generate(self._backend, "generation", system_prompt, full_message) or ""
         deliberate_silence = bool(ctx.turn_decision and ctx.turn_decision.chosen_silence)

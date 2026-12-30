@@ -449,6 +449,12 @@ def _named_subject(name: str) -> str:
     return subject[0] if subject is not None else name
 
 
+def cited_records(intention: SelfProposal | None) -> tuple[str, ...]:
+    """The records of its self an intention is about, as ``self:domain:key``, by the references it cites."""
+    cited = (_subject_key(ref) for ref in (intention.evidence_refs if intention is not None else ()))
+    return tuple(dict.fromkeys(subject[0] for subject in cited if subject is not None))
+
+
 def _topic_names_key(topic: str, key: str) -> bool:
     """A topic the reading quoted and a record's key name the same subject: one backs the other."""
     named = str(key).replace("_", " ").strip()
@@ -899,6 +905,7 @@ def action_state_motives(
     given (``MOTIVE_DECIMALS``) is no motive.
     """
     taken_up = taken_up or {}
+    reading_topics = tuple(reading_topics)
     motives: dict[str, ActionMotive] = {}
     curiosity_drive = _weight((current_self.get("drives") or {}).get("curiosity", {}).get("value", 0)
                               if isinstance(current_self, dict) else 0)
@@ -940,7 +947,9 @@ def action_state_motives(
                 urgency=0.0, evidence_refs=ev,
             ))
 
-    # 2. Active pursuits in live state, unresolved items, and open follow-ups with this person.
+    # 2. Active pursuits this message is about, unresolved items, and open follow-ups with this person.
+    # A pursuit taken up earlier stands for the rest of the conversation. It is a reason to act now
+    # only where a part of this message is about it (:func:`subject_parts`).
     # Outside research, legacy context["questions"] is never read.
     for goal in (context.get("goals") or ()) if isinstance(context, dict) else ():
         if not isinstance(goal, dict) or goal.get("status") != "active":
@@ -951,11 +960,13 @@ def action_state_motives(
             continue
         source_ref = str(goal.get("source_ref") or "").strip()
         ref = source_ref or f"goal:{gid}"
+        ev = tuple(dict.fromkeys(r for r in (ref, f"goal:{gid}", source_ref) if r))
+        if not subject_parts(ev, components, reading_topics):
+            continue
         raw_val = unit(_weight(goal.get("priority", 1.0)) * (0.4 + 0.6 * curiosity_pull))
         if raw_val <= 0.0:
             continue
         sat = ACTION_SATED ** max(0.0, float(taken_up.get(ref, 0.0)))
-        ev = tuple(dict.fromkeys(r for r in (ref, f"goal:{gid}", source_ref) if r))
         _add(ActionMotive(
             ref=ref, kind="open_question", summary=desc,
             reason=str(goal.get("reason") or desc).strip(),
@@ -1114,6 +1125,7 @@ def action_proposal_input(
                 "questions": [str(q)[:200] for q in (rec.get("questions") or ())[:4] if str(q).strip()],
             }
     open_qs: list[dict[str, Any]] = []
+    reasons = {motive.ref for motive in motives}
     for goal in (context.get("goals") or ()) if isinstance(context, dict) else ():
         if not isinstance(goal, dict) or goal.get("status") != "active":
             continue
@@ -1121,9 +1133,11 @@ def action_proposal_input(
         desc = str(goal.get("description") or "").strip()
         if not gid or not desc or gid.startswith("plan:"):
             continue
-        source_ref = str(goal.get("source_ref") or "").strip()
+        ref = str(goal.get("source_ref") or "").strip() or f"goal:{gid}"
+        if ref not in reasons:   # a pursuit this message is not about, so nothing to propose a step for
+            continue
         open_qs.append({
-            "ref": source_ref or f"goal:{gid}",
+            "ref": ref,
             "question": desc[:240],
             "priority": round(float(goal.get("priority") or 1.0), 3),
         })

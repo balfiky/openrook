@@ -52,6 +52,12 @@ _SENTENCE_END_UNSPACED = "\u3002\uff01\uff1f\uff61\uff0e"
 # announces stay one clause.
 _CLAUSE_END = ",;\u060c\u061b\uff0c\uff1b\u3001"
 UNSPACED_WORD = 0.5          # how much of a word one character of an unspaced script is
+# Words in a row (see ``weight``) that a short account of a message shares with a part of it before it
+# says that part again: in a part of ordinary length, and in a long text, which has most of the short
+# runs of its language in it anyway. A text is long from about where the reader stops copying it whole.
+SAID_AGAIN = 2
+SAID_AGAIN_LONG = 4
+LONG_TEXT = 40
 # The marks that introduce what follows them, by code point. One stands after a written unit only
 # when white space, the end of the text or a script written without spaces comes next; elsewhere
 # it is part of what it joins.
@@ -371,6 +377,56 @@ def copied_from(words: str, text: str) -> bool:
     message that is a question mark is copied by the same question mark.
     """
     return quoted_in(words, text) or bool(words.strip()) and fold(words) == fold(text)
+
+
+def says_again(account: str, part: str, told: Iterable[str] = ()) -> bool:
+    """Whether a short account of a message says something of one part of it in that part's own words.
+
+    A few words in a row are enough (:data:`SAID_AGAIN`), and so is half of the words of the shorter
+    of the two in any order: a request of two words has no longer run to share. A long text is held
+    to its longer runs alone. What the texts in ``told`` say as well counts for nothing. Only the
+    same words are found, never the same thing put in other words or in another language.
+    """
+    said, words = copy_words(account), copy_words(part)
+    known = [copy_words(text) for text in told]
+    long = weight(words) > LONG_TEXT
+    least = SAID_AGAIN_LONG if long else SAID_AGAIN
+
+    def is_told(run: tuple[str, ...]) -> bool:
+        return any(_run_in(run, text) for text in known)
+
+    for start in range(len(said)):
+        run = next((said[start:end] for end in range(start + 1, len(said) + 1) if weight(said[start:end]) >= least), ())
+        if _run_in(run, words) and not is_told(run):
+            return True
+    if long:
+        return False
+    own, others = ({word for word in side if not is_told((word,))} for side in (said, words))
+    shared = weight(word for word in own if _run_in((word,), words))
+    return 0 < min(weight(own), weight(others)) <= 2 * shared
+
+
+def _in_a_word(text: str, index: int) -> bool:
+    """Whether the characters on both sides of a place belong to one word of a script written with spaces."""
+    return 0 < index < len(text) and all(
+        unicodedata.category(char)[0] in "LMN" and not is_unspaced(char) for char in text[index - 1:index + 1])
+
+
+def stands_in(span: str, text: str) -> bool:
+    """Whether a text holds this stretch of writing, however short it is.
+
+    A copy of whole words (:func:`copied_from`), or the same characters in a row
+    where the stretch begins or ends at a mark written between two words with no
+    space, as a dash can be. It never begins or ends inside a run of letters.
+    Punctuation alone is no such stretch: a full stop stands in almost any text.
+    """
+    if all(unicodedata.category(char)[0] in "PZ" for char in fold(span)):
+        return False
+    if copied_from(span, text):
+        return True
+    span, text = fold(span), fold(text)
+    places = (index for index in range(len(text) - len(span) + 1) if text.startswith(span, index))
+    return any(not _in_a_word(text, start) and not _in_a_word(text, start + len(span)) for start in places)
 
 
 def backs_claim(span: str, text: str) -> bool:

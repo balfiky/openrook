@@ -298,12 +298,16 @@ async def test_pasted_offer_stays_out_of_raw_turn_memory_and_receipt_reads_taken
 
     cfg = config(tmp_path, tools_enabled=False)
     message, report = offer_for(BODY)
+    # What the pasted text says is no fact about the person who pasted it; what they say beside it is.
+    report["lasting"] = [{"kind": "person_fact", "span": EVIDENCE}, {"kind": "person_fact", "span": ASK}]
     model = LearningModel(message, report)
     with configuration_scope(authored()):
         manager = SessionManager(cfg, backend_factory=lambda: model)
         try:
             await manager.handle_message("console", "alice", "chat", message)
             session = manager.active_sessions["console:alice:chat"]
+            assert len(session.last_debug.appraisal_frame.lasting) == 2
+            assert [item.content for item in session.pipeline.semantic_memory.person_facts("alice")] == [ASK]
             memories = session.pipeline.semantic_memory.recent(limit=50)
             assert memories and all(EVIDENCE not in item.content and len(item.content) < 2000 for item in memories)
             episode, = [item for item in memories if item.kind == "episode"]
