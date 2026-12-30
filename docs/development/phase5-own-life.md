@@ -1,9 +1,10 @@
 # Phase 5: its own life
 
 Phase 5 of [the goal fix plan](goal-fix-plan.md) introduced this with `willingness-1.6`. The text and
-the tables describe the current policy, `willingness-1.14`. Since [Round M](round-m-mood.md) the character has no
-reserve of energy, and `rest` is not something it can choose. Research mode and the replay of
-earlier decisions keep both.
+the tables describe the current policy, `willingness-1.15`. Since [Round M](round-m-mood.md) the character has no
+reserve of energy, and `rest` is not something it can choose. Since [Round N](round-n-pacing.md) chance moves an
+option only as far as that option offers something, and talk for its own sake waits on the time since they last
+spoke. Research mode and the replay of earlier decisions keep what they had.
 
 The audit found (points 5 and 6) that in the normal app the character could not think between
 chats, could not write first in the web chat, and could not use tools for itself. When it did speak
@@ -31,8 +32,9 @@ steps came with [Round F2](round-f2-plans.md), looking back with [Round G3](roun
 components, and the options as its own intentions (`core/own_life.py::decide_wake`). The decision
 prices each option with the same terms as any intention of its own (what it is worth to the
 character, its cost, the effort by its mood, the uncertainty) and adds the same random
-element. It picks the best one, or none. The decision is frozen, stored and can be run again, like
-a turn's.
+element, scaled by what speaks for the option (at most 1, `core/willingness.py::offered`), so that no whim
+carries what offers next to nothing. It picks the best one, or none. The decision is frozen, stored and
+can be run again, like a turn's.
 
 Nobody is being spoken to in such a moment. So in a wake no conversational act (engagement, warmth
 and so on) is realised or rewarded, and no price is paid for "taking the floor". That is the only
@@ -59,6 +61,11 @@ from day one without having chatted first (whether it ever writes is still decid
 
 - Their company is worth more the more sociable the character is and the more it trusts them. It is
   missed gradually: after an absence of `t` hours the share felt is `1 - exp(-t / 24)`.
+- Something to share with them for its own sake is worth little when they spoke a moment ago. Of its worth
+  there is `1 - exp(-(t / 4)^3)`, with `t` in hours since either of them last wrote
+  (`core/own_life.py::time_apart`): next to nothing in the first hour, a third after three hours, nearly all of
+  it after six. A person who has never written has no last exchange, and there all of it counts from the start.
+  What is open between them (a matter it put off, word of a plan, a grievance to have out) does not wait for this.
 - What it holds against them (`core.willingness.resentment`: injury by its pride, grievance by its
   impatience, a developed aversion) is a **cost** of writing to them for any friendly reason.
 - The same resentment is a reason of its own: to have it out with them (worth more the more
@@ -79,129 +86,133 @@ off with the same formula a turn uses (`core/own_life.py::settle`).
 model and nothing written. 2,000 seeded draws per row. The characters are the packaged default at
 birth, the same character with a few settings changed (see the tool), and the preset whose mood rests
 lowest. "Rested" means that its mood is at rest. A low mood is 0.25 below that. Days in a row
-(`--day`) are in [Round M](round-m-mood.md#days-of-its-own).
+(`--day`), and when it writes after a chat (`--after-chat`), are in
+[Round N](round-n-pacing.md#5-what-the-simulations-show).
 
 **packaged default**
 
 | State | Without the random element | Nothing | Reflect | Pursue | Contact |
 |---|---|---|---|---|---|
-| rested, nobody it knows | pursue | 4% | 6% | 90% | 0% |
-| the same, each subject taken up once today | nothing | 77% | 1% | 22% | 0% |
+| rested, nobody it knows | pursue | 0% | 0% | 100% | 0% |
+| the same, each subject taken up once today | nothing | 100% | 0% | 0% | 0% |
 | the same, each subject taken up twice today | nothing | 100% | 0% | 0% | 0% |
-| a friend silent for two days, subjects taken up twice | nothing | 87% | 0% | 0% | 13% |
-| rested, a friend wrote an hour ago | pursue | 1% | 3% | 75% | 21% |
-| rested, a friend silent for two days | pursue | 1% | 4% | 74% | 21% |
-| the same, with no tools | contact | 26% | 19% | 0% | 55% |
+| a friend silent for two days, subjects taken up twice | nothing | 100% | 0% | 0% | 0% |
+| rested, a friend wrote an hour ago | pursue | 0% | 0% | 100% | 0% |
+| rested, a friend silent for two days | pursue | 0% | 0% | 89% | 11% |
+| the same, with no tools | contact | 15% | 0% | 0% | 85% |
 | three experiences not yet digested | reflect | 0% | 100% | 0% | 0% |
-| it left something open with the friend | contact | 0% | 0% | 7% | 93% |
-| the friend mistreated it (injury 0.7, grievance 0.5) | contact | 0% | 1% | 5% | 94% |
-| low mood, nobody it knows | pursue | 11% | 10% | 79% | 0% |
-| low mood, each subject taken up once today | nothing | 97% | 0% | 3% | 0% |
-| low mood, a friend silent for two days, one experience waiting | reflect | 0% | 80% | 15% | 5% |
+| it left something open with the friend | contact | 0% | 0% | 0% | 100% |
+| the friend mistreated it (injury 0.7, grievance 0.5) | contact | 0% | 0% | 0% | 100% |
+| low mood, nobody it knows | pursue | 18% | 0% | 82% | 0% |
+| low mood, each subject taken up once today | nothing | 100% | 0% | 0% | 0% |
+| low mood, a friend silent for two days, one experience waiting | reflect | 0% | 99% | 1% | 0% |
 
 **assertive and curious**
 
 | State | Without the random element | Nothing | Reflect | Pursue | Contact |
 |---|---|---|---|---|---|
-| rested, nobody it knows | pursue | 3% | 10% | 87% | 0% |
-| the same, each subject taken up once today | nothing | 73% | 5% | 22% | 0% |
+| rested, nobody it knows | pursue | 0% | 1% | 99% | 0% |
+| the same, each subject taken up once today | nothing | 100% | 0% | 0% | 0% |
 | the same, each subject taken up twice today | nothing | 100% | 0% | 0% | 0% |
-| a friend silent for two days, subjects taken up twice | nothing | 87% | 0% | 0% | 13% |
-| rested, a friend wrote an hour ago | pursue | 1% | 7% | 72% | 20% |
-| rested, a friend silent for two days | pursue | 1% | 8% | 72% | 20% |
-| the same, with no tools | contact | 22% | 26% | 0% | 52% |
+| a friend silent for two days, subjects taken up twice | nothing | 100% | 0% | 0% | 0% |
+| rested, a friend wrote an hour ago | pursue | 0% | 0% | 100% | 0% |
+| rested, a friend silent for two days | pursue | 0% | 0% | 89% | 11% |
+| the same, with no tools | contact | 10% | 10% | 0% | 80% |
 | three experiences not yet digested | reflect | 0% | 100% | 0% | 0% |
-| it left something open with the friend | contact | 0% | 0% | 7% | 93% |
+| it left something open with the friend | contact | 0% | 0% | 0% | 100% |
 | the friend mistreated it (injury 0.7, grievance 0.5) | contact | 0% | 0% | 0% | 100% |
-| low mood, nobody it knows | pursue | 10% | 15% | 75% | 0% |
-| low mood, each subject taken up once today | nothing | 97% | 0% | 3% | 0% |
-| low mood, a friend silent for two days, one experience waiting | reflect | 0% | 90% | 8% | 2% |
+| low mood, nobody it knows | pursue | 17% | 2% | 81% | 0% |
+| low mood, each subject taken up once today | nothing | 100% | 0% | 0% | 0% |
+| low mood, a friend silent for two days, one experience waiting | reflect | 0% | 100% | 0% | 0% |
 
 **reserved, little attachment**
 
 | State | Without the random element | Nothing | Reflect | Pursue | Contact |
 |---|---|---|---|---|---|
-| rested, nobody it knows | pursue | 5% | 2% | 94% | 0% |
-| the same, each subject taken up once today | nothing | 80% | 0% | 20% | 0% |
+| rested, nobody it knows | pursue | 0% | 0% | 100% | 0% |
+| the same, each subject taken up once today | nothing | 100% | 0% | 0% | 0% |
 | the same, each subject taken up twice today | nothing | 100% | 0% | 0% | 0% |
-| a friend silent for two days, subjects taken up twice | nothing | 89% | 0% | 0% | 11% |
-| rested, a friend wrote an hour ago | pursue | 2% | 1% | 80% | 16% |
-| rested, a friend silent for two days | pursue | 2% | 1% | 81% | 16% |
-| the same, with no tools | contact | 41% | 9% | 0% | 50% |
-| three experiences not yet digested | reflect | 0% | 97% | 3% | 0% |
-| it left something open with the friend | contact | 0% | 0% | 7% | 93% |
-| the friend mistreated it (injury 0.7, grievance 0.5) | pursue | 0% | 22% | 72% | 6% |
-| low mood, nobody it knows | pursue | 16% | 2% | 81% | 0% |
-| low mood, each subject taken up once today | nothing | 99% | 0% | 1% | 0% |
-| low mood, a friend silent for two days, one experience waiting | reflect | 1% | 58% | 34% | 8% |
+| a friend silent for two days, subjects taken up twice | nothing | 100% | 0% | 0% | 0% |
+| rested, a friend wrote an hour ago | pursue | 0% | 0% | 100% | 0% |
+| rested, a friend silent for two days | pursue | 0% | 0% | 96% | 4% |
+| the same, with no tools | contact | 46% | 0% | 0% | 54% |
+| three experiences not yet digested | reflect | 0% | 100% | 0% | 0% |
+| it left something open with the friend | contact | 0% | 0% | 0% | 100% |
+| the friend mistreated it (injury 0.7, grievance 0.5) | pursue | 0% | 18% | 82% | 0% |
+| low mood, nobody it knows | pursue | 22% | 0% | 78% | 0% |
+| low mood, each subject taken up once today | nothing | 100% | 0% | 0% | 0% |
+| low mood, a friend silent for two days, one experience waiting | reflect | 0% | 82% | 18% | 0% |
 
 **proud, slow to forgive**
 
 | State | Without the random element | Nothing | Reflect | Pursue | Contact |
 |---|---|---|---|---|---|
-| rested, nobody it knows | pursue | 26% | 8% | 65% | 0% |
+| rested, nobody it knows | pursue | 45% | 0% | 55% | 0% |
 | the same, each subject taken up once today | nothing | 100% | 0% | 0% | 0% |
 | the same, each subject taken up twice today | nothing | 100% | 0% | 0% | 0% |
 | a friend silent for two days, subjects taken up twice | nothing | 100% | 0% | 0% | 0% |
-| rested, a friend wrote an hour ago | pursue | 15% | 6% | 55% | 24% |
-| rested, a friend silent for two days | pursue | 17% | 6% | 52% | 24% |
-| the same, with no tools | nothing | 49% | 13% | 0% | 38% |
+| rested, a friend wrote an hour ago | pursue | 45% | 0% | 55% | 0% |
+| rested, a friend silent for two days | pursue | 40% | 0% | 52% | 8% |
+| the same, with no tools | nothing | 83% | 0% | 0% | 17% |
 | three experiences not yet digested | reflect | 0% | 100% | 0% | 0% |
-| it left something open with the friend | contact | 0% | 0% | 4% | 96% |
-| the friend mistreated it (injury 0.7, grievance 0.5) | pursue | 0% | 0% | 78% | 22% |
-| low mood, nobody it knows | nothing | 66% | 7% | 27% | 0% |
+| it left something open with the friend | contact | 0% | 0% | 0% | 100% |
+| the friend mistreated it (injury 0.7, grievance 0.5) | pursue | 0% | 0% | 79% | 21% |
+| low mood, nobody it knows | nothing | 88% | 0% | 12% | 0% |
 | low mood, each subject taken up once today | nothing | 100% | 0% | 0% | 0% |
-| low mood, a friend silent for two days, one experience waiting | reflect | 3% | 87% | 7% | 4% |
+| low mood, a friend silent for two days, one experience waiting | reflect | 0% | 100% | 0% | 0% |
 
 **meek, avoids confrontation**
 
 | State | Without the random element | Nothing | Reflect | Pursue | Contact |
 |---|---|---|---|---|---|
-| rested, nobody it knows | pursue | 22% | 8% | 70% | 0% |
+| rested, nobody it knows | pursue | 38% | 0% | 62% | 0% |
 | the same, each subject taken up once today | nothing | 100% | 0% | 0% | 0% |
 | the same, each subject taken up twice today | nothing | 100% | 0% | 0% | 0% |
 | a friend silent for two days, subjects taken up twice | nothing | 100% | 0% | 0% | 0% |
-| rested, a friend wrote an hour ago | pursue | 12% | 6% | 58% | 24% |
-| rested, a friend silent for two days | pursue | 14% | 6% | 56% | 23% |
-| the same, with no tools | nothing | 46% | 14% | 0% | 41% |
+| rested, a friend wrote an hour ago | pursue | 39% | 0% | 61% | 0% |
+| rested, a friend silent for two days | pursue | 32% | 0% | 57% | 11% |
+| the same, with no tools | nothing | 73% | 0% | 0% | 27% |
 | three experiences not yet digested | reflect | 0% | 100% | 0% | 0% |
-| it left something open with the friend | contact | 0% | 0% | 4% | 96% |
-| the friend mistreated it (injury 0.7, grievance 0.5) | pursue | 8% | 11% | 81% | 0% |
-| low mood, nobody it knows | nothing | 57% | 8% | 35% | 0% |
+| it left something open with the friend | contact | 0% | 0% | 0% | 100% |
+| the friend mistreated it (injury 0.7, grievance 0.5) | pursue | 13% | 2% | 85% | 0% |
+| low mood, nobody it knows | nothing | 80% | 0% | 20% | 0% |
 | low mood, each subject taken up once today | nothing | 100% | 0% | 0% | 0% |
-| low mood, a friend silent for two days, one experience waiting | reflect | 1% | 86% | 8% | 4% |
+| low mood, a friend silent for two days, one experience waiting | reflect | 0% | 100% | 0% | 0% |
 
 **melancholic**
 
 | State | Without the random element | Nothing | Reflect | Pursue | Contact |
 |---|---|---|---|---|---|
-| rested, nobody it knows | pursue | 8% | 4% | 88% | 0% |
+| rested, nobody it knows | pursue | 8% | 0% | 92% | 0% |
 | the same, each subject taken up once today | nothing | 100% | 0% | 0% | 0% |
 | the same, each subject taken up twice today | nothing | 100% | 0% | 0% | 0% |
 | a friend silent for two days, subjects taken up twice | nothing | 100% | 0% | 0% | 0% |
-| rested, a friend wrote an hour ago | pursue | 3% | 3% | 71% | 24% |
-| rested, a friend silent for two days | pursue | 3% | 2% | 70% | 25% |
-| the same, with no tools | contact | 32% | 13% | 0% | 55% |
+| rested, a friend wrote an hour ago | pursue | 8% | 0% | 92% | 0% |
+| rested, a friend silent for two days | pursue | 2% | 0% | 81% | 17% |
+| the same, with no tools | contact | 31% | 0% | 0% | 69% |
 | three experiences not yet digested | reflect | 0% | 100% | 0% | 0% |
-| it left something open with the friend | contact | 0% | 0% | 13% | 87% |
-| the friend mistreated it (injury 0.7, grievance 0.5) | pursue | 0% | 1% | 68% | 30% |
-| low mood, nobody it knows | nothing | 39% | 5% | 56% | 0% |
+| it left something open with the friend | contact | 0% | 0% | 1% | 99% |
+| the friend mistreated it (injury 0.7, grievance 0.5) | pursue | 0% | 0% | 71% | 29% |
+| low mood, nobody it knows | nothing | 55% | 0% | 45% | 0% |
 | low mood, each subject taken up once today | nothing | 100% | 0% | 0% | 0% |
-| low mood, a friend silent for two days, one experience waiting | reflect | 1% | 80% | 12% | 7% |
+| low mood, a friend silent for two days, one experience waiting | reflect | 0% | 100% | 0% | 0% |
 
 What the table shows:
 
-- A rested character with tools mostly pursues its interests, and occasionally reflects on its open
-  questions. Once it has taken each up twice in a day it does nothing, or writes to a friend it has
-  not heard from.
-- With no tools it cannot pursue, so it writes, reflects on its open questions, or does nothing.
-- In a low mood everything is heavier. With nobody around it does nothing in 10% to 66% of its
-  moments, against 3% to 26% at rest.
+- A rested character with tools mostly pursues its interests. Once it has taken each up in a day it does
+  nothing until that has worn off.
+- An hour after a friend wrote, it writes to nobody for the sake of talk. After two days of silence it does so
+  in 4% to 17% of its moments, beside its pursuits.
+- With no tools it cannot pursue, so it writes to a friend it has not heard from, or does nothing. The curious one
+  also reflects on its open questions. For the others such a question offers too little, and chance no longer
+  makes up for that ([Round N](round-n-pacing.md#what-else-has-changed)).
+- In a low mood everything is heavier. With nobody around it does nothing in 17% to 88% of its
+  moments, against 0% to 45% at rest.
 - Waiting experience is reflected on first, in a low mood too.
-- A matter it left open with a person is what it most often takes up.
+- A matter it left open with a person is what it takes up, whenever they last spoke.
 - The same mistreatment leads to different acts. The default and the assertive character write to
-  have it out. The others mostly act on it with their tools, and the reserved and the meek one
-  sometimes reflect on it.
+  have it out. The others mostly act on it with their tools. The proud and the melancholic one also write
+  about it, and the reserved one also reflects on it.
 
 ## 2. Carrying it out
 
@@ -279,8 +290,9 @@ an already-counted record stays rejected; the reflection's own text can never gr
 
 **A message of its own** is a second decision, made in that person's own conversation
 (`own_message`). It is made with that person's relationship, so the stance, the openness and
-whether the message is sent at all follow from how things stand with them. It can decide against
-sending. Then the message is written by the same writer, gets its private thought, is reviewed by
+whether the message is sent at all follow from how things stand with them. In a message for its own sake, their
+company counts by the same time since they last spoke; one about what is open between them does not wait for that. It
+can decide against sending. Then the message is written by the same writer, gets its private thought, is reviewed by
 the same reviewer and passes the same delivery gate as a reply. The writer is told that nobody wrote
 first; it is given no opening and no wording. A message that a fixed limit rules out is not sent.
 
@@ -309,8 +321,8 @@ the decision is made and completed when the activity is over. It holds:
 - the private thought (not asked for when it chose `nothing` without chance changing the outcome; written when chance changed the outcome to `nothing`);
 - `action`, the `options` it priced, each with what it was worth over doing nothing before chance and after
   it ([study log](study-log.md#what-a-wake-could-have-come-to)), the `agenda` and the `people` with how things
-  stood: injury and grievance, the slow part of each, the pace they fade at, trust, closeness and unanswered
-  messages;
+  stood: injury and grievance, the slow part of each, the pace they fade at, trust, closeness, unanswered
+  messages, and how far the time since they last spoke had made room for casual talk (`time_apart`);
 - `mood`: valence before and after, with where it rests, its swing and its half-life;
 - `receipts` of every tool call, `reflection`, `pursuit` (including what it `read`), `self_development`, `plan` or `message` as applies;
 - the model calls it made and how many are left this hour.

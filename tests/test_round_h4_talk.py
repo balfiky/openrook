@@ -368,19 +368,20 @@ def test_interest_fades_in_its_conversation_and_starts_again_in_the_next(tmp_pat
         assert first.selected_intention.kind == TAKE_INTEREST and fresh.character_value == 1.0
         _, again = offered(pipe, "how are you")
         assert again.character_value == pytest.approx(ASKED_BEFORE)        # taken once in this conversation
+        assert (fresh.interest_left, again.interest_left) == (1.0, ASKED_BEFORE)
         mid_conversation = json.loads(json.dumps(pipe.export_session_state()))
         pipe.end_session("alice")
         _, next_time = offered(pipe, "back again")
         # Only what it has come to know of them (one earlier conversation) makes it worth less.
         assert next_time.familiarity == pytest.approx(familiarity(1), abs=1e-4)
-        assert next_time.character_value == pytest.approx(1 - familiarity(1), abs=1e-4)
+        assert next_time.character_value == pytest.approx(1 - familiarity(1), abs=1e-4) and next_time.interest_left == 1.0
     finally:
         pipe.close()
     resumed = CognitivePipeline(ReadingBackend(plain, drafts=["Fine."] * 4), runtime_config=cfg)
     try:
         resumed.restore_session_state(mid_conversation)      # the same conversation, after a restart
         _, kept = offered(resumed, "still here")
-        assert kept.character_value < 1 - kept.familiarity
+        assert kept.character_value < 1 - kept.familiarity and kept.interest_left < 1
     finally:
         resumed.close()
 
@@ -537,10 +538,10 @@ def test_the_simulation_meets_the_rounds_acceptance(simulated):
     names = sorted({r["character"] for r in rows})
     assert len(names) == 5
     for name in names:
-        for scene in ("tells about their day", "asks her a question"):
+        for scene in ("tells about their day", "asks it a question"):
             for known in ("unknown", "known for weeks"):
                 assert row[name, known, scene]["off topic"] <= 0.10
-        asked = "asks about her subject"
+        asked = "asks about its subject"
         assert row[name, "unknown", asked]["on topic"] > then[name, asked]["on topic"]
         greeting = row[name, "unknown", "first greeting"]
         assert greeting["interest"] == max(greeting[c] for c in talk_sim.CHOICES)

@@ -998,7 +998,9 @@
   "dynamics",
   "held_turns",
   "last_exchange_at",
+  "last_own_message_at",
   "matters",
+  "spoken",
   "trust",
   "unanswered"
  ],
@@ -1029,5 +1031,13 @@
   "risk_flags",
   "root",
   "skills"
+ ],
+ "core/willingness.py::_named_costs": [
+  "authored_values"
+ ],
+ "core/willingness.py::as_written": [
+  "declined_for",
+  "interest_left",
+  "time_apart"
  ]
 }

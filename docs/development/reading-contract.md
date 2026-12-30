@@ -115,7 +115,10 @@ none of it is on the path from the message to the decision and its execution.
      about what is disliked, which is what costs the character. A dislike that a part only mentions,
      asks about or opposes is listed with 0 and not left out: a stated effect is the whole price of
      a record, while one that a part cites in `evidence_refs` without an effect is charged at its
-     full strength (`core/self_intent.py::ground_conversation_allocation`).
+     full strength (`core/self_intent.py::ground_conversation_allocation`). Since `willingness-1.15`
+     that holds for work only. In conversation a dislike that is only named costs nothing, and a stated
+     effect costs as far as the reading is sure of the part
+     ([Round N](round-n-pacing.md#1-a-dislike-costs-once)).
    - **Hostility and repair.** A claim of hostility toward the character (target probability
      times hostile intent above 0.05) or of a repair attempt (above 0.05) is kept when at least
      one evidence observation is a substantive verbatim part of the message. Otherwise the

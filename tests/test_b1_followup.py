@@ -209,7 +209,7 @@ class TestProactiveWritesNoScriptedSelfLabel:
         )
         try:
             pipe.process("Hello there.", user_id="alice")
-            pipe._last_turn_time = runtime_clock.time() - 7200
+            pipe._last_turn_time = runtime_clock.time() - 6 * 3600   # long enough ago to have something to say again
             pipe._last_external_input_at = pipe._last_turn_time
             pipe._last_state_update_at = pipe._last_turn_time
 

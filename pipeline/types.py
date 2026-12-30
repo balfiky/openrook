@@ -10,7 +10,7 @@ from core.character_vector import CharacterVector
 from core.life_influence import LifeInfluence
 from core.mood_profile import MoodPassage
 from core.tool_memory import ToolMemoryEffects
-from core.willingness import POOL_FIELDS, POOL_STATE_VERSION, RelationshipDynamics, TurnDecision
+from core.willingness import POOL_FIELDS, POOL_STATE_VERSION, RelationshipDynamics, TurnDecision, as_written
 from core.types import (
     ActionVariables,
     AffectState,
@@ -40,8 +40,9 @@ from core.types import (
 # ---------------------------------------------------------------------------
 
 def _in_its_version(fields: list[tuple[str, Any]]) -> dict[str, Any]:
-    """``dict_factory``: a relationship state is written without the fields its version does not have."""
-    record = dict(fields)
+    """``dict_factory``: a relationship state is written without the fields its version does not have,
+    and a decision without later fields that say nothing."""
+    record = as_written(fields)
     if record.keys() >= set(POOL_FIELDS) and record["schema_version"] < POOL_STATE_VERSION:
         for name in POOL_FIELDS:
             del record[name]
@@ -309,6 +310,9 @@ class _TurnState:
     turn_started_at: float = 0.0
     # Its own messages to this person still unanswered when the person wrote this turn (Round H4).
     own_unanswered: int = 0
+    # A message it chose to write at a wake: how far there is room again for talk for its own sake with
+    # this person (``core.own_life.time_apart``, willingness-1.15). 1 wherever that does not enter.
+    time_apart: float = 1.0
     person: PersonProfile | None = None
     detected: DetectedEmotion | None = None
     life_history_context: dict[str, Any] = field(default_factory=dict)

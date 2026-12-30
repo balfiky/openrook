@@ -36,7 +36,11 @@ history below is its structure; what it decides on changed in sub-phase 1b
   description (`work_withheld: true`), so that there is less to go against. An impossible task
   keeps its description, except on a retry after a reversal: nobody chose to decline it, and the
   reply has to say truthfully what cannot be done. A declined operation is named without its
-  operands. A decline withholds its work, not unrelated memory, Life History or dialogue.
+  operands. Every part it openly chose to decline comes with what counted against it (`declined_for`),
+  and with an empty list where only chance did, so that no reason has to be made up; the list is left out
+  where a concealed part withholds every name in it
+  ([Round N](round-n-pacing.md#what-a-part-was-declined-for)). A decline withholds its work, not
+  unrelated memory, Life History or dialogue.
 - **Findings.** The model reviewer reports departures from the decision and the three fixed
   limits, each with a verbatim span of the draft, and one omission: a declined component the
   draft no longer shows as declined. Outside research mode each says in `component` which part of

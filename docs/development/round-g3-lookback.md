@@ -56,7 +56,7 @@ records, wake satiation and Study entries.
 ## Simulation
 
 Run `python3 -m openrook_tools.learning_sim --look-back`. The table is from
-`willingness-1.14`. Each run uses a shipped preset and the real wake and stores. One opinion's confidence rises from 0.36
+`willingness-1.15`. Each run uses a shipped preset and the real wake and stores. One opinion's confidence rises from 0.36
 to 0.584, with ties to three episodes each for two people. The close person
 starts with injury 0.15, grievance 0.14 and trust 0.90. The person with a held
 grievance starts at 0.55, 0.65 and 0.32. Shared bonding starts at 0.68. The
@@ -74,18 +74,18 @@ the three episodes before multiplying by standing and confidence.
 | Steady companion | Grievance | more hostile | 1/96 | 0.355 → 0.475 | 0.638 → 0.684 | 0.320 → 0.310 | 0.341 / 0.337 / 0.333 | 0.006 / 0.418 / 0.310 |
 | Steady companion | Close | less hostile | 1/96 | 0.109 → 0.093 | 0.138 → 0.129 | 0.900 → 0.901 | 0.465 / 0.466 / 0.467 | 0.000 / 0.073 / 0.901 |
 | Steady companion | Grievance | less hostile | 1/96 | 0.355 → 0.316 | 0.638 → 0.605 | 0.320 → 0.322 | 0.341 / 0.343 / 0.346 | 0.004 / 0.367 / 0.322 |
-| Sharp operator | Close | more hostile | 1/96 | 0.092 → 0.384 | 0.137 → 0.283 | 0.900 → 0.856 | 0.466 / 0.448 / 0.424 | 0.009 / 0.183 / 0.856 |
+| Sharp operator | Close | more hostile | 1/96 | 0.102 → 0.390 | 0.138 → 0.284 | 0.900 → 0.857 | 0.466 / 0.446 / 0.422 | 0.009 / 0.183 / 0.857 |
 | Sharp operator | Grievance | more hostile | 1/96 | 0.450 → 0.574 | 0.646 → 0.705 | 0.320 → 0.308 | 0.339 / 0.333 / 0.328 | 0.021 / 0.469 / 0.308 |
-| Sharp operator | Close | less hostile | 1/96 | 0.085 → 0.080 | 0.136 → 0.132 | 0.900 → 0.901 | 0.466 / 0.466 / 0.467 | 0.003 / 0.086 / 0.901 |
+| Sharp operator | Close | less hostile | 1/96 | 0.102 → 0.095 | 0.138 → 0.134 | 0.900 → 0.901 | 0.466 / 0.466 / 0.466 | 0.003 / 0.086 / 0.901 |
 | Sharp operator | Grievance | less hostile | 1/96 | 0.450 → 0.428 | 0.646 → 0.631 | 0.320 → 0.321 | 0.339 / 0.340 / 0.341 | 0.016 / 0.419 / 0.321 |
 | Research partner | Close | more hostile | 1/96 | 0.105 → 0.317 | 0.138 → 0.233 | 0.900 → 0.868 | 0.465 / 0.454 / 0.436 | 0.000 / 0.128 / 0.868 |
 | Research partner | Grievance | more hostile | 1/96 | 0.337 → 0.440 | 0.635 → 0.672 | 0.320 → 0.311 | 0.341 / 0.338 / 0.335 | 0.002 / 0.390 / 0.311 |
 | Research partner | Close | less hostile | 1/96 | 0.105 → 0.084 | 0.138 → 0.125 | 0.900 → 0.901 | 0.465 / 0.467 / 0.468 | 0.000 / 0.068 / 0.901 |
 | Research partner | Grievance | less hostile | 1/96 | 0.337 → 0.287 | 0.635 → 0.590 | 0.320 → 0.322 | 0.341 / 0.345 / 0.349 | 0.001 / 0.341 / 0.322 |
-| Warm mentor | Close | more hostile | 1/96 | 0.075 → 0.272 | 0.133 → 0.204 | 0.900 → 0.871 | 0.467 / 0.461 / 0.447 | 0.000 / 0.095 / 0.871 |
-| Warm mentor | Grievance | more hostile | 1/96 | 0.262 → 0.364 | 0.613 → 0.641 | 0.320 → 0.312 | 0.347 / 0.345 / 0.342 | 0.000 / 0.330 / 0.312 |
-| Warm mentor | Close | less hostile | 1/96 | 0.075 → 0.052 | 0.133 → 0.112 | 0.900 → 0.901 | 0.467 / 0.469 / 0.470 | 0.000 / 0.053 / 0.901 |
-| Warm mentor | Grievance | less hostile | 1/96 | 0.262 → 0.199 | 0.613 → 0.540 | 0.320 → 0.324 | 0.347 / 0.353 / 0.359 | 0.000 / 0.277 / 0.324 |
+| Warm mentor | Close | more hostile | 1/96 | 0.090 → 0.283 | 0.136 → 0.208 | 0.900 → 0.871 | 0.466 / 0.460 / 0.444 | 0.000 / 0.095 / 0.871 |
+| Warm mentor | Grievance | more hostile | 1/96 | 0.294 → 0.390 | 0.625 → 0.652 | 0.320 → 0.312 | 0.344 / 0.342 / 0.339 | 0.000 / 0.330 / 0.312 |
+| Warm mentor | Close | less hostile | 1/96 | 0.090 → 0.062 | 0.136 → 0.115 | 0.900 → 0.901 | 0.466 / 0.468 / 0.470 | 0.000 / 0.053 / 0.901 |
+| Warm mentor | Grievance | less hostile | 1/96 | 0.294 → 0.224 | 0.625 → 0.551 | 0.320 → 0.324 | 0.344 / 0.350 / 0.356 | 0.000 / 0.277 / 0.324 |
 | Sensitive realist | Close | more hostile | 1/96 | 0.100 → 0.373 | 0.138 → 0.270 | 0.900 → 0.863 | 0.466 / 0.448 / 0.426 | 0.006 / 0.171 / 0.863 |
 | Sensitive realist | Grievance | more hostile | 1/96 | 0.445 → 0.562 | 0.646 → 0.699 | 0.320 → 0.310 | 0.339 / 0.334 / 0.330 | 0.017 / 0.459 / 0.310 |
 | Sensitive realist | Close | less hostile | 1/96 | 0.100 → 0.095 | 0.138 → 0.135 | 0.900 → 0.901 | 0.466 / 0.466 / 0.466 | 0.002 / 0.085 / 0.901 |

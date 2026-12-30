@@ -86,7 +86,10 @@ the person, weighed, as company is, by what is not held against them:
                          * (unknown + FOLLOW_UP * affiliation)
     effort = -0.1 * (1.35 - patience) / (energy + 0.15)
 
-Since `willingness-1.14` this effort is priced by the mood instead of energy ([Round M](round-m-mood.md)).
+Since `willingness-1.14` this effort is priced by the mood instead of energy ([Round M](round-m-mood.md)). Since
+`willingness-1.15` what a warm message is worth following up for (`FOLLOW_UP * affiliation`) is halved with
+`unknown` each time, and chance moves this interest only as far as it offers something
+([Round N](round-n-pacing.md#4-interest-in-the-person)).
 
 Earlier conversations are counted per conversation, never per turn, from a new
 `conversations` table in the person's relationship memory (one row per episode,
@@ -157,60 +160,61 @@ reading contract or of relationship pricing, which is the owner's call.
 spontaneity). The trial character is a neutral copy of the trial's numbers. The
 last column is the same scene with someone unknown under `willingness-1.12`.
 `tests/test_round_h4_talk.py` checks that this table is what the tool prints.
-It is the table of the policy this round made. The one of the current policy, with the
-fifth preset, is in [Round M](round-m-mood.md#talk).
+It is the table of the policy this round made. The tables of later policies, with the
+fifth preset, are in [Round M](round-m-mood.md#talk) and
+[Round N](round-n-pacing.md#talk-turn-by-turn).
 
 | Character | Person | Scene | Off topic | On topic | Interest | Nothing | willingness-1.12 off / on |
 |---|---|---|---|---|---|---|---|
 | steady | unknown | first greeting | 0% | 0% | 100% | 0% | 0% / 0% |
 | steady | unknown | tells about their day | 0% | 0% | 100% | 0% | 0% / 0% |
-| steady | unknown | asks her a question | 0% | 0% | 100% | 0% | 0% / 0% |
-| steady | unknown | asks about her subject | 0% | 26% | 74% | 0% | 0% / 0% |
+| steady | unknown | asks it a question | 0% | 0% | 100% | 0% | 0% / 0% |
+| steady | unknown | asks about its subject | 0% | 18% | 82% | 0% | 0% / 0% |
 | steady | unknown | talk has run dry | 0% | 0% | 100% | 0% | 0% / 0% |
 | steady | known for weeks | first greeting | 0% | 0% | 62% | 38% |  |
 | steady | known for weeks | tells about their day | 0% | 0% | 52% | 48% |  |
-| steady | known for weeks | asks her a question | 0% | 0% | 59% | 41% |  |
-| steady | known for weeks | asks about her subject | 0% | 87% | 13% | 0% |  |
+| steady | known for weeks | asks it a question | 0% | 0% | 63% | 37% |  |
+| steady | known for weeks | asks about its subject | 0% | 87% | 13% | 0% |  |
 | steady | known for weeks | talk has run dry | 20% | 0% | 38% | 42% |  |
 | operator | unknown | first greeting | 0% | 0% | 100% | 0% | 39% / 0% |
 | operator | unknown | tells about their day | 0% | 0% | 100% | 0% | 12% / 0% |
-| operator | unknown | asks her a question | 0% | 0% | 100% | 0% | 0% / 0% |
-| operator | unknown | asks about her subject | 0% | 60% | 40% | 0% | 0% / 0% |
+| operator | unknown | asks it a question | 0% | 0% | 100% | 0% | 0% / 0% |
+| operator | unknown | asks about its subject | 0% | 61% | 39% | 0% | 0% / 0% |
 | operator | unknown | talk has run dry | 20% | 0% | 80% | 0% | 0% / 0% |
 | operator | known for weeks | first greeting | 0% | 0% | 49% | 51% |  |
 | operator | known for weeks | tells about their day | 0% | 0% | 40% | 60% |  |
-| operator | known for weeks | asks her a question | 0% | 0% | 45% | 55% |  |
-| operator | known for weeks | asks about her subject | 0% | 98% | 2% | 0% |  |
+| operator | known for weeks | asks it a question | 0% | 0% | 47% | 53% |  |
+| operator | known for weeks | asks about its subject | 0% | 97% | 3% | 0% |  |
 | operator | known for weeks | talk has run dry | 73% | 0% | 12% | 14% |  |
 | researcher | unknown | first greeting | 0% | 0% | 100% | 0% | 24% / 0% |
 | researcher | unknown | tells about their day | 0% | 0% | 100% | 0% | 4% / 0% |
-| researcher | unknown | asks her a question | 0% | 0% | 100% | 0% | 0% / 0% |
-| researcher | unknown | asks about her subject | 0% | 48% | 52% | 0% | 0% / 0% |
+| researcher | unknown | asks it a question | 0% | 0% | 100% | 0% | 0% / 0% |
+| researcher | unknown | asks about its subject | 0% | 49% | 51% | 0% | 0% / 0% |
 | researcher | unknown | talk has run dry | 4% | 0% | 96% | 0% | 0% / 0% |
 | researcher | known for weeks | first greeting | 0% | 0% | 66% | 34% |  |
 | researcher | known for weeks | tells about their day | 0% | 0% | 53% | 47% |  |
-| researcher | known for weeks | asks her a question | 0% | 0% | 62% | 38% |  |
-| researcher | known for weeks | asks about her subject | 0% | 100% | 0% | 0% |  |
+| researcher | known for weeks | asks it a question | 0% | 0% | 66% | 34% |  |
+| researcher | known for weeks | asks about its subject | 0% | 99% | 1% | 0% |  |
 | researcher | known for weeks | talk has run dry | 76% | 0% | 16% | 8% |  |
 | mentor | unknown | first greeting | 0% | 0% | 100% | 0% | 0% / 0% |
 | mentor | unknown | tells about their day | 0% | 0% | 100% | 0% | 0% / 0% |
-| mentor | unknown | asks her a question | 0% | 0% | 100% | 0% | 0% / 0% |
-| mentor | unknown | asks about her subject | 0% | 22% | 78% | 0% | 0% / 0% |
+| mentor | unknown | asks it a question | 0% | 0% | 100% | 0% | 0% / 0% |
+| mentor | unknown | asks about its subject | 0% | 16% | 84% | 0% | 0% / 0% |
 | mentor | unknown | talk has run dry | 0% | 0% | 100% | 0% | 0% / 0% |
 | mentor | known for weeks | first greeting | 0% | 0% | 64% | 36% |  |
 | mentor | known for weeks | tells about their day | 0% | 0% | 55% | 46% |  |
-| mentor | known for weeks | asks her a question | 0% | 0% | 62% | 38% |  |
-| mentor | known for weeks | asks about her subject | 0% | 80% | 19% | 2% |  |
+| mentor | known for weeks | asks it a question | 0% | 0% | 66% | 34% |  |
+| mentor | known for weeks | asks about its subject | 0% | 77% | 21% | 2% |  |
 | mentor | known for weeks | talk has run dry | 0% | 0% | 46% | 55% |  |
 | trial | unknown | first greeting | 0% | 0% | 100% | 0% | 100% / 0% |
 | trial | unknown | tells about their day | 0% | 0% | 95% | 5% | 95% / 0% |
-| trial | unknown | asks her a question | 0% | 0% | 100% | 0% | 100% / 0% |
-| trial | unknown | asks about her subject | 0% | 92% | 8% | 0% | 61% / 34% |
+| trial | unknown | asks it a question | 0% | 0% | 100% | 0% | 100% / 0% |
+| trial | unknown | asks about its subject | 0% | 93% | 7% | 0% | 62% / 37% |
 | trial | unknown | talk has run dry | 96% | 0% | 4% | 0% | 0% / 0% |
 | trial | known for weeks | first greeting | 0% | 0% | 55% | 45% |  |
 | trial | known for weeks | tells about their day | 0% | 0% | 49% | 51% |  |
-| trial | known for weeks | asks her a question | 0% | 0% | 50% | 50% |  |
-| trial | known for weeks | asks about her subject | 0% | 100% | 0% | 0% |  |
+| trial | known for weeks | asks it a question | 0% | 0% | 53% | 47% |  |
+| trial | known for weeks | asks about its subject | 0% | 100% | 0% | 0% |  |
 | trial | known for weeks | talk has run dry | 100% | 0% | 0% | 0% |  |
 
 With someone unknown, interest in the person is the most common choice for every
@@ -223,9 +227,11 @@ assertive, curious trial character raises a subject of its own in 96% of turns
 Each row is one turn. Within a conversation what is still unknown of the person
 fades as interest is taken (`ASKED_BEFORE`), but following up what the person has
 just said (`FOLLOW_UP` times affiliation) does not. With someone unknown, once it
-has taken an interest six times in a conversation, it still does so in 38% to 68% of
+has taken an interest six times in a conversation, it still does so in 38% to 69% of
 the turns in which the person greets it, tells about their day or asks a question,
-across these five characters (`openrook_tools/talk_sim.py::repeated`). Fit depends on the reader
+across these five characters (`openrook_tools/talk_sim.py::repeated`). Since `willingness-1.15` it
+takes 2 to 4 times in a whole conversation ([Round N](round-n-pacing.md#interest-in-the-person-in-a-whole-chat)).
+Fit depends on the reader
 naming refs or quoting a topic; when it under-reports, an on-topic subject is
 priced as a change and the character says less of its own, not more.
 

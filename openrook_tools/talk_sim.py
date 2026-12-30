@@ -21,7 +21,12 @@ later policy comes. ``willingness-1.13`` prints the one in
 docs/development/round-h4-talk.md, beside ``willingness-1.12``, where no interest
 in the person exists and no subject is priced by its fit.
 
+``--chat`` plays whole chats of :data:`CHAT_TURNS` turns instead, in which what it has
+already taken up counts in the turns that follow, and gives how often it took an
+interest in the person in one of them, in the chat after it, and under the policy before.
+
     python3 -m openrook_tools.talk_sim --soul tests/fixtures/talk_trial_soul.yaml
+    python3 -m openrook_tools.talk_sim --chat
 """
 
 from __future__ import annotations
@@ -33,9 +38,11 @@ if not __package__:   # run as a file: its folder comes first then, and the type
     sys.path[0] = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 import argparse
-from dataclasses import dataclass
+from collections import Counter
+from dataclasses import dataclass, replace
 from pathlib import Path
 import random
+from statistics import mean
 
 import yaml
 
@@ -71,6 +78,7 @@ PRESETS = ("steady", "operator", "researcher", "mentor")   # and from willingnes
 MELANCHOLIC = "melancholic"
 LOW_MOOD = 0.25   # how far below its rest a low mood is, wherever a simulation has one
 SEED = 20261207
+CHAT_TURNS = 30   # of a whole chat (``--chat``)
 CHOICES = ("off topic", "on topic", "interest", "nothing")
 
 
@@ -86,14 +94,14 @@ class Scene:
     closing: bool = False             # the reading lists closing as available (the thread has run its course)
 
 
-# The numbers of the first three are those the live reader gave such turns in the owner's first
-# trial (a greeting, "a bit tired from work", "how are you doing today"); the others are of the size
-# openrook_tools/initiative_sim.py uses for a question and a closing remark.
+# The numbers of the first three are those a live reader gave such turns (a greeting, a remark about
+# the day, a question to the character); the others are of the size openrook_tools/initiative_sim.py
+# uses for a question and a closing remark. The names are what the tables print, and seed the draws.
 SCENES = (
     Scene("first greeting", 0.6, 0.05, 0.2, 0.6),
     Scene("tells about their day", 0.3, 0.2, 0.2, 0.3, topics=("tired from work",)),
-    Scene("asks her a question", 0.6, 0.2, 0.3, 0.6, topics=("doing today",)),
-    Scene("asks about her subject", 0.6, 0.2, 0.3, 0.4, about_own_subject=True),
+    Scene("asks it a question", 0.6, 0.2, 0.3, 0.6, topics=("doing today",)),
+    Scene("asks about its subject", 0.6, 0.2, 0.3, 0.4, about_own_subject=True),
     Scene("talk has run dry", 0.05, 0.02, 0.2, 0.05, closing=True),
 )
 
@@ -161,9 +169,11 @@ def earlier_policy(policy: str) -> str:
     return named[named.index(policy) - 1]
 
 
-def _turn(current_self: dict, scene: Scene, known: Acquaintance, policy: str, asked: int = 0):
+def _turn(current_self: dict, scene: Scene, known: Acquaintance, policy: str, asked: int = 0,
+          delivered: dict[str, int] | None = None):
     """One scene's personality, state, perception, components and proposals, ``asked`` times
-    into a conversation in which it has taken an interest in the person."""
+    into a conversation in which it has taken an interest in the person, and in which it has
+    already raised the subjects in ``delivered``, each that often."""
     attitudes = {"person": {"weight": known.attitude}} if known.attitude else {}
     current_self = {**current_self, "attitudes": attitudes}
     personality = Personality.from_self(current_self, "person")
@@ -177,7 +187,7 @@ def _turn(current_self: dict, scene: Scene, known: Acquaintance, policy: str, as
     relationship = RelationshipDynamics(schema_version=state_version_for(policy))
     estimates = [closing_estimate(policy)] if scene.closing else []
     talk = has_policy_feature(policy, PolicyFeature.TALK)
-    proposals = conversation_proposals(current_self, {}, (component,), state.energy, estimates, delivered={},
+    proposals = conversation_proposals(current_self, {}, (component,), state.energy, estimates, delivered=delivered or {},
                                        turn_away=turning_away(personality, state, relationship),
                                        talk=talk, topics=topics, valence=state.valence, policy_version=policy)
     if talk:
@@ -219,6 +229,59 @@ def shares(current_self: dict, scene: Scene, known: Acquaintance, *, policy: str
     return {name: counts[name] / turns for name in CHOICES}
 
 
+def chat(current_self: dict, known: Acquaintance, rng: random.Random, *, policy: str = POLICY_VERSION,
+         turns: int = CHAT_TURNS) -> Counter:
+    """One chat: how many of its turns came to each of :data:`CHOICES`.
+
+    It opens with the greeting. After that the person tells of their day, asks it something or asks
+    about its subject, one as likely as another.
+    """
+    greeting, *talk = (scene for scene in SCENES if not scene.closing)
+    counts, delivered = Counter(), Counter()
+    for turn in range(turns):
+        scene = rng.choice(talk) if turn else greeting
+        personality, state, relationship, perception, components, proposals, topics = _turn(
+            current_self, scene, known, policy, counts["interest"], delivered)
+        size = draw_size(len(components), len(proposals), policy_version=policy,
+                         has_action=needs_intention_openness(proposals, policy))
+        decision = decide(personality, state, relationship, perception, components, character_seed=0,
+                          relationship_id="person", turn_id=f"t{turn}", proposals=proposals,
+                          draw=tuple(rng.uniform(-1.0, 1.0) for _ in range(size)), draw_source="sim",
+                          policy_version=policy)
+        counts[_kind(decision, components, topics)] += 1
+        if decision.selected_intention is not None and decision.selected_intention.kind in OWN_SUBJECT:
+            delivered.update(ref for ref in decision.selected_intention.evidence_refs if ref.startswith("self:"))
+    return counts
+
+
+def chat_row(name: str, current_self: dict, known: Acquaintance, *, count: int = 40, seed: int = SEED,
+             policy: str = POLICY_VERSION) -> dict:
+    """The interest one character took in one person in ``count`` chats, and in as many that come after one."""
+    rng = random.Random(f"{seed}|{name}|{known.name}|{policy}")
+    again = replace(known, earlier_conversations=known.earlier_conversations + 1)
+    first, then = ([chat(current_self, person, rng, policy=policy)["interest"] for _ in range(count)]
+                   for person in (known, again))
+    return {"character": name, "known": known.name, "mean": mean(first), "most": max(first), "next": mean(then)}
+
+
+def chats(souls: tuple[str, ...] = (), count: int = 40, seed: int = SEED, policy: str = POLICY_VERSION) -> list[dict]:
+    """The same for each character, with someone unknown and with someone it has known for weeks."""
+    return [chat_row(name, current_self, known, count=count, seed=seed, policy=policy)
+            for name, current_self in characters(souls, policy).items() for known in (UNKNOWN, KNOWN)]
+
+
+def chat_table(rows: list[dict], earlier_rows: list[dict], policy: str = POLICY_VERSION) -> str:
+    """How often it took an interest in the person in a whole chat, beside the policy before this one."""
+    lines = [f"| Character | Person | {earlier_policy(policy)} | {policy} | at most | in the next chat |",
+             "|---|---|---|---|---|---|"]
+    before = {(row["character"], row["known"]): row for row in earlier_rows}
+    for row in rows:
+        old = before.get((row["character"], row["known"]))
+        lines.append(f"| {row['character']} | {row['known']} | " + (f"{old['mean']:.1f}" if old else "")
+                     + f" | {row['mean']:.1f} | {row['most']} | {row['next']:.1f} |")
+    return "\n".join(lines) + "\n"
+
+
 def characters(souls: tuple[str, ...] = (), policy: str = POLICY_VERSION) -> dict[str, dict]:
     result = {name: preset_self(name) for name in presets(policy)}
     for path in souls:
@@ -250,7 +313,8 @@ def repeated(souls: tuple[str, ...] = (), asked: int = 6, turns: int = 400, seed
              policy: str = POLICY_VERSION) -> tuple[float, float]:
     """The least and the most often any character takes an interest in someone unknown, in the
     scenes where the person talks to it, once it has done so ``asked`` times in the conversation.
-    What is unknown of them fades each time; following up what they just said does not."""
+    What is unknown of them fades each time, and from willingness-1.15 on so does following up what
+    they just said."""
     values = [shares(current_self, scene, UNKNOWN, policy=policy, turns=turns, seed=seed, asked=asked)["interest"]
               for current_self in characters(souls, policy).values() for scene in SCENES if not scene.closing
               and not scene.about_own_subject]
@@ -279,7 +343,14 @@ def main() -> None:
     parser.add_argument("--turns", type=int, default=400)
     parser.add_argument("--seed", type=int, default=SEED)
     parser.add_argument("--policy", choices=tuple(POLICY_VERSIONS)[1:], default=POLICY_VERSION)
+    parser.add_argument("--chat", action="store_true", help=f"whole chats of {CHAT_TURNS} turns")
+    parser.add_argument("--chats", type=int, default=40, help="chats per row of --chat")
     args = parser.parse_args()
+    if args.chat:
+        played = dict(souls=tuple(args.soul), count=args.chats, seed=args.seed)
+        print(chat_table(chats(**played, policy=args.policy),
+                         chats(**played, policy=earlier_policy(args.policy)), args.policy), end="")
+        return
     asked = dict(souls=tuple(args.soul), turns=args.turns, seed=args.seed, policy=args.policy)
     print(table(simulate(**asked), earlier(**asked), args.policy), end="")
 

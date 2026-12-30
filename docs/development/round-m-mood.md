@@ -144,8 +144,10 @@ accepted plans, steps and subjects of its own, and everything undertaken at once
 ## 5. What the simulations show
 
 Every simulation runs the real decision functions with seeded draws, without a model, and prints the current policy
-unless `--policy` names another (`mood_sim` has the law of before in its own rows). A low mood is 0.25 below where
-the character's mood rests. `melancholic` in the tables is the sensitive realist.
+unless `--policy` names another (`mood_sim` has the law of before in its own rows). The tables here are those of
+`willingness-1.14`, so the other commands need `--policy willingness-1.14` to print them. What came out differently
+since is in [Round N](round-n-pacing.md#5-what-the-simulations-show). A low mood is 0.25 below where the character's
+mood rests. `melancholic` in the tables is the sensitive realist.
 
 ### Mood and forgiveness
 
@@ -340,58 +342,60 @@ mood and forgiveness above, with what the tools print.
 |---|---|---|---|---|---|---|---|
 | steady | unknown | first greeting | 0% | 0% | 100% | 0% | 0% / 0% |
 | steady | unknown | tells about their day | 0% | 0% | 100% | 0% | 0% / 0% |
-| steady | unknown | asks her a question | 0% | 0% | 100% | 0% | 0% / 0% |
-| steady | unknown | asks about her subject | 0% | 16% | 84% | 0% | 0% / 26% |
+| steady | unknown | asks it a question | 0% | 0% | 100% | 0% | 0% / 0% |
+| steady | unknown | asks about its subject | 0% | 19% | 81% | 0% | 0% / 18% |
 | steady | unknown | talk has run dry | 0% | 0% | 100% | 0% | 0% / 0% |
 | steady | known for weeks | first greeting | 0% | 0% | 56% | 44% |  |
 | steady | known for weeks | tells about their day | 0% | 0% | 46% | 55% |  |
-| steady | known for weeks | asks her a question | 0% | 0% | 58% | 42% |  |
-| steady | known for weeks | asks about her subject | 0% | 79% | 17% | 4% |  |
+| steady | known for weeks | asks it a question | 0% | 0% | 61% | 39% |  |
+| steady | known for weeks | asks about its subject | 0% | 75% | 20% | 4% |  |
 | steady | known for weeks | talk has run dry | 13% | 0% | 33% | 54% |  |
 | operator | unknown | first greeting | 0% | 0% | 100% | 0% | 0% / 0% |
 | operator | unknown | tells about their day | 0% | 0% | 100% | 0% | 0% / 0% |
-| operator | unknown | asks her a question | 0% | 0% | 100% | 0% | 0% / 0% |
-| operator | unknown | asks about her subject | 0% | 49% | 51% | 0% | 0% / 60% |
+| operator | unknown | asks it a question | 0% | 0% | 100% | 0% | 0% / 0% |
+| operator | unknown | asks about its subject | 0% | 53% | 47% | 0% | 0% / 61% |
 | operator | unknown | talk has run dry | 14% | 0% | 83% | 3% | 20% / 0% |
 | operator | known for weeks | first greeting | 0% | 0% | 37% | 63% |  |
 | operator | known for weeks | tells about their day | 0% | 0% | 29% | 71% |  |
-| operator | known for weeks | asks her a question | 0% | 0% | 38% | 62% |  |
-| operator | known for weeks | asks about her subject | 0% | 96% | 4% | 0% |  |
+| operator | known for weeks | asks it a question | 0% | 0% | 42% | 58% |  |
+| operator | known for weeks | asks about its subject | 0% | 96% | 4% | 0% |  |
 | operator | known for weeks | talk has run dry | 51% | 0% | 15% | 34% |  |
 | researcher | unknown | first greeting | 0% | 0% | 100% | 0% | 0% / 0% |
 | researcher | unknown | tells about their day | 0% | 0% | 100% | 0% | 0% / 0% |
-| researcher | unknown | asks her a question | 0% | 0% | 100% | 0% | 0% / 0% |
-| researcher | unknown | asks about her subject | 0% | 46% | 54% | 0% | 0% / 48% |
+| researcher | unknown | asks it a question | 0% | 0% | 100% | 0% | 0% / 0% |
+| researcher | unknown | asks about its subject | 0% | 46% | 54% | 0% | 0% / 49% |
 | researcher | unknown | talk has run dry | 2% | 0% | 98% | 0% | 4% / 0% |
 | researcher | known for weeks | first greeting | 0% | 0% | 60% | 40% |  |
 | researcher | known for weeks | tells about their day | 0% | 0% | 50% | 50% |  |
-| researcher | known for weeks | asks her a question | 0% | 0% | 62% | 38% |  |
-| researcher | known for weeks | asks about her subject | 0% | 99% | 1% | 0% |  |
+| researcher | known for weeks | asks it a question | 0% | 0% | 66% | 34% |  |
+| researcher | known for weeks | asks about its subject | 0% | 98% | 2% | 0% |  |
 | researcher | known for weeks | talk has run dry | 71% | 0% | 19% | 10% |  |
 | mentor | unknown | first greeting | 0% | 0% | 100% | 0% | 0% / 0% |
 | mentor | unknown | tells about their day | 0% | 0% | 100% | 0% | 0% / 0% |
-| mentor | unknown | asks her a question | 0% | 0% | 100% | 0% | 0% / 0% |
-| mentor | unknown | asks about her subject | 0% | 16% | 84% | 0% | 0% / 22% |
+| mentor | unknown | asks it a question | 0% | 0% | 100% | 0% | 0% / 0% |
+| mentor | unknown | asks about its subject | 0% | 17% | 83% | 0% | 0% / 16% |
 | mentor | unknown | talk has run dry | 0% | 0% | 100% | 0% | 0% / 0% |
 | mentor | known for weeks | first greeting | 0% | 0% | 62% | 38% |  |
 | mentor | known for weeks | tells about their day | 0% | 0% | 55% | 45% |  |
-| mentor | known for weeks | asks her a question | 0% | 0% | 64% | 36% |  |
-| mentor | known for weeks | asks about her subject | 0% | 73% | 22% | 5% |  |
+| mentor | known for weeks | asks it a question | 0% | 0% | 68% | 32% |  |
+| mentor | known for weeks | asks about its subject | 0% | 70% | 25% | 5% |  |
 | mentor | known for weeks | talk has run dry | 0% | 0% | 43% | 57% |  |
 | melancholic | unknown | first greeting | 0% | 0% | 100% | 0% | 0% / 0% |
 | melancholic | unknown | tells about their day | 0% | 0% | 100% | 0% | 0% / 0% |
-| melancholic | unknown | asks her a question | 0% | 0% | 100% | 0% | 0% / 0% |
-| melancholic | unknown | asks about her subject | 0% | 15% | 85% | 0% | 0% / 27% |
+| melancholic | unknown | asks it a question | 0% | 0% | 100% | 0% | 0% / 0% |
+| melancholic | unknown | asks about its subject | 0% | 16% | 84% | 0% | 0% / 19% |
 | melancholic | unknown | talk has run dry | 0% | 0% | 100% | 0% | 0% / 0% |
 | melancholic | known for weeks | first greeting | 0% | 0% | 42% | 58% |  |
 | melancholic | known for weeks | tells about their day | 0% | 0% | 33% | 67% |  |
-| melancholic | known for weeks | asks her a question | 0% | 0% | 45% | 55% |  |
-| melancholic | known for weeks | asks about her subject | 0% | 67% | 18% | 16% |  |
+| melancholic | known for weeks | asks it a question | 0% | 0% | 48% | 52% |  |
+| melancholic | known for weeks | asks about its subject | 0% | 60% | 22% | 18% |  |
 | melancholic | known for weeks | talk has run dry | 0% | 0% | 25% | 75% |  |
 
 - A subject that has nothing to do with what the person said comes up only when the talk has run dry.
-- With someone unknown, interest in the person stays the most common choice.
+- With someone unknown, interest in the person stays the most common choice. Only the operator, when asked about its
+  own subject, takes that up as often.
 - A subject of its own comes up somewhat less than under `willingness-1.13`, because its effort is priced by the mood.
+  Each policy has draws of its own, so a single row can differ by a few points either way.
   When the talk has run dry with someone known for weeks it is
   13% for the steady character (20% before), 51% for the operator (73%) and 71% for the researcher
   (76%). It is still 0% for the mentor, and the sensitive realist raises none.

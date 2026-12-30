@@ -169,6 +169,7 @@ def thought_evidence(*, decision: Any, name: str = "", message: str = "", recent
     state = {key: value for key, value in decision.state.to_dict().items() if isinstance(value, (int, float))}
     if has_policy_feature(getattr(decision, "policy_version", ""), PolicyFeature.NO_ENERGY):
         del state["energy"]   # a field of the record without a meaning: there is no energy
+    state.pop("time_apart", None)   # a factor of what writing now was worth, no condition it is in
     return {
         "character": {"name": name, "self": retained},
         "state": state,

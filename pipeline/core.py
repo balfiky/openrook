@@ -507,6 +507,7 @@ class CognitivePipeline(OwnLifeMixin):
         # Time tracking for auto-decay between turns
         self._last_turn_time: float | None = None
         self._last_external_input_at: float | None = None
+        self._last_own_message_at: float | None = None   # when a message of its own last reached the person
         self._last_state_update_at: float | None = None
         self._episode_id = uuid.uuid4().hex
         # Pipelines are session-scoped; changing users on one instance leaks state.
@@ -3892,7 +3893,7 @@ class CognitivePipeline(OwnLifeMixin):
         state = self._decision_state(
             trust=max(0.0, min(1.0, st.person.trust + st.trust_delta)) if st.person else 0.5,
             history_refs=references, person_bonds=person_bonds, standing_lies=standing_lies_state,
-            unfinished_plan_load=plan_load, acquaintance=acquaintance)
+            unfinished_plan_load=plan_load, acquaintance=acquaintance, time_apart=st.time_apart)
         components = st.appraisal.request_components
         proposals = ()
         if scope == "user":
@@ -5281,6 +5282,8 @@ class CognitivePipeline(OwnLifeMixin):
         }
         if self._interest_in_conversation():
             state["interest_taken"] = [self._episode_id, self._interest_in_conversation()]
+        if self._last_own_message_at is not None and not self._research_mode:
+            state["last_own_message_at"] = self._last_own_message_at
         if not_chosen_indices:
             state["history_not_chosen_indices"] = not_chosen_indices
         for key, name in (("history_own_message_indices", OWN_MESSAGE), ("history_unanswered_indices", UNANSWERED)):
@@ -5362,6 +5365,7 @@ class CognitivePipeline(OwnLifeMixin):
             self._interest_taken = (taken[0], max(0, taken[1]))
         self._last_turn_time = state.get("last_turn_time")
         self._last_external_input_at = state.get("last_external_input_at", self._last_turn_time)
+        self._last_own_message_at = state.get("last_own_message_at")
         self._last_state_update_at = state.get("last_state_update_at", self._last_turn_time)
         if self._features.self_intent:
             self._owned_pursuits = dict(state.get("owned_pursuits", {}))

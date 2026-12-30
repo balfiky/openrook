@@ -444,7 +444,7 @@ def test_the_round_document_holds_the_tables_mood_sim_prints(table):
 
 def test_every_stored_decision_and_research_mode_are_as_they_were(tmp_path, monkeypatch):
     monkeypatch.setattr(clock, "time", lambda: NOW)   # when the research run was recorded
-    assert VERSIONS[0] == "1.4" and VERSIONS[-1] == "1.14" and RESEARCH_POLICY_VERSION == "willingness-1.6"
+    assert VERSIONS[0] == "1.4" and VERSIONS[-1] == "1.15" and RESEARCH_POLICY_VERSION == "willingness-1.6"
     for version in VERSIONS:
         for record in stored(version):
             assert decide_from_record(record).to_dict() == record, (version, record["turn_id"])

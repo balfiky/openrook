@@ -131,7 +131,8 @@ against 7,470 in run 3, inside the part that stays the same until development ru
   reader's estimate of one of those four kinds could add a variant resting on several sources, or
   give a built proposal its own effort, uncertainty and cost; now they carry the built values
   (`conversation_proposals`, unchanged), and a decline exists only where a retained dislike is one
-  of the part's evidence or value effects.
+  of the part's evidence or value effects. Since `willingness-1.15` there is no `decline` at all, and no
+  `defer` that rests on a dislike ([Round N](round-n-pacing.md#1-a-dislike-costs-once)).
 - `perception.nondefault` no longer lists `vulnerability` (display only); an answer that states it
   is still read.
 - Checked and kept, each with a consumer: `reason` (the writer's retry account), `agent_goal_comparison`

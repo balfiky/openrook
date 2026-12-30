@@ -66,6 +66,7 @@ from core.willingness import (
     effort_limit,
     effort_price,
     noise_bound,
+    offered,
     plan_bond,
     plan_duty,
     proposal_terms,
@@ -74,10 +75,10 @@ from core.willingness import (
 )
 
 
-# The kinds of conversational intention the reader estimates in an ordinary turn. pursue, share
-# and decline are built from the retained self itself (conversation_proposals), so the reader is
-# not asked for them (Round H4), and there is no rest without energy (willingness-1.14); research
-# keeps the earlier protocol.
+# The kinds of conversational intention the reader estimates in an ordinary turn. pursue and share
+# are built from the retained self itself (conversation_proposals), so the reader is not asked for
+# them (Round H4), there is no rest without energy (willingness-1.14), and a dislike is a cost of
+# what is asked and no intention of its own (willingness-1.15); research keeps the earlier protocol.
 READER_PROPOSAL_KINDS = ("disagree", "defer", "redirect", "close")
 
 CONVERSATION_INTENT_PROTOCOL = """
@@ -93,7 +94,7 @@ Each entry:
 What each kind rests on, as a matter of what conversation_sources contains:
   disagree: a retained opinion whose stated proposition differs from what the message asserts.
     The entry reports that difference and the opinion's own recorded reasons.
-  defer: a retained dislike, or a competing retained pursuit, that the request would displace.
+  defer: a competing retained pursuit that the request would displace.
   redirect: a retained subject that this context connects to.
   close: state:mood, or a competing retained pursuit, where a thread has run its course.
 A key of the form self:<domain>:<key> is the record current_self[<domain>][<key>], which holds
@@ -515,6 +516,8 @@ def interest_proposal(components: tuple, known: float, energy: float = 1.0,
     Its worth to the decision is what is still unknown of them: ``1 - known``, less
     ``ASKED_BEFORE`` of it each time it was taken in the conversation going on (``asked``; a
     new conversation starts again from nothing, as ``known`` already grows with each one).
+    From willingness-1.15 on what the person's warmth opens for a follow-up wears off in the
+    same way (``interest_left``).
     It follows up the conversation parts of this message, by id; a message that only asks for
     work says nothing of the person's to follow up, and offers none. The content is data, not
     a line to say.
@@ -522,11 +525,13 @@ def interest_proposal(components: tuple, known: float, energy: float = 1.0,
     follows = tuple(c.id for c in components if c.kind == "conversation")
     if INTEREST_EFFORT > effort_limit(energy, policy_version) or not follows:
         return None
-    unknown = unit((1 - unit(known)) * ASKED_BEFORE ** max(0, asked))
+    left = ASKED_BEFORE ** max(0, asked)
+    unknown = unit((1 - unit(known)) * left)
     identifier = f"self:{TAKE_INTEREST}:{PERSON_UNKNOWN}"
     return SelfProposal(identifier, TAKE_INTEREST, f"Not yet known of this person: {unknown:.4f}",
                         "What it does not yet know of this person.", (PERSON_UNKNOWN,), unknown,
-                        effort=INTEREST_EFFORT, follows_up=follows, familiarity=round(unit(known), 4))
+                        effort=INTEREST_EFFORT, follows_up=follows, familiarity=round(unit(known), 4),
+                        interest_left=left if has_policy_feature(policy_version, PolicyFeature.INTEREST_WANES) else 1.0)
 
 
 def conversation_proposals(current_self: dict, context: dict, components: tuple, energy: float,
@@ -541,7 +546,12 @@ def conversation_proposals(current_self: dict, context: dict, components: tuple,
 
     Deterministic sources keep the path useful without optional inference. The
     shared appraisal/self-intent inference can supply contextual alternatives,
-    including disagreement and preference-based declines, using the same refs.
+    including disagreement, using the same refs.
+
+    A dislike is no ground for an intention (willingness-1.15): it is a cost of what goes toward
+    its subject, which the decision prices, and earns nothing for acting against it. An alternative
+    stands on what else it rests on, and there is no ``decline`` among them. Earlier policies let a
+    dislike carry a ``decline`` or a ``defer``.
 
     ``delivered`` says how many times each subject has already been raised with
     this person in this session. A subject they have heard carries little that
@@ -575,6 +585,7 @@ def conversation_proposals(current_self: dict, context: dict, components: tuple,
     sources = conversation_sources(current_self, context, energy, include_questions=include_questions,
                                    valence=valence, home=home, policy_version=policy_version)
     limit = effort_limit(energy, policy_version)
+    dislikes_cost = has_policy_feature(policy_version, PolicyFeature.DISLIKE_ONCE)
     ids = {c.id for c in components}
     proposals = {}
 
@@ -583,6 +594,12 @@ def conversation_proposals(current_self: dict, context: dict, components: tuple,
                 or any(not isinstance(ref, str) for ref in instead) or not set(instead).issubset(ids)):
             return
         refs = list(dict.fromkeys(refs))
+        if kind in {"pursue", "share", "redirect"} and any(sources[ref].get("negative") for ref in refs):
+            return
+        if dislikes_cost:
+            refs = [ref for ref in refs if not sources[ref].get("negative")]
+            if kind == "decline" or not refs:
+                return
         records = [sources[ref] for ref in refs]
         domains = {r["domain"] for r in records}
         if kind == "disagree" and "opinions" not in domains:
@@ -604,8 +621,6 @@ def conversation_proposals(current_self: dict, context: dict, components: tuple,
             instead = sorted(ids)  # Rest cannot also undertake conversational work.
         else:
             value = max(r["strength"] for r in records)
-        if kind in {"pursue", "share", "redirect"} and any(r.get("negative") for r in records):
-            return
         if kind in {"pursue", "share", "redirect"} and not any(
                 not _is_state(r["domain"]) and r.get("substantive", True) for r in records):
             return
@@ -729,6 +744,10 @@ def ground_conversation_allocation(personality: Personality, state: DecisionStat
         supporting = [(ref, sources[ref]) for ref in set(component.evidence_refs) - stated if ref in sources]
         # Legacy goal references are bare IDs. Preserve their existing grants.
         supporting += [(ref, r) for ref, r in commitments.items() if set(r["evidence_refs"]) & set(component.evidence_refs)]
+        if component.kind == "conversation" and has_policy_feature(policy_version, PolicyFeature.DISLIKE_ONCE):
+            # Talk that only names a dislike costs nothing for it: what a dislike costs there is the
+            # effect the reading states on it, in the decision. Work keeps the whole of it.
+            supporting = [(ref, r) for ref, r in supporting if not r.get("negative")]
         signed = [r["strength"] * (-1 if r.get("negative") else 1) for _, r in supporting]
         benefit = max((max(0.0, value) for value in signed), default=0.0)
         cost = max((max(0.0, -value) for value in signed), default=0.0)
@@ -1620,11 +1639,17 @@ def should_propose_own_plan(
     motives: tuple[ActionMotive, ...],
     tool_specs: list[dict[str, Any]],
     *,
+    competing: Iterable[SelfProposal] = (),
     competing_worth: float = 0.0,
     policy_version: str = POLICY_VERSION,
 ) -> tuple[bool, str]:
     """Whether personality, interest strength, mood and current plan load make starting
-    an own multi-step plan reachable under willingness pricing (no schedule or quota)."""
+    an own multi-step plan reachable under willingness pricing (no schedule or quota).
+
+    It is where a plan with chance wholly for it is worth more than doing nothing, and more than each of
+    the other options of the moment (``competing``) with chance wholly against that one. This is asked at a
+    wake, and from willingness-1.15 on it is reckoned as the decision does it there: chance moves an option
+    by what it offers. For one that is known by its worth alone (``competing_worth``) chance counts in full."""
     if not tool_specs:
         return False, "no_allowed_tools"
     if not motives:
@@ -1638,7 +1663,17 @@ def should_propose_own_plan(
     if not feasible_costs:
         return False, "insufficient_energy"
     bound = noise_bound(personality.spontaneity, state.arousal)
-    baseline = max(0.0, float(competing_worth))
+    measured = has_policy_feature(policy_version, PolicyFeature.MEASURED_CHANCE)
+
+    def worth(option: SelfProposal, luck: int) -> float:
+        """What an option is worth with chance wholly for it (``luck`` 1) or against it (-1)."""
+        terms = proposal_terms(option, personality, state, policy_version=policy_version)
+        if not measured:
+            return sum(v for _, v in terms) + luck * bound
+        shared_effort = effort_price(-0.12 * option.effort ** 2, state, policy_version)
+        return sum(v for _, v in terms) + shared_effort + luck * bound * offered(terms)
+
+    least = max((0.0, float(competing_worth) - bound, *(worth(option, -1) for option in competing)))
     best_ref = ""
     reachable = False
     for motive in motives:
@@ -1649,15 +1684,13 @@ def should_propose_own_plan(
                 effort=eff, uncertainty=unc, risk=risk,
                 plan_step_count=2, plan_total_effort=2.0 * eff, plan_for_person=False,
             )
-            net2 = sum(v for _, v in proposal_terms(probe2, personality, state, policy_version=policy_version))
             probe3 = SelfProposal(
                 id="probe:start_plan:3", kind="start_plan", content="probe", reason="probe",
                 evidence_refs=(motive.ref,), character_value=motive.value,
                 effort=eff, uncertainty=unc, risk=risk,
                 plan_step_count=3, plan_total_effort=3.0 * eff, plan_for_person=False,
             )
-            net3 = sum(v for _, v in proposal_terms(probe3, personality, state, policy_version=policy_version))
-            if max(net2, net3) + bound > max(0.0, baseline - bound):
+            if max(worth(probe2, 1), worth(probe3, 1)) > least:
                 reachable = True
                 best_ref = motive.ref
                 break
@@ -1816,7 +1849,7 @@ def propose_own_plan(
     own_folder: str = "",
     own_folder_entries: Iterable[str] = (),
     existing_plans: Iterable[dict[str, Any]] = (),
-    competing_worth: float = 0.0,
+    competing: Iterable[SelfProposal] = (),
     prefix: str = "own",
     policy_version: str = POLICY_VERSION,
 ) -> OwnPlanProposalOutcome:
@@ -1828,7 +1861,7 @@ def propose_own_plan(
     """
     motives = own_plan_motives(current_self, taken_up=taken_up)
     should_call, trigger_or_skip = should_propose_own_plan(
-        personality, state, motives, tool_specs, competing_worth=competing_worth, policy_version=policy_version,
+        personality, state, motives, tool_specs, competing=competing, policy_version=policy_version,
     )
     if not should_call:
         return OwnPlanProposalOutcome(

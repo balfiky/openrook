@@ -249,7 +249,8 @@ Now:
     request to deceive as against honesty, still counts.
   - A negative strength is an aversion: it prices what goes toward its subject, and going
     against the subject earns nothing. The product of a negative strength and a negative effect
-    used to be a gain; that was not intended and is now zero.
+    used to be a gain; that was not intended and is now zero. In talk it costs only as far as the
+    reading is sure of the part, since `willingness-1.15` ([Round N](round-n-pacing.md#1-a-dislike-costs-once)).
   - A retained subject (an interest, opinion, taste, attitude or style record) is priced by its
     effect when the reading gives one. Grounding gives character value or cost only for what a
     part is about (`evidence_refs`) and has no effect stated. It used to do both.
@@ -304,7 +305,9 @@ Now:
   and each of the character's own proposals (`draw_size`). The random amount of a term is the
   bound times its number. So chance can turn a close grant, shift the stance a little, and
   settle which of two similar interests it takes up; it cannot turn a choice whose margin is
-  larger than the bound allows.
+  larger than the bound allows. Since `willingness-1.15` the amount for an option of a wake, and for
+  interest in the person, is also scaled by what that option offers
+  ([Round N](round-n-pacing.md#2-chance-by-what-an-option-offers)).
 - **Real randomness, stored.** `decide` never draws. A live turn asks
   `core/spontaneity.py::fresh_draw` and passes the draw in. The randomness is the operating
   system's: one random identifier (122 random bits) per decision, spread over the numbers needed.

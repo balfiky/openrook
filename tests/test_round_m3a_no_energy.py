@@ -347,11 +347,16 @@ def test_nothing_off_topic_and_interest_first_with_someone_new():
     assert {row["character"] for row in rows} == set(PRESETS)
     dry = talk_sim.SCENES[-1]
     assert dry.closing and not any(scene.closing for scene in talk_sim.SCENES[:-1])
+    asked, = (scene.name for scene in talk_sim.SCENES if scene.about_own_subject)
     for row in rows:
         if row["scene"] != dry.name:
             assert row["off topic"] <= 0.02, row
         if row["known"] == UNKNOWN.name:
-            assert row["interest"] == max(row[choice] for choice in talk_sim.CHOICES), row
+            # Asked about its own subject the operator takes that up as often: half and half, give or take what
+            # the draws of a hundred turns do.
+            level = row["character"] == "operator" and row["scene"] == asked
+            most = max(row[choice] for choice in talk_sim.CHOICES)
+            assert row["interest"] >= most - (0.3 if level else 0.0), row
 
 
 @pytest.mark.parametrize("name", ("steady", "operator", "researcher"))

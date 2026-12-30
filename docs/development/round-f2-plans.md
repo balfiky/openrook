@@ -153,7 +153,8 @@ Run with `python3 -m openrook_tools.plan_sim` (400 trials for each cell, seed 20
 `build_own_plan_proposal` (no model), with live wake state (`reflect=True`, `person_matters`
 grievance entries, `taken_up` satiation, `life_actions_per_wake = 3`, and `settle()` decay of injury
 and resentment between 15-minute wakes). A low mood is 0.25 below where the character's mood rests.
-`--policy willingness-1.13` prints the tables with energy:
+`--policy willingness-1.13` prints the tables with energy, and `--policy willingness-1.14` those in
+[Round M](round-m-mood.md#plans):
 
 ### Five-step plan taken on for a person (share finished / put off / dropped)
 
@@ -161,47 +162,46 @@ and resentment between 15-minute wakes). A low mood is 0.25 below where the char
 | --- | --- | ---: | ---: | ---: |
 | steady | on good terms | 100.0% | 0.0% | 0.0% |
 | steady | silent for a week | 100.0% | 0.0% | 0.0% |
-| steady | mistreated after step 2 | 84.8% | 0.0% | 15.2% |
+| steady | mistreated after step 2 | 92.8% | 0.0% | 7.2% |
 | steady | low mood | 100.0% | 0.0% | 0.0% |
 | operator | on good terms | 100.0% | 0.0% | 0.0% |
-| operator | silent for a week | 99.8% | 0.0% | 0.2% |
-| operator | mistreated after step 2 | 0.8% | 0.0% | 99.2% |
+| operator | silent for a week | 100.0% | 0.0% | 0.0% |
+| operator | mistreated after step 2 | 0.0% | 0.0% | 100.0% |
 | operator | low mood | 100.0% | 0.0% | 0.0% |
 | researcher | on good terms | 100.0% | 0.0% | 0.0% |
 | researcher | silent for a week | 100.0% | 0.0% | 0.0% |
-| researcher | mistreated after step 2 | 99.8% | 0.0% | 0.2% |
+| researcher | mistreated after step 2 | 100.0% | 0.0% | 0.0% |
 | researcher | low mood | 100.0% | 0.0% | 0.0% |
 | mentor | on good terms | 100.0% | 0.0% | 0.0% |
 | mentor | silent for a week | 100.0% | 0.0% | 0.0% |
 | mentor | mistreated after step 2 | 100.0% | 0.0% | 0.0% |
 | mentor | low mood | 100.0% | 0.0% | 0.0% |
 | melancholic | on good terms | 100.0% | 0.0% | 0.0% |
-| melancholic | silent for a week | 98.0% | 0.0% | 2.0% |
-| melancholic | mistreated after step 2 | 12.8% | 0.0% | 87.2% |
+| melancholic | silent for a week | 100.0% | 0.0% | 0.0% |
+| melancholic | mistreated after step 2 | 7.5% | 0.0% | 92.5% |
 | melancholic | low mood | 100.0% | 0.0% | 0.0% |
 
 ### Giving itself a multi-step plan across interest strengths (share started)
 
 | Preset | w=0.20 | w=0.40 | w=0.60 | w=0.80 | w=0.95 |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| steady | 0.0% | 0.0% | 4.5% | 38.2% | 70.5% |
-| steady, low mood | 0.0% | 0.0% | 5.5% | 39.2% | 76.8% |
+| steady | 0.0% | 0.0% | 2.8% | 38.2% | 70.5% |
+| steady, low mood | 0.0% | 0.0% | 3.8% | 39.2% | 76.8% |
 | operator | 0.0% | 0.0% | 0.0% | 0.0% | 11.0% |
 | operator, low mood | 0.0% | 0.0% | 0.0% | 0.2% | 12.8% |
-| researcher | 0.0% | 11.0% | 87.2% | 100.0% | 100.0% |
-| researcher, low mood | 0.0% | 8.2% | 89.8% | 100.0% | 100.0% |
-| mentor | 0.0% | 1.2% | 28.2% | 77.0% | 94.5% |
-| mentor, low mood | 0.0% | 0.0% | 29.0% | 77.8% | 95.2% |
+| researcher | 0.0% | 7.8% | 91.5% | 100.0% | 100.0% |
+| researcher, low mood | 0.0% | 7.8% | 92.8% | 100.0% | 100.0% |
+| mentor | 0.0% | 0.0% | 26.5% | 77.0% | 94.5% |
+| mentor, low mood | 0.0% | 0.0% | 28.5% | 77.8% | 95.2% |
 | melancholic | 0.0% | 0.0% | 0.0% | 11.5% | 44.0% |
 | melancholic, low mood | 0.0% | 0.0% | 0.0% | 13.8% | 48.8% |
 
 **What the tables show:** Every preset finishes its plans on good terms and in a low mood, and nothing is put
-off (3 actions per wake, satiation on competing `contact`). After a week of silence the two presets
-whose mood rests low drop a few. After mistreatment at step 2 (`injury=0.7, grievance=0.5` decaying
-via `settle()` across wakes) the proud, impatient `operator` drops nearly all of them and `melancholic`
-most, balanced `steady` finishes 84.8%, and the forgiving `mentor` and the patient `researcher` drop almost
-none. For plans of its own, starting grows smoothly with interest strength and authored
-curiosity and persistence: `researcher` leads from moderate interests, `mentor` and `steady` engage on
-stronger ones, `melancholic` on the strongest, and low-curiosity, impatient `operator` starts one
-in 11.0% of the cases at `w=0.95`. How a low mood changes this is in
+off (3 actions per wake, satiation on competing `contact`), nor dropped after a week of silence. After
+mistreatment at step 2 (`injury=0.7, grievance=0.5` decaying via `settle()` across wakes) the proud, impatient
+`operator` drops all of them and `melancholic` most, balanced `steady` finishes 92.8%, and the forgiving
+`mentor` and the patient `researcher` drop none. For plans of its own, starting grows smoothly with interest
+strength and authored curiosity and persistence: `researcher` leads from moderate interests, `mentor` and
+`steady` engage on stronger ones, `melancholic` on the strongest, and low-curiosity, impatient `operator`
+starts one in 11.0% of the cases at `w=0.95`. How a low mood changes this is in
 [Round M](round-m-mood.md#plans).

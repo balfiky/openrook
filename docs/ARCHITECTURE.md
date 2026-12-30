@@ -100,7 +100,7 @@ interventions, and provider/tool records remain distinguishable. See
   <img src="diagrams/single-turn-cognitive-flow-light.svg" alt="Five conversation stages with a separate lane for possible model calls and a separate session-end consolidation path." width="100%">
 </picture>
 
-The active conversational policy is `willingness-1.14` (research mode keeps `willingness-1.6`). The diagram above records
+The active conversational policy is `willingness-1.15` (research mode keeps `willingness-1.6`). The diagram above records
 an earlier flow; inner dialogue, defense filtering, anticipation and threshold agency
 were removed and select nothing, and only research mode still drains energy at the end of a turn.
 The current path is:
@@ -216,7 +216,8 @@ rewrite and one fresh attempt.
 relationship injury/grievance and active commitments price competing allocations.
 A stored draw supplies the random element: one number in [-1, 1] per stance act,
 request component and own intention, scaled by a bound of
-`0.46 * spontaneity * (0.5 + arousal)`. A live turn takes the draw from real
+`0.46 * spontaneity * (0.5 + arousal)`, and for an option of a wake and interest in
+the person also by what that option offers. A live turn takes the draw from real
 randomness (`core/spontaneity.py`) and keeps it in the frozen decision, so the turn
 replays exactly (`core/study_record.py::replay`); a call without a draw derives one
 from the turn seed, which tests, offline tools and research mode use (a study
@@ -299,6 +300,11 @@ decisions of earlier policies. Since `willingness-1.14` there is no reserve of e
 in ordinary mode: an effort is priced by the mood, nothing has to fit into what is
 left, `rest` is not a candidate, and closing stands on a retained pursuit or on the
 mood ([Round M](development/round-m-mood.md)).
+Since `willingness-1.15` a dislike supplies a cost and no intention: talk that only names
+it is charged nothing, talk that brings its subject about is charged once, and disliked
+work is priced as before. Each declined part keeps what counted against it
+(`declined_for`), empty where only chance did, for the writer, the reviewer and the owner
+([Round N](development/round-n-pacing.md)).
 Delivered pursuits become session commitments, with original topic/evidence
 references preserved across interruption/restart and revalidated against the
 current self. A selected close can release the pursuit. Generation and review
@@ -1055,5 +1061,7 @@ writes or uploads reaches the character as experience it may take or leave. Deta
 Between conversations the character wakes at the owner's interval and decides for itself among nothing, reflecting,
 looking back, a pursuit, a plan and a message to someone (see the single-turn section and [its own life](development/phase5-own-life.md)). The
 runtime decides only when it may wake and how many model calls it may spend: `life_enabled`,
-`life_wake_interval_seconds`, `life_calls_per_hour` and `life_actions_per_wake`. The mood is one per
+`life_wake_interval_seconds`, `life_calls_per_hour` and `life_actions_per_wake`. Chance moves an option only as
+far as that option offers something, and talk for its own sake waits on the time since they last spoke
+([Round N](development/round-n-pacing.md)). The mood is one per
 character, and where it rests follows from the character's settings ([Round M](development/round-m-mood.md)). The old idle, density and recovery thresholds are gone; configuration files that name them still load.

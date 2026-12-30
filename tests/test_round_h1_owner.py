@@ -682,7 +682,7 @@ def test_owner_only_own_messages_routing_reachability_preswitch_and_shared_inbox
             "telegram:100:100",
             "telegram:100",
             "100",
-            {"name": "Owner", "dynamics": {}, "trust": 0.7, "last_exchange_at": time.time() - 60, "unanswered": 0, "matters": []},
+            {"name": "Owner", "dynamics": {}, "trust": 0.7, "last_exchange_at": time.time() - 7 * 86400, "unanswered": 0, "matters": []},
         )
         people_pre, _, latest_pre = life.people(time.time())
         assert "telegram:100" in latest_pre

@@ -51,7 +51,9 @@ facts. A declined operation is named without its operands. Since Round D a reply
 the character chose to decline comes without its description; since Track 1 an impossible one
 keeps it, except on a retry after a reversal. Generation uses undertake/decline choices; runtime
 grant fields remain in execution and review evidence. A decline needs no reason,
-but any reason must describe the current request accurately. Rejected role
+but any reason must describe the current request accurately. Since `willingness-1.15`
+the decision holds what each declined part was declined for, and the writer and the
+reviewer are given it ([Round N](round-n-pacing.md#what-a-part-was-declined-for)). Rejected role
 descriptions remain only to express the chosen rejection. Proven whole-user
 copies become failure metadata in correction examples; exact gate evidence is
 retained. Every draft, rewrite, excision remainder and protected fresh attempt

@@ -29,7 +29,7 @@ from core.study_record import counterfactual, decide_from_record
 from core.types import ModulatorState, TaskPlan, TaskStep, ToolCapability, ToolCategory, ToolResult
 from core.willingness import (
     POLICY_VERSION, STANCE_ACTS, DecisionState, Perception, Personality, RelationshipDynamics, RequestComponent,
-    SelfProposal, decide, draw_size, effort_price, proposal_terms, turning_away,
+    SelfProposal, decide, draw_size, effort_price, offered as offers, proposal_terms, turning_away,
 )
 from openrook_tools import life_sim
 from pipeline import CognitivePipeline
@@ -41,6 +41,7 @@ from tests.support.readings import ScriptedReader, WithReadings, is_review_promp
 
 ROOT = Path(__file__).resolve().parents[1]
 PASS = json.dumps({"verdict": "pass", "findings": [], "confidence": 0.9, "reason": "nothing departs"})
+BEFORE = "willingness-1.14"   # chance moved every option of a wake by all of it, whatever the option offered
 ZEROS = lambda size: (0.0,) * size   # noqa: E731
 
 
@@ -139,22 +140,26 @@ def test_a_wake_is_one_decision_of_the_same_function_in_scope_self():
     assert counterfactual(decision)["replay_matches"] is True
 
 
+@pytest.mark.parametrize("policy", [POLICY_VERSION, BEFORE])
 @pytest.mark.parametrize("draw", [0.0, 1.0, -1.0, "mixed"])
 @pytest.mark.parametrize("valence", [0.5, 0.05])
-def test_each_option_of_a_wake_is_recorded_with_its_worth_over_doing_nothing(draw, valence):
+def test_each_option_of_a_wake_is_recorded_with_its_worth_over_doing_nothing(draw, valence, policy):
     state = DecisionState(valence=valence, arousal=0.9)
     me = Personality.from_self({**ME, "spontaneity": 1.0}, "")
-    options = wake_options(ME, own_matters(ME, {}, 1.0), (FRIEND,), state, tools=True)
+    options = wake_options(ME, own_matters(ME, {}, 1.0), (FRIEND,), state, tools=True, policy_version=policy)
     size = draw_size(0, len(options))
     numbers = tuple((-1.0) ** n * n / size for n in range(size)) if draw == "mixed" else (draw,) * size
-    decision = decide_wake(me, state, options, character_seed=3, turn_id="wake:1", draw=numbers)
+    decision = decide_wake(me, state, options, character_seed=3, turn_id="wake:1", draw=numbers, policy_version=policy)
     recorded = describe(options, decision)
     assert len(options) == 3 and decision.noise_bound > 0
     for number, (option, item) in enumerate(zip(options, recorded)):
         # What the option brings and costs: nobody is spoken to, so nothing else is in its worth.
-        priced = sum(value for _, value in proposal_terms(option, me, state)) + effort_price(
-            -0.12 * option.effort ** 2, state, POLICY_VERSION)
+        terms = proposal_terms(option, me, state, policy_version=policy)
+        priced = sum(value for _, value in terms) + effort_price(-0.12 * option.effort ** 2, state, policy)
         chance = decision.noise_bound * numbers[STANCE_ACTS + number]
+        if policy == POLICY_VERSION:   # it moves an option by what that option offers, and no further
+            assert 0 < offers(terms) < 1
+            chance *= offers(terms)
         assert item["worth_over_nothing_without_draw"] == pytest.approx(priced, abs=1e-4)
         assert item["worth_over_nothing"] == pytest.approx(priced + chance, abs=1e-4)
     # The choice is the option worth most over doing nothing, or nothing where none is worth more than that.
@@ -245,15 +250,22 @@ def test_satiation_wears_off_over_real_time_and_is_never_a_waiting_period():
     assert faded(0.8, 0) == pytest.approx(0.8) and faded(0.8, 72 * 3600) == pytest.approx(0.4)
 
 
-def test_the_own_action_table_differs_by_character_and_state():
-    rows = {name: {row["state"]: row for row in life_sim.own_moments(name, wakes=300)} for name in life_sim.CHARACTERS}
+@pytest.mark.parametrize(("policy", "low", "rested", "reaching"), [
+    (POLICY_VERSION, 0.05, 0.5, "the same, with no tools"),
+    # With chance at its full size a character did more of what was worth little to it, and less of what was
+    # worth most.
+    (BEFORE, 0.2, 0.6, "a friend silent for two days, subjects taken up twice"),
+])
+def test_the_own_action_table_differs_by_character_and_state(policy, low, rested, reaching):
+    rows = {name: {row["state"]: row for row in life_sim.own_moments(name, wakes=300, policy=policy)}
+            for name in life_sim.CHARACTERS}
     for name, by_state in rows.items():
         for row in by_state.values():
             assert sum(row[action] for action in ACTIONS) == pytest.approx(1.0) and row["rest"] == 0
         # Low mood makes the same pursuit weigh more: it does less, by how patient it is, and never stops for it.
-        assert 0.2 < by_state["low mood, nobody it knows"]["pursue"] < by_state["rested, nobody it knows"]["pursue"] - 0.05, name
+        assert low < by_state["low mood, nobody it knows"]["pursue"] < by_state["rested, nobody it knows"]["pursue"] - 0.05, name
         assert by_state["three experiences not yet digested"]["reflect"] > 0.8, name
-        assert by_state["rested, nobody it knows"]["pursue"] > 0.6, name
+        assert by_state["rested, nobody it knows"]["pursue"] > rested, name
         assert by_state["the same, each subject taken up twice today"]["nothing"] > 0.9, name
         assert by_state["the same, with no tools"]["pursue"] == 0, name
         assert by_state["it left something open with the friend"]["contact"] > 0.8, name
@@ -261,8 +273,7 @@ def test_the_own_action_table_differs_by_character_and_state():
     # The same mistreatment leads different characters to different acts.
     assert rows["assertive and curious"][hurt]["contact"] > 0.9
     assert rows["meek, avoids confrontation"][hurt]["pursue"] > 0.75
-    silent = "a friend silent for two days, subjects taken up twice"
-    assert rows["packaged default"][silent]["contact"] > rows["meek, avoids confrontation"][silent]["contact"]
+    assert rows["packaged default"][reaching]["contact"] > rows["meek, avoids confrontation"][reaching]["contact"]
 
 
 # ---------------------------------------------------------------------------

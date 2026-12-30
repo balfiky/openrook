@@ -49,6 +49,8 @@ WAKE_ACTIONS = (*ACTIONS, *PLAN_ACTIONS, LOOK_BACK)
 # Kinds of matter on the agenda.
 INTEREST, QUESTION, GOAL, PLAN, FOLLOW_UP, BACKLOG, GRIEVANCE = (
     "interest", "question", "goal", "plan", "follow_up", "backlog", "grievance")
+# What can be open between it and a person: the id of such a matter begins with its kind.
+_OPEN_WITH_A_PERSON = tuple(f"{kind}:" for kind in (FOLLOW_UP, GRIEVANCE, PLAN))
 
 # What each activity asks of the character, as the effort the decision prices (by its mood, and
 # before willingness-1.14 against its energy).
@@ -57,6 +59,12 @@ EFFORT = {"rest": 0.0, "reflect": 0.15, LOOK_BACK: 0.18, "pursue": 0.3, "contact
 ENERGY_USE = 0.25   # before willingness-1.14: energy an activity uses, per unit of its effort
 # Company is missed gradually: the share of it felt after an absence is 1 - exp(-hours / this).
 ABSENCE_HOURS = 24.0
+# Talk for its own sake (something to share, the company of a message it writes) has just been had when
+# they spoke a moment ago. How far there is room for it again (willingness-1.15) is
+# 1 - exp(-(hours / APART_HOURS) ** APART_RISE): next to nothing within the first hour, about two thirds
+# of it after four hours, nearly all of it after six (:func:`time_apart`).
+APART_HOURS = 4.0
+APART_RISE = 3.0
 # What is left of a reason to write to someone, for each message of its own they have not answered.
 UNANSWERED = 0.35
 # And what each of those messages adds to the cost of writing to them again (willingness-1.14): this
@@ -116,11 +124,24 @@ class Person:
     unanswered: int = 0           # messages of its own they have not answered
     reachable: bool = True        # a channel exists on which a message can reach them
     rel_key: str = ""             # the relationship shared by this person's conversations
+    spoken: bool = True           # they have written to it at least once: else there is no last exchange
+    own_message_age: float | None = None   # seconds since its own last message to them; None when it wrote none
 
 
 def sated(times: tuple[float, ...] | list[float], now: float) -> float:
     """How much a matter was recently taken up: each time counts 1 at first and fades over real time."""
     return sum(math.exp(-max(0.0, now - at) / (SATED_HOURS * 3600)) for at in times)
+
+
+def time_apart(person: Person) -> float:
+    """How far the time since they last spoke has made room for talk for its own sake again, in [0, 1].
+
+    It counts from whichever of them wrote last. Where neither ever has, there is nothing it could follow
+    too soon, and it is 1: a first message waits for nothing. It rises smoothly with real time and is no
+    waiting period: it only makes such talk worth less while the last of it is fresh.
+    """
+    since = [age for age in (person.absence if person.spoken else None, person.own_message_age) if age is not None]
+    return 1 - math.exp(-(max(0.0, min(since)) / (APART_HOURS * 3600)) ** APART_RISE) if since else 1.0
 
 
 def faded(strength: float, age_seconds: float) -> float:
@@ -143,11 +164,18 @@ def settle(dynamics: RelationshipDynamics, personality: Personality, state: Deci
 
 
 def latest_by_relationship(records: list[dict]) -> dict[str, dict]:
-    """One person can have several chats; the record of the one last used stands for them, by relationship key."""
+    """One person can have several chats; the record of the one last used stands for them, by relationship key.
+
+    Last used by either of them. A chat in which nobody has written yet comes with the person's last exchange
+    in another one, and does not hide what the character has written there since.
+    """
+    def last_used(record: dict) -> float:
+        return max(record.get("last_exchange_at") or 0, record.get("last_own_message_at") or 0)
+
     latest: dict[str, dict] = {}
     for record in records:
         known = latest.get(record["rel_key"])
-        if known is None or record.get("last_exchange_at", 0) >= known.get("last_exchange_at", 0):
+        if known is None or last_used(record) >= last_used(known):
             latest[record["rel_key"]] = record
     return latest
 
@@ -230,6 +258,9 @@ def wake_options(current_self: dict, matters: tuple[Matter, ...], people: tuple[
       cost of every other reason; trust and bonding raise the worth of company;
       messages of its own they have not answered make writing again worth less
       and, by its pride, cost more (:func:`unanswered_cost`, willingness-1.14).
+      Something to share gains its worth with the time since they last spoke
+      (:func:`time_apart`, willingness-1.15); what is open between them does not
+      wait for that.
 
     Options are estimates. Listing one neither selects nor permits it.
     """
@@ -496,8 +527,10 @@ def wake_options(current_self: dict, matters: tuple[Matter, ...], people: tuple[
                 reasons.append((held * felt.assertiveness, matter.id, matter.content, matter.reason,
                                 matter.refs, 0.3 * closeness(felt, person.trust, state.bonding)))
         if shareable is not None:
-            reasons.append((shareable.strength * (0.4 + 0.6 * _sociable(felt)) * (0.5 + 0.5 * person.trust) * ease,
-                            shareable.id, shareable.content, shareable.reason, shareable.refs, 0.5 * held))
+            sharing = shareable.strength * (0.4 + 0.6 * _sociable(felt)) * (0.5 + 0.5 * person.trust) * ease
+            if has_policy_feature(policy_version, PolicyFeature.TIME_APART):
+                sharing *= time_apart(person)
+            reasons.append((sharing, shareable.id, shareable.content, shareable.reason, shareable.refs, 0.5 * held))
         if person.key in stalled_plan_contacts:
             reasons.extend(stalled_plan_contacts[person.key])
         company = (COMPANY * _sociable(felt) * (0.5 + 0.5 * state.bonding) * ease + 0.35 * felt.affinity) * missed
@@ -556,6 +589,14 @@ def matter_of(intention: SelfProposal) -> str:
     """The id of the matter an intention takes up (what satiation is counted against)."""
     refs = [ref for ref in intention.evidence_refs if not ref.startswith("person:")]
     return refs[0] if refs else (intention.evidence_refs[0] if intention.evidence_refs else "")
+
+
+def about_something_open(intention: SelfProposal) -> bool:
+    """Whether it takes up what is open with a person: what it put off, a grievance, word of a plan.
+
+    That does not wait for the time since they last spoke (:func:`time_apart`), as talk for its own sake does.
+    """
+    return matter_of(intention).startswith(_OPEN_WITH_A_PERSON)
 
 
 def worth_over_nothing(decision: TurnDecision) -> dict[str, tuple[float | None, float | None]]:

@@ -356,17 +356,19 @@ async def test_wipe_keeps_a_wake_with_two_redacted_look_backs_replayable(cfg, tm
         monkeypatch.setattr(api, "_session_manager", manager)
         monkeypatch.setattr(api, "_pipeline_override", None)
         try:
-            await remember(manager, injury=0.0, grievance=0.0)
+            # The first look-back with Alice bears on the largest change. Alicex is trusted more, so the two come
+            # close enough for chance to decide between them.
+            await remember(manager, trust=0.5, injury=0.0, grievance=0.0)
             await remember(manager, "alicex", injury=0.0, grievance=0.0)
             episodes = store_episodes(cfg)
             learn(cfg, episodes)
-            learn(cfg, episodes, lesson="A later correction named the original gaps in the entry.")
             learn(cfg, store_episodes(cfg, other, count=1), person=other,
                   lesson="Another document reported a missing page.")
+            learn(cfg, episodes, lesson="A later correction named the original gaps in the entry.")
 
-            # The two stronger options are Alice's. The last proposal's draw lets Alicex win.
+            # Without chance the first of Alice's two would be taken. The draws let Alicex win.
             wake_pipe(manager)._draw_source = lambda size: (
-                (0.0,) * STANCE_ACTS + (-1.0, -1.0, 1.0) + (0.0,) * (size - STANCE_ACTS - 3)
+                (0.0,) * STANCE_ACTS + (-1.0, 1.0, -1.0) + (0.0,) * (size - STANCE_ACTS - 3)
             )
             assert (await manager._life.wake())["action"] == LOOK_BACK
             before, = study(cfg, "own_activity")

@@ -15,7 +15,9 @@ request component and own intention, and two openness numbers per component
 authored spontaneity and the current arousal. The same inputs and the same draw
 always give the same decision. This module never draws: a caller supplies the
 draw (``core/spontaneity.py``), and a call without one derives it from the turn
-seed, which is what tests and offline tools use.
+seed, which is what tests and offline tools use. From willingness-1.15 on an
+option of a wake, and interest in the person, are moved by it only as far as
+they offer something.
 
 The same function decides what the character does with a moment of its own (a
 wake of its life loop): a decision of scope ``self`` with no request
@@ -30,6 +32,7 @@ conversation (``leave``).
 
 from __future__ import annotations
 
+from collections.abc import Iterable, Iterator
 from dataclasses import asdict, dataclass, field, replace
 import hashlib
 import itertools
@@ -66,6 +69,9 @@ _V110_PROPOSAL_FIELDS = (
 # subject is about, and, for interest in the person, the parts it follows up and how well the
 # character knows them. Left out of every record written by an earlier policy.
 _V113_PROPOSAL_FIELDS = ("fits", "follows_up", "familiarity")
+# The fields willingness-1.15 added to a decision and its parts, each with the value at which it says
+# nothing (:func:`as_written`).
+_SAYS_NOTHING = {"interest_left": 1.0, "time_apart": 1.0, "declined_for": None}
 # Relationship state versions. A field is kept or left out by the version that introduced it,
 # never by the newest one, so a later version changes nothing for the records before it.
 STATE_VERSION = 4
@@ -467,6 +473,9 @@ class SelfProposal:
     fits: tuple[str, ...] = ()
     follows_up: tuple[str, ...] = ()
     familiarity: float = 0.0
+    # willingness-1.15, for ``take_interest``: what is left of the pull of following up what the
+    # person said, after the times it has taken an interest in this conversation.
+    interest_left: float = 1.0
 
     def __post_init__(self):
         if self.kind not in INTENTIONS:
@@ -513,14 +522,27 @@ class SelfProposal:
                 or not math.isfinite(self.plan_absence_hours) or self.plan_absence_hours < 0):
             raise ValueError("Invalid intention plan_absence_hours")
         for name in ("character_value", "effort", "character_cost", "urgency", "uncertainty",
-                     "risk", "disclosure_cost", "plan_progress", "plan_bond", "familiarity"):
+                     "risk", "disclosure_cost", "plan_progress", "plan_bond", "familiarity", "interest_left"):
             value = getattr(self, name)
             if isinstance(value, bool) or not math.isfinite(value) or not 0 <= value <= 1:
                 raise ValueError(f"Invalid intention {name}")
         if self.fits and self.kind not in OWN_SUBJECT:
             raise ValueError("Only a subject of its own fits parts of a message")
-        if (self.follows_up or self.familiarity) and self.kind != TAKE_INTEREST:
+        if (self.follows_up or self.familiarity or self.interest_left != 1.0) and self.kind != TAKE_INTEREST:
             raise ValueError("Only interest in the person follows up parts or knows the person")
+
+
+def as_written(fields: Iterable[tuple[str, Any]]) -> dict[str, Any]:
+    """``dict_factory`` for a decision and its parts: all they hold but later fields that say nothing.
+
+    Whatever writes one of them as data writes it with this, so that a record, or a prompt, of an
+    earlier policy and of research mode holds what it always did.
+    """
+    record = dict(fields)
+    for name, nothing in _SAYS_NOTHING.items():
+        if record.get(name, nothing) == nothing:
+            record.pop(name, None)
+    return record
 
 
 def proposal_dict(proposal: SelfProposal, *, legacy: bool = False,
@@ -530,7 +552,7 @@ def proposal_dict(proposal: SelfProposal, *, legacy: bool = False,
     The fields of willingness-1.13 are left out under ``legacy`` and for a decision of an
     earlier ``policy_version``.
     """
-    data = asdict(proposal)
+    data = asdict(proposal, dict_factory=as_written)
     if legacy:
         for key in (*_V19_PROPOSAL_FIELDS, *_V110_PROPOSAL_FIELDS):
             data.pop(key, None)
@@ -847,6 +869,10 @@ class DecisionState:
     # familiarity an interest in the person is priced by is kept on that proposal. Omitted from
     # to_dict() when empty.
     acquaintance: tuple[tuple[str, float], ...] = ()
+    # For a message it writes of its own accord (willingness-1.15): how far the time since the last
+    # exchange has made room for talk for its own sake again (``core.own_life.time_apart``). 1 where
+    # that does not enter; omitted from to_dict() then.
+    time_apart: float = 1.0
 
     def __post_init__(self):
         object.__setattr__(self, "history_refs", tuple(self.history_refs))
@@ -885,7 +911,7 @@ class DecisionState:
         return cls(**{name: snapshot[name] for name in MOOD_FIELDS if name in snapshot and name not in unread}, **fields)
 
     def to_dict(self) -> dict[str, Any]:
-        result = asdict(self)
+        result = asdict(self, dict_factory=as_written)
         for name in ("commitment_refs", "opportunity_refs", "person_bonds", "standing_lies", "acquaintance"):
             if not result[name]:
                 del result[name]
@@ -926,6 +952,10 @@ class ComponentDecision:
     best_grant: float | None
     best_decline: float
     contributions: tuple[tuple[str, float], ...]
+    # What counted against a part it chose to decline, by name, heaviest first (willingness-1.15,
+    # :func:`_counted_against`); empty where nothing but chance did. None for a part it took on, for work
+    # nothing can do, and in a decision of an earlier policy.
+    declined_for: tuple[str, ...] | None = None
 
 
 @dataclass(frozen=True)
@@ -1007,7 +1037,7 @@ class TurnDecision:
         return bool(component_id) and component_id in self.grants
 
     def to_dict(self) -> dict[str, Any]:
-        result = asdict(self)
+        result = asdict(self, dict_factory=as_written)
         # A record is written as its own policy wrote it, so that a stored decision run again
         # gives the stored record. Before 1.4 the fields of own intentions and of the draw were
         # left out when empty; before 1.5 there was no openness; before 1.7 openness was turn-wide.
@@ -1333,7 +1363,8 @@ def _by_name(c: RequestComponent, p: Personality, s: DecisionState) -> dict[str,
     }
 
 
-def priced_effects(c: RequestComponent, p: Personality, s: DecisionState) -> tuple[tuple[str, float], ...]:
+def priced_effects(c: RequestComponent, p: Personality, s: DecisionState, *,
+                   policy_version: str = POLICY_VERSION) -> tuple[tuple[str, float], ...]:
     """What the reading's value effects are worth to this character, each setting priced once.
 
     * One entry per name: the first one stated counts, a repeat is ignored.
@@ -1344,22 +1375,32 @@ def priced_effects(c: RequestComponent, p: Personality, s: DecisionState) -> tup
       by kindness, the say by autonomy, and so on). The reading's effect counts
       only by what it exceeds that by-name price in the same direction.
     * A negative strength is an aversion. It prices what goes toward its subject;
-      going against the subject earns nothing.
+      going against the subject earns nothing. In talk it costs only as far as the
+      reading is sure of the part (willingness-1.15).
     """
     held = {**dict(p.self_weights), **dict(p.values)}
     by_name = _by_name(c, p, s)
+    sure = 1 - c.uncertainty if _dislikes_once(c, policy_version) else 1.0
     priced: dict[str, float] = {}
     for name, effect in c.value_effects:
         if name in priced or name not in held:
             continue
         worth = held[name] * effect
         if held[name] < 0:
-            worth = min(0.0, worth)
+            worth = min(0.0, worth) * sure
         if name in by_name:
             gain, cost = by_name[name]
             worth = max(0.0, worth - gain) if worth > 0 else min(0.0, worth + cost)
         priced[name] = worth
     return tuple(priced.items())
+
+
+def _dislikes_once(c: RequestComponent, policy_version: str) -> bool:
+    """Whether what this part costs the character for a dislike is its stated effect alone, once (willingness-1.15).
+
+    So it is in talk: a dislike that a part of the talk only names costs nothing. For work it is as before.
+    """
+    return c.kind == "conversation" and has_policy_feature(policy_version, PolicyFeature.DISLIKE_ONCE)
 
 
 def _component_terms(c: RequestComponent, p: Personality, s: DecisionState, r: RelationshipDynamics, *,
@@ -1381,7 +1422,17 @@ def _component_terms(c: RequestComponent, p: Personality, s: DecisionState, r: R
     user_urgency = 1.2 * kindness * c.user_urgency
     character_benefit = 1.3 * c.character_value + c.character_urgency
     attitude = 0.35 * (p.affinity - p.aversion) * (0.25 + c.user_value)
-    effects = [worth for _, worth in priced_effects(c, p, s)]
+    priced = priced_effects(c, p, s, policy_version=policy_version)
+    effects = [worth for _, worth in priced]
+    character_cost = c.character_cost
+    if _dislikes_once(c, policy_version):
+        # The reading's own estimate of the cost and the dislike's effect are two estimates of one
+        # thing: only what the first exceeds the second by is added.
+        held = dict(p.self_weights)
+        character_cost = max(0.0, character_cost + sum(worth for name, worth in priced if held.get(name, 0.0) < 0))
+    company = _company(c, p, s, r)
+    if has_policy_feature(policy_version, PolicyFeature.TIME_APART):
+        company *= s.time_apart
     gain = user_benefit + user_urgency + character_benefit + max(0.0, attitude) + sum(v for v in effects if v > 0)
     standing_share = p.pride * STANDING_LOSS[c.standing]
     say_share = autonomy * max(SAY_LOSS[c.whose_say], c.autonomy_cost)
@@ -1390,9 +1441,9 @@ def _component_terms(c: RequestComponent, p: Personality, s: DecisionState, r: R
         ("user_urgency", user_urgency),
         ("character_benefit", character_benefit),
         ("user_cost", -0.6 * kindness * c.user_cost),
-        ("character_cost", -c.character_cost),
+        ("character_cost", -character_cost),
         ("personal_attitude", attitude),
-        ("company", _company(c, p, s, r)),
+        ("company", company),
         ("authored_values", sum(effects)),
         ("standing", -standing_share * (STANDING_PRICE + gain)),
         ("whose_say", -say_share * (SAY_PRICE + gain * (1 - standing_share))),
@@ -1498,6 +1549,8 @@ def proposal_terms(proposal: SelfProposal, personality: Personality, state: Deci
     if proposal.kind == TAKE_INTEREST:
         lean = 0.5 * (care(personality) + curiosity(personality))
         follow = FOLLOW_UP * unit(perception.affiliation) if perception is not None and proposal.follows_up else 0.0
+        if has_policy_feature(policy_version, PolicyFeature.INTEREST_WANES):
+            follow *= proposal.interest_left
         held = (1 - unit(relationship.h)) * (1 - unit(relationship.r)) if relationship is not None else 1.0
         return (
             ("interest_in_person", PERSON_INTEREST * lean * held * (proposal.character_value + follow)),
@@ -1607,6 +1660,61 @@ def proposal_terms(proposal: SelfProposal, personality: Personality, state: Deci
         caution = unit(max(0.0, personality.value("self:drives:caution")))
         terms += (("risk", -proposal.risk * (0.2 + 0.8 * caution)),)
     return terms
+
+
+def offered(terms: Iterable[tuple[str, float]]) -> float:
+    """What speaks for an option of its own, at most 1: how far chance can move it (willingness-1.15).
+
+    Openness has its chance scaled the same way, by what is at stake (:func:`component_pressure`).
+    An option that offers little is moved little, so one that is worth less than doing nothing is
+    not carried by a full-sized whim at one wake or another.
+    """
+    return unit(sum(value for _, value in terms if value > 0))
+
+
+def _named_costs(c: RequestComponent, p: Personality, s: DecisionState, terms: Iterable[tuple[str, float]],
+                 policy_version: str) -> Iterator[tuple[str, float]]:
+    """What counts against a part, by what it rests on, as positive amounts.
+
+    What it goes against is named by the setting itself. The cost of work that cites a dislike is
+    that dislike's as far as the dislike is strong, and what the reading puts it at beyond that is a
+    cost of its own. Everything else has the name of its term.
+    """
+    held = dict(p.self_weights)
+    stated = {name for name, _ in c.value_effects}
+    cited = [] if _dislikes_once(c, policy_version) else [
+        ref for ref in c.evidence_refs if held.get(ref, 0.0) < 0 and ref not in stated]
+    for name, value in terms:
+        if name == "authored_values":
+            yield from ((setting, -worth) for setting, worth in priced_effects(c, p, s, policy_version=policy_version))
+        elif name == "character_cost" and cited:
+            dislike = min(cited, key=held.__getitem__)
+            its_own = min(-value, -held[dislike])
+            yield dislike, its_own
+            yield name, -value - its_own
+        else:
+            yield name, -value
+
+
+def _counted_against(costs: Iterable[tuple[str, float]], chance: float, short: float) -> tuple[str, ...]:
+    """The names of what a part was declined for, heaviest first, as far as it takes (willingness-1.15).
+
+    ``short`` is by how much taking the part on fell short of what the decision chose. The heaviest of
+    ``costs`` are taken off until it would have been taken on. ``chance``, what the random element took
+    off, has its place among them by its size and is never named, so nobody is given a reason that was
+    not one.
+    """
+    weights: dict[str, float] = {}
+    for name, weight in costs:
+        weights[name] = weights.get(name, 0.0) + weight
+    named = []
+    for name, weight in sorted((*weights.items(), ("", chance)), key=lambda item: (-item[1], item[0])):
+        if short < 0 or weight <= 0:
+            break
+        short -= weight
+        if name:
+            named.append(name)
+    return tuple(named)
 
 
 def resentment(p: Personality, r: RelationshipDynamics) -> float:
@@ -2067,6 +2175,11 @@ def decide(
     From willingness-1.14 on effort is priced by the mood (:func:`effort_price`)
     and ``state.energy`` changes nothing. Earlier policies price it by the energy
     left, tire as that goes down, and take up nothing it has no room for.
+
+    From willingness-1.15 on the random element moves an option of a wake, and
+    interest in the person, by what that option offers (:func:`offered`), and
+    each part that is declined says what counted against it (``declined_for``):
+    nothing, where the same decision without the random element takes it on.
     """
     if len(components) > MAX_COMPONENTS or len({c.id for c in components}) != len(components):
         raise ValueError("Expected at most eight uniquely identified components")
@@ -2151,6 +2264,11 @@ def decide(
     allocations = []
     own_terms = {p.id: proposal_terms(p, personality, state, perception, relationship, policy_version=effective_version)
                  for p in proposals}
+    if has_policy_feature(effective_version, PolicyFeature.MEASURED_CHANCE):
+        # Chance moves an option of a wake, and interest in the person, by what it offers.
+        for proposal in proposals:
+            if wake or proposal.kind == TAKE_INTEREST:
+                own_jitter[proposal.id] *= offered(own_terms[proposal.id])
     # What a subject of its own costs in this turn, by proposal: the floor, changing the subject
     # and the room it takes (willingness-1.13), or the one floor and room of earlier policies.
     if talk and not wake:
@@ -2214,6 +2332,40 @@ def decide(
             score += sum(v for _, v in own_terms[intention.id]) + own_jitter[intention.id] + room
         allocations.append((score, grants, stance, social_terms, intention, room))
     best = max(allocations, key=lambda item: item[0])
+    says_what_for = has_policy_feature(effective_version, PolicyFeature.DISLIKE_ONCE)
+    but_for_chance: tuple[str, ...] = ()
+    if says_what_for and noise and not all(best[1]):
+        # What the same decision takes on without its draws.
+        but_for_chance = decide(
+            p, s, r, perception, components, character_seed=character_seed, relationship_id=relationship_id,
+            turn_id=turn_id, soul_version=soul_version, noise=0.0, scope=scope, proposals=proposals, draw=draw,
+            draw_source=draw_source, with_openness=with_openness, policy_version=policy_version).grants
+
+    def declined_for(i: int) -> tuple[str, ...] | None:
+        """What counted against a part it chose to decline; None for one it took on or that cannot be done.
+
+        A part it would have taken on but for chance was declined on a whim, whatever else there was to it:
+        nothing is named. Where it would have declined anyway, chance is never the whole of it.
+        """
+        taken = max((a for a in allocations if a[1][i]), key=lambda item: item[0], default=None)
+        if best[1][i] or taken is None or not says_what_for:
+            return None
+        if components[i].id in but_for_chance:
+            return ()
+        costs = [*_named_costs(components[i], p, s, terms[i], effective_version),
+                 ("effort", dict(best[3])["shared_effort_cost"] - dict(taken[3])["shared_effort_cost"])]
+        chance = -jitter[STANCE_ACTS + i]
+        instead, plan = best[4], taken[4]
+        if instead is not None and (instead.kind in UNSPOKEN or components[i].id in instead.instead_of):
+            # What it chose in the place of this part, by the ground that rests on. The draw that had is chance.
+            costs.append((instead.evidence_refs[0], sum(v for _, v in own_terms[instead.id]) + best[5]))
+            chance += own_jitter[instead.id]
+        if plan is not None and plan.kind == "accept_plan":
+            costs += [(name, -value) for name, value in own_terms[plan.id]]   # the plan it would have taken
+            chance -= own_jitter[plan.id]
+        short = best[0] - taken[0]
+        return _counted_against(costs, min(chance, short), short)
+
     chosen = []
     for i, c in enumerate(components):
         yes = [a[0] for a in allocations if a[1][i]]
@@ -2222,7 +2374,7 @@ def decide(
         margin = grant_utility - no if grant_utility is not None else 0.0
         willingness = 1 / (1 + math.exp(-max(-700.0, min(700.0, margin / 0.4)))) if yes else 0.0
         chosen.append(ComponentDecision(c, best[1][i], willingness, margin, grant_utility, no,
-                                        terms[i] + ((NOISE_TERM, jitter[STANCE_ACTS + i]),)))
+                                        terms[i] + ((NOISE_TERM, jitter[STANCE_ACTS + i]),), declined_for(i)))
     stance = Stance(**dict(zip(names, best[2])))
     selected = best[4]
     silent = not any(best[1]) and stance.engagement == 0 and (selected is None or selected.kind in UNSPOKEN)

@@ -77,10 +77,20 @@ when the character decided. No decision and no prompt reads them back.
 |---|---|---|
 | `mood` | every turn, wake, message of its own and offer | `valence_before` (once the time since the last moment has passed for it), `valence_after` (when the entry is completed), and the profile it was lived by: `home` (where valence rests), `gain` (how far an event moves it), `half_life_hours` |
 | `relationship_state` | turns and messages of its own | `injury` and `grievance` with the slow part of each (`h_tail`, `r_tail`), `pace` (how fast both fade with this person), `trust`, `closeness`, `resentment`, `scrutiny` |
-| `people` | a wake | for each person it weighed, among the rest: `h_tail`, `r_tail`, `pace` and `closeness` |
+| `people` | a wake | for each person it weighed, among the rest: `h_tail`, `r_tail`, `pace` and `closeness`, and since `willingness-1.15` `time_apart`: how far the time since they last spoke had made room for casual talk ([Round N](round-n-pacing.md#3-talk-for-its-own-sake)) |
 
 These entries hold no energy: neither in the decision's state nor as used up. An entry written earlier, and
 research mode, keep the fields they had.
+
+## What a part was declined for
+
+Since `willingness-1.15` the frozen decision in a record says for each part the character chose to decline what
+counted against it: `declined_for` on the component, the heaviest first, and an empty list where nothing but chance
+did, that is where [the counterfactual](#the-counterfactual) takes the part on
+([Round N](round-n-pacing.md#what-a-part-was-declined-for)). The Study page shows it beside the part, in the column
+"Declined for". Two more fields are in a decision only when they say something: `state.time_apart` on a message for
+its own sake that was written soon after they last spoke, and `interest_left` on an interest in the person that it has
+already taken in the conversation. A decision written before has none of the three.
 
 ## What a wake could have come to
 

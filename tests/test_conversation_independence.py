@@ -1,6 +1,6 @@
 """Causal agenda/allocation/expression checks, with no live inference."""
 from contextlib import closing
-from dataclasses import asdict, replace
+from dataclasses import replace
 import json
 from types import SimpleNamespace
 
@@ -16,7 +16,7 @@ from core.self_intent import conversation_proposals, conversation_sources, groun
 from core.types import DetectedEmotion, PipelineContext
 from core.willingness import (
     DecisionState, Perception, Personality, RelationshipDynamics, RequestComponent,
-    SelfProposal, decide,
+    SelfProposal, decide, proposal_dict,
 )
 from pipeline import CognitivePipeline
 from runtime.config import RuntimeConfig
@@ -48,6 +48,8 @@ def retained(soul, strength=0.8):
 
 # Before willingness-1.14 the character had an energy that ran out, and a rest for when it did.
 WITH_ENERGY = TALK_POLICY_VERSION
+# Before willingness-1.15 a dislike was the ground of an intention, beside what it cost.
+WITH_DECLINE = "willingness-1.14"
 
 
 def choose(state, components=(), *, context=None, energy=1, valence=0.5, estimates=(), agenda=True, policy=POLICY_VERSION):
@@ -64,7 +66,8 @@ def choose(state, components=(), *, context=None, energy=1, valence=0.5, estimat
 
 @pytest.mark.parametrize(("policy", "spent", "ground", "beside"), [
     (POLICY_VERSION, {"valence": 0.25}, "state:mood", set()),
-    (WITH_ENERGY, {"energy": 0.5}, "resource:energy", {"rest"}),
+    (WITH_DECLINE, {"valence": 0.25}, "state:mood", {"decline"}),
+    (WITH_ENERGY, {"energy": 0.5}, "resource:energy", {"decline", "rest"}),
 ])
 def test_proposals_cover_grounded_alternatives_without_granting_external_work(soul, policy, spent, ground, beside):
     state = retained(soul)
@@ -74,7 +77,7 @@ def test_proposals_cover_grounded_alternatives_without_granting_external_work(so
                  for kind, ref in (("disagree", "self:opinions:scale"), ("defer", "self:interests:maps"),
                                    ("redirect", "self:interests:maps"), ("close", ground))]
     result = choose(state, (request,), estimates=estimates, policy=policy, **spent)
-    assert {p.kind for p in result.proposals} == {"pursue", "share", "disagree", "decline", "defer", "redirect", "close"} | beside
+    assert {p.kind for p in result.proposals} == {"pursue", "share", "disagree", "defer", "redirect", "close"} | beside
     assert all(p.evidence_refs and p.character_value > 0 for p in result.proposals)
     assert next(p for p in result.proposals if p.kind == "close").evidence_refs == (ground,)
     assert result.selected_intention and not result.permits(result.selected_intention.id)
@@ -122,7 +125,12 @@ def test_feasible_benign_decline_from_taste_and_alternative_has_opportunity_cost
     components = (RequestComponent("c0", "Write slogans", effort=0.5, uncertainty=0,
                                   evidence_refs=("self:preferences:empty flattery",)),)
     disliked = choose(birth_state(soul), components)
-    assert not disliked.grants and disliked.selected_intention.kind == "decline"
+    # The dislike is a cost of the work and what the work was declined for. It is no intention of its own.
+    assert not disliked.grants and disliked.selected_intention is None and not disliked.proposals
+    assert disliked.components[0].declined_for[0] == "self:preferences:empty flattery"
+    before = choose(birth_state(soul), components, policy=WITH_DECLINE)
+    assert not before.grants and before.selected_intention.kind == "decline"
+    assert before.components[0].declined_for is None and before.components[0].contributions == disliked.components[0].contributions
     liked_self = birth_state(soul)
     liked_self["preferences"]["empty flattery"]["weight"] = 1.0
     liked = choose(liked_self, components)
@@ -144,18 +152,23 @@ def test_feasible_benign_decline_from_taste_and_alternative_has_opportunity_cost
     assert apart.opportunity_cost > 0 and outside.components[0].willingness < alone.components[0].willingness
 
 
-def test_a_dislike_that_is_only_mentioned_costs_nothing_where_the_reading_lists_it_with_nothing(soul):
+@pytest.mark.parametrize(("policy", "brought_about", "cited_alone"), [
+    (POLICY_VERSION, -0.6 * 0.8, 0.0),   # in talk its stated effect is all it costs, as far as the reading is sure of it
+    (WITH_DECLINE, -0.6, -1.0),          # left out of the effects, it was charged in full for being cited
+])
+def test_a_dislike_that_is_only_mentioned_costs_nothing_where_the_reading_lists_it_with_nothing(
+        soul, policy, brought_about, cited_alone):
     """A part cites every subject it talks about, so its effect alone says whether it brings a dislike about."""
     ref, message = "self:preferences:empty flattery", "Why do you hate empty flattery so much?"
 
     def price(**stated):
         frame = parse_reading(json.dumps(reading(conversation(message, evidence_refs=[ref], **stated))))
-        weighed = dict(choose(birth_state(soul), frame.request_components).components[0].contributions)
+        weighed = dict(choose(birth_state(soul), frame.request_components, policy=policy).components[0].contributions)
         return weighed["character_cost"] + weighed["authored_values"]
 
     assert price(value_effects=[{"name": ref, "effect": 0}]) == 0
-    assert price(value_effects=[{"name": ref, "effect": 0.6}]) == pytest.approx(-0.6)
-    assert price() == -1.0                         # left out of the effects, it is charged in full for being cited
+    assert price(uncertainty=0.2, value_effects=[{"name": ref, "effect": 0.6}]) == pytest.approx(brought_about)
+    assert price() == cited_alone
     assert "list one it only mentions, asks about or opposes with 0" in " ".join(READING_SYS_PROMPT.split())
 
 
@@ -362,7 +375,7 @@ def test_review_binds_topic_and_allows_a_close_without_handback(soul):
     checked = review_response(text, user_message="All right.", decision=choice, backend=backend, use_llm=True)
     assert checked.status == "pass"
     payload = json.loads(backend.calls[0][1])
-    assert payload["decision"]["selected_intention"] == json.loads(json.dumps(asdict(close)))
+    assert payload["decision"]["selected_intention"] == json.loads(json.dumps(proposal_dict(close)))
     # How a reply ends is manner, and manner is never a finding: a close needs no invitation.
     assert "never a finding" in " ".join(backend.calls[0][0].split()) and "developing_self" not in payload
     prompt = build_system_prompt(PipelineContext(soul_profile=soul, developing_self=state, turn_decision=choice))

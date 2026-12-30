@@ -57,7 +57,6 @@ from core.willingness import (
     POLICY_VERSION,
     Personality,
     draw_size,
-    proposal_terms,
     unit,
 )
 from openrook_tools.mood_sim import stored_hurt
@@ -316,13 +315,9 @@ def simulate_own_plans(
         matters = own_matters(me, {}, state.energy, policy_version=policy)
         base_options = wake_options(me, matters, (), state, tools=True, reflect=True, capability_lookup=_CAPS.get,
                                     policy_version=policy)
-        competing = max(
-            (sum(v for _, v in proposal_terms(opt, personality, state, policy_version=policy)) for opt in base_options),
-            default=0.0,
-        )
         motives = own_plan_motives(me)
         should_call, _ = should_propose_own_plan(
-            personality, state, motives, DEFAULT_TOOL_SPECS, competing_worth=competing, policy_version=policy,
+            personality, state, motives, DEFAULT_TOOL_SPECS, competing=base_options, policy_version=policy,
         )
         started = 0
         proposed = 0

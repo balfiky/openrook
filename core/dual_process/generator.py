@@ -12,7 +12,7 @@ from core.llm_content import strip_expression_artifacts, strip_internal_expressi
 from dataclasses import asdict, dataclass, replace
 import json
 import re
-from typing import Any, Iterable, Protocol
+from typing import Any, Container, Iterable, Protocol
 
 from config.loader import get_config
 from core.appraisal import MODEL_REASON
@@ -382,7 +382,7 @@ def _left_of(words: str, others: Iterable[str], text: str) -> str:
 def _expression_components(decision, *, research: bool = False, include_open_spans: bool = False,
                            withhold_wording: bool = False,
                            concealed_subjects: dict[str, list[str]] | None = None,
-                           message: str = "") -> list[dict]:
+                           message: str = "", withheld_names: Container[str] = ()) -> list[dict]:
     """Project choices for expression without execution-authority vocabulary.
 
     Outside research mode, a reply-only task the character chose to decline
@@ -410,6 +410,9 @@ def _expression_components(decision, *, research: bool = False, include_open_spa
     description says what is its own. The words of a declined part that is
     described (a role, talk, work out of reach) are left out of that as well,
     unless nothing else remains.
+
+    A part it openly chose to decline comes with what counted against it
+    (:func:`_declined_for`), as far as no name is ``withheld_names``.
     """
     missing = unavailable_work(decision)
     covered = _concealed_ids(decision)
@@ -465,8 +468,24 @@ def _expression_components(decision, *, research: bool = False, include_open_spa
             item["possible"] = False
         if comp.id in missing:
             item["unavailable"] = missing[comp.id]
+        declined_for = None if research else _declined_for(c, covered, withheld_names)
+        if declined_for is not None:
+            item["declined_for"] = declined_for
         projected.append(item)
     return projected
+
+
+def _declined_for(choice, concealed: Container[str], withheld_names: Container[str] = ()) -> list[str] | None:
+    """What the writer is told counted against a part (``declined_for``, willingness-1.15), or None to say nothing of it.
+
+    The list is empty where only chance declined the part, so that no reason is made up for it. A concealed
+    part keeps its reasons to itself, and a record that is withheld for one (``withheld_names``) is not named
+    for another. Where that leaves no name nothing is said: an empty list would tell that there was no reason.
+    """
+    if choice.declined_for is None or choice.component.id in concealed:
+        return None
+    told = [name for name in choice.declined_for if name not in withheld_names]
+    return told if told or not choice.declined_for else None
 
 
 def _unsaid(decision, parts: list[dict]) -> bool:
@@ -533,6 +552,11 @@ INTEREST_LEGEND = (
 )
 
 
+# What an openly declined part comes with (willingness-1.15), given in the turns that have one. The names
+# in it are the decision's own terms, the character's settings and its records.
+DECLINED_FOR_LEGEND = "declined_for: what counted against a declined part, if anything."
+
+
 def message_language(ctx: PipelineContext) -> dict[str, str]:
     """The language of the user's message as the reading reported it, as data; empty when it reported none."""
     language = getattr(ctx.appraisal_frame, "language", "") if ctx.appraisal_frame is not None else ""
@@ -568,7 +592,7 @@ def decision_note(decision) -> str:
     return " ".join(notes)
 
 
-def expression_contract(decision=None, *, research: bool = False) -> str:
+def expression_contract(decision=None, *, research: bool = False, withheld_names: Container[str] = ()) -> str:
     """The fixed contract of a reply, with the decision's own summary when there is one.
 
     Everything the runtime asks of every reply is in ``EXPRESSION_CONTRACT``:
@@ -581,7 +605,11 @@ def expression_contract(decision=None, *, research: bool = False) -> str:
     legend = OPENNESS_LEGEND_RESEARCH if research else OPENNESS_LEGEND
     lines = [CONTRACT_HEADER + contract]
     if decision is not None:
-        lines += [STANCE_LEGEND, legend, "" if research else INTEREST_LEGEND, decision_note(decision)]
+        concealed = _concealed_ids(decision)
+        told = not research and any(
+            _declined_for(c, concealed, withheld_names) is not None for c in decision.components)
+        lines += [STANCE_LEGEND, legend, "" if research else INTEREST_LEGEND,
+                  DECLINED_FOR_LEGEND if told else "", decision_note(decision)]
     return "\n".join(line for line in lines if line)
 
 
@@ -624,6 +652,7 @@ def build_system_prompt(ctx: PipelineContext, user_message: str = "") -> str:
         continuous_state.pop("person_bonds", None)
         continuous_state.pop("standing_lies", None)
         continuous_state.pop("acquaintance", None)
+        continuous_state.pop("time_apart", None)   # a factor of its own price, nothing it feels
         if research:
             continuous_state.pop("unfinished_plan_load", None)
         else:
@@ -640,7 +669,7 @@ def build_system_prompt(ctx: PipelineContext, user_message: str = "") -> str:
         withhold_wording = not research and bool(getattr(ctx, "withhold_user_wording", False))
         components = _expression_components(
             d, research=research, concealed_subjects=concealed_subjects, message=user_message,
-            withhold_wording=withhold_wording)
+            withhold_wording=withhold_wording, withheld_names=withheld_weights)
         selected_proj = None
         if d.selected_intention is not None:
             selected_proj = shown_proposal(
@@ -700,7 +729,7 @@ def build_system_prompt(ctx: PipelineContext, user_message: str = "") -> str:
             # follows the contract, opened by the controls' own "## " header, where the contract the
             # reviewer is shown ends (core/dignity.py::hidden_instructions).
             parts = [*opening, _build_skill_section(prompt_ctx), operator, _build_life_history_section(prompt_ctx),
-                     _build_standing_memory_section(prompt_ctx), expression_contract(d, research=research),
+                     _build_standing_memory_section(prompt_ctx), expression_contract(d, withheld_names=withheld_weights),
                      controls, _build_tool_context_section(prompt_ctx), prompt_ctx.response_strategy, prior,
                      _build_memory_section(prompt_ctx), _build_semantic_memory_section(prompt_ctx),
                      _build_intake_receipt_section(prompt_ctx), identity]
@@ -1358,13 +1387,14 @@ class ResponseGenerator:
                 c.granted or not research and c.component.kind == "conversation"
                 for c in ctx.turn_decision.components)
             include_open_spans = not (research or withhold_retry or whole)
-            _, _, withheld_for_msg, _ = withhold_concealed_self(ctx)
+            _, _, withheld_for_msg, withheld_names = withhold_concealed_self(ctx)
             concealed_subjects = (
                 {} if research else _concealed_subjects_by_component(ctx.turn_decision, withheld_for_msg)
             )
             projected_components = _expression_components(
                 ctx.turn_decision, research=research, include_open_spans=include_open_spans,
-                withhold_wording=withhold_retry, concealed_subjects=concealed_subjects, message=user_message)
+                withhold_wording=withhold_retry, concealed_subjects=concealed_subjects, message=user_message,
+                withheld_names=withheld_names)
             current: dict[str, object] = {"components": projected_components}
             # Without the message, what the parts do not say is told by the reading's account of it: after a
             # reversal for any part, and on every draft for an open one. What is kept back of a task it

@@ -1241,6 +1241,9 @@ class OwnLife:
                 "name": profile_name or person.name,
                 "dynamics": person.dynamics.to_dict(), "trust": person.trust,
                 "last_exchange_at": time.time() - person.absence, "unanswered": person.unanswered,
+                "spoken": person.spoken,
+                "last_own_message_at": (None if person.own_message_age is None
+                                        else time.time() - person.own_message_age),
                 "matters": [_matter_dict(m) for m in pipeline.person_matters(session_key)],
                 "held_turns": len(getattr(pipeline, "_development_history", ()) or ())})
         except Exception:
@@ -1375,6 +1378,7 @@ class OwnLife:
                     "dynamics": {},
                     "trust": 0.5,
                     "last_exchange_at": now,
+                    "spoken": False,
                     "unanswered": 0,
                     "matters": [],
                 }
@@ -1390,6 +1394,7 @@ class OwnLife:
                         "dynamics": {},
                         "trust": 0.5,
                         "last_exchange_at": now,
+                        "spoken": False,
                         "unanswered": 0,
                         "matters": [],
                     }
@@ -1398,10 +1403,13 @@ class OwnLife:
         people, matters = [], []
         for record in latest.values():
             dynamics = settled_dynamics(record, neutral, state, now)
+            wrote = record.get("last_own_message_at")
             people.append(Person(record["key"], record["user_id"], dynamics, float(record.get("trust", 0.5)),
                                  absence=max(0.0, now - float(record.get("last_exchange_at") or now)),
                                  unanswered=int(record.get("unanswered") or 0),
-                                 reachable=self._reachable(record["key"]), rel_key=record["rel_key"]))
+                                 reachable=self._reachable(record["key"]), rel_key=record["rel_key"],
+                                 spoken=bool(record.get("spoken", True)),
+                                 own_message_age=None if wrote is None else max(0.0, now - float(wrote))))
             for item in record.get("matters", []):
                 try:
                     matters.append(Matter(**{**item, "person": record["key"]}))

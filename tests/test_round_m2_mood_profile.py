@@ -179,8 +179,9 @@ def test_the_settings_span_the_whole_range_and_a_drive_counts_at_its_level():
 
 
 def test_the_profile_came_with_1_14():
-    assert [version for version in POLICY_VERSIONS if has_policy_feature(version, PolicyFeature.MOOD_PROFILE)] == [
-        "willingness-1.14"]
+    having = [has_policy_feature(version, PolicyFeature.MOOD_PROFILE) for version in POLICY_VERSIONS]
+    assert having == [False] * having.index(True) + [True] * having.count(True)   # and every policy since has it
+    assert tuple(POLICY_VERSIONS)[having.index(True)] == "willingness-1.14"
 
 
 # ---------------------------------------------------------------------------

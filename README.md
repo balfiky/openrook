@@ -24,7 +24,7 @@ executed work, and private hidden instructions in chat. Nothing depends on a par
 model.
 
 Character choice belongs to the runtime's versioned willingness policy
-(`willingness-1.14`; research mode keeps `willingness-1.6`).
+(`willingness-1.15`; research mode keeps `willingness-1.6`).
 Perception estimates meaning and request consequences; a pure utility calculation
 uses authored dispositions, values, resources, trust and relationship history to
 commit a continuous stance and separate grants for each request component.

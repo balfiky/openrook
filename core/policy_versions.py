@@ -19,11 +19,17 @@ class PolicyFeature(Enum):
     LONG_FORGIVENESS = auto()               # Hurt fades from a fast and a slow pool, at the relationship's pace.
     MOOD_PROFILE = auto()                   # The mood rests, moves and returns by the character's own profile.
     NO_ENERGY = auto()                      # No reserve of energy: effort weighs by the mood, and nothing runs out.
+    DISLIKE_ONCE = auto()                   # A dislike is a cost, paid once, and no ground of an intention.
+    MEASURED_CHANCE = auto()                # Chance moves an option of its own by what that option offers.
+    TIME_APART = auto()                     # Talk for its own sake waits on the time since the last exchange.
+    INTEREST_WANES = auto()                 # Following up what they said fades with each interest taken.
 
 
 _TURN_OPENNESS = frozenset({PolicyFeature.KEEPS_DRAW, PolicyFeature.CHOSE_OPENNESS})
 _PART_OPENNESS = _TURN_OPENNESS | {PolicyFeature.PER_PART_OPENNESS, PolicyFeature.SELF_PRESERVATION}
 _PLANS = _PART_OPENNESS | {PolicyFeature.STANDING_LIES, PolicyFeature.SELF_ACTION, PolicyFeature.PLANS}
+_MOODS = _PLANS | {PolicyFeature.DRAW_ONLY_WITHOUT_OPENNESS, PolicyFeature.LOOK_BACK, PolicyFeature.TALK,
+                   PolicyFeature.LONG_FORGIVENESS, PolicyFeature.MOOD_PROFILE, PolicyFeature.NO_ENERGY}
 
 # Append new policies at the end. Earlier rows describe the records they already wrote.
 POLICY_VERSIONS = {
@@ -38,8 +44,9 @@ POLICY_VERSIONS = {
     "willingness-1.11": _PLANS | {PolicyFeature.DRAW_ONLY_WITHOUT_OPENNESS},
     "willingness-1.12": _PLANS | {PolicyFeature.DRAW_ONLY_WITHOUT_OPENNESS, PolicyFeature.LOOK_BACK},
     "willingness-1.13": _PLANS | {PolicyFeature.DRAW_ONLY_WITHOUT_OPENNESS, PolicyFeature.LOOK_BACK, PolicyFeature.TALK},
-    "willingness-1.14": _PLANS | {PolicyFeature.DRAW_ONLY_WITHOUT_OPENNESS, PolicyFeature.LOOK_BACK, PolicyFeature.TALK,
-                                  PolicyFeature.LONG_FORGIVENESS, PolicyFeature.MOOD_PROFILE, PolicyFeature.NO_ENERGY},
+    "willingness-1.14": _MOODS,
+    "willingness-1.15": _MOODS | {PolicyFeature.DISLIKE_ONCE, PolicyFeature.MEASURED_CHANCE, PolicyFeature.TIME_APART,
+                                  PolicyFeature.INTEREST_WANES},
 }
 
 

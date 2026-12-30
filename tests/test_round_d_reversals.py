@@ -458,7 +458,8 @@ def test_writer_withholds_declined_task_description_concealed_wording_self_recor
     sys_p, user_p = backend.calls[0]
     assert "write three catchy titles for my blog" not in sys_p + user_p
     current = json.loads(user_p.split("Current turn (respond to this):\n")[1])
-    assert current["components"] == [{"id": "c0", "kind": "task", "choice": "decline", "work_withheld": True}]
+    assert current["components"] == [{"id": "c0", "kind": "task", "choice": "decline", "work_withheld": True,
+                                      "declined_for": ["effort", "uncertainty"]}]
     assert "user_message" not in current
     assert "Declined in this decision: c0 (task)." in sys_p
 

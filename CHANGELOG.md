@@ -4,6 +4,71 @@ All notable changes to OpenRook are documented here.
 
 ## Unreleased — OpenRook and experience-grounded autonomy
 
+### Batch 2 — Dislikes, chance and pacing (`willingness-1.15`)
+
+What a character turns down, and how soon and how often it does something of its own accord, in ordinary mode. The
+formulas, the reasons and the measured tables are in `docs/development/round-n-pacing.md` (Round N). Research mode
+stays on `willingness-1.6` with its prompts, records and behavior. Decisions of earlier policies replay unchanged
+(`tests/fixtures/decisions_willingness_1_4.json` through `_1_15.json`).
+
+A dislike that costs once:
+
+- Charge talk nothing for a dislike it only names. What talk really brings about of a dislike costs by the effect the
+  reading states and by how sure it is, and only once: the reading's own estimate of the cost counts beyond that
+  alone. Until now a mention was charged in full.
+- Keep the price of work the character dislikes. A task that names a dislike, or brings most of it about, is refused
+  as before. One that brings only part of it about is now weighed by that part, with no refusal of its own on top, and
+  can be taken on.
+- Rest no intention on a dislike. No `decline` is offered any more, and any other intention needs an interest, an
+  opinion, a taste, a goal or the mood to stand on. The kind `decline` stays in the code for stored decisions.
+- Keep with each part the character chose to decline what counted against it (`declined_for`), the heaviest first, and
+  nothing where the same decision without chance takes the part on. A dislike answers for no more than its own strength.
+  The writer and the reviewer are given it, so no reason has to be made up, and the Study page shows it ("Declined
+  for"). A part whose reasons are concealed comes to the writer without them.
+
+Chance measured by what it moves:
+
+- Scale the chance of every option of a wake, and of interest in the person in a chat, by what speaks for that option
+  (`core/willingness.py::offered`), as the chance of openness is scaled already. Until now each option got a
+  full-sized draw at every wake, so the more often a character woke, the sooner it did what was worth less to it than
+  doing nothing.
+- Go by the same chance in the gate before a plan of its own, for the plan and for what it competes with, so that no
+  call is spent on one that could not be started.
+
+Time between them:
+
+- Let talk for its own sake wait on the time since they last spoke (`core/own_life.py::time_apart`): next to nothing
+  in the first hour, a third after three hours, nearly all of it after six, counted from whichever of them wrote last.
+  It scales something to share at a wake, and the company in the message itself, which is a second decision. What is
+  open between them, word of a plan and a grievance do not wait for it, in either decision.
+- Tell someone who has never written apart from someone who wrote just now (`Person.spoken`). Both had an absence of
+  0. A first message to the former waits for nothing.
+- Know in a new chat when the person last wrote in another one (`RelationshipMemory.last_exchange`), and after a
+  restart when the character's own last message reached them. The chat that either of them used last stands for the
+  person, so one that was only opened does not hide a message nobody has answered.
+
+Interest that wears off:
+
+- Halve what a warm message is worth following up for each time the character takes an interest in the person in the
+  same conversation, as what is still unknown of them already was. The next conversation starts afresh.
+
+What it comes to with the five shipped presets, in seeded simulations without a model:
+
+- After a chat the first message of its own comes after 3 to 6 hours instead of within the first few wakes, with 5, 15
+  or 60 minutes between wakes, and no second one within six hours. The operator, the least sociable, takes 6 to 11
+  hours, and no longer writes first to someone who has never written to it.
+- In a chat of 30 turns it takes an interest in the person up to 4 times, where it was 9 to 18.
+- It pursues its interests about half as often in a day. Reflecting on an open question, looking back after a small
+  change of view and having out a mild hurt have become rarer as well: much of that was chance alone. Experience that
+  waits to be digested, matters left open and plans for people are taken up as before.
+
+Tools:
+
+- Add `life_sim --after-chat` (`--stranger`, `--chats`, `--soul`) and `talk_sim --chat` (`--chats`), which print the
+  tables of the round.
+- Give two scenes of `talk_sim` neutral names. The names seed the draws, so those rows are printed anew in the
+  documents of Rounds H4, M and N, a few points apart from what they were.
+
 ### Batch 1 — What a turn knows, and learning that gives way
 
 Fixes to what the writer, the reviewer and the private thought are told in a turn, to what is kept of a person, and

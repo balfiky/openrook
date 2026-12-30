@@ -386,7 +386,8 @@ def test_a_task_it_chose_to_decline_withholds_its_work_from_the_first_draft_on()
     for retry in (False, True):
         controls, turn, text = given(chosen, "Titles, please.", retry=retry)
         assert controls["components"] == turn["components"] == [
-            {"id": "c0", "kind": "task", "choice": "decline", "work_withheld": True}]
+            {"id": "c0", "kind": "task", "choice": "decline", "work_withheld": True,
+             "declined_for": ["effort", "uncertainty"]}]
         assert work.description not in text
     # Research gives the description of either, as it did before anything was withheld.
     for decision, more in ((chosen, {}), (out_of_reach(), {"possible": False})):
@@ -1450,7 +1451,7 @@ def test_every_other_intention_is_shown_whole():
     subject = SelfProposal("self:share:magnetars", "share", "Magnetars", "Curious.", ("self:interests:magnetars",), 0.6,
                            fits=("c0",))
     for legacy in (False, True):
-        for version in ("willingness-1.8", "willingness-1.12", "willingness-1.14"):
+        for version in ("willingness-1.8", "willingness-1.12", "willingness-1.14", "willingness-1.15"):
             how = {"legacy": legacy, "policy_version": version}
             assert shown_proposal(subject, **how) == proposal_dict(subject, **how)
 

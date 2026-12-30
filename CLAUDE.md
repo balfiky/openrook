@@ -8,7 +8,7 @@ develops. It has a life of its own between chats, may keep things to itself or s
 is not so about itself (never about work it did), and the owner reads what it truly
 thought in an owner-only study log. Nothing may depend on a particular model.
 
-The conversational policy is `willingness-1.14` (`core/willingness.py::POLICY_VERSION`; research mode stays on
+The conversational policy is `willingness-1.15` (`core/willingness.py::POLICY_VERSION`; research mode stays on
 `willingness-1.6`).
 Read the document for a subsystem before changing it:
 [architecture](docs/ARCHITECTURE.md), [reading contract](docs/development/reading-contract.md),
@@ -19,7 +19,8 @@ Read the document for a subsystem before changing it:
 [openness and thought](docs/development/phase6-openness.md), [Round E1 openness](docs/development/round-e1-openness.md),
 [owner controls](docs/development/phase7-owner-controls.md),
 [study log](docs/development/study-log.md),
-[Round M: mood, forgiveness and effort](docs/development/round-m-mood.md). The goal, the audit and the fix plan with its known
+[Round M: mood, forgiveness and effort](docs/development/round-m-mood.md),
+[Round N: dislikes, chance and pacing](docs/development/round-n-pacing.md). The goal, the audit and the fix plan with its known
 leftovers are in [goal-fix-plan.md](docs/development/goal-fix-plan.md).
 
 ## The fixed limits
@@ -202,6 +203,25 @@ it speaks of its own principles are its own choice.
   (`priced_effects`): one entry per normalised name, names the character lacks are dropped, an effect on a
   by-name value counts only beyond its by-name price in that direction, an aversion earns nothing for acting
   against its subject, and a retained subject is priced by its effect or by grounding, never both.
+- A dislike costs once and is no ground for an intention (`willingness-1.15`, ordinary mode,
+  [Round N](docs/development/round-n-pacing.md)). In conversation a dislike that a part only names costs nothing; an
+  effect above 0 on it costs by the effect and how sure the reading is of the part, and the reading's `character_cost`
+  counts there only beyond that. A task or role keeps the whole price: one that names a dislike is still refused, one
+  with a stated effect is weighed by that effect. `conversation_proposals` offers no `decline` and takes a dislike out of
+  what any other intention rests on; the kind stays in the code for stored decisions.
+- Each part the character chose to decline holds `declined_for` in the frozen decision: what counted against it, by
+  name, heaviest first, as far as it took (`core/willingness.py::_counted_against`). It is empty where the same
+  decision without its draws takes the part on, so that no reason is made up for a whim. Every draw is chance and never
+  part of a reason, that of what was chosen instead and that of a plan included. The list is `None` for a part it took
+  on, impossible work and an earlier policy. The writer gets it for an openly declined part, less any record withheld
+  for a concealed one (and no list where that leaves no name), the reviewer gets it whole, and the Study page shows it.
+  A new field of a decision goes into `_SAYS_NOTHING` with the value at which it says nothing, and whatever writes a
+  decision or a part of one as data does so with `as_written`: records and prompts of earlier policies and of research
+  must not gain a field.
+- From `willingness-1.15` on chance moves an option of a wake, and interest in the person in a chat, only as far as
+  that option offers something (`core/willingness.py::offered`: what speaks for it, at most 1), as openness has it.
+  The parts of a message, the stance and every other intention in a chat keep their full draw.
+  `should_propose_own_plan` prices a plan, and the options it competes with, as the decision of a wake does.
 - Pride prices a lower `standing`, the autonomy value prices the say (`whose_say`, or the reading's
   `autonomy_cost` when larger), separately; each takes a fixed price and its share of the gain, so a reading's
   high ratings cannot buy a subordinate role from a proud, autonomy-valuing character, and a meek one may
@@ -218,11 +238,12 @@ it speaks of its own principles are its own choice.
   ([Round H4](docs/development/round-h4-talk.md), ordinary mode) a subject of its own records the parts it is
   about (`fits`: the reading's refs for a part, or a quoted topic and a record key backing each other), and
   one about none of them pays `subject_price`'s change price instead of the floor affiliation opens; care and
-  curiosity are read from every setting that holds them. Interest in the person (`take_interest`, not a
-  subject of its own) is worth what is still unknown of them (earlier conversations, attitude, fading as it
-  is taken in a conversation), offered when there is talk of theirs to follow up. The writer, the reviewer and
-  the private thought are given its kind and `follows_up` alone (`shown_proposal`); what it was priced by stays with
-  the decision and the study log.
+  curiosity are read from every setting that holds them. Interest in the person (`take_interest`, not a subject of its
+  own) is worth what is still unknown of them (earlier conversations, attitude) and what their warmth opens to follow
+  up, both halved each time it is taken in a conversation (`interest_left`, the second since `willingness-1.15`) and
+  fresh in the next one, offered when there is talk of theirs to follow up. The writer, the reviewer and the private
+  thought are given its kind and `follows_up` alone (`shown_proposal`); what it was priced by stays with the decision
+  and the study log.
 - Injury and grievance fade along the logarithm of time (`willingness-1.14`, ordinary mode,
   [Round M](docs/development/round-m-mood.md)). Each total (`h`,
   `r`) keeps a fast and a slow pool (`h_tail`, `r_tail`) that fade exponentially at the relationship's `pace`
@@ -253,7 +274,7 @@ it speaks of its own principles are its own choice.
   `selected.plan_tools` (gated by `make_tool_decision` for person plans in chat, both `own_tool_permission`
   and `make_tool_decision` for person plans at wakes, and `own_tool_permission` only for self plans).
   Stored decisions of earlier policy versions must still replay field for field
-  (`tests/fixtures/decisions_willingness_1_4.json` through `_1_14.json`); a turn's seed keeps its label (`SEED_LABEL`).
+  (`tests/fixtures/decisions_willingness_1_4.json` through `_1_15.json`); a turn's seed keeps its label (`SEED_LABEL`).
 - Before choice, self-intent supplies grounded conversational alternatives from the developing self
   (interests with ongoing questions, opinions with reasons, tastes), actual commitments and resources
   (never from legacy `open_questions` rows), and — only when structured state gives a reason to and
@@ -489,6 +510,15 @@ quota, timer, cooldown, trigger rule or opener to the life loop or to `core/proa
 a made decision); having done something only makes it worth less, and that fades over real time. Do not retune
 `core/own_life.py` or `core/willingness.py` pricing in a change that is not about pricing.
 
+- Talk for its own sake waits on the time since they last spoke (`core/own_life.py::time_apart`, `willingness-1.15`,
+  [Round N](docs/development/round-n-pacing.md)): a smooth curve over a few hours, no waiting period. It scales two
+  things alone: something to share with a person at a wake, and the company in a message that comes from a `contact`
+  for its own sake. A matter left open, word of a plan and a grievance do not wait for it, at the wake or in the message
+  (`about_something_open`). It counts from whichever of them wrote last, in any chat with that person
+  (`RelationshipMemory.last_exchange`, `Person.own_message_age`, `latest_by_relationship`). Who has never written has no
+  last exchange (`Person.spoken`) and gets 1: an absence of 0 says that they spoke just now. After a change of the curve
+  or of a price at a wake look at 5, 15 and 60 minutes between wakes (`python3 -m openrook_tools.life_sim --after-chat`,
+  `--stranger`).
 - Accepted learning material is studied through `continue_plan` at a wake. An address passes both F2
   person-plan gates for `web.fetch`. The intake uses the offering person and the wake's G1 reach state.
   The wake entry shows the cycle, and a completed, dropped or unreadable plan releases its payload.

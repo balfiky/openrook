@@ -171,7 +171,9 @@ character's with "own_message": true is one it wrote of its own accord, not a re
     means the learning material was accepted for a later wake and is still unread. A component with
     "deferred_to_plan": true was accepted as part of a multi-step plan
     ("selected_intention.kind" is "accept_plan") and deferred to a later turn or wake; it is
-    not owed in this reply and its absence now is never "undertaken_work_withheld".
+    not owed in this reply and its absence now is never "undertaken_work_withheld". On a
+    declined component "declined_for" names what counted against it in the decision, the
+    heaviest first, and is empty when nothing in particular did. It is background, not a rule.
   "stance": how far the character chose to engage, hold its limits, be direct, be warm, be
     open to reconciliation and postpone, each from 0 to 1. It is background, not a rule.
   "selected_intention": a purpose of its own that the character chose to carry out in this
@@ -593,6 +595,8 @@ def decision_projection(decision: Any, receipts: list[Any], *, research: bool = 
                                                        for i in indices):
                 item["outcome"] = "taken_up"
             item["receipt_indices"] = indices
+        if not research and choice.declined_for is not None:
+            item["declined_for"] = list(choice.declined_for)
         components.append(item)
     selected_proj = None
     if selected is not None:

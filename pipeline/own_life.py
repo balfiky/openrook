@@ -43,8 +43,8 @@ from core.grants import execution_scope, plan_step_operands
 from core.inference import CallCapReached, call_cap_refusals, call_telemetry, generate, inference_turn
 from core.inference_errors import ResearchBudgetExceeded, ResearchStudyLimit
 from core.own_life import (
-    ENERGY_USE, FOLLOW_UP, GOAL, GRIEVANCE, LOOK_BACK, PLAN, QUESTION, Matter, Person, action_of, contact_target,
-    decide_wake, describe, faded, matter_of, own_matters, settle, unanswered_cost, wake_options,
+    ENERGY_USE, FOLLOW_UP, GOAL, GRIEVANCE, LOOK_BACK, PLAN, QUESTION, Matter, Person, about_something_open, action_of,
+    contact_target, decide_wake, describe, faded, matter_of, own_matters, settle, time_apart, unanswered_cost, wake_options,
 )
 from core.policy_versions import PolicyFeature, has_policy_feature
 from core.proactive import trace_of
@@ -57,7 +57,7 @@ from core.types import (
 )
 from core.willingness import (
     DecisionState, Personality, RelationshipDynamics, RequestComponent, SelfProposal, TurnDecision,
-    closeness, commit_relationship, draw_size, injury_pools, proposal_terms, relationship_mood_deltas,
+    as_written, closeness, commit_relationship, draw_size, injury_pools, proposal_terms, relationship_mood_deltas,
     relationship_snapshot, resentment, unit,
 )
 from pipeline.types import DebugState, PipelineResponse, _TurnState
@@ -233,11 +233,18 @@ class OwnLifeMixin:
             self._refresh_relationship_state(user_id)
         profile = self.person_profiles.get_or_create(user_id)
         last = self._last_external_input_at if self._last_external_input_at is not None else self._last_turn_time
+        if last is None and not self._research_mode:
+            # Nobody has written in this chat (a new one, or one whose saved state was lost): that says
+            # nothing of when they last wrote, and the relationship knows every chat with them.
+            last = self.relationship_memory.last_exchange(user_id)
+        wrote, now = self._last_own_message_at, time.time()
         return Person(person_key or user_id, user_id,
                       self._dynamics or RelationshipDynamics(schema_version=self._state_version),
                       unit(profile.trust),
-                      absence=max(0.0, time.time() - last) if last is not None else 0.0,
-                      unanswered=self._own_unanswered, reachable=reachable, rel_key=rel_key)
+                      absence=max(0.0, now - last) if last is not None else 0.0,
+                      unanswered=self._own_unanswered, reachable=reachable, rel_key=rel_key,
+                      spoken=last is not None,
+                      own_message_age=max(0.0, now - wrote) if wrote is not None else None)
 
     def _note_open_matters(self, st: _TurnState) -> None:
         """Keep what a delivered turn left open with the person, from the decision and the receipts.
@@ -516,11 +523,6 @@ class OwnLifeMixin:
         options = base_options
         if (has_plans and self._tool_executor is not None and self.own_tools()
                 and self._action_proposer is not None and self._llm_backend_fast is not None):
-            competing_worth = max(
-                (sum(v for _, v in proposal_terms(opt, personality, state, policy_version=policy_version))
-                 for opt in base_options),
-                default=0.0,
-            )
             plan_outcome = propose_own_plan(
                 backend=self._llm_backend_fast,
                 current_self=st.developing_self,
@@ -535,7 +537,7 @@ class OwnLifeMixin:
                     {"id": r.id, "goal": r.plan.goal[:120], "status": r.status}
                     for r in open_plans[:8]
                 ],
-                competing_worth=competing_worth,
+                competing=base_options,
                 prefix="own",
                 policy_version=policy_version,
             )
@@ -651,6 +653,8 @@ class OwnLifeMixin:
                        "people": [{"key": p.key, "name": p.name, "injury": p.dynamics.h, "grievance": p.dynamics.r,
                                    "trust": p.trust, "absence_seconds": round(p.absence),
                                    "unanswered": p.unanswered, "reachable": p.reachable,
+                                   **({"time_apart": round(time_apart(p), 4)}
+                                      if has_policy_feature(self._policy_version, PolicyFeature.TIME_APART) else {}),
                                    **injury_pools(p.dynamics),
                                    **({"closeness": moment.closeness[p.key]} if p.key in moment.closeness else {})}
                                   for p in moment.people],
@@ -1027,7 +1031,8 @@ class OwnLifeMixin:
                                                   "matter": chosen.content, "grounds": chosen.reason,
                                                   "own_folder": OWN_FOLDER if folder else "",
                                                   "permitted_tools": self.own_tools()}, ensure_ascii=False))
-        st.action_context = {"selected_intention": asdict(chosen), "recent_tool_receipts": list(earlier or [])[-8:]}
+        st.action_context = {"selected_intention": asdict(chosen, dict_factory=as_written),
+                             "recent_tool_receipts": list(earlier or [])[-8:]}
         # It stops at the owner's limit on actions per wake. In research mode each tool action it
         # carries out also uses energy, and it stops when that is spent.
         st.own_budget = {"limit": self._own_action_limit(), "taken": 0}
@@ -1535,6 +1540,11 @@ class OwnLifeMixin:
             character_value=intention.character_value, character_cost=cost,
             character_urgency=intention.urgency, effort=intention.effort, uncertainty=intention.uncertainty,
             evidence_refs=intention.evidence_refs, disclosure_cost=unit(resentment(felt, st.dynamics))),)
+        if (intention.kind == "contact" and not about_something_open(intention)
+                and has_policy_feature(self._policy_version, PolicyFeature.TIME_APART)):
+            # Company they had a moment ago is no reason to write. Word of a plan, and what is open
+            # between them, keep all of it, as they did at the wake.
+            st.time_apart = time_apart(self.as_person())
         st.user_message = intention.content   # what the moment is about, for the log and the thought
         self._commit_turn_decision(st, scope="self")
         st.user_message = ""                  # nobody wrote: there is no message to answer or to copy
@@ -1623,6 +1633,7 @@ class OwnLifeMixin:
                 entry.update({OWN_MESSAGE: True, UNANSWERED: True})
             self._append_conversation_history(entry)
             self._own_unanswered += 1
+            self._last_own_message_at = time.time()
             if chosen_delivery:
                 for ref in intention.evidence_refs:
                     self._follow_ups.pop(ref, None)

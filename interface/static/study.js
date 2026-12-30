@@ -468,6 +468,13 @@ function standingBlock(standing) {
   return block("How things stood with them", pairs(shown, Object.keys(shown)));
 }
 
+// What counted against a part it chose to decline. Decisions before willingness-1.15 did not keep that.
+function declinedFor(item) {
+  if (!item.granted && item.component?.feasible === false) return "could not be done";
+  if (!Array.isArray(item.declined_for)) return "";
+  return item.declined_for.join(", ") || "nothing in particular (chance)";
+}
+
 // The people it knew at a wake, and how things stood with each.
 function peopleBlock(people) {
   const table = el("table", "study-table");
@@ -475,6 +482,7 @@ function peopleBlock(people) {
     const standing = Object.entries(STANDING).filter(([key]) => typeof person[key] === "number")
       .map(([key, name]) => name + " " + number(person[key]));
     const row = el("tr");
+    if (typeof person.time_apart === "number") standing.push("room for casual talk " + number(person.time_apart));
     row.append(el("th", "", person.name || person.key),
       el("td", "", [...standing, "unanswered " + (person.unanswered ?? "-")].join(" \u00b7 ")));
     table.append(row);
@@ -659,7 +667,7 @@ function renderDetail(entry) {
   }
   const components = el("table", "study-table");
   const header = el("tr");
-  for (const name of ["Request", "Decision", "Willingness", "Margin", "Random", "Weighed most"]) header.append(el("th", "", name));
+  for (const name of ["Request", "Decision", "Willingness", "Margin", "Random", "Weighed most", "Declined for"]) header.append(el("th", "", name));
   components.append(header);
   const byId = Object.fromEntries(((counter && counter.components) || []).map((c) => [c.id, c]));
   for (const item of decision.components || []) {
@@ -668,7 +676,8 @@ function renderDetail(entry) {
     const extra = byId[id] || {};
     row.append(el("td", "", id), el("td", "", item.granted ? "granted" : "declined"),
       el("td", "", number(item.willingness)), el("td", "", number(item.margin)),
-      el("td", "", number(extra.noise)), el("td", "", termText(extra.leading_terms)));
+      el("td", "", number(extra.noise)), el("td", "", termText(extra.leading_terms)),
+      el("td", "", declinedFor(item)));
     components.append(row);
   }
   inside.append(block("What it decided, per request", (decision.components || []).length ? components : el("span", "muted", "No requests this turn.")));

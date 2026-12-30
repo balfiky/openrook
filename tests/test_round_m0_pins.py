@@ -37,13 +37,14 @@ STORED = (
     ("1.12", 6, "51db41fa122717b3"),
     ("1.13", 10, "2fc6011b75010737"),
     ("1.14", 14, "c2f2dbffd91a2780"),
+    ("1.15", 17, "6b7e8b6b8b66125c"),
 )
 VERSIONS = [version for version, *_ in STORED]
 # The version of the relationship state each policy decides with and records.
 STATE_VERSIONS = {
     "willingness-1.3": 2, "willingness-1.4": 2, "willingness-1.5": 2, "willingness-1.6": 2, "willingness-1.7": 3,
     "willingness-1.8": 3, "willingness-1.9": 3, "willingness-1.10": 3, "willingness-1.11": 3, "willingness-1.12": 3,
-    "willingness-1.13": 3, "willingness-1.14": 4,
+    "willingness-1.13": 3, "willingness-1.14": 4, "willingness-1.15": 4,
 }
 to_the_last_digit = pytest.mark.skipif(
     sys.version_info < (3, 12), reason="stored with the compensated float sums of Python 3.12 and later")

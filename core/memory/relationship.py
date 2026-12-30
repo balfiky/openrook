@@ -105,6 +105,9 @@ class NullRelationshipMemory:
     def count_events(self, source_person: str = "") -> int:
         return 0
 
+    def last_exchange(self, *_args, **_kwargs) -> float | None:
+        return None
+
     def count_open_loops(self, source_person: str = "") -> int:
         return 0
 
@@ -642,6 +645,23 @@ class RelationshipMemory:
                 "INSERT INTO conversations (episode_id, source_person, started_at, last_at) VALUES (?, ?, ?, ?)"
                 " ON CONFLICT(episode_id) DO UPDATE SET last_at = excluded.last_at, turns = turns + 1",
                 (episode_id, source_person, at, at))
+
+    def last_exchange(self, source_person: str) -> float | None:
+        """When this person last wrote to the character, in whichever chat; None for one who never has.
+
+        It is the end of the latest recorded conversation with them. A person known only from before
+        any was recorded (:meth:`acquaintance`) has a profile, which every turn of theirs updated.
+        """
+        with self._lock:
+            for query in ("SELECT MAX(last_at) FROM conversations WHERE source_person = ?",
+                          "SELECT updated_at FROM person_profiles WHERE person_id = ? AND interaction_count > 0"):
+                try:
+                    row = self._conn.execute(query, (source_person,)).fetchone()
+                except sqlite3.OperationalError:   # none recorded yet
+                    continue
+                if row is not None and isinstance(row[0], (int, float)):
+                    return float(row[0])
+        return None
 
     def acquaintance(self, source_person: str, episode_id: str = "",
                      at: float | None = None) -> tuple[int, float | None]:
