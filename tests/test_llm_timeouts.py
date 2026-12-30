@@ -105,7 +105,8 @@ def test_reasoning_controls_retry_only_rejected_fields_and_remember_support(monk
         assert payloads[0]["chat_template_kwargs"] == {"enable_thinking": False}
         assert "chat_template_kwargs" not in payloads[1]
         assert payloads[1]["reasoning_effort"] == "none"
-        assert "reasoning_effort" not in payloads[2]
+        # A rejected level gives way to the next one (tests/test_reasoning_effort.py).
+        assert payloads[2]["reasoning_effort"] == "minimal"
         assert len(backend.last_response_metadata["transport_attempts"]) == 3
         assert backend.generate("system", "user") == "ok"
         assert payloads[3] == payloads[2]
@@ -121,7 +122,7 @@ def test_unrelated_bad_request_does_not_retry_or_change_reasoning_controls(monke
         with pytest.raises(requests.HTTPError):
             backend.generate("system", "user")
         assert len(backend.last_response_metadata["transport_attempts"]) == 1
-        assert not backend._unsupported_reasoning_controls
+        assert not backend._reasoning.unsupported
     finally:
         backend.close()
 

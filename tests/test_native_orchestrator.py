@@ -6,12 +6,17 @@ import json
 from types import SimpleNamespace
 from typing import Any
 
+import pytest
+
 from core.emotional_engine import EmotionalEngine
+from core.inference import inference_turn
 from core.life_influence import LifeInfluence
 from core.types import ToolCapability, ToolCategory, ToolResult
 from openrook_tools import register_builtins, register_skill_builtins
 from openrook_tools.executor import ToolExecutor
-from openrook_tools.native_orchestrator import NativeToolCallRunner
+from openrook_tools.native_orchestrator import (
+    SELECTION_FAILURE, UNSUPPORTED, NativeToolCallRunner, selection_failure,
+)
 from openrook_tools.registry import ToolRegistry
 from runtime.config import RuntimeConfig
 from runtime.skills import list_skills
@@ -30,6 +35,42 @@ class FakeNativeClient:
         if not self.responses:
             raise AssertionError("unexpected native model call")
         return self.responses.pop(0)
+
+
+class Rejected(Exception):
+    """A request the server rejected, as the client library reports it."""
+
+    status_code = 400
+
+
+# A refusal that names the tools as well, from a server that takes tool calls.
+LEVEL_REJECTED = Rejected("Error code: 400 - this reasoning_effort is not supported with tools or tool_choice")
+
+
+class LevelsClient(FakeNativeClient):
+    """A tool-calling endpoint that takes only these thinking levels."""
+
+    def __init__(self, responses: list[Any], *levels: str) -> None:
+        super().__init__(responses)
+        self.levels = levels
+
+    def _create(self, **kwargs: Any) -> Any:
+        if "reasoning_effort" in kwargs and kwargs["reasoning_effort"] not in self.levels:
+            self.requests.append(kwargs)
+            raise LEVEL_REJECTED
+        return super()._create(**kwargs)
+
+
+class FailingClient(FakeNativeClient):
+    """An endpoint that answers every request with this error."""
+
+    def __init__(self, error: Exception) -> None:
+        super().__init__([])
+        self.error = error
+
+    def _create(self, **kwargs: Any) -> Any:
+        self.requests.append(kwargs)
+        raise self.error
 
 
 def _response(*tool_calls: Any, content: str | None = None) -> Any:
@@ -361,3 +402,77 @@ def test_plan_continuation_completes_under_autonomous(tmp_path) -> None:
     assert result.trace.task_trace is not None
     assert result.trace.task_trace.plan_outcome in ("completed", "partial")
     assert victim.read_text() == "clobbered"
+
+
+# ---------------------------------------------------------------------------
+# How much the model may think before it selects a tool
+# ---------------------------------------------------------------------------
+
+SWITCHED_OFF = {"extra_body": {"chat_template_kwargs": {"enable_thinking": False}}}
+
+
+def _select_once(client: Any, effort: str, runner: NativeToolCallRunner | None = None):
+    """One tool selection, the thinking controls its requests carried and the model calls it counted."""
+    runner = runner or NativeToolCallRunner(
+        executor=_fake_shell_executor(), base_url="http://localhost:8002/v1", model="test-model",
+        reasoning_effort=effort, client=client)
+    client.requests.clear()
+    engine, calls = EmotionalEngine(), []
+    with inference_turn(calls):
+        result = runner.run_tool_loop(user_message="run it", state=engine.state, person=None, engine=engine,
+                                      max_executions=1, autonomy_level="high_risk")
+    sent = [{field: request[field] for field in ("reasoning_effort", "extra_body") if field in request}
+            for request in client.requests]
+    return runner, result, sent, [call["phase"] for call in calls]
+
+
+@pytest.mark.parametrize(("effort", "taken", "first_time", "afterwards"), [
+    ("lowest", ("low", "medium", "high"),
+     [{**SWITCHED_OFF, "reasoning_effort": level} for level in ("none", "minimal", "low")],
+     {**SWITCHED_OFF, "reasoning_effort": "low"}),
+    ("lowest", ("none",), [{**SWITCHED_OFF, "reasoning_effort": "none"}],
+     {**SWITCHED_OFF, "reasoning_effort": "none"}),
+    ("high", ("high",), [{"reasoning_effort": "high"}], {"reasoning_effort": "high"}),
+    # A chosen level is left out where it is rejected, never replaced by another.
+    ("high", ("low",), [{"reasoning_effort": "high"}, {}], {}),
+    ("default", (), [{}], {}),
+], ids=["lowest, up to low", "lowest, none", "high", "high, rejected", "default"])
+def test_tool_selection_offers_the_thinking_level_and_keeps_what_the_server_takes(
+        effort, taken, first_time, afterwards) -> None:
+    client = LevelsClient([_response(_tool_call("shell__run_command", {"cmd": "ls"})) for _ in range(2)], *taken)
+    runner, result, sent, counted = _select_once(client, effort)
+    assert sent == first_time
+    # On its own the refusal reads like a server without tool calling. It never gets that far.
+    assert selection_failure(LEVEL_REJECTED) == UNSUPPORTED
+    assert [item.output for item in result.trace.executed_results] == ["ran ls"]
+    assert counted == ["tool_selection"]   # one call, however many levels were passed over
+
+    _, result, sent, _ = _select_once(client, effort, runner)
+    assert sent == [afterwards]
+    assert [item.output for item in result.trace.executed_results] == ["ran ls"]
+
+
+def test_what_is_left_when_no_thinking_control_is_at_fault_still_says_that_tools_are_unsupported() -> None:
+    client = FailingClient(Rejected("Error code: 400 - tool_choice is not supported in thinking mode"))
+    _, result, sent, counted = _select_once(client, "lowest")
+    assert sent[0] == {**SWITCHED_OFF, "reasoning_effort": "none"} and sent[-1] == {} and len(sent) == 5
+    receipt, = result.trace.executed_results
+    assert not receipt.success and receipt.metadata[SELECTION_FAILURE] == UNSUPPORTED
+    assert counted == ["tool_selection"]
+
+
+@pytest.mark.parametrize("effort", ["lowest", "high"])
+def test_a_research_run_selects_tools_with_the_one_request_it_always_made(effort) -> None:
+    client = FailingClient(LEVEL_REJECTED)
+    records: list[tuple[str, dict[str, Any]]] = []
+    store = SimpleNamespace(reserve_inference=lambda maximum: None,
+                            observe=lambda kind, payload: records.append((kind, payload)) or len(records))
+    runner = NativeToolCallRunner(executor=_fake_shell_executor(), base_url="http://localhost:8002/v1",
+                                  model="test-model", reasoning_effort=effort, client=client)
+    runner.set_research_observer(store, 5)
+    with pytest.raises(Rejected):
+        runner._create_tool_choice([{"role": "user", "content": "run it"}], [])
+    request, = client.requests
+    assert set(request) == {"model", "messages", "tools", "tool_choice", "temperature"}
+    assert [kind for kind, _ in records] == ["native_model_request", "native_model_failure"]
+    assert records[0][1] == request

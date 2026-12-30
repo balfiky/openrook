@@ -10,7 +10,8 @@ operands (``docs/development/request-routing.md``). It has no other way to
 choose a tool: when the model selects none, none runs. A tool-calling request
 that the backend fails as unsupported, or at the transport level, is marked on
 its failure receipt (``tool_selection_failure``) so the pipeline can leave
-selection alone for a while.
+selection alone for a while. A rejected thinking control is no such failure: it
+is given up and the request is made again without it (``core.reasoning_effort``).
 """
 
 from __future__ import annotations
@@ -21,6 +22,7 @@ from core.inference import (
 
 import json
 import re
+from collections.abc import Callable
 from typing import Any
 
 from openai import OpenAI
@@ -41,6 +43,7 @@ from core.life_influence import (
     apply_character_vector_to_action_variables,
     apply_life_influence_to_action_variables,
 )
+from core.reasoning_effort import ReasoningControls
 from core.request_routing import Selection
 from core.tool_appraisal import appraise_tool_result
 from core.tool_failures import OPERATIONAL_FAILURE_KEY
@@ -79,9 +82,7 @@ def selection_failure(error: BaseException) -> str:
     """
     if is_transport_failure(error):
         return TRANSPORT
-    status = getattr(error, "status_code", None)
-    if status is None:
-        status = getattr(getattr(error, "response", None), "status_code", None)
+    status = _status_code(error)
     if status in _NO_SUCH_ENDPOINT:
         return UNSUPPORTED
     if status in _REJECTED_REQUEST:
@@ -90,6 +91,21 @@ def selection_failure(error: BaseException) -> str:
         if "tool_choice" in named or "tools" in named:
             return UNSUPPORTED
     return ""
+
+
+def _status_code(error: BaseException) -> Any:
+    """The status a server answered a failed request with, or None when it did not answer."""
+    status = getattr(error, "status_code", None)
+    return status if status is not None else getattr(getattr(error, "response", None), "status_code", None)
+
+
+def _reasoning_arguments(controls: dict[str, Any]) -> dict[str, Any]:
+    """The thinking controls as the client library takes them: a field it does not list goes in the extra body."""
+    arguments = dict(controls)
+    if "chat_template_kwargs" in arguments:
+        arguments["extra_body"] = {"chat_template_kwargs": arguments.pop("chat_template_kwargs")}
+    return arguments
+
 
 # What the selecting model is told about its input when it is given one granted
 # task as data (``core.request_routing.Selection``). It describes the fields;
@@ -165,7 +181,11 @@ def _build_native_tool_system_prompt(autonomy_level: str | None, *, research_mod
 
 
 class NativeToolCallRunner:
-    """Run OpenRook tools through native OpenAI-compatible ``tool_calls``."""
+    """Run OpenRook tools through native OpenAI-compatible ``tool_calls``.
+
+    ``reasoning_effort`` says how much the model may think before it selects a tool
+    (``core.reasoning_effort.ReasoningControls``). A research run's requests never carry it.
+    """
 
     def __init__(
         self,
@@ -175,6 +195,7 @@ class NativeToolCallRunner:
         model: str,
         api_key: str = "",
         timeout: float = 120.0,
+        reasoning_effort: str = "default",
         client: Any | None = None,
     ) -> None:
         self._executor = executor
@@ -183,6 +204,7 @@ class NativeToolCallRunner:
         self._api_key = api_key
         self._timeout = timeout
         self._model = model
+        self._reasoning = ReasoningControls(reasoning_effort, model)
         self._safe_to_original: dict[str, str] = {}
         self._original_to_safe: dict[str, str] = {}
 
@@ -544,15 +566,20 @@ class NativeToolCallRunner:
             with model_call("tool_selection", optional=observer is None, backend=self, primary_tool=True):
                 limit = request_timeout(self._timeout) if observer is None else self._timeout
                 client = self._client
-                response = call_with_deadline(
-                    lambda: client.chat.completions.create(
-                        model=self._model, messages=messages, tools=tools,
-                        tool_choice="required", temperature=0,
-                        **({"timeout": limit} if observer is None else {}),
-                    ),
-                    limit,
-                    timeout_error=TimeoutError,
-                )
+
+                def ask(controls: dict[str, Any]) -> Any:
+                    return call_with_deadline(
+                        lambda: client.chat.completions.create(
+                            model=self._model, messages=messages, tools=tools,
+                            tool_choice="required", temperature=0,
+                            **({"timeout": limit} if observer is None else {}),
+                            **_reasoning_arguments(controls),
+                        ),
+                        limit,
+                        timeout_error=TimeoutError,
+                    )
+
+                response = self._with_reasoning_controls(ask) if observer is None else ask({})
         except Exception as error:
             if observer is not None:
                 observer.observe("native_model_failure", {"call_id": call_id, "type": type(error).__name__, "error": str(error)})
@@ -566,6 +593,26 @@ class NativeToolCallRunner:
             raise RuntimeError("tool-call response contained no choices")
         choice = choices[0]
         return _get_value(choice, "message")
+
+    def _with_reasoning_controls(self, ask: Callable[[dict[str, Any]], Any]) -> Any:
+        """The answer to ``ask(controls)`` with the thinking controls this server takes.
+
+        Whether a control was rejected comes first. Only an error that is about something else
+        leaves here, for :func:`selection_failure` to say whether tools can be selected at all.
+        """
+        controls = self._reasoning.offered()
+        while True:
+            try:
+                answer = ask(controls)
+            except Exception as error:
+                retry = (self._reasoning.after_rejection(controls, str(error))
+                         if _status_code(error) in _REJECTED_REQUEST else None)
+                if retry is None:
+                    raise
+                controls = retry
+            else:
+                self._reasoning.remember(controls)
+                return answer
 
     def _intent_from_tool_call(
         self,

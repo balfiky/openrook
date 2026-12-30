@@ -14,6 +14,7 @@ import pytest
     "section_help",
     "advanced_payload",
     "llm_timeout",
+    "thinking_level",
     "advanced_deep_link",
     "overview_paths",
     "tool_inventory_error",

@@ -117,6 +117,45 @@ if (scenario === 'tool_inventory_error') {
   const markup = admin.renderConfigInput('llm_request_timeout_seconds', 'number', 600, {});
   assert.match(markup, /min="1" step="any"/);
   assert.match(markup, /value="600"/);
+} else if (scenario === 'thinking_level') {
+  const {admin, elements} = setupAdmin();
+  // Any other form renders the same fields without wiring up the model picker.
+  const form = {closest: () => null};
+  elements.set('characterForm', form);
+  vm.runInContext(`
+    state.config = {llm_reasoning_effort: 'low'};
+    renderConfigForm('characterForm', fieldSections.models);
+  `, admin);
+  const [, before, listed] = form.innerHTML.match(
+    /^([\s\S]*)<select id="cfg-llm_reasoning_effort"[^>]*>([\s\S]*?)<\/select>/);
+  assert.equal([...before.matchAll(/id="cfg-([^"]+)"/g)].at(-1)[1], 'llm_model');
+  const options = [...listed.matchAll(/<option value="([^"]*)" (selected)?>([^<]*)</g)]
+    .map(([, value, selected, label]) => [value, label, !!selected]);
+  assert.deepEqual(options, [
+    ['lowest', 'Lowest supported (fastest)', false], ['none', 'Off (none)', false],
+    ['minimal', 'Minimal', false], ['low', 'Low', true], ['medium', 'Medium', false],
+    ['high', 'High', false], ['default', 'Server default', false],
+  ]);
+  assert.match(form.innerHTML, /How much the model thinks before it answers\./);
+  assert.match(form.innerHTML, /count thinking toward max_tokens, Medium and High share the reply/);
+  // Lists without names of their own read as before.
+  assert.match(admin.renderConfigInput('autonomy_level', 'select', 'off', {}), />high risk</);
+  // The chosen level is saved, and the connection test tries it before it is.
+  elements.set('llm_reasoning_effort', {value: 'high', type: 'select-one'});
+  assert.equal(admin.collectConfigPayload().llm_reasoning_effort, 'high');
+  elements.set('testLlmBtn', {});
+  elements.set('llmTestOutput', {});
+  vm.runInContext(`
+    authedFetch = async (url, options) => {
+      tested = {url, body: JSON.parse(options.body)};
+      return {ok: true, status: 200, text: async () => '{"ok": true}'};
+    };
+    renderConnectionResult = () => {};
+    refreshStatusBestEffort = async () => {};
+  `, admin);
+  await admin.testLlm();
+  assert.equal(admin.tested.url, '/admin/test/llm');
+  assert.equal(admin.tested.body.llm_reasoning_effort, 'high');
 } else if (scenario === 'advanced_deep_link') {
   const {admin, elements} = setupAdmin();
   const advanced = {tagName: 'DETAILS', open: false, parentElement: null};

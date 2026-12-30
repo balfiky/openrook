@@ -63,6 +63,7 @@ const state = createSurfaceState({
       ["llm_base_url", "LLM Base URL", "text", true],
       ["llm_api_key", "LLM API Key", "secret"],
       ["llm_model", "LLM Model", "text", true],
+      ["llm_reasoning_effort", "Thinking level", "select"],
       ["llm_request_timeout_seconds", "Request timeout (seconds)", "number"],
     ],
     tools: [
@@ -97,6 +98,7 @@ const state = createSurfaceState({
     "llm_backend",
     "llm_base_url",
     "llm_model",
+    "llm_reasoning_effort",
     "llm_request_timeout_seconds",
     "debug_host",
     "debug_port",
@@ -116,6 +118,23 @@ const state = createSurfaceState({
     "shell_tool_enabled",
     "metabolism_min_elapsed_days",
   ];
+
+  const optionLabels = {
+    llm_reasoning_effort: {
+      lowest: "Lowest supported (fastest)",
+      none: "Off (none)",
+      minimal: "Minimal",
+      low: "Low",
+      medium: "Medium",
+      high: "High",
+      default: "Server default",
+    },
+  };
+
+  const fieldDescriptions = {
+    llm_reasoning_effort: "How much the model thinks before it answers. More thinking is slower and uses more tokens. On servers that count thinking toward max_tokens, Medium and High share the reply's output limit, so a reply can be cut short. Codex CLI does not use this setting.",
+    llm_request_timeout_seconds: "Default 600 seconds. Increase for slow local generation. Auxiliary calls use at most 8 seconds.",
+  };
 
   let modelBackendFields = null;
 
@@ -209,9 +228,7 @@ const state = createSurfaceState({
       const restart = fieldMeta.restart_required ? "Requires server restart. " : "";
       const live = fieldMeta.live_reload ? "Applies live after save. " : "";
       const secret = secretFields.has(name) ? secretStatusText(fieldMeta.secret_status) : "";
-      const description = name === "llm_request_timeout_seconds"
-        ? "Default 600 seconds. Increase for slow local generation. Auxiliary calls use at most 8 seconds. "
-        : "";
+      const description = fieldDescriptions[name] ? `${fieldDescriptions[name]} ` : "";
       const help = `${description}${restart}${live}${secret}`.trim();
       return `
         <div class="field-card ${wide ? "wide" : ""}">
@@ -259,7 +276,7 @@ const state = createSurfaceState({
       const allowed = fieldMeta.allowed_values || selectDefaults(name);
       return `
         <select id="cfg-${name}" data-config-field="${name}">
-          ${allowed.map((item) => `<option value="${escapeAttr(item)}" ${String(value) === item ? "selected" : ""}>${escapeHtml(labelize(item))}</option>`).join("")}
+          ${allowed.map((item) => `<option value="${escapeAttr(item)}" ${String(value) === item ? "selected" : ""}>${escapeHtml(optionLabels[name]?.[item] || labelize(item))}</option>`).join("")}
         </select>
       `;
     }
@@ -313,6 +330,7 @@ const state = createSurfaceState({
 
   function selectDefaults(name) {
     if (name === "llm_backend") return ["auto", "provider", "openai_compatible", "codex"];
+    if (name === "llm_reasoning_effort") return Object.keys(optionLabels.llm_reasoning_effort);
     if (name === "autonomy_level") return ["off", "assisted", "autonomous", "high_risk"];
     return [];
   }
@@ -1694,6 +1712,7 @@ const state = createSurfaceState({
           llm_backend: payload.llm_backend,
           llm_base_url: payload.llm_base_url,
           llm_model: payload.llm_model,
+          llm_reasoning_effort: payload.llm_reasoning_effort,
           llm_request_timeout_seconds: payload.llm_request_timeout_seconds,
           llm_api_key: payload.llm_api_key,
           live: true,

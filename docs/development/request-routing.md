@@ -254,7 +254,10 @@ turn matches the user's text against wording. All of that code is deleted from t
       (`openrook_tools/native_orchestrator.py::selection_failure`): `transport` when it timed
       out or the connection failed; `unsupported` when the server has no such endpoint, or
       rejected the request and named `tools` or `tool_choice` in its own error. The failure
-      receipt carries it as `tool_selection_failure`.
+      receipt carries it as `tool_selection_failure`. A thinking control the server rejects
+      (`llm_reasoning_effort`) is no such failure, whatever else its error names: it is given
+      up and the request made again within the same call, before the error is classified
+      (`core/reasoning_effort.py`).
     - After such a failure selection is **not asked again in that turn**, and is **left alone
       for the next ten turns** (`TOOL_SELECTION_PAUSE_TURNS`), then offered again, as structured
       output is in `runtime/llm/backend.py`. Any other failure pauses nothing.

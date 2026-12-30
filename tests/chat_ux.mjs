@@ -200,6 +200,7 @@ function setup() {
   const document = {
     getElementById: id => id === "chatBackendStatus" && element("emptyState").removed ? null : element(id),
     createElement: tag => new Element(tag),
+    querySelector: () => null,
     querySelectorAll: selector => {
       if (selector === ".message-row.assistant .msg-name") {
         return element("messages").children
@@ -269,6 +270,7 @@ function setup() {
       wizardFinish, wizardSaveSoul, wizardDraftSoul, wizardApplyArchetype, openWizard,
       wizardAddRecord, wizardRemoveRecord,
       wizardReadRecords, wizardBuildSoulPayload, openWizardFromDrawer, wizardDismiss, modelPickerFor,
+      applySettings, saveSettings, testLLM,
       stubSettingsHydration() { applySettings = () => {}; },
       selectBackend(name) { currentBackend = name; },
       seedReply() { addMessage("Previous reply", "assistant"); },
@@ -503,6 +505,30 @@ if (scenario === "history_auth_restore") {
     assert.equal(JSON.parse(save.options.body).character_independence, enabled);
     app.wizardRenderSummary();
     assert.doesNotMatch(app.element("wiz-summary").innerHTML, /Independence/);
+  }
+} else if (scenario === "wizard_keeps_thinking_level") {
+  app.stubSettingsHydration();
+  app.respondWith(async () => response({config: {llm_reasoning_effort: "medium"}, ok: true, models: []}));
+  app.wizardSelectPreset("local");
+  for (const save of [app.wizardSaveLLM, app.wizardSaveRuntimeChannels]) {
+    app.calls.length = 0;
+    await save();
+    const posted = app.calls.findLast(call => call.url === "/admin/config" && call.options?.method === "POST");
+    assert.equal(JSON.parse(posted.options.body).llm_reasoning_effort, "medium");
+  }
+} else if (scenario === "thinking_level") {
+  app.respondWith(async () => response({}));
+  const level = app.element("cfg-llm_reasoning_effort");
+  app.applySettings({config: {llm_reasoning_effort: "medium"}});
+  assert.equal(level.value, "medium");
+  // A server from before the setting does not report it.
+  app.applySettings({config: {}});
+  assert.equal(level.value, "lowest");
+  level.value = "high";
+  for (const [action, url] of [[app.testLLM, "/admin/test/llm"], [app.saveSettings, "/admin/config"]]) {
+    await action();
+    const posted = app.calls.findLast(call => call.url === url && call.options?.method === "POST");
+    assert.equal(JSON.parse(posted.options.body).llm_reasoning_effort, "high", url);
   }
 } else if (scenario === "wizard_presets_no_model") {
   app.respondWith(async () => response({ok: true, models: []}));

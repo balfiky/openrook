@@ -4,6 +4,29 @@ All notable changes to OpenRook are documented here.
 
 ## Unreleased — OpenRook and experience-grounded autonomy
 
+### Thinking level (`llm_reasoning_effort`)
+
+How much the model may think before it answers or selects a tool is now the owner's setting. Codex CLI and the legacy
+hosted client do not follow it. Neither does research mode: its requests, records and manifests stay as they were.
+
+- Add **Thinking level** to both settings pages, next to the model: `lowest` (the default), `none`, `minimal`, `low`,
+  `medium`, `high`, or `default`, which leaves it to the server. A configuration file without it, or with an empty
+  value, gets `lowest`, and an unknown value is refused. A hint says that on servers that count thinking toward
+  `max_tokens`, `medium` and `high` share the reply's output limit.
+- Ask a server that rejects `none` for `minimal` and then `low` (`lowest`). Until now the field was left out, which put
+  such a server back on its own default, and that can be much slower and take several times the tokens.
+- Keep the first level the server accepts for the calls that follow, so the search is made once per backend. A call that
+  fails in the end changes nothing, and saving another level starts afresh. If the server later rejects a level it had
+  accepted, only that call goes without it.
+- Follow the setting in tool selection too, which has a client of its own and used to leave the model at the server's
+  default. A rejected level is given up within the call. It never pauses tool selection, even where the server's error
+  names the tools as well.
+- Send a level the owner chose as it is and never another one in its place. Where the server rejects it, leave it out.
+  `enable_thinking: false` goes with `lowest` and `none` alone.
+- Recognise a rejection that describes the level without naming the field. Choosing a level for a model that cannot
+  think would otherwise fail every call. An error about something else, such as an unknown model, is not asked again.
+- Try the level on the page in the connection test before it is saved.
+
 ### Batch 2 — Dislikes, chance and pacing (`willingness-1.15`)
 
 What a character turns down, and how soon and how often it does something of its own accord, in ordinary mode. The

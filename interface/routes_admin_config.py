@@ -16,11 +16,16 @@ import time
 from typing import Literal
 
 from fastapi import APIRouter, Depends, Header, HTTPException
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 from interface import api as api_mod
 from runtime import atomic_files
-from runtime.config import RuntimeConfig, normalize_owner_account
+from runtime.config import (
+    VALID_REASONING_EFFORTS,
+    RuntimeConfig,
+    normalize_owner_account,
+    normalize_reasoning_effort,
+)
 from runtime.llm.diagnostics import check_llm_connection, llm_health
 from runtime.llm.discovery import discover_llm_models
 from runtime.people import (
@@ -57,10 +62,16 @@ class AdminLLMTestRequest(BaseModel):
     llm_backend: str | None = None
     llm_base_url: str | None = None
     llm_model: str | None = None
+    llm_reasoning_effort: str | None = None
     llm_request_timeout_seconds: float | None = Field(default=None, ge=1, allow_inf_nan=False)
     llm_api_key: str = ""
     clear_llm_api_key: bool = False
     live: bool = False
+
+    @field_validator("llm_reasoning_effort")
+    @classmethod
+    def _known_reasoning_effort(cls, value: str | None) -> str | None:
+        return None if value is None else normalize_reasoning_effort(value)
 
 
 class AdminLLMModelsRequest(BaseModel):
@@ -571,6 +582,7 @@ _CONFIG_FIELD_SECTIONS = {
     "llm_backend": "model",
     "llm_base_url": "model",
     "llm_model": "model",
+    "llm_reasoning_effort": "model",
     "llm_api_key": "model",
     "llm_request_timeout_seconds": "model",
     "llm_auxiliary_timeout_seconds": "model",
@@ -613,6 +625,7 @@ _SESSION_RELOAD_FIELDS = {
     "llm_backend",
     "llm_base_url",
     "llm_model",
+    "llm_reasoning_effort",
     "llm_api_key",
     "llm_request_timeout_seconds",
     "llm_auxiliary_timeout_seconds",
@@ -753,6 +766,8 @@ def _admin_secret_status(config: RuntimeConfig) -> dict[str, dict]:
 def _allowed_values_for_field(field_name: str) -> list[str] | None:
     if field_name == "llm_backend":
         return ["auto", "provider", "openai_compatible", "codex"]
+    if field_name == "llm_reasoning_effort":
+        return list(VALID_REASONING_EFFORTS)
     if field_name == "autonomy_level":
         return ["off", "assisted", "autonomous", "high_risk"]
     return None
@@ -911,6 +926,8 @@ def _admin_config_for_llm_test(
         config.llm_base_url = req.llm_base_url.strip()
     if req.llm_model is not None:
         config.llm_model = req.llm_model.strip()
+    if req.llm_reasoning_effort is not None:
+        config.llm_reasoning_effort = req.llm_reasoning_effort
     if req.llm_request_timeout_seconds is not None:
         config.llm_request_timeout_seconds = req.llm_request_timeout_seconds
     if req.clear_llm_api_key:

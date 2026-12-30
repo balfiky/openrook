@@ -19,6 +19,7 @@ from core.provider_client import FastChatCompletionsClient
 from core.inference import output_token_limit, request_timeout, sampling_parameters
 from core.llm_content import reply_text
 from core.dual_process.generator import LLMBackend
+from core.reasoning_effort import ReasoningControls, ResearchReasoningControls
 from runtime.security import validate_http_url
 
 
@@ -28,6 +29,10 @@ class OpenAICompatibleLLMBackend:
     Intended for local/self-hosted runtimes and hosted providers that speak
     the standard ``/chat/completions`` API and do not rely on MiniMax-
     specific request fields such as ``thinking``.
+
+    ``reasoning_effort`` says how much the model may think before it answers
+    (``core.reasoning_effort.ReasoningControls``). A backend of a research run
+    (``research_mode``) does not follow it and keeps the requests it always made.
     """
 
     def __init__(
@@ -37,6 +42,8 @@ class OpenAICompatibleLLMBackend:
         model: str,
         api_key: str = "",
         timeout: float = 600.0,
+        reasoning_effort: str = "lowest",
+        research_mode: bool = False,
     ) -> None:
         if not base_url:
             raise ValueError("OpenAI-compatible backend requires llm_base_url")
@@ -52,7 +59,10 @@ class OpenAICompatibleLLMBackend:
         self._timeout = timeout
         self._max_output_tokens = 2048
         self._research_single_attempt = False
-        self._unsupported_reasoning_controls: set[str] = set()
+        self._reasoning = (
+            ResearchReasoningControls(self._model) if research_mode
+            else ReasoningControls(reasoning_effort, self._model)
+        )
         # Requests left to send without structured output after the server
         # explicitly rejected it. It is offered again afterwards.
         self._structured_output_pause = 0
@@ -153,16 +163,9 @@ class OpenAICompatibleLLMBackend:
                 {"role": "user", "content": user_message},
             ],
             "max_tokens": output_token_limit(self._max_output_tokens),
-            "chat_template_kwargs": {"enable_thinking": False},
-            "reasoning_effort": "none",
+            **({} if self._research_single_attempt else self._reasoning.offered()),
             **sampling_parameters(),
         }
-        if self._research_single_attempt:
-            payload.pop("chat_template_kwargs", None)
-            payload.pop("reasoning_effort", None)
-        else:
-            for field in self._unsupported_reasoning_controls:
-                payload.pop(field, None)
         if response_schema is not None and self._structured_output_pause and not self._research_single_attempt:
             # The server recently said it cannot do this. Ask in plain JSON for now.
             self._structured_output_pause -= 1
@@ -174,25 +177,28 @@ class OpenAICompatibleLLMBackend:
             }
             self.last_response_metadata["structured_output_requested"] = True
         response = self._post(url, payload, attempts)
-        # Servers implement different subsets of these documented controls.
-        # Remove rejected controls only; remember the capability for later calls.
-        for _ in range(3):
-            if self._research_single_attempt:
+        # Servers implement different subsets of these documented controls. Give up
+        # only what was rejected; remember the capability for later calls. The first
+        # call has room for the output format, the template switch and every thinking
+        # level to be rejected one after the other.
+        for _ in range(6):
+            if self._research_single_attempt or response.status_code not in _REJECTED_REQUEST:
                 break
             if _rejected_response_format(response, payload):
                 # Only the server's own refusal of this parameter counts; a
                 # timeout or server error says nothing about support for it.
-                rejected = {"response_format"}
+                retry = {field: value for field, value in payload.items() if field != "response_format"}
                 self._structured_output_pause = STRUCTURED_OUTPUT_RETRY_AFTER
                 self.last_response_metadata["structured_output_rejected"] = True
             else:
-                rejected = _rejected_reasoning_controls(response, payload)
-            if not rejected:
+                retry = self._reasoning.after_rejection(payload, response.text)
+            if retry is None:
                 break
-            self._unsupported_reasoning_controls.update(rejected - {"response_format"})
-            payload = {key: value for key, value in payload.items() if key not in rejected}
+            payload = retry
             response = self._post(url, payload, attempts)
         response.raise_for_status()
+        if not self._research_single_attempt:
+            self._reasoning.remember(payload)
         data: dict[str, Any] = response.json()
         self.last_response_metadata.update(
             {key: data.get(key) for key in ("model", "usage", "id", "created")}
@@ -439,28 +445,16 @@ def _trim_error(text: str, limit: int = 1200) -> str:
 
 
 STRUCTURED_OUTPUT_RETRY_AFTER = 20
+# Status codes with which a server rejects a request parameter.
+_REJECTED_REQUEST = (400, 422)
 
 
 def _rejected_response_format(response: requests.Response, payload: dict) -> bool:
     """The server's explicit refusal of structured output, named in its own error."""
-    if response.status_code not in (400, 422) or "response_format" not in payload:
+    if response.status_code not in _REJECTED_REQUEST or "response_format" not in payload:
         return False
     text = response.text.lower()
     return "response_format" in text or "json_schema" in text
-
-
-def _rejected_reasoning_controls(response: requests.Response, payload: dict) -> set[str]:
-    """Identify unsupported controls without retrying unrelated provider errors."""
-    if response.status_code not in (400, 422):
-        return set()
-    text = response.text.lower()
-    controls = {field for field in ("chat_template_kwargs", "reasoning_effort") if field in payload}
-    named = {field for field in controls if field in text}
-    if named:
-        return named
-    if any(word in text for word in ("extra", "unknown", "unrecognized", "forbidden")):
-        return controls
-    return set()
 
 
 def create_llm_backend(config=None) -> LLMBackend:
@@ -484,6 +478,8 @@ def create_llm_backend(config=None) -> LLMBackend:
     base_url = ""
     model = ""
     timeout = getattr(config, "llm_request_timeout_seconds", 600.0)
+    reasoning_effort = getattr(config, "llm_reasoning_effort", "lowest")
+    research_mode = getattr(config, "research_mode", False)
 
     if config is not None:
         backend_type = getattr(config, "llm_backend", "auto")
@@ -510,6 +506,8 @@ def create_llm_backend(config=None) -> LLMBackend:
             model=model,
             api_key=effective_key,
             timeout=timeout,
+            reasoning_effort=reasoning_effort,
+            research_mode=research_mode,
         )
 
     if backend_type == "minimax":
@@ -527,6 +525,8 @@ def create_llm_backend(config=None) -> LLMBackend:
                 model=model,
                 api_key=effective_key,
                 timeout=timeout,
+                reasoning_effort=reasoning_effort,
+                research_mode=research_mode,
             )
         raise ValueError(
             "llm_backend='auto' requires llm_base_url and llm_model to be "

@@ -565,6 +565,7 @@ class ConfigUpdateRequest(BaseModel):
     llm_backend: str | None = None
     llm_base_url: str | None = None
     llm_model: str | None = None
+    llm_reasoning_effort: str | None = None
     llm_request_timeout_seconds: float | None = Field(default=None, ge=1, allow_inf_nan=False)
     llm_auxiliary_timeout_seconds: float | None = Field(default=None, ge=1, allow_inf_nan=False)
     llm_auxiliary_cooldown_seconds: float | None = Field(default=None, ge=0, allow_inf_nan=False)
@@ -1129,6 +1130,7 @@ async def update_config(req: ConfigUpdateRequest) -> dict:
                 existing.llm_model if req.llm_model is None
                 else req.llm_model.strip()
             ),
+            llm_reasoning_effort=_keep(req.llm_reasoning_effort, existing.llm_reasoning_effort),
             llm_api_key=existing.llm_api_key,
             llm_request_timeout_seconds=_keep(req.llm_request_timeout_seconds, existing.llm_request_timeout_seconds),
             llm_auxiliary_timeout_seconds=(req.llm_auxiliary_timeout_seconds

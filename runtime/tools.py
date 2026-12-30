@@ -78,12 +78,18 @@ def create_tool_executor(
         and config.llm_base_url.strip()
         and config.llm_model.strip()
     ):
+        # The thinking level goes with the backends whose replies follow it (``create_llm_backend``).
+        # A research run keeps the requests it always made.
+        follows_setting = (
+            not config.research_mode and config.llm_backend in {"auto", "provider", "openai_compatible"}
+        )
         runner = NativeToolCallRunner(
             executor=executor,
             base_url=config.llm_base_url,
             model=config.llm_model,
             api_key=config.effective_llm_api_key,
             timeout=config.llm_request_timeout_seconds,
+            reasoning_effort=config.llm_reasoning_effort if follows_setting else "default",
         )
         executor.set_tool_runner(runner)
         executor.own_resource(runner)

@@ -27,6 +27,21 @@ _DEPRECATED_COMPAT_FIELDS = frozenset({
 VALID_MCP_TOOL_CATEGORIES = ("read_only", "write", "destructive", "external_action")
 VALID_OWNER_ACCOUNT_PLATFORMS = ("telegram", "web")
 _DISALLOWED_OWNER_ID_MARKERS = ("/", "\\", "..", ":", "\x00")
+# How much the model is asked to think before it answers. "lowest" finds the least the
+# server accepts; "default" asks for nothing and leaves it to the server.
+VALID_REASONING_EFFORTS = ("lowest", "none", "minimal", "low", "medium", "high", "default")
+
+
+def normalize_reasoning_effort(value: object) -> str:
+    """Validate and normalize ``llm_reasoning_effort``; an empty value means ``lowest``."""
+    level = "" if value is None else value
+    if isinstance(level, str):
+        level = level.strip().lower() or "lowest"
+        if level in VALID_REASONING_EFFORTS:
+            return level
+    raise ValueError(
+        f"Invalid llm_reasoning_effort {value!r}: must be one of: {', '.join(VALID_REASONING_EFFORTS)}"
+    )
 
 
 def normalize_owner_account(value: object) -> str:
@@ -183,6 +198,9 @@ class RuntimeConfig:
     llm_backend: str = "auto"
     llm_base_url: str = ""         # API endpoint for OpenAI-compatible backends
     llm_model: str = ""            # model name for OpenAI-compatible backends
+    # How much the model may think before it answers: one of VALID_REASONING_EFFORTS.
+    # Used by the OpenAI-compatible backend and by tool selection; research mode does not follow it.
+    llm_reasoning_effort: str = "lowest"
     llm_api_key: str = ""          # generic API key (optional for local endpoints)
     llm_request_timeout_seconds: float = 600.0  # allow slow local CPU generation
     # None adapts to the primary deadline and successful generation latency.
@@ -302,6 +320,7 @@ class RuntimeConfig:
     owner_key: str = ""
 
     def __post_init__(self) -> None:
+        self.llm_reasoning_effort = normalize_reasoning_effort(self.llm_reasoning_effort)
         if (
             isinstance(self.llm_request_timeout_seconds, bool)
             or not isinstance(self.llm_request_timeout_seconds, (int, float))

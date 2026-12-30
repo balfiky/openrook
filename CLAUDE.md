@@ -767,6 +767,16 @@ a made decision); having done something only makes it worth less, and that fades
   when its reply was not sent; committed relationship dynamics and granted tools that ran stand too. Transport
   failures retain their error diagnostics and resource accounting. Auxiliary timing adapts to configured
   request limits and observed latency (`llm_auxiliary_timeout_seconds`, `llm_auxiliary_cooldown_seconds`).
+- How much the model may think before it answers or selects a tool is the owner's setting (`llm_reasoning_effort`,
+  `core/reasoning_effort.py`). `lowest`, the default, offers the server `none`, `minimal` and `low` in turn and stays
+  with the first one it accepts. Any other level is sent as it is, or left out where the server rejects it, and never
+  replaced by another; `default` sends nothing. Replies (`runtime/llm/backend.py`) and tool selection
+  (`openrook_tools/native_orchestrator.py`) each learn what the server accepts for themselves, from an accepted request
+  only. A control that was accepted once and is rejected later is left out of that call alone, and an error about
+  something else (an unknown model) is not asked again. In tool selection a rejected control is given up within the call,
+  before `selection_failure` judges the error, so it never pauses selection. The legacy hosted client does not follow
+  the setting. Neither does research mode, and its manifest leaves it out: its requests, and what it does when a control
+  is rejected (`ResearchReasoningControls`), stay as they were before the setting, and its tool selection sends none.
 
 ## Owner controls
 

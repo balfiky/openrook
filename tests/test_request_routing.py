@@ -46,7 +46,7 @@ from tests.support.readings import (
     ReadingBackend, ScriptedReader, conversation, hostility, operations, plain, reading, role, task, using,
 )
 from tests.support.reviews import ScriptedReviewer, passed
-from tests.test_native_orchestrator import FakeNativeClient, _response, _tool_call
+from tests.test_native_orchestrator import FakeNativeClient, LevelsClient, _response, _tool_call
 
 READ = Offer("fs.read_file", "Read the contents of a file", ("path",), (), frozenset({"path"}))
 WRITE = Offer("fs.write_file", "Write content to a file", ("path", "content"), (), frozenset({"path", "content"}))
@@ -597,9 +597,10 @@ def test_an_unread_message_is_plain_conversation_whatever_its_words(tmp_path):
 # ---------------------------------------------------------------------------
 
 
-def native(executor, responses, client_type=FakeNativeClient):
+def native(executor, responses, client_type=FakeNativeClient, **options):
     client = client_type(responses)
-    executor.set_tool_runner(NativeToolCallRunner(executor=executor, base_url="", model="offline", client=client))
+    executor.set_tool_runner(NativeToolCallRunner(
+        executor=executor, base_url="", model="offline", client=client, **options))
     return client
 
 
@@ -714,11 +715,14 @@ def open_request(text):
                         tool=using("fs.list_dir", generate=["path"])))
 
 
+@pytest.mark.parametrize("effort", ["default", "lowest"])
 @pytest.mark.parametrize(("error", "kind"), [(Unsupported(), UNSUPPORTED), (TimeoutError("timed out"), TRANSPORT)])
-def test_a_failed_tool_calling_request_is_not_repeated_pauses_selection_and_is_offered_again(tmp_path, error, kind):
+def test_a_failed_tool_calling_request_is_not_repeated_pauses_selection_and_is_offered_again(
+        tmp_path, error, kind, effort):
     executor = executor_at(tmp_path)
     listing = [_response(_tool_call("fs__list_dir", {"path": "."})), _response(_tool_call("control__no_tool", {}, "c2"))]
-    client = native(executor, listing * 2, lambda responses: Refusing(responses, error=error, failures=1))
+    client = native(executor, listing * 2, lambda responses: Refusing(responses, error=error, failures=1),
+                    reasoning_effort=effort)
     backend = ReadingBackend(drafts=[f"Reply number {index}." for index in range(40)])
     pipe = CognitivePipeline(backend, tool_executor=executor, autonomy_level="autonomous",
                              expression_reviewer=ScriptedReviewer(passed()), message_reader=ScriptedReader(open_request))
@@ -743,6 +747,27 @@ def test_a_failed_tool_calling_request_is_not_repeated_pauses_selection_and_is_o
         assert len(client.requests) == 5   # two tasks, each one selection and its closing call
         assert again.debug.tool_selection == {"requests": 2}
         assert [r.tool_name for r in again.debug.tool_trace.executed_results] == ["fs.list_dir", "fs.list_dir"]
+    finally:
+        pipe.close()
+
+
+def test_a_rejected_thinking_level_is_given_up_within_the_call_and_does_not_pause_selection(tmp_path):
+    """The server's refusal names the tools too (``LEVEL_REJECTED``), and it still takes tool calls."""
+    executor = executor_at(tmp_path)
+    listing = [_response(_tool_call("fs__list_dir", {"path": "."})), _response(_tool_call("control__no_tool", {}, "c2"))]
+    client = native(executor, listing * 4, lambda responses: LevelsClient(responses, "low"), reasoning_effort="lowest")
+    pipe = CognitivePipeline(ReadingBackend(drafts=["One.", "Two."]), tool_executor=executor,
+                             autonomy_level="autonomous", expression_reviewer=ScriptedReviewer(passed()),
+                             message_reader=ScriptedReader(open_request))
+    try:
+        for turn, levels in enumerate((["none", "minimal", "low", "low", "low", "low"], ["low"] * 4)):
+            client.requests.clear()
+            result = pipe.process(f"look around, turn {turn}", "reader")
+            # Two tasks, each one selection and its closing call. The passed-over levels are no calls of their own.
+            assert [request["reasoning_effort"] for request in client.requests] == levels
+            assert phases(result).count("tool_selection") == 4 and result.debug.tool_selection == {"requests": 2}
+            assert [(r.tool_name, r.success) for r in result.debug.tool_trace.executed_results] == [
+                ("fs.list_dir", True)] * 2
     finally:
         pipe.close()
 

@@ -25,6 +25,8 @@ pytestmark = pytest.mark.skipif(shutil.which("node") is None, reason="Node is no
     "connection_summary",
     "wizard_model_choice",
     "wizard_preserves_independence_setting",
+    "wizard_keeps_thinking_level",
+    "thinking_level",
     "wizard_presets_no_model",
     "boot_calls_chat_status_not_admin",
     "wizard_finish_stores_and_shows_owner_token",

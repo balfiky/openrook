@@ -655,6 +655,8 @@ class TestConfigEndpoint:
             # None by default; an integer within core.inference.READING_OUTPUT_TOKENS_RANGE.
             "llm_reading_max_output_tokens": 6000,
             "llm_thought_max_output_tokens": 7000,
+            # normalize_reasoning_effort: one of VALID_REASONING_EFFORTS (default "lowest").
+            "llm_reasoning_effort": "medium",
             # normalize_mcp_tool_categories: values must be in
             # VALID_MCP_TOOL_CATEGORIES (default {}).
             "mcp_tool_categories": {"mcp.x.*": "read_only"},

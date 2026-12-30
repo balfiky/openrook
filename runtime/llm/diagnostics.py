@@ -163,7 +163,7 @@ def _health_key(config) -> str:
     values = (
         config.data_dir, config.llm_backend, config.llm_base_url, config.llm_model,
         config.llm_api_key or os.environ.get("LLM_API_KEY", ""),
-        config.llm_request_timeout_seconds,
+        config.llm_request_timeout_seconds, config.llm_reasoning_effort,
     )
     return hashlib.sha256(repr(values).encode()).hexdigest()
 

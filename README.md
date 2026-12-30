@@ -97,10 +97,21 @@ Explicit literal file operations need no model selection. Backend
 failures are recorded separately from character-selected silence. Declared
 research resource limits still apply.
 
-Compatible backends request `reasoning_effort: "none"` and
-`chat_template_kwargs: {enable_thinking: false}` without selecting by model name.
-Rejected controls are removed on HTTP 400/422 and remembered for that backend
-instance; bounded research requests retain their declared payload.
+**Thinking level** in Settings > LLM, or `llm_reasoning_effort` in your runtime
+YAML, sets how much the model may think before it answers or selects a tool.
+More thinking is slower and uses more tokens. On servers that count thinking
+toward `max_tokens`, `medium` and `high` share the reply's output limit, so a
+reply can be cut short. The default, `lowest`, asks a compatible server for
+`reasoning_effort: "none"` with `chat_template_kwargs: {enable_thinking: false}`
+and, if the server rejects `none`, for `minimal` and then `low`. `none`,
+`minimal`, `low`, `medium` and `high` ask for that level and no other (`none`
+also sends `enable_thinking: false`), and `default` sends neither field. A
+control the server rejects with HTTP 400/422 is left out, so a level it does not
+know leaves the server to its own default. What it accepted is remembered, for
+replies and for tool selection separately; if it later rejects a control it had
+accepted, only that call goes without it. Nothing is selected by model name.
+Codex CLI, the legacy hosted client and research runs do not follow the setting;
+bounded research requests retain their declared payload.
 `reasoning_effort` is documented by [Ollama](https://docs.ollama.com/api/openai-compatibility)
 and [vLLM](https://docs.vllm.ai/en/stable/features/reasoning_outputs/), with support
 depending on the server and its template. Separate reasoning fields and complete

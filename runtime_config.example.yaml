@@ -30,6 +30,10 @@ dedupe_ttl: 60.0
 llm_backend: openai_compatible
 llm_base_url: 'http://localhost:11434/v1'
 llm_model: ''
+# How much the model may think before it answers: lowest, none, minimal, low,
+# medium, high or default. lowest uses the least the server accepts; default
+# leaves it to the server. More thinking is slower and uses more tokens.
+llm_reasoning_effort: lowest
 llm_api_key: ''
 # Per-request timeout for generation, including slow local CPU inference.
 # Settings > LLM also edits this value. Research limits take precedence in studies.

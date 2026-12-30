@@ -186,9 +186,15 @@ record. Two changes:
   of up to a quarter of the request timeout. It now gets at least `OPTIONAL_TIMEOUT_SECONDS` (8 s) or
   twice expression's observed latency, never a share of a long request timeout
   (`core/inference.py::_optional_timeout`, `before_reply`). It runs only with tools on.
-- The fast backend is the same backend object as the main one; `OpenAICompatibleLLMBackend` sends
-  `chat_template_kwargs.enable_thinking: false` and `reasoning_effort: "none"` on every request
-  (dropped only when a server rejects them). The runs reported 0 reasoning tokens.
+- The fast backend is the same backend object as the main one; `OpenAICompatibleLLMBackend` asks for
+  no thinking on every request (`chat_template_kwargs.enable_thinking: false` and
+  `reasoning_effort: "none"`). The runs reported 0 reasoning tokens. A server that rejects `none` used
+  to be left to its own default, which can be much slower. How much to ask for is now the setting
+  `llm_reasoning_effort`, and its default `lowest` goes on to `minimal` and `low` on such a server. The
+  first level the server accepts is kept for the calls that follow, so the search is made once per
+  backend. A level the owner chose is sent as it is, or left out where the server rejects it. Tool
+  selection follows the setting too, through its own client and with its own search
+  (`core/reasoning_effort.py`).
 
 ### Typing signs (S5)
 
