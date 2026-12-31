@@ -13,6 +13,7 @@ import pytest
 import yaml
 
 from config.loader import OpenRookConfig, SoulConfig, configuration_scope, load_config
+from core.appraisal import self_for_prompt
 from core.dual_process.generator import ResponseGenerator, build_system_prompt, expression_memory_evidence
 from core.dignity import review_response
 from core.memory.digestion import DigestedSession
@@ -111,7 +112,8 @@ def test_different_histories_change_retained_self_and_choice_inputs(tmp_path, ba
                 personality = result.debug.turn_decision.personality
                 assert personality.curiosity == states[-1]["traits"]["curious"]
                 assert json.loads(personality.self_state_json) == project_self(states[-1], "alice")
-                assert json.dumps(project_self(states[-1], "alice"), ensure_ascii=False, sort_keys=True) in backend.inputs[0][0]
+                assert json.dumps(self_for_prompt(project_self(states[-1], "alice")),
+                                  ensure_ascii=False, sort_keys=True) in backend.inputs[0][0]
         assert states[0]["traits"]["curious"] > states[2]["traits"]["curious"] > states[1]["traits"]["curious"]
         assert states[0]["dispositions"]["patience"] > states[2]["dispositions"]["patience"] > states[1]["dispositions"]["patience"]
         assert states[0]["values"]["autonomy"] > states[2]["values"]["autonomy"] > states[1]["values"]["autonomy"]
@@ -390,7 +392,7 @@ def test_pipeline_generation_gets_the_frozen_developed_self_and_review_gets_its_
         reviewed = [json.loads(u) for s, u in backend.inputs if s.startswith("You check one draft reply")]
         assert reviewed and all(item["decision"]["components"][0]["choice"] == "decline" for item in reviewed)
         assert all("developing_self" not in item for item in reviewed)
-        assert json.dumps(expected, ensure_ascii=False, sort_keys=True) in generated[0]
+        assert json.dumps(self_for_prompt(expected), ensure_ascii=False, sort_keys=True) in generated[0]
         assert "We compared the river maps." in generated[1]
         assert json.loads(result.debug.turn_decision.personality.self_state_json) == expected
 

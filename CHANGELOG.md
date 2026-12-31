@@ -4,6 +4,27 @@ All notable changes to OpenRook are documented here.
 
 ## Unreleased — OpenRook and experience-grounded autonomy
 
+### Leaner ordinary prompts
+
+What a character has lived through no longer makes its prompts grow with the store's own notes. The decision, its
+policy version and research mode stay as they were. The measurements are in `docs/development/round-h4-speed.md`.
+
+- Give a change to the self as what changed, why and how far (`core/character_vector.py::change_for_prompt`). The whole
+  record before and after it, the quoted ground, and the experience and batch it came from stay in the store; the row's
+  own `id` is still given. A record that was given up is no longer in the self, so its row says what it was, except to
+  other people when it was an attitude toward somebody. Which rows are given, and in what order, does not depend on this.
+- Give the reader and the writer the same view of the developing self (`core/appraisal.py::self_for_prompt`): every
+  record with its reasons and context, without the store's bookkeeping and empty fields, and numbers to two decimals.
+  Until now the writer was given the whole stored record. The reader has the dispositions beside it, not in it.
+- Give the reviewer what stands behind a record that was kept from the writer: its reasons, context and questions beside
+  what it says (`core/review.py::concealed_state_projection`). A draft that gives one of them away can be told from one
+  that does not, and what a captured lie replaced is checked against them too.
+- Record the prompt, cached and reasoning tokens of every model call whose backend reports them
+  (`core/inference.py::token_usage`), in the debug record and the study log. Tool selection reports none.
+- Store a change in the script it is written in, so that a message in that script finds it. Until now a change in
+  Arabic or Japanese was stored escaped, and only its subject and reason could be found. Rows stored earlier keep
+  their form.
+
 ### Thinking level (`llm_reasoning_effort`)
 
 How much the model may think before it answers or selects a tool is now the owner's setting. Codex CLI and the legacy

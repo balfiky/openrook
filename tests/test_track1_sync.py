@@ -1402,8 +1402,9 @@ def test_the_self_is_given_as_a_description_and_not_as_things_to_say():
     section = writer._build_soul_section(PipelineContext(developing_self=me))
     assert section.startswith(f"## Developing Self\n{writer.SELF_LEGEND} Evidence and dialogue are continuity, ")
     assert "Express its traits" not in section and "selected_intention" in writer.SELF_LEGEND
+    # One block of data: what describes the character, without the store's bookkeeping.
+    assert section.endswith(json.dumps(writer.self_for_prompt(me), ensure_ascii=False, sort_keys=True) + "\n")
     data = json.dumps(me, ensure_ascii=False, sort_keys=True)
-    assert section.endswith(data + "\n")                               # the record itself is untouched
     # Research keeps the section it always had, to the letter.
     assert writer._build_soul_section(PipelineContext(developing_self=me, research_mode=True)) == (
         "## Developing Self\nPrivate retained character state, shared with choice and review. "

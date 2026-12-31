@@ -107,7 +107,7 @@ background. Now (`core/appraisal.py::reader_context`, `_ordinary_reader_context`
   input object is `observation_context`, `recent_context`, `message`, `previous_answer_rejected`;
 - `current_self` without the store's bookkeeping (`birth_hash`, `character_seed`, `growth_policy`,
   `revision`, `schema_version`, `unwritten_*`) and without the dispositions unless they differ from
-  the authored ones;
+  the authored ones (leaner since: [the self and its changes](#the-self-and-its-changes-third-squeeze));
 - `identity` without `developing_self`, `all_drives`, `relevance_query` and `counts`, and without
   empty entries; the grounded change record (`recent_evolution`) stays, since the reader is meant to
   see grounded development (`tests/test_b1_followup.py`);
@@ -219,6 +219,59 @@ local date and time change every minute and stand in the current turn and near t
 Research keeps both orders byte for byte. The server reports its prefix cache in 2,048-token blocks,
 so the gain shows only where the shared part crosses a block.
 
+### The self and its changes (third squeeze)
+
+The more a character had developed, the more of both prompts was the store's side of it: every record
+listed the experiences behind it, and every change held the whole record twice, before and after, beside
+its quoted ground. In an ordinary turn both prompts are now given:
+
+- **The self** as `core/appraisal.py::self_for_prompt` gives it, the same for the reader and the writer.
+  The store's bookkeeping is left out (the fields named above, `description_tried_at` and
+  `description_writes`), and so are each record's `evidence_refs` and `counterevidence_refs` and its empty
+  fields. Reasons, contexts, questions and earlier wordings stay, every part and every record keeps its
+  name and place, and numbers have two decimals. The writer had the whole stored record until now. It has
+  the dispositions in that view, as the legend over it says; the reader has them beside the self, once.
+- **A change** as `core/character_vector.py::change_for_prompt` gives it: `id`, `domain`, `subject`,
+  `reason`, `confidence`, its `kind` and `size` (for a drive its `delta`), and the state after it where that
+  is words or a number. A whole record is left out, since the self holds it as it is now. One that was given
+  up is held nowhere any more, so its row has `was` in place of that state: its proposition or description,
+  or for a taste without either its weight, whose sign tells a like from a dislike. The writer's Life History
+  section says it as well. What an attitude toward somebody else was is left out, as such an attitude is while
+  it is held (`runtime/developing_self.py::project_changes`, `project_self`). This goes for the rows a message brings up (`LifeHistoryStore.retrieve_relevant`,
+  which still searches the domain, the subject, `after_state` and the reason of a stored row) and for the
+  identity records of a question about itself (`_load_life_history_snapshot`, after undigested experiences
+  are filtered out). It changes neither which rows are given nor their number and order:
+  `core/life_influence.py` counts them for volatility.
+
+The decision and the store have the whole record. The reviewer is given `concealed_state` from the decision on
+a turn that holds something back or misleads (`core/review.py::concealed_state_projection`): each opinion,
+interest, taste and attitude as what it says, with the weight of the last two. A record that is kept from the
+writer also has its reasons, context and questions there, since a draft can give those away too. A change that
+is kept from the writer is one line: the state after it or else its reason, and what a given-up record was.
+What a captured lie replaced is checked against the same records. Research keeps its prompts and rows.
+
+About how many characters, for one synthetic character (the shipped personality after 36 scripted sittings and
+128 changes, made by the store itself; no model):
+
+| | before | after |
+|---|---|---|
+| reader's input, an ordinary message | 37,300 | 22,800 |
+| writer's prompt, an ordinary message | 31,700 | 25,600 |
+| writer's prompt, a question about itself | 72,800 | 34,000 |
+| reader's input, an ordinary message, the self in Arabic | 58,400 | 19,700 |
+| writer's prompt, a question about itself, the self in Arabic | 134,100 | 30,000 |
+
+The writer's figures under "after" were taken before its view of the self had the dispositions again. They add about
+100 characters to each (94 for the shipped personality as it is born).
+
+The Arabic rows were larger because each change was stored escaped, six characters for a letter. Outside
+research the states of a change are now stored in their own script (`LifeHistoryStore._state_text`), so that a
+message in that script finds them by their words as well. Rows stored earlier keep their form.
+
+What a call used no longer needs the bench: outside research the entries of `llm_calls` (debug record and study
+log) have `prompt_tokens`, `cached_tokens` and `reasoning_tokens` for every call whose backend reports them
+(`core/inference.py::token_usage`). Tool selection goes through its own orchestrator, which reports none.
+
 ## Measurements
 
 Four runs on the owner's server, the six trial messages, the trial data copy, as the owner. Wait is
@@ -290,7 +343,8 @@ not keep the writer's start. The new order is in place for a server that keeps m
 itself, which loads its identity records into the writer's prompt: 45,000 characters, 13,600 prompt
 tokens, 6.7 s against 3.6 s on the other turns. On a copy of that data they are 25,600 characters:
 ten evolution events (13,500) and five experiences (10,600, each with a 1,255-character excerpt).
-Not changed in this round.
+Not changed in this round. The third squeeze has since made the evolution events small; the experiences
+are as they were.
 
 Components and grants: in run 4 every part was granted and every reply delivered without a rewrite.
 Turn 3 (the wish for short replies) was two granted
@@ -310,6 +364,12 @@ the review may be removed. The writer's identity records on about-self turns are
 prompt left.
 
 ## Tests
+
+`tests/test_prompt_lean.py`: a change and the self as a prompt is given them, the same rows found in the same
+order, the reader's rows on an ordinary message, what a given-up opinion said in both prompts and a given-up
+attitude only in the turn of the person it was toward, the reader and the writer given the same self, what the reviewer is given of a stored record that is kept from the writer
+(held back and misled about), the tokens recorded with a call, changes stored in their own script, and research
+unchanged in each.
 
 `tests/test_round_h4_speed.py`: reader context and input shape and order (ordinary and research),
 the four estimated kinds and older answers, `vulnerability`, the folded `part_details` and the

@@ -211,6 +211,20 @@ def project_self(state: dict, person_id: str = "") -> dict:
     return result
 
 
+def project_changes(rows: list[dict], person_id: str = "") -> list[dict]:
+    """The changes of the self as a turn with this person is given them (``change_for_prompt``). What a record
+    ``was`` before it was given up is told where the record itself would be (:func:`project_self`): an attitude
+    toward somebody else stays private."""
+    def told(domain: str, subject: str) -> bool:
+        return subject in project_self({"attitudes": {}, domain: {subject: None}}, person_id)[domain]
+    return [row if told(row.get("domain", ""), row.get("subject", "")) else _without_what_it_was(**row) for row in rows]
+
+
+def _without_what_it_was(*, was: Any = None, **kept: Any) -> dict:
+    del was
+    return kept
+
+
 def soul_from_self(state: dict) -> SoulConfig:
     """Compatibility for consumers of the old soul shape; never reload YAML."""
     style = state.get("style", {})

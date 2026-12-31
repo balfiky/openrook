@@ -604,7 +604,7 @@ Core records:
 | Record | Purpose |
 |---|---|
 | `experience_events` | what OpenRook encountered: title, source, participants, summary, salience, emotional impact |
-| `evolution_events` | what changed afterward (drive and developing-self changes; legacy belief/future_behavior rows stay in storage as history only) |
+| `evolution_events` | what changed afterward (drive and developing-self changes; legacy belief/future_behavior rows stay in storage as history only). An ordinary prompt is given what changed, why and how far, not the whole row |
 | `beliefs` / `belief_revisions` | legacy worldview rows preserved as read-only history for the Life History page; no longer written or fed into normal-chat prompts or decisions |
 | `drive_states` / `drive_changes` | authored/learned motivation values, developing baselines and change log |
 | `theme_signatures` | legacy table preserved for history; no longer populated or consolidated |

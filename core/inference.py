@@ -348,6 +348,35 @@ def response_facts(backend) -> dict:
     return facts
 
 
+def token_usage(backend) -> dict:
+    """The tokens the backend's last call took, when the backend says.
+
+    ``prompt_tokens`` is the whole input, ``cached_tokens`` the part of it the server took from its prompt
+    cache, ``reasoning_tokens`` what the model spent on thinking before the answer. Each is given as the
+    server counted it; one it does not report, or reports as anything but a count, is left out.
+    :func:`response_facts` has the completion tokens.
+    """
+    try:
+        metadata = getattr(backend, "last_response_metadata", None)
+    except Exception:
+        return {}
+    usage = metadata.get("usage") if isinstance(metadata, dict) else None
+    if not isinstance(usage, dict):
+        return {}
+    prompt, completion = usage.get("prompt_tokens_details"), usage.get("completion_tokens_details")
+    cached = prompt.get("cached_tokens") if isinstance(prompt, dict) else None
+    counts = dict(
+        prompt_tokens=usage.get("prompt_tokens"),
+        cached_tokens=cached if _is_count(cached) else usage.get("prompt_cache_hit_tokens"),
+        reasoning_tokens=completion.get("reasoning_tokens") if isinstance(completion, dict) else None,
+    )
+    return {name: tokens for name, tokens in counts.items() if _is_count(tokens)}
+
+
+def _is_count(value) -> bool:
+    return type(value) is int and value >= 0
+
+
 def remaining_reading_calls() -> int:
     if _limit.get() is None:
         return READING_CALLS
@@ -786,6 +815,8 @@ def model_call(phase: str, *, optional=False, backend=None, primary_tool=False, 
         if status == "ok" and backend is not None:
             # How the answer ended: an answer stopped at the output limit is incomplete.
             item.update(response_facts(backend))
+            if not _research.get():
+                item.update(token_usage(backend))
         calls = _calls.get()
         if calls is not None:
             calls.append(item)

@@ -105,8 +105,12 @@ consequences from their reasons and contexts; willingness chooses every grant.
 Unreferenced interests create no imaginary urgency. Person-specific attitude
 affects allocation and cooperation cost. Choice records retain their exact self.
 
-Generation and review receive the same complete developed self, including reasons
-and questions. Review does not truncate it into a partial JSON excerpt. Bounded
+Generation receives the same developed self as choice, including reasons and
+questions; in an ordinary turn without the store's bookkeeping and evidence marks
+([Round H4](round-h4-speed.md#the-self-and-its-changes-third-squeeze)). Review
+compares the draft with the decision and is given no personality. On an ordinary
+turn that holds something back or misleads it is also given what the character
+thinks, as data (`concealed_state`, [review contract](review-contract.md)). Bounded
 saved memories, Life History and dialogue remain available during declines. A
 declined component withholds its work and executable operands, not unrelated
 continuity. Every draft, rewrite and repair still uses `DeliveryGate`, frozen

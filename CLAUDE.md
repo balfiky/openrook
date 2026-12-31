@@ -69,7 +69,9 @@ it speaks of its own principles are its own choice.
   least one request component. An answer stopped at the output limit is cut off even if it parses; it spends
   the retry, which is told so and gets twice the output limit; both chat clients surface each answer's finish
   reason and completion tokens, and every attempt's finish reason, tokens, truncation and outcome are in the
-  debug and turn records. The reading's own limit is 4096 by default (`llm_reading_max_output_tokens`), apart
+  debug and turn records. Outside research the entries of `llm_calls` also have the prompt, cached and reasoning
+  tokens, for every call whose backend reports them; tool selection's does not (`core/inference.py::token_usage`;
+  `response_facts` keeps its keys). The reading's own limit is 4096 by default (`llm_reading_max_output_tokens`), apart
   from expression's; research keeps its bounded limits and records truncation. Its schema stays valid for strict structured output (every property
   required): ask only for fields something consumes, list rarely non-default numbers in `nondefault`, keep
   what only some components say in lists that are empty for the others (outside research one tagged list,
@@ -84,6 +86,15 @@ it speaks of its own principles are its own choice.
   as data with no hint about wording. Outside research each thing is given once, the stable parts first and
   the recent turns and the message last (`core/appraisal.py::reader_context`, `_reader_input`,
   [Round H4](docs/development/round-h4-speed.md)); research keeps its earlier input byte for byte.
+- Outside research the reader and the writer are given the same view of the self (`core/appraisal.py::self_for_prompt`:
+  every record with its reasons and context, without the store's bookkeeping, evidence marks and empty fields, two
+  decimals; the reader has the dispositions beside it) and of its changes (`core/character_vector.py::change_for_prompt`:
+  what changed, why and how far, and what a record that was given up `was`, unless it was an attitude toward somebody
+  else, `runtime/developing_self.py::project_changes`; the same rows in the same order, since volatility counts them).
+  The decision and the store have the whole record. The reviewer's `concealed_state` has each record as what it says,
+  and one kept from the writer also with its reasons, context and questions; a change kept from the writer is one line
+  there, the state after it or else its reason, and what a given-up record was. Leave a field out through a named
+  parameter, never a list of names, and never take a record's own name for a field.
 - An unobtainable reading is plain conversation with `provenance: unavailable` in the debug and turn
   records, never a local substitute, and causes no contagion. Contagion is proportional to the reading's
   tone intensity; a missing tone is no tone. The message reaches the reader as JSON data, never as prompt text.
@@ -475,7 +486,8 @@ it speaks of its own principles are its own choice.
   failed or refused answer leaves the previous text. Not in research mode and not under the no-learning control.
 - Every item a digest proposed, with its lane, sitting, record, outcome and reason, is in the turn's study
   record (`self_development.steps`); development at a session's end is a study entry of kind `development`
-  (`GET /study/development`, owner only, backs "How it has changed").
+  (`GET /study/development`, owner only, backs "How it has changed"). Outside research the states of a change are stored
+  in their own script (`LifeHistoryStore._state_text`), so that a message in that script finds them.
 - A normal digest can cite a displayed record with a quote from the material and a canonical person with
   a quote from a displayed episode. History is bounded JSON data selected by relationship state and
   recency. Each proposal uses its own verified ties. Reading documents or pursuit output can also move the
@@ -681,9 +693,9 @@ a made decision); having done something only makes it worth less, and that fades
   turn), cut-off answers never read in part, one shared wall-clock budget, stop after a timeout or an
   unreachable model (later candidates are `unknown`, provenance `unavailable`). Its input is JSON data (the
   message, the decision, factual `concealed_state` on non-research `hold_back`/`mislead` turns — all factual
-  `self_state_json` records plus structurally tied concealed records and withheld `life_history` lines, without
-  personality or manner — the receipts shown at length, what the person said about themselves, the local time, the
-  draft); its prompt holds no example phrases, role
+  `self_state_json` records plus structurally tied concealed records with what stands behind them and withheld
+  `life_history` lines, without personality or manner — the receipts shown at length, what the person said about
+  themselves, the local time, the draft); its prompt holds no example phrases, role
   nouns or personality. A finding is one of nine codes with a verbatim span of the draft; one that quotes
   nothing is not a finding and one the decision's structure rules out is dropped. A finding that stands always
   counts: derive the verdict from the findings, whatever label came with them, and merge them across a draft's

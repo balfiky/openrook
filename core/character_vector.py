@@ -71,6 +71,54 @@ def is_legacy_evolution_event(item: Any) -> bool:
     return item.get("domain") == "belief" or item.get("subject") == "future_behavior"
 
 
+def change_for_prompt(*, timestamp: Any = None, experience_id: Any = None, batch_id: Any = None,
+                      before_state: Any = None, evidence: Any = None, emotional_valence: Any = None,
+                      after_state: Any = None, metadata: Any = None, **kept: Any) -> dict[str, Any]:
+    """One evolution row as an ordinary prompt is given it: what changed, why, and how far.
+
+    What the first named parameters hold stays in the store: when and in which experience it changed,
+    the state before it and the quoted ground. The state after it is given when it is words or a
+    number; a whole record is not, since the developing self holds it. A record that was given up is
+    held nowhere any more, so its row says what it ``was`` (:func:`_what_it_said`) in place of that
+    state. Of the metadata only how far the change went is given (:func:`_extent`). Numbers have two
+    decimals.
+    """
+    del timestamp, experience_id, batch_id, evidence, emotional_valence
+    before, after = _held_in(before_state), _held_in(after_state)
+    was = _what_it_said(**before) if after is None and isinstance(before, dict) else None
+    if was is not None:
+        kept.update(was=was)
+    elif after_state is not None and not isinstance(after, dict):
+        kept.update(after_state=after_state)
+    if isinstance(metadata, dict):
+        kept.update(_extent(**metadata))
+    # + 0.0: a small loss that rounds away reads 0.0 and not -0.0.
+    return {name: round(value, 2) + 0.0 if isinstance(value, float) else value for name, value in kept.items()}
+
+
+def _extent(*, kind: Any = None, size: Any = None, delta: Any = None, **bookkeeping: Any) -> dict[str, Any]:
+    """How far a change went, from its metadata: its kind and size, or how much a drive moved."""
+    del bookkeeping
+    return {name: value for name, value in dict(kind=kind, size=size, delta=delta).items() if value is not None}
+
+
+def _what_it_said(*, proposition: Any = None, description: Any = None, weight: Any = None, **rest: Any) -> Any:
+    """What a record said, from the state before it was given up: its proposition or its description. A
+    taste may have neither, being named by its subject; then its weight, whose sign says which way it went."""
+    del rest
+    return proposition or description or weight
+
+
+def _held_in(state: Any) -> Any:
+    """What a stored state holds: a record, a number or nothing as it was serialized, else its words."""
+    if not isinstance(state, str):
+        return state
+    try:
+        return json.loads(state)
+    except (ValueError, RecursionError):   # it is words
+        return state
+
+
 def is_undigested_experience(item: Any) -> bool:
     """Return True for an experience record that no model digested usably."""
     if not isinstance(item, dict):

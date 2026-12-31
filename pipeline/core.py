@@ -22,7 +22,7 @@ from typing import Any, Callable, NamedTuple
 from types import SimpleNamespace
 
 from config.loader import get_config, research_configuration
-from runtime.developing_self import birth_state, project_self, soul_from_self
+from runtime.developing_self import birth_state, project_changes, project_self, soul_from_self
 from core.inference_errors import ResearchBudgetExceeded, ResearchStudyLimit
 from core.inference import CallCapReached, InferencePreempted, Preemption, WorkStopped, call_telemetry, expression_retry, final_expression_attempt, generate, inference_phase, inference_turn, preemptible, primary_tool_inference, remaining_calls, reserve_expression_calls
 from core.types import (
@@ -123,6 +123,7 @@ from core.memory.semantic import (
 from core.life_influence import LifeInfluence, curiosity_salience_bonus, derive_life_influence
 from core.character_vector import (
     assemble_character_vector,
+    change_for_prompt,
     format_character_vector_prompt,
 )
 from core.pipeline_features import PipelineFeatures
@@ -4774,6 +4775,8 @@ class CognitivePipeline(OwnLifeMixin):
             if context.get("questions"):
                 context["questions"] = []
             self._filter_life_history_records(context)
+            if isinstance(context.get("recent_evolution"), list):
+                context["recent_evolution"] = project_changes(context["recent_evolution"], self._bound_user_id or "")
         if self._research_owner is not None:
             context.update(self._research_owner.conversation_context())
         return context
@@ -4792,6 +4795,11 @@ class CognitivePipeline(OwnLifeMixin):
             snapshot = dict(snapshot)
             snapshot.pop("beliefs", None)
             self._filter_life_history_records(snapshot)
+            evolution = snapshot.get("evolution_events")
+            if isinstance(evolution, list):
+                # After the filter, which goes by the experience a row came from.
+                snapshot["evolution_events"] = project_changes(
+                    [change_for_prompt(**event) for event in evolution], self._bound_user_id or "")
         return snapshot
 
     def _filter_life_history_records(self, payload: dict[str, Any]) -> dict[str, Any]:

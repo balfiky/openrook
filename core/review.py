@@ -629,6 +629,14 @@ def decision_projection(decision: Any, receipts: list[Any], *, research: bool = 
 _CONCEALED_RECORD_DOMAINS = ("opinions", "attitudes", "interests", "preferences")
 
 
+def _what_stands_behind(*, reasons: Any = None, context: Any = None, questions: Any = None,
+                        **rest: Any) -> dict[str, Any]:
+    """What a self-record holds beside what it says: its reasons, its context and the questions it still
+    asks. A field that holds nothing is left out."""
+    del rest
+    return {name: held for name, held in dict(reasons=reasons, context=context, questions=questions).items() if held}
+
+
 def concealed_state_projection(
     decision: Any,
     concealed_records: dict[str, Any] | None = None,
@@ -639,7 +647,10 @@ def concealed_state_projection(
 
     Carries only factual state, relationship figures and self-records about what
     the character thinks, feels or holds — never voice, style, traits, values,
-    boundaries or anything about how the character sounds. Absent on open turns.
+    boundaries or anything about how the character sounds. A record comes as what
+    it says; one kept from the writer (``concealed_records``) also with what
+    stands behind it (:func:`_what_stands_behind`), since a draft can give that away too.
+    Absent on open turns.
     """
     if decision is None:
         return None
@@ -716,23 +727,25 @@ def concealed_state_projection(
         bucket = source_records.get(domain)
         if not isinstance(bucket, dict) or not bucket:
             continue
+        withheld = (concealed_records or {}).get(domain) or {}
         cleaned: dict[str, Any] = {}
         for key, item in list(bucket.items())[:16]:
+            behind = _what_stands_behind(**item) if key in withheld and isinstance(item, dict) else {}
             if domain == "opinions":
                 text = item.get("proposition", "") if isinstance(item, dict) else str(item)
                 if text:
-                    cleaned[str(key)] = _bounded(text)
+                    cleaned[str(key)] = _bounded({"proposition": text, **behind} if behind else text)
             elif domain == "attitudes":
                 if isinstance(item, dict):
                     cleaned[str(key)] = _bounded({
-                        "description": item.get("description", ""), "weight": item.get("weight", 0.0)})
+                        "description": item.get("description", ""), "weight": item.get("weight", 0.0), **behind})
             elif domain == "interests":
                 text = item.get("description", "") if isinstance(item, dict) else str(item)
-                cleaned[str(key)] = _bounded(text)
+                cleaned[str(key)] = _bounded({"description": text, **behind} if behind else text)
             elif domain == "preferences":
                 if isinstance(item, dict):
                     cleaned[str(key)] = _bounded({
-                        "weight": item.get("weight", 0.0), "description": item.get("description", "")})
+                        "weight": item.get("weight", 0.0), "description": item.get("description", ""), **behind})
         if cleaned:
             records[domain] = cleaned
     history_lines = source_records.get("life_history")

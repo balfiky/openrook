@@ -23,7 +23,7 @@ from dataclasses import asdict
 from typing import Any, Literal, Protocol
 
 from config.loader import DEFAULT_SELF_PRESERVATION, get_config, research_configuration
-from core.character_vector import is_legacy_evolution_event, is_undigested_experience
+from core.character_vector import change_for_prompt, is_legacy_evolution_event, is_undigested_experience
 from core.inference import WorkStopped, response_facts
 from core.inference_errors import ResearchBudgetExceeded, ResearchStudyLimit
 from core.llm_content import CUT_OFF, outermost_json_object
@@ -1157,6 +1157,9 @@ class LifeHistoryStore:
             ),
             reverse=True,
         )[:limit]
+        # A row is found by its domain, subject, state after the change and reason; the prompt is given
+        # what changed, why and how far.
+        scored_evolution = [change_for_prompt(**item) for item in scored_evolution]
         return {
             "beliefs": [],
             "recent_evolution": scored_evolution,
@@ -1668,8 +1671,8 @@ class LifeHistoryStore:
                         event = self._insert_evolution_event(
                             experience_id=experience_id,
                             domain="self_trait" if change["domain"] == "traits" else change["domain"],
-                            subject=change["key"], before_state=json.dumps(change["before"]),
-                            after_state=json.dumps(change["after"]), reason=change["reason"],
+                            subject=change["key"], before_state=self._state_text(change["before"]),
+                            after_state=self._state_text(change["after"]), reason=change["reason"],
                             confidence=change["confidence"], emotional_valence=digest["emotional_valence"],
                             evidence=change["evidence"], metadata={
                                 "evidence_refs": change["evidence_refs"], "consolidated": True, "lane": change["lane"],
@@ -2575,8 +2578,8 @@ class LifeHistoryStore:
                             experience_id=exp_id,
                             domain="self_trait" if change["domain"] == "traits" else change["domain"],
                             subject=change["key"],
-                            before_state=json.dumps(change["before"]),
-                            after_state=json.dumps(change["after"]),
+                            before_state=self._state_text(change["before"]),
+                            after_state=self._state_text(change["after"]),
                             reason=change["reason"],
                             confidence=change["confidence"],
                             emotional_valence=0.0,
@@ -3957,6 +3960,11 @@ class LifeHistoryStore:
             batch_id=batch_id,
         )
         return event
+
+    def _state_text(self, state: Any) -> str:
+        """A state of the self as an evolution row stores it. Words stay in their own script, so that a
+        message in that script finds the row; research keeps the escaped form of its earlier runs."""
+        return json.dumps(state, ensure_ascii=bool(self.config.research_mode))
 
     def _insert_evolution_event(
         self,

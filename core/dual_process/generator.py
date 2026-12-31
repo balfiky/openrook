@@ -15,7 +15,7 @@ import re
 from typing import Any, Container, Iterable, Protocol
 
 from config.loader import get_config
-from core.appraisal import MODEL_REASON
+from core.appraisal import MODEL_REASON, self_for_prompt
 from core.clock import when
 from core.conversation_marks import marks_of
 from core.character_vector import (
@@ -242,8 +242,10 @@ def withhold_concealed_self(
                 if tied:
                     detail = str(item.get("after_state") or item.get("reason") or "").strip()
                     label = f"{domain}/{subject}" if subject else domain
+                    # A record that was given up is in the self no longer: only its row says what it was.
+                    was = _trim_prompt_text(item.get("was"), 180)
                     if detail:
-                        hidden_lines.append(f"{label}: {detail}")
+                        hidden_lines.append(f"{label} (was: {was}): {detail}" if was else f"{label}: {detail}")
                 else:
                     kept_evo.append(item)
             if hidden_lines:
@@ -916,11 +918,13 @@ SELF_LEGEND_RESEARCH = (
 
 def _build_soul_section(ctx: PipelineContext) -> str:
     if ctx.developing_self:
-        legend = SELF_LEGEND_RESEARCH if getattr(ctx, "research_mode", False) else SELF_LEGEND
+        research = getattr(ctx, "research_mode", False)
+        legend = SELF_LEGEND_RESEARCH if research else SELF_LEGEND
+        described = ctx.developing_self if research else self_for_prompt(ctx.developing_self)
         return (f"## Developing Self\n{legend} Evidence and dialogue are continuity, "
                 "not a request to change identity. A declined component withholds only its work; "
                 "unrelated memories and personal continuity remain available.\n"
-                + json.dumps(ctx.developing_self, ensure_ascii=False, sort_keys=True) + "\n")
+                + json.dumps(described, ensure_ascii=False, sort_keys=True) + "\n")
     if not ctx.soul_profile:
         return ""
     soul = ctx.soul_profile
@@ -1103,11 +1107,14 @@ def _build_life_history_section(ctx: PipelineContext) -> str:
             domain = _trim_prompt_text(event.get("domain") or "change", 40)
             subject = _trim_prompt_text(event.get("subject") or "", 60)
             after = _trim_prompt_text(event.get("after_state") or "", 180)
+            was = _trim_prompt_text(event.get("was") or "", 180)   # said of a record it gave up
             reason = _trim_prompt_text(event.get("reason") or "", 160)
             label = f"{domain}/{subject}" if subject else domain
             detail = after or reason
             if detail:
                 lines.append(f"  - {label}: {detail}")
+                if was:
+                    lines.append(f"    was: {was}")
                 if reason and reason != detail:
                     lines.append(f"    reason: {reason}")
     lines.append("")

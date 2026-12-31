@@ -812,21 +812,73 @@ def _rounded(value: Any) -> Any:
 
 
 def _described_self(current_self: Any) -> Any:
-    """The developing self as the reader is given it: what describes the character, not the store's
-    bookkeeping, and not the dispositions it is given beside it (:func:`_without_bookkeeping`)."""
-    if not isinstance(current_self, dict) or not all(isinstance(key, str) for key in current_self):
-        return current_self
-    return _without_bookkeeping(**current_self)
+    """The developing self as the reader is given it: :func:`self_for_prompt` without the dispositions,
+    which the reader is given beside it."""
+    described = self_for_prompt(current_self)
+    if not isinstance(described, dict) or not all(isinstance(key, str) for key in described):
+        return described
+    return _without_dispositions(**described)
 
 
-def _without_bookkeeping(*, birth_hash: Any = None, character_seed: Any = None, dispositions: Any = None,
-                         growth_policy: Any = None, revision: Any = None, schema_version: Any = None,
-                         unwritten_change: Any = None, unwritten_sitting: Any = None, **described: Any) -> dict:
+def _without_dispositions(*, dispositions: Any = None, **described: Any) -> dict:
+    """The developing self without what the named parameter holds."""
+    del dispositions
+    return described
+
+
+def self_for_prompt(developing_self: Any) -> Any:
+    """The developing self as an ordinary prompt gives it, to the reader and to the writer: what describes
+    the character, and none of the store's bookkeeping (:func:`_without_bookkeeping`).
+
+    Every part stays, in its order, and so does every record by its name. A record is given without the
+    store's marks and without a field that holds nothing (:func:`_record_for_prompt`). Numbers have two
+    decimals. The self that was passed in is not changed.
+    """
+    if not isinstance(developing_self, dict) or not all(isinstance(key, str) for key in developing_self):
+        return developing_self
+    parts = _without_marks(**_without_bookkeeping(**developing_self))
+    return _rounded({part: _records_for_prompt(held) for part, held in parts.items()})
+
+
+def _without_bookkeeping(*, birth_hash: Any = None, character_seed: Any = None, growth_policy: Any = None,
+                         revision: Any = None, schema_version: Any = None, unwritten_change: Any = None,
+                         unwritten_sitting: Any = None, **described: Any) -> dict:
     """The developing self without what the named parameters hold: the store's record of its birth, its
-    revision and what is still unwritten, its growth policy and the dispositions (given beside it)."""
-    del birth_hash, character_seed, dispositions, growth_policy, revision, schema_version
+    revision and what is still unwritten, and its growth policy."""
+    del birth_hash, character_seed, growth_policy, revision, schema_version
     del unwritten_change, unwritten_sitting
     return described
+
+
+def _without_marks(*, evidence_refs: Any = None, counterevidence_refs: Any = None, counter_evidence_refs: Any = None,
+                   description_tried_at: Any = None, description_writes: Any = None, **said: Any) -> dict:
+    """The self, or one record of it, without the store's own marks: which experiences stand for it and
+    against it (in either spelling), and when its description was last tried and how often written."""
+    del evidence_refs, counterevidence_refs, counter_evidence_refs, description_tried_at, description_writes
+    return said
+
+
+def _records_for_prompt(held: Any) -> Any:
+    """What one part of the self holds. The names in it are the character's own and all stay: only what
+    stands under a name is a record."""
+    if not isinstance(held, dict):
+        return held
+    return {name: _record_for_prompt(record) for name, record in held.items()}
+
+
+def _record_for_prompt(record: Any) -> Any:
+    """What a record says, at any depth: without the store's marks, and without a field that holds nothing."""
+    if isinstance(record, (list, tuple)):
+        return [_record_for_prompt(item) for item in record]
+    if not isinstance(record, dict) or not all(isinstance(key, str) for key in record):
+        return record
+    said = {name: _record_for_prompt(value) for name, value in _without_marks(**record).items()}
+    return {name: value for name, value in said.items() if not _holds_nothing(value)}
+
+
+def _holds_nothing(value: Any) -> bool:
+    """Nothing, or an empty text, list or mapping. A number always says something, zero included."""
+    return value is None or (isinstance(value, (str, list, dict)) and not value)
 
 
 def _identity_for_reader(identity: Any) -> Any:

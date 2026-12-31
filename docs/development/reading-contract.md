@@ -52,9 +52,13 @@ none of it is on the path from the message to the decision and its execution.
      `observation_context`, then `recent_context`, then `message`: what changes least comes
      first, so a server's prompt cache keeps it from turn to turn. Inside it, each thing is given
      once and in this order: `authored_values`, `dispositions`, `meanings`,
-     `available_capabilities`, `current_self` (without the store's bookkeeping), `identity`
+     `available_capabilities`, `current_self` (without the store's bookkeeping, the evidence marks
+     of its records and their empty fields, numbers to two decimals; the writer is given the same
+     view, `core/appraisal.py::self_for_prompt`, with the dispositions in it), `identity`
      (without a second copy of the developing self, the drive descriptions, the message and
-     counts; the grounded change record stays), `known_people`, `conversation_sources` (a source that is a record of
+     counts; the grounded change record stays, each change as what changed, why and how
+     far, and what a given-up record was, `core/character_vector.py::change_for_prompt`),
+     `known_people`, `conversation_sources` (a source that is a record of
      `current_self` keeps only its strength and leaning), `state` (numbers to two decimals),
      `running_plan`, `known_gaps`. Research keeps the earlier object and order.
    - `observation_context.available_capabilities` lists what the character can reach, each as
@@ -356,7 +360,8 @@ none of it is on the path from the message to the decision and its execution.
   `truncated reading`, `backend error` or `timeout`). The debug record's `reading` entry and
   the stored turn record hold them as `attempts`, with `attempts_used` and `truncated`. The
   per-turn call telemetry carries the same finish facts for every call whose backend reports
-  them.
+  them, and outside research its prompt, cached and reasoning tokens as well
+  (`core/inference.py::token_usage`).
 - **Structured output.** The reader keeps no memory of failures. Only the OpenAI-compatible
   backend knows whether its server supports it: when the server explicitly rejects the
   `response_format` parameter, the backend repeats that request without it, sends the next 20
