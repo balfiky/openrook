@@ -17,6 +17,13 @@ telegram_token: ''
 telegram_allowlist: []
 telegram_poll_timeout: 30
 dedupe_ttl: 60.0
+# Speech-to-text for voice messages on Telegram: an OpenAI-compatible server and the ID
+# of its model. Off while either is empty. The key is optional for a local server, and
+# stt_language is a hint such as en.
+stt_base_url: ''
+stt_model: ''
+stt_api_key: ''
+stt_language: ''
 
 # OpenRook requires a real LLM backend. There is no mock or offline mode.
 # Hosted provider / gateway: set llm_backend to "provider", then fill

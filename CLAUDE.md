@@ -202,6 +202,45 @@ it speaks of its own principles are its own choice.
   still unread states is nothing the person who pasted it wants, settled or is, and a preference quoted inside a role
   the character declined is not kept (`CognitivePipeline._stated_to_keep`).
 
+## Images and spoken messages
+
+Outside research a person's message can come with images (`core/types.py::ImageAttachment`), and its text may then be
+empty. Telegram is the only channel that sends any. Research refuses them, and its requests and records do not know of
+them.
+
+- Images live for their turn. `CognitivePipeline.process(..., images=())` keeps them on the internal `_TurnState` alone
+  and lets them go when the turn ends. Never put them on `DebugState`, `AppraisalFrame`, `PipelineContext`, a history
+  entry, a memory, a record, an error or a log line. Hand them on as the keyword `images`, and only when there are any.
+- The reading, each draft of the reply and the draft of a file are given them. The reviewer and the private thought are
+  told how many there were and, of recent turns, what they were read to show; tool selection is told how many came with
+  this message. A draft gets none where nothing of the message was undertaken openly or after a reversal, and is told so
+  (`images_withheld`).
+- Nothing in an image is the person's words: it asks for nothing, backs no claim and gives no tool its argument. Put no
+  words in the place of an empty message. On a message with images a part that stands in nothing the person wrote loses
+  its span and its tools (`core/request_routing.py::without_image_text`). As long as the reader is given images, or what
+  those of a recent turn showed, a task is described by its `source_span`, never by the reading's wording, which can
+  hold what an image says. Whatever hands a part's description to a tool, a plan, a file or a later moment uses the same
+  (`CognitivePipeline._asked_in_words`). A message without words is not read a second time over a quotation rule.
+- What stays is the number of images and the reading's short description of them (`core/conversation_marks.py`:
+  `images_attached`, `images_as_read`), beside the text of the person's entry and never in it. An entry without text is
+  a turn when it has them: whoever keeps, loads or counts entries asks `is_turn`, since other marks are kept by index.
+- What is said of images to a model is a paragraph of its own, appended only when this message or a recent one has some
+  (`IMAGE_PROTOCOL`, `_PROMPT_IMAGES`, `THOUGHT_IMAGES`), so every other prompt stays as it is.
+- A model that cannot be given the images ends the turn (`MultimodalNotSupportedError`): never drop them and answer
+  anyway. A backend that takes none is known before anything changes; a server says so by its error
+  (`runtime/llm/backend.py::_refused_images`). That check names no provider, and the error raised quotes no answer.
+- Telegram (`runtime/channels/telegram.py`) decides who is answered before it looks at what was sent, so a blocked
+  sender causes no typing sign, `getFile`, download, transcription or model call. A caption or a transcript is never a
+  command, and the two make one message. Nothing is downloaded while speech-to-text is not set up. What did not work is
+  a notice of the interface (`interface/notices.py::media_notice`), and a file is never kept. Polling stops for good
+  only when `getUpdates` itself is refused with 401 or 403.
+- Speech-to-text (`runtime/stt.py`) is the owner's own server: `stt_base_url`, `stt_model`, `stt_api_key` (a secret) and
+  `stt_language`, off without a URL and a model. Name no server or model. Research manifests, comparisons and protocols
+  leave the four out (`runtime/config.py::SPEECH_FIELDS`).
+- The Telegram bot's token is part of every URL. An error of `TelegramClient` is made anew without it, outside the
+  `except` block, `runtime/security.py::hide_bot_tokens_in_logs` cleans what `httpx` logs, and `ToolExecutor` redacts
+  the errors of returned results as well as raised ones. Whatever else talks to Telegram has to do the same.
+
 ## Decision
 
 - `core/willingness.py` owns choice, as a pure function with no language matching and no model calls. It

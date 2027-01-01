@@ -12,10 +12,10 @@ import json
 import os
 from pathlib import Path
 from core.clock import clock as time
-from typing import Any, Callable
+from typing import Any, Callable, Sequence
 
 from core.dual_process.generator import LLMBackend
-from core.types import UnresolvedItem
+from core.types import ImageAttachment, UnresolvedItem
 from core.pipeline_features import PipelineFeatures
 from pipeline import CognitivePipeline
 from runtime.config import RuntimeConfig
@@ -155,8 +155,12 @@ class SessionManager:
         user_id: str,
         chat_id: str,
         text: str,
+        *,
+        images: Sequence[ImageAttachment] = (),
     ) -> str:
         """Route a message to the correct session and return the response.
+
+        ``images`` came with the message, which may then be empty.
 
         Identity keys (per spec section 6.0):
           relationship: ``platform:user_id``           — persistent state
@@ -188,7 +192,8 @@ class SessionManager:
             self._reset_idle_timer(session_key)
             try:
                 try:
-                    response = await self._send_with_task(session, session_key, text)
+                    response = await self._send_with_task(session, session_key, text,
+                                                          **({"images": images} if images else {}))
                 except RuntimeError as exc:
                     if attempt == 0 and _is_stale_session_error(exc):
                         await self._discard_session_reference(session_key, session)
@@ -269,11 +274,13 @@ class SessionManager:
         session: UserSession,
         session_key: str,
         text: str,
+        *,
+        images: Sequence[ImageAttachment] = (),
     ) -> str:
         # Running the turn in its own task avoids a rare top-level await
         # stall around worker-thread execution in some runtime contexts.
         send_task = asyncio.create_task(
-            session.send(text),
+            session.send(text, **({"images": images} if images else {})),
             name=f"session-send-{session_key}",
         )
         try:

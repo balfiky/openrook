@@ -129,6 +129,35 @@
  "core/self_intent.py::_interest_touched_keys": [
   "self:interests:"
  ],
+ "core/self_intent.py::action_proposal_input": [
+  "active",
+  "affinity",
+  "allowed_tools",
+  "arg_schema",
+  "aversion",
+  "bonding",
+  "closeness",
+  "components",
+  "grievance",
+  "injury",
+  "interests",
+  "open_questions",
+  "own_folder",
+  "plan:",
+  "priority",
+  "question",
+  "questions",
+  "reading",
+  "recent_receipts",
+  "relationship",
+  "state_motives",
+  "strength",
+  "success",
+  "summary",
+  "trust",
+  "unresolved_with_person",
+  "weight"
+ ],
  "core/self_intent.py::action_state_motives": [
   "active",
   "plan:"

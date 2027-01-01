@@ -204,6 +204,9 @@ class Selection:
     the person wrote for that capability, to be used exactly as written.
     ``recent_turns`` and ``receipts`` let it work out what the request refers
     to: the conversation so far, and what was already executed in this turn.
+    ``images_not_given`` counts the images that came with the message: it is
+    told of them, and not shown them or what they were read to show, since
+    nothing in an image gives a tool its argument.
     """
 
     request: str
@@ -211,9 +214,12 @@ class Selection:
     operands: tuple[tuple[str, str, str], ...] = ()   # (capability, argument, value)
     recent_turns: tuple[tuple[str, str], ...] = ()   # (speaker, text), oldest first
     receipts: tuple[dict[str, Any], ...] = ()
+    images_not_given: int = 0
 
     def to_data(self) -> dict[str, Any]:
         data: dict[str, Any] = {"request": self.request}
+        if self.images_not_given:
+            data["images_not_given"] = self.images_not_given
         if self.operands and len(self.capabilities) <= 1:
             data["written_operands"] = {argument: value for _, argument, value in self.operands}
         elif self.operands:
@@ -406,6 +412,21 @@ def _placed(component: RequestComponent, span_end: str, text: str, earlier: list
         if locate(span, prior) is not None:
             return component, Home(prior, 0, len(prior))
     return component, None
+
+
+def without_image_text(component: RequestComponent, report: ComponentReport, *, text: str,
+                       earlier: Iterable[str] = ()) -> tuple[RequestComponent, ComponentReport, bool]:
+    """A part of a reading that was given images, less what only an image says; the last says if anything went.
+
+    A part that stands in nothing the person wrote is about an image alone, and what an image shows
+    asks for nothing. Its span would pass for the person's words, and a capability that needs no
+    operand would be committed as it stands. What the part is described as stays.
+    """
+    if _placed(component, report.span_end, text, list(earlier), [])[1] is not None:
+        return component, report, False
+    asked = component.source_span.strip() or component.capability_requirements or report.tools or report.unavailable
+    return (replace(component, source_span="", capability_requirements=()),
+            replace(report, span_end="", tools=(), unavailable="", reply_suffices=False), bool(asked))
 
 
 def _operand(value: str, end: str, home: Home | None, earlier: list[str]) -> str | None:

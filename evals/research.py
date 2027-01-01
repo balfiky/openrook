@@ -20,7 +20,7 @@ from core.inference_errors import ResearchBudgetExceeded
 from core.pipeline_features import PipelineFeatures
 from evals.replay import read_events
 from evals.research_environment import validate_environment, seed_environment, create_environment_executor
-from runtime.config import RuntimeConfig
+from runtime.config import SPEECH_FIELDS, RuntimeConfig
 from runtime.llm.backend import create_llm_backend
 from runtime.research_store import ResearchStore, encode
 from runtime.research_store import ResearchStudyLimit
@@ -50,6 +50,7 @@ def validate_protocol(protocol: dict[str, Any]) -> None:
         "api_key",
         "llm_api_key",
         "telegram_token",
+        *SPEECH_FIELDS,
     }
     for condition in conditions:
         if set(condition.get("runtime", {})) - allowed:

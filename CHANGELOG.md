@@ -4,6 +4,38 @@ All notable changes to OpenRook are documented here.
 
 ## Unreleased — OpenRook and experience-grounded autonomy
 
+### Photos and voice messages on Telegram
+
+The character sees the photos people send it on Telegram and answers what they say in voice messages. This is ordinary
+mode: research takes text alone, and its prompts, requests and records stay as they were.
+
+- Take photos, image files (JPEG, PNG, WebP, GIF), voice messages and audio files. Until now everything but text was
+  dropped without a word. Stickers, videos and other files still are.
+- Give a photo to the model that reads the message and to the one that writes the reply, in its own turn. A photo
+  without a caption is a message without words, and none are made up for it. Nothing seen in an image counts as the
+  person's words: it cannot ask for a tool, give one its argument, insult the character or state a wish.
+- Keep no photo. The conversation, memories and the study log get the number of images and a short description, and no
+  database, file or log line gets the image. Later turns know the photo by that description.
+- Turn voice messages into text with the owner's own speech-to-text server (Settings > Channels: `stt_base_url`,
+  `stt_model`, `stt_api_key`, `stt_language`). It is off until a URL and a model are set, and nothing is downloaded
+  before that. What was said goes on as an ordinary message, after the caption if there is one. It is never run as a
+  command, and neither is a caption.
+- Say in a plain notice why a photo or a voice message got no reply: no speech-to-text, a file that is too large or
+  could not be downloaded, no transcript, or a model that does not take the image. The model is asked as the message is
+  read, before anything of it is kept.
+- Decide who is answered before looking at what was sent. A blocked sender causes no typing sign, download,
+  transcription or model call. In owner-only mode an unknown one is now listed in Settings whatever they sent.
+- Show the typing sign from the download to the reply.
+
+Two existing faults were in the way and are fixed:
+
+- A person who had blocked the bot could stop Telegram for everybody: a 401 or 403 to a reply ended polling as if the
+  token had been rejected. Now only the same answer to `getUpdates` does, and an update that fails is logged and left
+  behind.
+- The bot's token is part of every Telegram URL, and so it could reach error texts, tracebacks, the log and the receipt
+  of `self.alert_owner`. It is taken out of all of them, and a tool's returned error is cleaned of every configured
+  secret, as a raised one already was.
+
 ### Standing preferences
 
 What a person wants from now on is kept with what they meant by it, and is known in every later conversation with them.

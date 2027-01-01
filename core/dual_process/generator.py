@@ -12,12 +12,12 @@ from core.llm_content import strip_expression_artifacts, strip_internal_expressi
 from dataclasses import asdict, dataclass, replace
 import json
 import re
-from typing import Any, Container, Iterable, Protocol
+from typing import Any, Container, Iterable, Protocol, Sequence
 
 from config.loader import get_config
 from core.appraisal import MODEL_REASON, self_for_prompt
 from core.clock import when
-from core.conversation_marks import marks_of
+from core.conversation_marks import IMAGES_ATTACHED, MARKS, marks_of
 from core.character_vector import (
     assemble_character_vector,
     format_character_vector_prompt,
@@ -28,7 +28,8 @@ from core.memory.prompt_limits import MEMORY_PROMPT_LIMIT, RELATIONSHIP_DETAIL_L
 from core.mood_profile import mood_profile_from_self
 from core.policy_versions import PolicyFeature, has_policy_feature
 from core.types import (
-    PERSON_FACT, PLAN_GOAL_SEPARATOR, LongTermEntry, PipelineContext, RelationshipContext, SemanticMemoryEntry,
+    PERSON_FACT, PLAN_GOAL_SEPARATOR, ImageAttachment, LongTermEntry, PipelineContext, RelationshipContext,
+    SemanticMemoryEntry,
 )
 from core.willingness import INTENTION_OPENNESS_KINDS, shown_proposal
 from core.dignity import (
@@ -1375,11 +1376,17 @@ class ResponseGenerator:
         self,
         ctx: PipelineContext,
         user_message: str,
-        conversation_history: list[dict[str, str]] | None = None,
+        conversation_history: list[dict[str, Any]] | None = None,
+        *,
+        images: Sequence[ImageAttachment] = (),
     ) -> GenerationResult:
         """Generate a response given the full pipeline context.
 
         conversation_history: list of {"role": "user"|"assistant", "content": "..."}
+
+        ``images`` came with the message. The writer is told how many there are and is shown them,
+        except where nothing of the message was undertaken openly and after a reversal: then an image
+        can be the very work it declined, and is kept back like the words.
         """
         system_prompt = build_system_prompt(ctx, user_message)
 
@@ -1387,6 +1394,7 @@ class ResponseGenerator:
         research = bool(getattr(ctx, "research_mode", False))
         concealed = (not research) and _has_concealed(ctx.turn_decision)
         withhold_retry = (not research) and bool(getattr(ctx, "withhold_user_wording", False))
+        show_images = not withhold_retry
         if ctx.turn_decision and ctx.turn_decision.components:
             # Where work or a role was declined, or a part concealed, the message is not given as a whole;
             # the parts it undertook openly still come with the person's own words for them. Talk it
@@ -1395,6 +1403,9 @@ class ResponseGenerator:
                 c.granted or not research and c.component.kind == "conversation"
                 for c in ctx.turn_decision.components)
             include_open_spans = not (research or withhold_retry or whole)
+            show_images = show_images and (whole or any(
+                c.granted and _component_openness(ctx.turn_decision, c.component.id) == OPEN
+                for c in ctx.turn_decision.components))
             _, _, withheld_for_msg, withheld_names = withhold_concealed_self(ctx)
             concealed_subjects = (
                 {} if research else _concealed_subjects_by_component(ctx.turn_decision, withheld_for_msg)
@@ -1416,6 +1427,10 @@ class ResponseGenerator:
             current = {"reading_account": _reading_account(ctx)}
         else:
             current = {"user_message": user_message}
+        if images:
+            current[IMAGES_ATTACHED] = len(images)
+            if not show_images:
+                current["images_withheld"] = True
         if ctx.turn_decision and ctx.turn_decision.selected_intention:
             sel = ctx.turn_decision.selected_intention
             sel_cur = shown_proposal(
@@ -1456,10 +1471,13 @@ class ResponseGenerator:
             ]
             history_text = json.dumps(clean_history, ensure_ascii=False)
             past = "Past dialogue (context only)"
-            if any(marks):
+            if any(mark.get(name) for mark in marks for name in MARKS):
                 # Its own messages are its own, not replies to something the person said (Round H4).
                 past += ('; an entry with "own_message" is one the character wrote of its own accord,'
                          ' and "unanswered" means the person has not written since it')
+            if any(mark.get(IMAGES_ATTACHED) for mark in marks):
+                past += ('; "images_attached" counts images that came with that message and are no longer'
+                         ' shown, and "images_as_read" is what they were read to show')
             full_message = f"{past}:\n{history_text}\n\n{full_message}"
             # After a reversal the request is kept from the writer, and an earlier line may have said it too.
             earlier = [] if research or withhold_retry else earlier_lines(conversation_history)
@@ -1467,7 +1485,8 @@ class ResponseGenerator:
                 full_message = (f"{EARLIER_LINES_HEADING}:\n{json.dumps(earlier, ensure_ascii=False)}\n\n"
                                 f"{full_message}")
 
-        raw_response = generate(self._backend, "generation", system_prompt, full_message) or ""
+        raw_response = generate(self._backend, "generation", system_prompt, full_message,
+                                images=images if show_images else ()) or ""
         deliberate_silence = bool(ctx.turn_decision and ctx.turn_decision.chosen_silence)
         # Only artifacts that are not speech are removed before the gate: reserved
         # control markers and a bare format directive. Every sentence stays.

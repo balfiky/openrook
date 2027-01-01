@@ -380,6 +380,18 @@ reply prompt's fixed rule list is one short contract.
       Widening the hold condition to declined/held-back/misled turns is a change in
       `hold_unchecked_reply` alone.
 
+11. **The reviewer is told of images and not shown them** (outside research, which takes none).
+    - `images_attached` counts the images that came with the message, which may then be empty. A recent turn has its
+      number and what they were read to show (`images_as_read`).
+    - One paragraph of the prompt (`core/review.py::_PROMPT_IMAGES`), there only when one of these is, says what that
+      means: the character saw the images, and what a draft says of one claims no action, so that the reviewer cannot
+      check it is no finding. A draft that says it saved the photo still has an `unverified_external_action_claim`.
+    - The local check for percentages (point 9) concludes nothing on a message with images: a figure may be read off
+      one.
+    - The writer is given the images. Where nothing of the message was undertaken openly, and after a reversal, they
+      are kept back as the person's wording is, and its input says so (`images_withheld`): an image can be the very
+      work it declined.
+
 ## The gate
 
 `DeliveryGate` keeps its structure: one gate, ranked candidates, one reviewed rewrite (two for

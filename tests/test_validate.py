@@ -47,7 +47,7 @@ def test_runtime_safe_defaults_only_reads_reference_configs(tmp_path, has_local_
 @pytest.mark.parametrize(
     "filename", ["runtime_config.example.yaml", "runtime_config.research.example.yaml"]
 )
-@pytest.mark.parametrize("field", ["llm_model", "api_key", "llm_api_key", "telegram_token"])
+@pytest.mark.parametrize("field", ["llm_model", "api_key", "llm_api_key", "stt_api_key", "telegram_token"])
 def test_runtime_safe_defaults_rejects_prefilled_models_and_secrets(tmp_path, filename, field):
     _write_reference_configs(tmp_path)
     (tmp_path / filename).write_text(f"{field}: user-selected-value\n", encoding="utf-8")

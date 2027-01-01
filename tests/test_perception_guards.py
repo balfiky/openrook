@@ -61,7 +61,9 @@ import warnings
 import pytest
 
 import pipeline.core as pipeline_core
-from core.types import PERSON_FACT, PREFERENCE, TaskPlan, TaskStep, ToolCapability, ToolCategory, ToolResult
+from core.types import (
+    PERSON_FACT, PREFERENCE, ImageAttachment, TaskPlan, TaskStep, ToolCapability, ToolCategory, ToolResult,
+)
 from openrook_tools.executor import ToolExecutor
 from openrook_tools.native_orchestrator import NativeToolCallRunner
 from openrook_tools.registry import ToolRegistry
@@ -283,9 +285,10 @@ def traced_turns(tmp_path) -> guard.TextTrace:
     operation with an operand from the message; a turn whose open request goes
     to model tool selection; a turn that writes generated text to a path from
     the message; a plan turn that carries a running plan on, and one that asks
-    how it stands; a learning turn through the session manager; and a plain
+    how it stands; messages with images, one of them without words, and the turn
+    after them; a learning turn through the session manager; and a plain
     turn through the session manager, which wires the life-history, skill and
-    learning providers.
+    learning providers. What an image was read to show carries the marker too.
 
     It does not stop at delivery. An episode of the session is digested (a
     scripted digest that quotes the person), so the text goes through both lanes
@@ -395,6 +398,23 @@ def traced_turns(tmp_path) -> guard.TextTrace:
             assert len(planned.debug.turn_decision.components) == 2
             assert bool(planned.debug.tool_trace.executed_results) is (relation == "continue")
             pipe.close()
+
+        # Images: beside words, where the reading also asks a tool for something, and alone; then a turn
+        # without any, whose reading is told what those before it showed.
+        photo = (ImageAttachment("image/png", "cGl4ZWxz"),)
+        pictured = {"description": f"a photo of {MARKER} gardens", "kind": "conversation", "source_span": ""}
+        executor = fixture_executor(runner_responses=[_response(_tool_call("control__no_tool", {}, f"c{index}"))
+                                                      for index in range(6)])
+        pipe = CognitivePipeline(
+            ReadingBackend(lambda text: reading(pictured, *([task(
+                text, user_value=0.9, effort=0.05, tool=using("fs.list_dir", generate=["path"]))] if text else ()))),
+            tool_executor=executor)
+        for text, images in ((MESSAGE, photo), ("", photo), (MESSAGE + " Again.", ())):
+            pipe.process(text, "guard", images=images)
+        assert [entry.get("images_attached") for entry in pipe._conversation_history if entry["role"] == "user"] == [
+            1, 1, None]
+        pipe.end_session("guard")
+        pipe.close()
 
         learning_message = f"Take this in about {MARKER}: " + f"the {MARKER} tide returns differently each time. " * 6
 

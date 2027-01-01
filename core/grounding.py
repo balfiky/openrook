@@ -192,7 +192,7 @@ def _carried(value: float, decimals: int, figures: list[float]) -> bool:
 
 
 def unsupported_percentages(response: str, *, tool_trace: Any | None, prior_tool_receipts=(),
-                            user_message: str = "") -> list[str]:
+                            user_message: str = "", images_attached: int = 0) -> list[str]:
     """Clauses of a reply that state a percentage no receipt carries.
 
     This applies only when everything this turn's successful receipts returned
@@ -201,10 +201,13 @@ def unsupported_percentages(response: str, *, tool_trace: Any | None, prior_tool
     figure those receipts carry, one an earlier receipt declared, or one the
     user wrote in their own message. When any other successful receipt
     returned something, a figure may be derived from that output, and nothing
-    is concluded here; the reviewer sees the receipts.
+    is concluded here; the reviewer sees the receipts. Nor is anything where
+    the message came with images: a figure may be read off one of them.
 
     The clause that states the figure is returned, not its whole sentence.
     """
+    if images_attached:
+        return []
     current = [result for result in getattr(tool_trace, "executed_results", None) or []
                if result.success and not blocked_before_execution(result)]
     measuring = [result for result in current if declared_percentages(result)]

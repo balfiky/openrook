@@ -15,6 +15,7 @@ import os
 from typing import Optional
 
 from runtime.config import RuntimeConfig
+from runtime.security import hide_bot_tokens_in_logs
 from openrook_tools import register_builtins, register_skill_builtins
 from openrook_tools.executor import ToolExecutor
 from openrook_tools.registry import ToolRegistry
@@ -52,10 +53,11 @@ def create_tool_executor(
         executor.own_resource(web_provider)
         return executor
 
+    hide_bot_tokens_in_logs()   # ``self.alert_owner`` writes to Telegram by itself
     registry = ToolRegistry()
     executor = ToolExecutor(registry)
     executor.set_error_secrets(
-        [config.api_key, config.owner_token, config.effective_llm_api_key, config.telegram_token]
+        [config.api_key, config.owner_token, config.effective_llm_api_key, config.stt_api_key, config.telegram_token]
     )
 
     if not config.tools_enabled:

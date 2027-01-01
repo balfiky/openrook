@@ -4,12 +4,15 @@ from __future__ import annotations
 
 import json
 import os
-from core.clock import clock as time
+from typing import Any
 
+from core.clock import clock as time
+from core.conversation_marks import image_marks, is_turn
 from core.types import UnresolvedItem
 from runtime import atomic_files
 
-ConversationHistory = list[dict[str, str]]
+# Role and content of each turn; a person's turn that came with images also says how many, and what they showed.
+ConversationHistory = list[dict[str, Any]]
 
 
 def save_engine_state(
@@ -76,10 +79,7 @@ def _parse_engine_state(raw: bytes) -> dict:
 def save_conversation_history(history_path: str, history: ConversationHistory) -> None:
     """Persist the hot conversation transcript atomically."""
     payload = {
-        "history": [
-            {"role": item["role"], "content": item["content"]}
-            for item in _clean_history(history)
-        ],
+        "history": _clean_history(history),
         "saved_at": time.time(),
     }
     os.makedirs(os.path.dirname(history_path), exist_ok=True)
@@ -165,14 +165,12 @@ def delete_conversation_history(history_path: str) -> None:
     atomic_files.fsync_directory(os.path.dirname(history_path) or ".")
 
 
-def _clean_history(raw: list[dict] | list[dict[str, str]]) -> ConversationHistory:
+def _clean_history(raw: list[dict]) -> ConversationHistory:
     cleaned: ConversationHistory = []
     for item in raw:
         if not isinstance(item, dict):
             continue
-        role = str(item.get("role") or "")
-        content = str(item.get("content") or "")
-        if role not in {"user", "assistant"} or not content:
-            continue
-        cleaned.append({"role": role, "content": content})
+        entry = {"role": str(item.get("role") or ""), "content": str(item.get("content") or ""), **image_marks(item)}
+        if entry["role"] in {"user", "assistant"} and is_turn(entry):
+            cleaned.append(entry)
     return cleaned

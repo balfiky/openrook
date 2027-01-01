@@ -100,6 +100,11 @@ every later turn with that person. `write_preferences: false` in
 `config/semantic_memory.yaml` stops both preferences and such facts from being
 stored, and deleting the user removes them with the rest of their database.
 
+Photos and voice messages sent on Telegram are not stored. Of a photo, the
+transcript, the memory of the turn and the study log keep how many images there
+were and a short description by the model, which can include text seen in the
+photo. Of a voice message they keep the transcript, as an ordinary message.
+
 After **End Session**, the browser keeps the ended transcript on the current
 page above a divider until reload. It does not save a browser transcript
 archive. Explanation cards are separate from messages and are never included
@@ -250,6 +255,11 @@ events. Raw Life History source excerpts are not injected into every chat
 prompt, but Life History digestion can call the configured LLM backend when
 available, sending the pasted text or file summary being digested. Review the
 provider's data-handling policy before enabling it for real users.
+
+A photo sent on Telegram goes to that provider with its turn, and a voice
+message goes to the speech-to-text server set in `stt_base_url`, which can be a
+different company or a server of your own. Neither is fetched from Telegram
+before the sender has passed the owner-only check or the allowlist.
 
 ## Reporting Privacy Issues
 

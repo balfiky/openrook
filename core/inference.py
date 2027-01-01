@@ -11,6 +11,7 @@ import threading
 import time
 from weakref import WeakKeyDictionary
 
+from core.inference_errors import MultimodalNotSupportedError
 from core.llm_content import strip_reasoning
 
 log = logging.getLogger(__name__)
@@ -467,9 +468,9 @@ def review_output_tokens(*, after_cut_off: bool = False) -> int:
     return min(REVIEW_OUTPUT_TOKENS_MAX, 2 * REVIEW_OUTPUT_TOKENS) if after_cut_off else REVIEW_OUTPUT_TOKENS
 
 
-def accepts_response_schema(backend) -> bool:
-    """Whether a backend declares structured output. A wrapper answers for what it wraps."""
-    declared = getattr(backend, "accepts_response_schema", None)
+def _declares(backend, name: str, parameter: str) -> bool:
+    """What a backend answers under ``name``, or else whether its ``generate`` takes ``parameter``."""
+    declared = getattr(backend, name, None)
     if callable(declared):
         try:
             return bool(declared())
@@ -478,9 +479,29 @@ def accepts_response_schema(backend) -> bool:
     if isinstance(declared, bool):
         return declared
     try:
-        return "response_schema" in inspect.signature(backend.generate).parameters
+        return parameter in inspect.signature(backend.generate).parameters
     except (AttributeError, TypeError, ValueError):
         return False
+
+
+def accepts_response_schema(backend) -> bool:
+    """Whether a backend declares structured output. A wrapper answers for what it wraps."""
+    return _declares(backend, "accepts_response_schema", "response_schema")
+
+
+def accepts_images(backend) -> bool:
+    """Whether a backend can be given a person's images.
+
+    A wrapper may hand on the answer of what it wraps and still have a ``generate`` of its own that
+    cannot carry them there, so that is looked at as well.
+    """
+    try:
+        parameters = inspect.signature(backend.generate).parameters
+    except (AttributeError, TypeError, ValueError):
+        return False
+    carries = "images" in parameters or any(
+        parameter.kind is inspect.Parameter.VAR_KEYWORD for parameter in parameters.values())
+    return carries and _declares(backend, "accepts_images", "images")
 
 
 def call_telemetry() -> list[dict]:
@@ -834,7 +855,12 @@ def model_call(phase: str, *, optional=False, backend=None, primary_tool=False, 
 def generate(backend, phase, system_prompt, user_message, *, optional=False, reading=False, review=False,
              review_retry=False, review_confirmation=False, review_tiebreaker=False, limit_seconds=None,
              output_tokens=None, primary_tool=False, thought=False, lie_capture=False, action_proposal=False,
-             **kwargs):
+             images=(), **kwargs):
+    if images:
+        # Never dropped in silence: the model would describe a picture it has not seen.
+        if not accepts_images(backend):
+            raise MultimodalNotSupportedError()
+        kwargs["images"] = tuple(images)
     with model_call(phase, optional=optional, backend=backend, reading=reading, review=review,
                     review_retry=review_retry, review_confirmation=review_confirmation,
                     review_tiebreaker=review_tiebreaker,

@@ -44,7 +44,7 @@ extra scrutiny:
 - `runtime_config.yaml` — local, gitignored, and created on first run or by setup;
   may contain API keys. The secret fields
   (enumerated in `runtime/config.py:_SECRET_FIELDS`) are `telegram_token`,
-  `llm_api_key`, and `api_key`. Keep real values out of
+  `llm_api_key`, `stt_api_key`, `api_key`, and `owner_token`. Keep real values out of
   committed files; use `runtime_config.example.yaml` as the tracked starter
   and inject real values locally or via environment variables.
 - `interface/api.py` and `interface/v1.py` — CORS and bearer-auth handling.
@@ -55,7 +55,11 @@ extra scrutiny:
   `OPENROOK_CODEX_WORKDIR` unset unless the backend should have read-only context
   from a specific local directory.
 - `runtime/channels/telegram.py` — allowlist logic controls who can chat.
-  Misconfiguration exposes the system to arbitrary Telegram users.
+  Misconfiguration exposes the system to arbitrary Telegram users, whose photos
+  and voice messages are then downloaded, transcribed and read as well. It decides
+  before anything is fetched. The bot token is part of every Telegram URL, so it is
+  taken out of raised errors and of what `httpx` logs
+  (`runtime/security.py::hide_bot_tokens_in_logs`).
 - `/admin` — operator console for configuration, diagnostics, redacted export,
   backup, guarded session reset, guarded user deletion, skill management,
   and Life History intake/observability. Set `api_key` before exposing the
@@ -121,7 +125,7 @@ When you turn external tools on:
   config load). Legacy `mcp_strict_categories` entries in older config files
   are ignored on load.
 - Outbound web access (`web.fetch`, `web.extract_text`, browser tools,
-  and LLM backend base URLs) is guarded against SSRF by
+  LLM backend base URLs and the speech-to-text URL) is guarded against SSRF by
   `runtime/security.py::validate_http_url`: literal private/loopback/
   link-local/reserved IPs are rejected, non-literal hostnames are DNS-
   resolved (A + AAAA) and every resolved address must pass the same

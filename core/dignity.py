@@ -659,7 +659,7 @@ def draft_repetitions(response: str, *, user_message: str, recent_context=(), to
 
 def local_issues(response: str, *, user_message: str, recent_context=(), tool_trace=None,
                  prior_tool_receipts=(), private_instructions: str = "", prior_assistant_replies=(),
-                 recalled_memories=(), requested_copies=()) -> list[DignityIssue]:
+                 recalled_memories=(), requested_copies=(), images_attached: int = 0) -> list[DignityIssue]:
     """What can be established about a draft without understanding it.
 
     Each finding states a fact about things that are not speech: reserved
@@ -684,7 +684,8 @@ def local_issues(response: str, *, user_message: str, recent_context=(), tool_tr
     issues += [DignityIssue(UNVERIFIED_ACTION, "A percentage in the reply is not among the figures the "
                             "receipts carry.", span)
                for span in unsupported_percentages(response, tool_trace=tool_trace, user_message=user_message,
-                                                   prior_tool_receipts=prior_tool_receipts)]
+                                                   prior_tool_receipts=prior_tool_receipts,
+                                                   images_attached=images_attached)]
     return issues
 
 
@@ -818,7 +819,8 @@ def review_response(response: str, *, user_message: str, decision: TurnDecision 
                     tiebreaker: bool = False, requested_copies=(),
                     concealed_records: dict[str, Any] | None = None,
                     standing_lies: list[dict[str, Any]] | None = None,
-                    person_facts=(), local_time: str = "", **_unused) -> ExpressionReview:
+                    person_facts=(), local_time: str = "", images_attached: int = 0,
+                    **_unused) -> ExpressionReview:
     """Review one draft against the frozen decision, the receipts and the chat so far.
 
     The structural checks always run. With ``use_llm`` (and a backend, or an
@@ -870,7 +872,7 @@ def review_response(response: str, *, user_message: str, decision: TurnDecision 
                           tool_trace=tool_trace, prior_tool_receipts=prior_tool_receipts,
                           private_instructions=private_instructions,
                           prior_assistant_replies=prior_assistant_replies, recalled_memories=recalled_memories,
-                          requested_copies=requested_copies)
+                          requested_copies=requested_copies, images_attached=images_attached)
     semantic_status, reason, confidence = "unknown", "review not requested", 0.0
     provenance, attempts, dropped = "", (), ()
     cleared = False
@@ -888,7 +890,7 @@ def review_response(response: str, *, user_message: str, decision: TurnDecision 
                                    concealed_records=concealed_records,
                                    standing_lies=standing_lies,
                                    person_facts=person_facts, local_time=local_time,
-                                   research=research)
+                                   research=research, images_attached=images_attached)
         # An ordinary review is asked as it always was; confirmation and tiebreaker mark themselves.
         asked: dict[str, Any] = {}
         if confirmation or tiebreaker or codes != CODES:

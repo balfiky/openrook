@@ -283,7 +283,7 @@ class OwnLifeMixin:
         for component in left:
             identifier = f"follow_up:{self._bound_user_id}:{decision.turn_id}:{component.id}"
             self._follow_ups[identifier] = {
-                "id": identifier, "description": component.description,
+                "id": identifier, "description": self._asked_in_words(st, component),
                 "strength": unit(max(component.user_value, component.user_urgency)),
                 "created_at": time.time(), "turn_id": decision.turn_id, "component": component.id}
         for stale in sorted(self._follow_ups, key=lambda k: self._follow_ups[k]["created_at"])[:-16]:

@@ -30,6 +30,33 @@ NOT_LINKED_NOTICE = (
 )
 
 
+# Why a photo or a spoken message led to no turn, or to one without a reply.
+SPEECH_NOT_SET_UP = "speech_not_set_up"
+FILE_TOO_LARGE = "file_too_large"
+DOWNLOAD_FAILED = "download_failed"
+TRANSCRIPTION_FAILED = "transcription_failed"
+NO_SPEECH_FOUND = "no_speech_found"
+TRANSCRIPT_TOO_LONG = "transcript_too_long"
+IMAGE_NOT_ACCEPTED = "image_not_accepted"
+MEDIA_NOTICES: dict[str, str] = {
+    SPEECH_NOT_SET_UP: "[status] Voice messages need speech-to-text, which is not set up. "
+                       "The owner can add it in Settings > Channels.",
+    FILE_TOO_LARGE: "[status] This file is too large to process.",
+    DOWNLOAD_FAILED: "[error] The file could not be downloaded from Telegram.",
+    TRANSCRIPTION_FAILED: "[error] The voice message could not be transcribed.",
+    NO_SPEECH_FOUND: "[status] No speech was found in the voice message.",
+    TRANSCRIPT_TOO_LONG: "[status] This voice message is too long to process.",
+    # Servers word "takes no images" and "cannot read this one" alike.
+    IMAGE_NOT_ACCEPTED: "[status] The configured language model does not accept this image, "
+                        "so there is no reply to this message.",
+}
+
+
+def media_notice(kind: str) -> str:
+    """Plain interface-layer notice for a photo or a spoken message that could not be taken in."""
+    return MEDIA_NOTICES[kind]
+
+
 def not_linked_notice() -> str:
     """Plain interface-layer notice shown when Owner only is on for an unlinked browser."""
     return NOT_LINKED_NOTICE

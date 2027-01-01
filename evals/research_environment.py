@@ -104,7 +104,7 @@ def create_local_executor(config: RuntimeConfig) -> ToolExecutor:
     registry = ToolRegistry()
     executor = ToolExecutor(registry)
     executor.set_error_secrets(
-        [config.api_key, config.effective_llm_api_key, config.telegram_token]
+        [config.api_key, config.effective_llm_api_key, config.stt_api_key, config.telegram_token]
     )
     handlers = filesystem.create_handlers(workspace=config.resolved_tools_workspace)
     handlers.update(self_actions.create_handlers(get_context=lambda: executor.self_action_context))

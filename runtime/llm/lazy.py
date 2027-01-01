@@ -41,6 +41,12 @@ class LazyLLMBackend:
 
         return accepts_response_schema(self.initialize())
 
+    def accepts_images(self) -> bool:
+        """And so is taking images."""
+        from core.inference import accepts_images
+
+        return accepts_images(self.initialize())
+
     def close(self) -> None:
         with self._lock:
             if self._closed:

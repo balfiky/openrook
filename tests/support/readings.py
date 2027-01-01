@@ -216,15 +216,18 @@ class ScriptedReader:
     is parsed as the turn's reader parses a model's answer, so one the real
     reader would reject (no perception object, no component) fails the test
     that scripted it instead of standing in for something a turn never sees.
+    The images each call was given are kept in ``images``.
     """
 
     def __init__(self, script: Script = None) -> None:
         self.script = script
         self.calls: list[str] = []
+        self.images: list[tuple] = []
 
     def __call__(self, text: str, *, backend: object = None, recent_context=None,
-                 agent_context: str = "", research: bool = False) -> AppraisalFrame:
+                 agent_context: str = "", research: bool = False, images=()) -> AppraisalFrame:
         self.calls.append(text)
+        self.images.append(tuple(images))
         item = _resolve(self.script, text)
         if item is None:
             return appraise_message(text, reason="no scripted reading")
@@ -275,10 +278,15 @@ class ReadingBackend:
     is consumed one answer per reader call for that message. The output limit
     each reader call asked for is kept in ``output_limits``, what each review
     call asked for in ``review_limits``, and what every other call asked for
-    in ``other_limits``.
+    in ``other_limits``. ``calls`` has the prompts of every call and ``images``
+    the images it was given, in the same order; with ``takes_images`` false it
+    declares that it takes none.
     """
 
-    def __init__(self, readings: Script = None, *, drafts=("I choose my own footing.",), reviews=()) -> None:
+    def __init__(self, readings: Script = None, *, drafts=("I choose my own footing.",), reviews=(),
+                 takes_images: bool = True) -> None:
+        self.takes_images = takes_images
+        self.images: list[tuple] = []
         self.readings = readings
         self.drafts = list(drafts)
         self.reviews = list(reviews)
@@ -290,10 +298,14 @@ class ReadingBackend:
         self.calls: list[tuple[str, str]] = []
         self.last_response_metadata: dict[str, Any] = {}
 
-    def generate(self, system_prompt: str, user_message: str) -> str:
+    def accepts_images(self) -> bool:
+        return self.takes_images
+
+    def generate(self, system_prompt: str, user_message: str, *, images=()) -> str:
         from core.inference import requested_output_tokens
 
         self.calls.append((system_prompt, user_message))
+        self.images.append(tuple(images))
         self.last_response_metadata = {}
         if is_reading_prompt(system_prompt):
             text = message_of(user_message)

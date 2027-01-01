@@ -285,6 +285,33 @@ none of it is on the path from the message to the decision and its execution.
      [Calls and deadlines](#calls-and-deadlines)). Cut off twice, the reading is unavailable
      and says so; the message is then one conversation component, as for any unread message.
 
+10. **Nothing in an image is the person's words.** Outside research a message can come with images. Research takes
+    none.
+    - **What the reader is given.** The images follow its input, whose `images_attached` counts them, and `message`
+      may be empty. One paragraph is added to the prompt (`core/appraisal.py::IMAGE_PROTOCOL`), only when this message
+      or a recent one has images, so the prompt of any other turn is the same as before. A message with neither words
+      nor images is not read.
+    - **What a part about an image says.** Its `description` says in a few words what the image shows. Text seen in an
+      image is described there and copied into no other field. A part that only an image makes up has no
+      `source_span`.
+    - **Nothing rests on it.** Points 4 and 5 already ask for a quotation of the message, so hostility, repair, a
+      role, a threat, a topic or a lasting wish that only an image shows is withdrawn like any other claim without
+      one. An operand has to be the person's own writing in any case. On a message with images a part that stands in
+      nothing the person wrote also loses its span and its tools, recorded as `reading:image_text:<part>`
+      (`core/request_routing.py::without_image_text`): a capability that needs no operand would be committed as it
+      stands.
+    - **A task is described in the person's own words** while the reader is given images, or what those of a recent
+      turn showed. Its `source_span` takes the place of its `description`, and a plan keeps no goal of the reading's
+      wording: both go on to tool selection, plans and files, and the reading's words can hold what an image says.
+    - **A message without words is asked about once.** A second call over a broken rule asks for a quotation or the
+      name of a capability, and there are no words to quote. What broke the rule is removed. A malformed or cut-off
+      answer and a failed request still get the second call.
+    - **What is kept** is their number and what the reading said they show (`images_as_read`, at most 400 characters),
+      beside the text of the person's entry and never in it. The reader gets both with a recent turn. The images are
+      given in their own turn alone.
+    - **A model that refuses the images ends the turn** (`MultimodalNotSupportedError`). That is not an unavailable
+      reading, after which the turn would go on and answer a picture nobody saw.
+
 ## Calls and deadlines
 
 | | Before | Now |
@@ -704,6 +731,9 @@ runtime. `evals/` is not edited in these sub-phases.
   `WithReadings`. `tests/test_request_routing.py` covers the request side of the contract.
 - `tests/test_role_facts.py` covers a role's two closed facts and how they reach the decision, with scripted
   readings only: the same sentence is read in every case.
+- `tests/test_image_turns.py` covers point 10 from the message to what is kept of it, and searches every file, record
+  and log line of such a conversation for the images. `tests/test_image_backend.py` covers the requests with images and
+  how a refusal is told from other failures.
 
 ## Not in this sub-phase
 

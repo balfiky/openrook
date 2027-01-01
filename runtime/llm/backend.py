@@ -6,20 +6,23 @@ from config.environment import project_env
 
 import os
 import json
+import re
 import shutil
 import subprocess
 import tempfile
 import time
-from typing import Any
+from typing import Any, Sequence
 
 import requests
 
 from core.abortable_http import make_abortable, post_with_deadline
 from core.provider_client import FastChatCompletionsClient
 from core.inference import output_token_limit, request_timeout, sampling_parameters
+from core.inference_errors import MultimodalNotSupportedError
 from core.llm_content import reply_text
 from core.dual_process.generator import LLMBackend
 from core.reasoning_effort import ReasoningControls, ResearchReasoningControls
+from core.types import ImageAttachment
 from runtime.security import validate_http_url
 
 
@@ -58,6 +61,7 @@ class OpenAICompatibleLLMBackend:
         self._model = model.strip()
         self._timeout = timeout
         self._max_output_tokens = 2048
+        self._research_mode = research_mode
         self._research_single_attempt = False
         self._reasoning = (
             ResearchReasoningControls(self._model) if research_mode
@@ -87,6 +91,10 @@ class OpenAICompatibleLLMBackend:
 
     def disable_transport_retries(self) -> None:
         self._research_single_attempt = True
+
+    def accepts_images(self) -> bool:
+        """A research run keeps the requests it always made. Otherwise the server says so itself."""
+        return not (self._research_mode or self._research_single_attempt)
 
     def _new_session(self) -> requests.Session:
         session = make_abortable(requests.Session())
@@ -143,7 +151,12 @@ class OpenAICompatibleLLMBackend:
                 self._last_request_at = time.monotonic()
 
     def generate(
-        self, system_prompt: str, user_message: str, *, response_schema: dict[str, Any] | None = None
+        self,
+        system_prompt: str,
+        user_message: str,
+        *,
+        response_schema: dict[str, Any] | None = None,
+        images: Sequence[ImageAttachment] = (),
     ) -> str:
         idle_reset = (
             self._last_request_at is not None and time.monotonic() - self._last_request_at > 60
@@ -160,7 +173,7 @@ class OpenAICompatibleLLMBackend:
             "model": self._model,
             "messages": [
                 {"role": "system", "content": system_prompt},
-                {"role": "user", "content": user_message},
+                {"role": "user", "content": _with_images(user_message, images)},
             ],
             "max_tokens": output_token_limit(self._max_output_tokens),
             **({} if self._research_single_attempt else self._reasoning.offered()),
@@ -190,12 +203,17 @@ class OpenAICompatibleLLMBackend:
                 retry = {field: value for field, value in payload.items() if field != "response_format"}
                 self._structured_output_pause = STRUCTURED_OUTPUT_RETRY_AFTER
                 self.last_response_metadata["structured_output_rejected"] = True
+            elif (images and not self._reasoning.names_control(payload, response.text)
+                  and _refused_images(response, self._model)):
+                raise MultimodalNotSupportedError(response.status_code)
             else:
                 retry = self._reasoning.after_rejection(payload, response.text)
             if retry is None:
                 break
             payload = retry
             response = self._post(url, payload, attempts)
+        if images and _refused_images(response, self._model):
+            raise MultimodalNotSupportedError(response.status_code)
         response.raise_for_status()
         if not self._research_single_attempt:
             self._reasoning.remember(payload)
@@ -444,9 +462,25 @@ def _trim_error(text: str, limit: int = 1200) -> str:
     return text[:limit].rstrip() + "..."
 
 
+def _with_images(text: str, images: Sequence[ImageAttachment]) -> str | list[dict[str, Any]]:
+    """The content of a user message: the text as it is, or the text followed by each image."""
+    if not images:
+        return text
+    return [
+        {"type": "text", "text": text},
+        *({"type": "image_url", "image_url": {"url": f"data:{image.media_type};base64,{image.data_b64}"}}
+          for image in images),
+    ]
+
+
 STRUCTURED_OUTPUT_RETRY_AFTER = 20
 # Status codes with which a server rejects a request parameter.
 _REJECTED_REQUEST = (400, 422)
+# Others with which servers refuse an image. An outage has them too, and then the error page of a proxy
+# may hold any word, so they count only with an answer in JSON.
+_REFUSED_IN_JSON = (404, 415, 500, 501)
+# How a server's error names the images of a request: in words, or by where the user message's content stands.
+_IMAGE_PART = re.compile(r"image|multi[-_ ]?modal|(?<![a-z])vision(?![a-z])|messages\W*1\W*content")
 
 
 def _rejected_response_format(response: requests.Response, payload: dict) -> bool:
@@ -455,6 +489,24 @@ def _rejected_response_format(response: requests.Response, payload: dict) -> boo
         return False
     text = response.text.lower()
     return "response_format" in text or "json_schema" in text
+
+
+def _refused_images(response: requests.Response, model: str) -> bool:
+    """Whether the server refused a request that has images because of them, by its status and its own error."""
+    if response.status_code == 413:
+        return True   # only the images make a request that large
+    if response.status_code in _REFUSED_IN_JSON:
+        try:
+            json.loads(response.text)
+        except ValueError:
+            return False
+    elif response.status_code not in _REJECTED_REQUEST:
+        return False
+    text = response.text.lower()
+    # The model's own name may hold such a word. A gateway's error may give it without the vendor.
+    for name in filter(None, (model.lower(), model.lower().rsplit("/", 1)[-1])):
+        text = text.replace(name, "model")
+    return _IMAGE_PART.search(text) is not None
 
 
 def create_llm_backend(config=None) -> LLMBackend:

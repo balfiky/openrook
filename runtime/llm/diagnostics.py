@@ -32,6 +32,7 @@ def redact_llm_detail(message: str, config) -> str:
     """Keep technical diagnostics useful without echoing configured credentials."""
     for secret in (
         config.llm_api_key,
+        getattr(config, "stt_api_key", ""),
         config.api_key,
         getattr(config, "owner_token", ""),
         config.telegram_token,

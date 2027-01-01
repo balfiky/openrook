@@ -307,7 +307,7 @@ function renderTimeline() {
     if (entry.kind === "look_back") {
       row.append(el("div", "study-said", entry.person));
     } else if (entry.kind !== "learning_cycle") {
-      row.append(el("div", "study-said", entry.user_input || (entry.kind === "testing" ? "Owner testing control" : "(no message)")));
+      row.append(el("div", "study-said", entry.user_input || (entry.kind === "testing" ? "Owner testing control" : "(no text)")));
     }
     const chips = el("div", "chip-row");
     if (entry.declined) chips.append(el("span", "chip", "declined"));
@@ -600,7 +600,11 @@ function renderDetail(entry) {
 
   const said = el("div");
   said.append(el("h4", "", "What it said"));
-  said.append(block("The message", el("div", "study-text", entry.user_input || "(none)")));
+  said.append(block("The message", el("div", "study-text", entry.user_input || "(no text)")));
+  if (record.images_attached) {
+    said.append(block("Images that came with it", el("div", "study-text", record.images_attached
+      + (record.images_as_read ? ", read to show: " + record.images_as_read : ""))));
+  }
   said.append(block("The reply", el("div", "study-text", entry.status === "complete"
     ? (entry.reply || "(nothing was said)") : "Not recorded: this turn did not finish.")));
   const deliverySummary = {

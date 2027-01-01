@@ -71,7 +71,7 @@ class ToolExecutor:
 
     def set_error_secrets(self, secrets: list[str] | tuple[str, ...]) -> None:
         """Register secret values to redact from tool error messages."""
-        self._error_secrets = tuple(s for s in secrets if s)
+        self._error_secrets = tuple(s.strip() for s in secrets if s and s.strip())
 
     def _redact(self, text: str) -> str:
         for secret in self._error_secrets:
@@ -165,6 +165,8 @@ class ToolExecutor:
         try:
             result = handler(arguments)
             result.latency_ms = _elapsed_ms(start)
+            if result.error:   # a handler's own words for a failure can quote what it called
+                result.error = self._redact(result.error)
             return result
         except (ResearchBudgetExceeded, ResearchStudyLimit):
             raise

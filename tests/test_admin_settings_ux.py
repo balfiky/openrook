@@ -15,6 +15,7 @@ import pytest
     "advanced_payload",
     "llm_timeout",
     "thinking_level",
+    "speech_to_text",
     "advanced_deep_link",
     "overview_paths",
     "tool_inventory_error",

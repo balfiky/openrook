@@ -6,6 +6,7 @@ between components — the shared language of the system.
 
 from __future__ import annotations
 
+import base64
 from core.clock import clock as time
 from dataclasses import dataclass, field
 from core.clock import datetime
@@ -14,6 +15,33 @@ from typing import Any, Literal, Optional
 
 from config.loader import SoulConfig
 from core.willingness import Perception, RequestComponent, TurnDecision, component_dict, perception_dict
+
+
+# ---------------------------------------------------------------------------
+# What a person sends beside their words
+# ---------------------------------------------------------------------------
+
+IMAGE_MEDIA_TYPES = ("image/jpeg", "image/png", "image/webp", "image/gif")
+
+
+@dataclass(frozen=True)
+class ImageAttachment:
+    """One image a person sent. It lives for its turn only and is never stored.
+
+    ``repr`` leaves the data out, so that whatever shows the object in a log does not show the image.
+    """
+    media_type: str
+    data_b64: str = field(repr=False)
+
+    def __post_init__(self) -> None:
+        if self.media_type not in IMAGE_MEDIA_TYPES:
+            raise ValueError(f"Not an image type a model can be given: {self.media_type!r}")
+        try:
+            data = base64.b64decode(self.data_b64, validate=True)
+        except (TypeError, ValueError):
+            data = b""
+        if not data:
+            raise ValueError("An image needs its data as base64")
 
 
 # ---------------------------------------------------------------------------

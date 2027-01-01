@@ -17,7 +17,7 @@ import json
 import math
 from typing import Any, Iterable, NamedTuple, Protocol
 
-from core.conversation_marks import marks_of
+from core.conversation_marks import IMAGES_ATTACHED, marks_of
 from core.grounding import blocked_before_execution, component_receipt_indices, measurements
 from core.policy_versions import PolicyFeature, has_policy_feature
 from core.willingness import INTENTION_OPENNESS_KINDS, shown_proposal
@@ -400,14 +400,25 @@ _PROMPT_FIELDS = """\
 """
 
 
-def review_prompt(codes: tuple[str, ...] = CODES, *, research: bool = False, declines: bool = False) -> str:
+# Appended when the message, or a recent one, came with images.
+_PROMPT_IMAGES = """
+"images_attached" says how many images the person sent with this message, which may be empty. The
+character was shown them and you are not. What the draft says an image shows is what the character
+saw: it claims no action and no result, and that you cannot check it is no finding. On an earlier
+turn it counts images no longer given, and "images_as_read" is what they were read to show.
+"""
+
+
+def review_prompt(codes: tuple[str, ...] = CODES, *, research: bool = False, declines: bool = False,
+                  images: bool = False) -> str:
     """What the reviewer is asked, for all the codes or for some of them.
 
     The same request in every case: only the list of what counts as a finding
     differs. A confirmation review is given the fixed limits alone, the
     reversal codes alone, or both; a fixed-limit tie-breaker is given the
     fixed limits alone. With ``declines`` it is also asked for the part of the
-    draft that shows each open decline. Research mode keeps its pre-Round-D
+    draft that shows each open decline. With ``images`` it is told what the
+    number of images in its input means. Research mode keeps its pre-Round-D
     wording, and is not asked for that or for the ``component`` of a finding.
     """
     head = _PROMPT_HEAD_RESEARCH if research else _PROMPT_HEAD
@@ -417,7 +428,8 @@ def review_prompt(codes: tuple[str, ...] = CODES, *, research: bool = False, dec
     return (head + "".join(meanings[code] for code in CODES if code in codes) + judging
             + (_PROMPT_OMISSION if any(code in OMISSIONS for code in codes) else "")
             + (_PROMPT_FIELDS_RESEARCH if research else
-               _FIELDS_HEADING + (_FIELD_DECLINE_QUOTES if declines else "") + _PROMPT_FIELDS))
+               _FIELDS_HEADING + (_FIELD_DECLINE_QUOTES if declines else "") + _PROMPT_FIELDS)
+            + (_PROMPT_IMAGES if images else ""))
 
 
 REVIEW_SYS_PROMPT = review_prompt()
@@ -782,7 +794,7 @@ def review_evidence(*, user_message: str, decision: Any = None, tool_trace: Any 
                     concealed_records: dict[str, Any] | None = None,
                     standing_lies: list[dict[str, Any]] | None = None,
                     person_facts: Iterable[dict[str, str]] = (), local_time: str = "",
-                    research: bool = False) -> dict[str, Any]:
+                    research: bool = False, images_attached: int = 0) -> dict[str, Any]:
     """Everything the reviewer is given about a turn, apart from the draft itself.
 
     ``draft_blocks`` is a structural note about the draft under review: the
@@ -793,9 +805,11 @@ def review_evidence(*, user_message: str, decision: Any = None, tool_trace: Any 
     self-records concealed under ``hold_back`` or ``mislead``; it is omitted on
     open turns and in research mode. ``person_facts`` and ``local_time`` are what
     the writer was given too of the person and of the moment; research has neither.
+    Of the images that came with the message there is the number alone.
     """
     receipts = list(getattr(tool_trace, "executed_results", None) or [])
-    evidence: dict[str, Any] = {"user_message": user_message}
+    evidence: dict[str, Any] = {"user_message": user_message,
+                                **({IMAGES_ATTACHED: images_attached} if images_attached else {})}
     if recent_context:
         evidence["recent_context"] = [
             {"speaker": _speaker(item.get("role")), "text": str(item.get("content", ""))[:1500],
@@ -842,6 +856,11 @@ def open_declines(evidence: dict[str, Any]) -> tuple[str, ...]:
     """The parts whose decline a reply has to show, in the decision as the reviewer is given it."""
     return tuple(item["id"] for item in (evidence.get("decision") or {}).get("components", ())
                  if item.get("choice") == "decline" and item.get("openness", OPEN) == OPEN)
+
+
+def tells_of_images(evidence: dict[str, Any]) -> bool:
+    """Whether the reviewer's input says that this message or a recent one came with images."""
+    return any(item.get(IMAGES_ATTACHED) for item in (evidence, *evidence.get("recent_context", ())))
 
 
 def reviewer_input(draft: str, evidence: dict[str, Any], problem: str = "") -> str:
@@ -1017,7 +1036,8 @@ def _review_once(draft: str, backend: object, evidence: dict[str, Any], *, requi
         return None, _Failure(kind, detail), record
 
     try:
-        raw = generate(backend, PHASE, review_prompt(codes, research=research, declines=bool(declines)),
+        raw = generate(backend, PHASE, review_prompt(codes, research=research, declines=bool(declines),
+                                                     images=tells_of_images(evidence)),
                        reviewer_input(draft, evidence, problem),
                        optional=not required, review=required, review_retry=required and retry,
                        review_confirmation=required and confirmation,

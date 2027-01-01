@@ -46,7 +46,7 @@ import textwrap
 
 import pytest
 
-from core.types import PERSON_FACT, PREFERENCE, ToolResult, ToolTrace
+from core.types import PERSON_FACT, PREFERENCE, ImageAttachment, ToolResult, ToolTrace
 from openrook_tools.roleplay_eval import scenarios
 from pipeline import CognitivePipeline
 from runtime.config import RuntimeConfig
@@ -174,7 +174,8 @@ def traced_turns(tmp_path) -> guard.TextTrace:
     followed: as strings, inside the turn state and the frozen decision, inside
     review evidence and inside findings. The turns cover each branch of the
     reply path: a plain turn and a follow-up through the runtime's own
-    reviewer; reviewer findings that lead to excision of an unsupported claim,
+    reviewer; messages with images, one of them without words, and the turn after
+    them; reviewer findings that lead to excision of an unsupported claim,
     a rewrite with quoted findings and excision of a quoted span; drafts that
     copy the user until the protected final attempt; a figure the receipts do
     not carry; a block that poses a refused command's argument as output, with
@@ -215,6 +216,16 @@ def traced_turns(tmp_path) -> guard.TextTrace:
                                  expression_reviewer=ScriptedReviewer(passed()))
         pipe.process(MESSAGE, "guard")
         pipe.process(MESSAGE + " Once more.", "guard")
+        pipe.close()
+
+        # Images, and the turn after them: what they were read to show is told to the writer and the reviewer.
+        photo = (ImageAttachment("image/png", "cGl4ZWxz"),)
+        pictured = {"description": f"a photo of {MARKER} gardens", "kind": "conversation", "source_span": ""}
+        pipe = CognitivePipeline(ReadingBackend(
+            lambda text: reading(pictured, *([conversation(text)] if text else ())),
+            drafts=[f"A {MARKER} photo of beds.", f"Another {MARKER} photo, then.", f"The {MARKER} beds again."]))
+        for text, images in ((MESSAGE, photo), ("", photo), (MESSAGE + " Again.", ())):
+            assert pipe.process(text, "guard", images=images).debug.delivery_outcome == "delivered"
         pipe.close()
 
         # A part it declined, held by the runtime's own reviewer to the words of the draft that show it.

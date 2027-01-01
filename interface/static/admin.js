@@ -21,7 +21,7 @@ const state = createSurfaceState({
     activePage: "overview",
 }, {});
 
-  const secretFields = new Set(["telegram_token", "llm_api_key", "api_key", "owner_token"]);
+  const secretFields = new Set(["telegram_token", "llm_api_key", "stt_api_key", "api_key", "owner_token"]);
   const listFields = new Set(["telegram_allowlist", "cors_origins"]);
   const advancedConfigFields = new Set([
     "data_dir",
@@ -83,6 +83,10 @@ const state = createSurfaceState({
       ["telegram_allowlist", "Telegram Allowlist", "list", true],
       ["telegram_poll_timeout", "Telegram Poll Timeout", "number"],
       ["dedupe_ttl", "Dedupe TTL", "number"],
+      ["stt_base_url", "Speech-to-text Base URL", "text", true],
+      ["stt_model", "Speech-to-text Model", "text"],
+      ["stt_api_key", "Speech-to-text API Key", "secret"],
+      ["stt_language", "Speech-to-text Language", "text"],
     ],
   };
 
@@ -95,6 +99,9 @@ const state = createSurfaceState({
     "telegram_allowlist",
     "telegram_poll_timeout",
     "dedupe_ttl",
+    "stt_base_url",
+    "stt_model",
+    "stt_language",
     "llm_backend",
     "llm_base_url",
     "llm_model",
@@ -109,6 +116,7 @@ const state = createSurfaceState({
     "pending_intake_ttl_turns",
     "telegram_token",
     "llm_api_key",
+    "stt_api_key",
     "api_key",
     "owner_token",
     "cors_origins",
@@ -134,6 +142,8 @@ const state = createSurfaceState({
   const fieldDescriptions = {
     llm_reasoning_effort: "How much the model thinks before it answers. More thinking is slower and uses more tokens. On servers that count thinking toward max_tokens, Medium and High share the reply's output limit, so a reply can be cut short. Codex CLI does not use this setting.",
     llm_request_timeout_seconds: "Default 600 seconds. Increase for slow local generation. Auxiliary calls use at most 8 seconds.",
+    stt_base_url: "An OpenAI-compatible server that turns voice messages into text. Voice messages need a URL and a model here. Each recording is sent to this server.",
+    stt_language: "A hint like en or ar. Leave it empty to let the server find the language.",
   };
 
   let modelBackendFields = null;

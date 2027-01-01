@@ -85,12 +85,19 @@ class ReasoningControls:
         if accepted.get(_LEVEL) in self._levels:
             self._levels = (accepted[_LEVEL],)
 
+    def names_control(self, request: dict[str, Any], error: str) -> bool:
+        """Whether an error gives the name of a control that ``request`` has."""
+        return bool(self._named(request, error.lower()))
+
+    def _named(self, request: dict[str, Any], text: str) -> set[str]:
+        return {field for field in _NAMES if field in request and any(name in text for name in _NAMES[field])}
+
     def _rejected(self, request: dict[str, Any], text: str) -> set[str]:
         """The controls of ``request`` that an error is about."""
-        sent = [field for field in _NAMES if field in request]
-        named = {field for field in sent if any(name in text for name in _NAMES[field])}
+        named = self._named(request, text)
         if named:
             return named
+        sent = [field for field in _NAMES if field in request]
         # Some servers only describe the control ("invalid reasoning value", "does not support
         # thinking") or say that a field is unknown. Give up the likelier one; if the server
         # still objects, the other one is next. The model's own name may hold such a word too.

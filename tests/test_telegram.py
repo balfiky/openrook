@@ -276,14 +276,14 @@ class TestMessageNormalization:
         asyncio.run(run())
 
     def test_non_text_message_ignored(self):
-        """Updates without a text field are ignored."""
+        """A kind of message that is not taken is ignored (tests/test_telegram_media.py has those that are)."""
         async def run():
             with tempfile.TemporaryDirectory() as tmpdir:
                 channel, manager, client = _make_channel(tmpdir)
                 try:
                     update = _make_update()
                     del update["message"]["text"]
-                    update["message"]["photo"] = [{"file_id": "abc"}]
+                    update["message"]["sticker"] = {"file_id": "abc"}
                     await channel.handle_update(update)
                     assert len(client.sent_messages) == 0
                 finally:

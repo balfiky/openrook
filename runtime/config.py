@@ -11,9 +11,12 @@ from dataclasses import dataclass, field, fields as dc_fields
 _SECRET_FIELDS = {
     "telegram_token",
     "llm_api_key",
+    "stt_api_key",
     "api_key",
     "owner_token",
 }
+# Speech-to-text belongs to the Telegram channel. A research run has no use for it and keeps none of it.
+SPEECH_FIELDS = ("stt_base_url", "stt_model", "stt_api_key", "stt_language")
 # Legacy unread fields kept only as internal compatibility attributes on
 # RuntimeConfig (excluded from the configuration API, Settings, and newly
 # written YAML; old YAML files containing them still load cleanly).
@@ -192,6 +195,12 @@ class RuntimeConfig:
     telegram_allowlist: set[str] = field(default_factory=set)
     telegram_poll_timeout: int = 30
     dedupe_ttl: float = 60.0
+
+    # Speech-to-text for voice messages: an OpenAI-compatible server. Off until it has a URL and a model.
+    stt_base_url: str = ""
+    stt_model: str = ""
+    stt_api_key: str = ""          # optional for local servers
+    stt_language: str = ""         # a hint like "en"; empty lets the server find the language
 
     # LLM backend — OpenRook always calls a real model. There is no mock path.
     # Valid: "auto", "provider", "openai_compatible", "codex", "minimax".
@@ -476,7 +485,7 @@ class RuntimeConfig:
         parent = os.path.dirname(path)
         if parent:
             os.makedirs(parent, exist_ok=True)
-        # The file can hold secrets (api_key, llm_api_key, telegram_token);
+        # The file can hold secrets (api_key, llm_api_key, stt_api_key, telegram_token);
         # create it owner-read/write only instead of the default umask, and
         # tighten pre-existing files on every save.
         atomic_files.write_yaml(

@@ -156,6 +156,24 @@ if (scenario === 'tool_inventory_error') {
   await admin.testLlm();
   assert.equal(admin.tested.url, '/admin/test/llm');
   assert.equal(admin.tested.body.llm_reasoning_effort, 'high');
+} else if (scenario === 'speech_to_text') {
+  const {admin, elements} = setupAdmin();
+  const form = {closest: () => null};
+  elements.set('channelsForm', form);
+  vm.runInContext(`
+    state.config = {stt_base_url: 'https://speech.example/v1', stt_model: 'a-model', stt_api_key: '', stt_language: 'ar'};
+    state.metadata = [{name: 'stt_api_key', secret_status: {configured: true}}];
+    renderConfigForm('channelsForm', fieldSections.channels);
+  `, admin);
+  const names = [...form.innerHTML.matchAll(/data-config-field="(stt_[^"]+)"/g)].map(([, name]) => name);
+  assert.deepEqual(names, ['stt_base_url', 'stt_model', 'stt_api_key', 'stt_language']);
+  assert.match(form.innerHTML, /id="cfg-stt_api_key"[^>]*type="password"[^>]*placeholder="Configured - leave blank to keep"/);
+  assert.match(form.innerHTML, /Each recording is sent to this server\./);
+  // A save sends all four, and the key with a box of its own that clears it.
+  elements.set('stt_api_key', {value: 'a-new-key', checked: true, type: 'password'});
+  const payload = admin.collectConfigPayload();
+  assert.deepEqual(names.map(name => payload[name]), ['https://speech.example/v1', 'a-model', 'a-new-key', 'ar']);
+  assert.equal(payload.clear_stt_api_key, true);
 } else if (scenario === 'advanced_deep_link') {
   const {admin, elements} = setupAdmin();
   const advanced = {tagName: 'DETAILS', open: false, parentElement: null};

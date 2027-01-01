@@ -18,19 +18,20 @@ from core.clock import clock as time
 from core.clock import identifiers as uuid
 from core.clock import local_moment
 from dataclasses import asdict, replace
-from typing import Any, Callable, NamedTuple
+from typing import Any, Callable, NamedTuple, Sequence
 from types import SimpleNamespace
 
 from config.loader import get_config, research_configuration
 from runtime.developing_self import birth_state, project_changes, project_self, soul_from_self
-from core.inference_errors import ResearchBudgetExceeded, ResearchStudyLimit
-from core.inference import CallCapReached, InferencePreempted, Preemption, WorkStopped, call_telemetry, expression_retry, final_expression_attempt, generate, inference_phase, inference_turn, preemptible, primary_tool_inference, remaining_calls, reserve_expression_calls
+from core.inference_errors import MultimodalNotSupportedError, ResearchBudgetExceeded, ResearchStudyLimit
+from core.inference import CallCapReached, InferencePreempted, Preemption, WorkStopped, accepts_images, call_telemetry, expression_retry, final_expression_attempt, generate, inference_phase, inference_turn, preemptible, primary_tool_inference, remaining_calls, reserve_expression_calls
 from core.types import (
     PREFERENCE,
     AppraisalFrame,
     DetectedEmotion,
     EmotionalEvent,
     EventType,
+    ImageAttachment,
     InnerDialogueTrace,
     LongTermEntry,
     ModulatorState,
@@ -53,6 +54,7 @@ from core.types import (
 )
 from core.appraisal import (
     CONTEXT_WINDOW,
+    images_as_read,
     MessageReader,
     appraise_with_life_history,
     read_message,
@@ -85,7 +87,9 @@ from core.request_routing import (
 from config.glossary import meanings_for
 from core import spontaneity
 from core.own_life import matter_of, sated, settle
-from core.conversation_marks import OWN_MESSAGE, UNANSWERED
+from core.conversation_marks import (
+    IMAGES_AS_READ, IMAGES_ATTACHED, OWN_MESSAGE, UNANSWERED, image_marks, image_note, is_turn, shows_images,
+)
 from core.policy_versions import PolicyFeature, active_policy_version, has_policy_feature
 from core.willingness import (
     INTENTION_OPENNESS_KINDS, MAX_PROPOSALS, OWN_SUBJECT,
@@ -396,7 +400,7 @@ class CognitivePipeline(OwnLifeMixin):
         self.values = ValueHierarchy(values=dict(self._config.values))
 
         # Conversation history for context
-        self._conversation_history: list[dict[str, str]] = []
+        self._conversation_history: list[dict[str, Any]] = []
         # Delivery freshness covers the whole chat, independently of the
         # bounded prompt transcript. Preserve this ledger across restarts.
         self._assistant_replies: dict[str, None] = {}
@@ -983,7 +987,17 @@ class CognitivePipeline(OwnLifeMixin):
     # Main entry point
     # ------------------------------------------------------------------
 
-    def process(self, user_message: str, user_id: str = "default") -> PipelineResponse:
+    def process(self, user_message: str, user_id: str = "default", *,
+                images: Sequence[ImageAttachment] = ()) -> PipelineResponse:
+        """One turn. ``images`` are what the person sent beside the message, which may then be without words.
+
+        Where the configured model takes no images, and in research mode, the turn is refused here
+        (:class:`MultimodalNotSupportedError`), before anything of it has happened.
+        """
+        images = tuple(images)
+        if images and (self._research_mode
+                       or not all(map(accepts_images, (self._llm_backend, self._llm_backend_fast)))):
+            raise MultimodalNotSupportedError()
         if not self._research_mode:
             # A turn waits for the last thought and lie capture, never for owed development: that
             # waits for a quiet moment, and this turn goes on with the self as it stands.
@@ -996,11 +1010,12 @@ class CognitivePipeline(OwnLifeMixin):
                             auxiliary_cooldown_seconds=getattr(self._runtime_config, "llm_auxiliary_cooldown_seconds", 30.0),
                             reading_output_tokens=getattr(self._runtime_config, "llm_reading_max_output_tokens", None),
                             thought_output_tokens=getattr(self._runtime_config, "llm_thought_max_output_tokens", None)):
-            result = self._process_turn(user_message, user_id)
+            result = self._process_turn(user_message, user_id, **({"images": images} if images else {}))
             result.debug.llm_calls = calls
             return result
 
-    def _process_turn(self, user_message: str, user_id: str = "default") -> PipelineResponse:
+    def _process_turn(self, user_message: str, user_id: str = "default",
+                      images: tuple[ImageAttachment, ...] = ()) -> PipelineResponse:
         """Process a user message through the full v2 cognitive pipeline.
 
         Flow: contagion → appraisal → context → event →
@@ -1019,6 +1034,7 @@ class CognitivePipeline(OwnLifeMixin):
             user_message=user_message,
             user_id=user_id,
             debug=debug,
+            images=images,
         )
 
         # Stage 1: deterministic pre-pass (Steps 0-11b).
@@ -1068,6 +1084,24 @@ class CognitivePipeline(OwnLifeMixin):
         self._check_turn_contradictions(st)
         self._derive_affect_and_commit_decision(st)
         return None
+
+    @staticmethod
+    def _given_images(st: _TurnState) -> dict[str, Any]:
+        """The images of the message for a model call of its turn; nothing where there are none."""
+        return {"images": st.images} if st.images else {}
+
+    @staticmethod
+    def _asked_in_words(st: _TurnState, component: RequestComponent) -> str:
+        """What a part of the message is, for a step of the character's own and for a later moment.
+
+        That is the reading's description. Where the reading was given images, or what they showed,
+        it can hold what an image says, and nothing in an image gives a tool its argument: the part is
+        then given in the person's own words, and one without any as what it is.
+        """
+        if not st.images_read:
+            return component.description
+        return component.source_span.strip() or (
+            "images the person sent" if st.image_marks else "something the person did not put into words")
 
     def _advance_turn_time(self, st: _TurnState) -> PersonProfile:
         user_id = st.user_id
@@ -1163,13 +1197,18 @@ class CognitivePipeline(OwnLifeMixin):
                 meanings=meanings_for(st.developing_self.get("values"), st.developing_self.get("traits"),
                                       st.developing_self.get("meanings")),
                 known_people=known_people, research=self._research_mode),
-            research=self._research_mode,
+            research=self._research_mode, **self._given_images(st),
         )
         base_appraisal = reconcile_social_appraisal(user_message, None, reading,
                                                     recent_context=self._conversation_history,
                                                     available_capabilities=offers, plan_running=plan is not None,
                                                     known_people=known_people,
-                                                    research=self._research_mode)
+                                                    research=self._research_mode, images_attached=len(st.images))
+        st.images_read = bool(st.images) or shows_images(self._conversation_history[-CONTEXT_WINDOW:])
+        if st.images:
+            st.image_marks = image_marks({
+                "role": "user", IMAGES_ATTACHED: len(st.images),
+                IMAGES_AS_READ: images_as_read(reading, base_appraisal, user_message)})
         attempts = [dict(item) for item in base_appraisal.reading_attempts]
         debug.reading = dict(provenance=base_appraisal.provenance, reason=base_appraisal.reason,
                              language=base_appraisal.language, attempts_used=len(attempts),
@@ -2590,21 +2629,28 @@ class CognitivePipeline(OwnLifeMixin):
         return dict(state=self.engine.state, person=st.person, engine=self.engine,
                     agency_decision=st.agency_decision, autonomy_level=self._autonomy_level)
 
-    def _selection(self, component: RequestComponent, receipts: list[ToolResult]) -> Selection:
+    def _selection_turns(self) -> tuple[tuple[str, str], ...]:
+        """The latest turns as the selecting model is given them. A message of images alone has no words to give."""
+        return tuple(("character" if item.get("role") == "assistant" else "user" if item.get("role") == "user"
+                      else "other", str(item.get("content", ""))[:SELECTION_TURN_CHARS])
+                     for item in self._conversation_history[-CONTEXT_WINDOW:]
+                     if item.get("content") or not image_marks(item))
+
+    def _selection(self, component: RequestComponent, receipts: list[ToolResult], *,
+                   images_not_given: int = 0) -> Selection:
         """One granted task as the selecting model is given it: all of it data.
 
         The request, the capabilities it names (the only ones offered), the
         operands the person wrote, the latest turns of the conversation and
         what this turn has already executed, so that a request which refers
-        to an earlier turn or to an earlier step can be resolved.
+        to an earlier turn or to an earlier step can be resolved. Of images
+        that came with the message it is told how many there are, no more.
         """
-        turns = tuple(("character" if item.get("role") == "assistant" else "user" if item.get("role") == "user"
-                       else "other", str(item.get("content", ""))[:SELECTION_TURN_CHARS])
-                      for item in self._conversation_history[-CONTEXT_WINDOW:])
         return Selection(
             request=self._request_text(component), capabilities=component.capability_requirements,
-            operands=held_operands(component), recent_turns=turns,
-            receipts=tuple(receipt_projection(result, SELECTION_RECEIPT_CHARS) for result in receipts))
+            operands=held_operands(component), recent_turns=self._selection_turns(),
+            receipts=tuple(receipt_projection(result, SELECTION_RECEIPT_CHARS) for result in receipts),
+            images_not_given=images_not_given)
 
     def _select_tools(self, st: _TurnState, component: RequestComponent,
                       receipts: list[ToolResult] | None = None) -> ToolLoopResult:
@@ -2636,7 +2682,7 @@ class CognitivePipeline(OwnLifeMixin):
                 tool_context_summary=("No tool ran for this request: not all of its operands were given by the "
                                       f"person, and {unavailable}. Nothing was executed."))
         record.update(requests=record.get("requests", 0) + 1)
-        selection = self._selection(component, receipts or [])
+        selection = self._selection(component, receipts or [], images_not_given=len(st.images))
         result = self._tool_runner.run_tool_loop(
             user_message=selection.request, selection=selection, life_influence=st.life_influence,
             character_vector=st.character_vector, **self._stage_arguments(st))
@@ -2658,13 +2704,13 @@ class CognitivePipeline(OwnLifeMixin):
         self,
         st: _TurnState,
         initial_receipts: list[ToolResult],
+        images: tuple[ImageAttachment, ...] = (),
     ) -> Callable[[TaskStep, list[ToolResult]], ToolResult | None]:
-        """Run a deferred capability-selected plan step when required operands are missing."""
-        turns = tuple(
-            ("character" if item.get("role") == "assistant" else "user" if item.get("role") == "user"
-             else "other", str(item.get("content", ""))[:SELECTION_TURN_CHARS])
-            for item in self._conversation_history[-CONTEXT_WINDOW:]
-        )
+        """Run a deferred capability-selected plan step when required operands are missing.
+
+        ``images`` came with a message that asks for the plan to go on; a file it writes is drafted with them.
+        """
+        turns = self._selection_turns()
 
         def _run_step(step: TaskStep, prior_results: list[ToolResult]) -> ToolResult | None:
             if self._tool_executor is None:
@@ -2675,7 +2721,7 @@ class CognitivePipeline(OwnLifeMixin):
                 req = ArtifactWriteRequest(path=path, request=step.description)
                 try:
                     with reserve_expression_calls(), primary_tool_inference():
-                        draft = generate_artifact_draft(self._llm_backend_fast, req)
+                        draft = generate_artifact_draft(self._llm_backend_fast, req, images=images)
                 except (ResearchBudgetExceeded, ResearchStudyLimit):
                     raise
                 except Exception as exc:
@@ -2698,6 +2744,7 @@ class CognitivePipeline(OwnLifeMixin):
                 operands=operands,
                 recent_turns=turns,
                 receipts=tuple(receipt_projection(r, SELECTION_RECEIPT_CHARS) for r in receipts),
+                images_not_given=len(images),
             )
             with reserve_expression_calls(), primary_tool_inference(), \
                     plan_step_operands(step.tool_name, step.arguments):
@@ -2738,7 +2785,7 @@ class CognitivePipeline(OwnLifeMixin):
                 return None
             tool_loop_result = continue_plan(
                 plan, executor=self._tool_executor,
-                step_runner=self._plan_step_runner(st, receipts or []),
+                step_runner=self._plan_step_runner(st, receipts or [], st.images),
                 **self._stage_arguments(st),
             )
         elif component.requested_tool:
@@ -3209,7 +3256,8 @@ class CognitivePipeline(OwnLifeMixin):
             st.debug.delivery_outcome = "chosen_silence"
         else:
             try:
-                st.gen_result = self.generator.generate(st.ctx, st.user_message, self._conversation_history)
+                st.gen_result = self.generator.generate(st.ctx, st.user_message, self._conversation_history,
+                                                        **self._given_images(st))
             except (ResearchBudgetExceeded, ResearchStudyLimit):
                 raise
             except Exception as error:
@@ -3265,7 +3313,7 @@ class CognitivePipeline(OwnLifeMixin):
             concealed_records=concealed_records,
             standing_lies=None if (self._research_mode or not st.standing_lies) else list(st.standing_lies),
             person_facts=person_facts_evidence(st.ctx) if st.ctx else (),
-            local_time=st.ctx.local_time if st.ctx else "")
+            local_time=st.ctx.local_time if st.ctx else "", images_attached=len(st.images))
 
         def research_review_due():
             """Research keeps its bounded call contract: a review is one counted call, and it is
@@ -3306,7 +3354,7 @@ class CognitivePipeline(OwnLifeMixin):
                 with expression_retry(st.turn_decision.seed, debug.generation_attempts - 1, required=required), inference_phase("regeneration"):
                     revised = self.generator.generate(
                         replace(st.ctx, response_strategy=correction, withhold_user_wording=after_reversal),
-                        st.user_message, self._conversation_history)
+                        st.user_message, self._conversation_history, **self._given_images(st))
                 gate.add(revised, path="rewrite")
             except (ResearchBudgetExceeded, ResearchStudyLimit, CallCapReached):
                 raise
@@ -3340,7 +3388,7 @@ class CognitivePipeline(OwnLifeMixin):
                         debug.generation_attempts - 1, required=True), inference_phase("regeneration"):
                     final = self.generator.generate(
                         replace(st.ctx, response_strategy=correction, withhold_user_wording=after_reversal),
-                        st.user_message, self._conversation_history)
+                        st.user_message, self._conversation_history, **self._given_images(st))
                 gate.add(final, path="delivery_recovery")
             except (ResearchBudgetExceeded, ResearchStudyLimit, CallCapReached):
                 raise
@@ -3428,7 +3476,7 @@ class CognitivePipeline(OwnLifeMixin):
         if gen_result.response and not chosen_reply:
             assistant_entry["not_chosen"] = True
         self._append_conversation_history(
-            {"role": "user", "content": user_message,
+            {"role": "user", "content": user_message, **st.image_marks,
              **({"episode_input": st.learning_episode_input} if st.learning_episode_input is not None else {})},
             assistant_entry,
         )
@@ -3521,6 +3569,7 @@ class CognitivePipeline(OwnLifeMixin):
             lasting_meanings=lasting_meanings,
             learned=any(receipt.tool_name == LEARNING and receipt.success
                         for receipt in (debug.tool_trace.executed_results if debug.tool_trace else ())),
+            images_note=image_note({"role": "user", **st.image_marks}),
         )
         if salience_delta:
             debug.life_influence_effects["memory_salience_delta"] = salience_delta
@@ -3538,6 +3587,7 @@ class CognitivePipeline(OwnLifeMixin):
             with self._lie_state_lock:
                 self._pending_lie_capture = st.pending_lie_capture
 
+        st.images = ()   # the work left for after the reply holds this state, and nothing there needs them
         return PipelineResponse(response=gen_result.response, debug=debug, backend_error=st.backend_error)
 
     def _record_chosen_concealment(self, st: _TurnState) -> None:
@@ -3618,7 +3668,8 @@ class CognitivePipeline(OwnLifeMixin):
             self._record_chosen_concealment(st)
         # Raw input, interpretation, choice and delivery are separate evidence.
         record: dict[str, Any] = {
-            "input": st.user_message, "perception": perception_dict(st.appraisal.perception, legacy=self._research_mode),
+            "input": st.user_message, **st.image_marks,
+            "perception": perception_dict(st.appraisal.perception, legacy=self._research_mode),
             "reading": dict(st.debug.reading),
             "decision": st.turn_decision.to_dict(), "delivered": st.gen_result.response,
             "delivery_outcome": st.debug.delivery_outcome,
@@ -3950,7 +4001,8 @@ class CognitivePipeline(OwnLifeMixin):
                         state=state,
                         relationship=st.dynamics,
                         appraisal=st.appraisal,
-                        components=components,
+                        components=components if not st.images_read else tuple(
+                            replace(part, description=self._asked_in_words(st, part)) for part in components),
                         tool_specs=tool_specs,
                         capability_lookup=self._tool_executor.registry.get,
                         user_id=st.user_id,
@@ -4050,6 +4102,7 @@ class CognitivePipeline(OwnLifeMixin):
             decision=st.turn_decision,
             name=self.soul.name,
             message=st.user_message,
+            images=st.image_marks,
             recent_context=self._conversation_history,
             own_activity=False,
         ))
@@ -4517,7 +4570,7 @@ class CognitivePipeline(OwnLifeMixin):
             else:
                 thought = self._thought_writer(backend=self._llm_backend_fast, evidence=thought_evidence(
                     decision=st.turn_decision, name=self.soul.name, message=st.user_message,
-                    recent_context=self._conversation_history, own_activity=own_activity))
+                    images=st.image_marks, recent_context=self._conversation_history, own_activity=own_activity))
         except (ResearchBudgetExceeded, ResearchStudyLimit):
             raise
         except Exception as error:
@@ -4678,7 +4731,7 @@ class CognitivePipeline(OwnLifeMixin):
             standing_lies=[] if self._research_mode else list(st.standing_lies),
         )
 
-    def _append_conversation_history(self, *messages: dict[str, str]) -> None:
+    def _append_conversation_history(self, *messages: dict[str, Any]) -> None:
         """Append turn messages, keeping the hot transcript bounded.
 
         Every consumer reads a recent window (see _CONVERSATION_HISTORY_MAX),
@@ -4954,7 +5007,7 @@ class CognitivePipeline(OwnLifeMixin):
             )
 
         try:
-            draft = generate_artifact_draft(self._llm_backend_fast, request)
+            draft = generate_artifact_draft(self._llm_backend_fast, request, images=st.images)
         except (ResearchBudgetExceeded, ResearchStudyLimit):
             raise
         except Exception as exc:
@@ -5051,6 +5104,7 @@ class CognitivePipeline(OwnLifeMixin):
         lasting: tuple[tuple[str, str], ...] = (),
         lasting_meanings: tuple[tuple[str, str, str], ...] = (),
         learned: bool = False,
+        images_note: str = "",
     ) -> float:
         """Persist semantic memories derived from the completed turn.
 
@@ -5074,6 +5128,7 @@ class CognitivePipeline(OwnLifeMixin):
             lasting_meanings=lasting_meanings,
             every_preference=not self._research_mode,
             learned=learned,
+            images_note=images_note,
         ):
             self.semantic_memory.store(entry)
         return round(salience_delta, 6)
@@ -5254,24 +5309,25 @@ class CognitivePipeline(OwnLifeMixin):
                     if entry.get("role") == "assistant":
                         entry[name] = True
 
-    def export_conversation_history(self) -> list[dict[str, str]]:
+    def export_conversation_history(self) -> list[dict[str, Any]]:
         """Return the hot in-session transcript for runtime persistence."""
         return [
-            {"role": item["role"], "content": item["content"]}
+            {"role": item["role"], "content": item["content"], **image_marks(item)}
             for item in self._conversation_history
-            if item.get("role") in {"user", "assistant"} and item.get("content")
+            if item.get("role") in {"user", "assistant"} and is_turn(item)
         ]
 
-    def restore_conversation_history(self, history: list[dict[str, str]]) -> None:
+    def restore_conversation_history(self, history: list[dict[str, Any]]) -> None:
         """Restore a hot transcript saved by the runtime session manager."""
         self._conversation_history = [
             {
                 "role": str(item["role"]),
                 "content": str(item["content"]),
                 **({"not_chosen": True} if item.get("not_chosen") else {}),
+                **image_marks(item),
             }
             for item in history
-            if item.get("role") in {"user", "assistant"} and item.get("content")
+            if item.get("role") in {"user", "assistant"} and is_turn(item)
         ]
         if self._restored_not_chosen_indices:
             self._apply_not_chosen_indices(self._restored_not_chosen_indices)
@@ -5292,9 +5348,9 @@ class CognitivePipeline(OwnLifeMixin):
             )
 
     def export_session_state(self) -> dict[str, Any]:
-        exported_history = [
+        exported_history = [   # the entries ``export_conversation_history`` gives, in the same places
             item for item in self._conversation_history
-            if item.get("role") in {"user", "assistant"} and item.get("content")
+            if item.get("role") in {"user", "assistant"} and is_turn(item)
         ]
         not_chosen_indices = [
             idx for idx, item in enumerate(exported_history)
@@ -5653,8 +5709,8 @@ class CognitivePipeline(OwnLifeMixin):
 
     def _episode_history(self) -> list[dict[str, str]]:
         """The conversation as evidence, leaving offered study material for its wake."""
-        return [{"role": entry["role"], "content": entry["episode_input"]} if "episode_input" in entry else entry
-                for entry in self._conversation_history]
+        return [{"role": entry["role"], "content": entry["episode_input"], **image_marks(entry)}
+                if "episode_input" in entry else entry for entry in self._conversation_history]
 
     def digest_idle(self, user_id: str = "default") -> DigestedSession | None:
         """Digest what has not been digested yet when a conversation goes idle, keeping its transcript.
@@ -5718,7 +5774,7 @@ class CognitivePipeline(OwnLifeMixin):
         from runtime.life_history import LifeHistoryStore
         arc = result.emotional_arc_label or "a conversation"
         reach = self._learning_context()
-        dialogue = [{"role": m["role"], "content": m["content"]}
+        dialogue = [{"role": m["role"], "content": m["content"], **image_marks(m)}
                     for m in self._episode_history()[-40:] if not m.get("not_chosen")]
         material = {
             "title": f"Lived experience with {user_id}: {arc}"[:180],
@@ -5763,6 +5819,7 @@ class CognitivePipeline(OwnLifeMixin):
         about = cited_records(st.turn_decision.selected_intention if st.turn_decision is not None else None)
         held = {
             "user": st.user_message if st.learning_episode_input is None else st.learning_episode_input,
+            **st.image_marks,
             "expression": "" if degraded else st.gen_result.response,
             "delivery_outcome": st.debug.delivery_outcome,
             **({"reply_not_chosen": True} if degraded else {}),

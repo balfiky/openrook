@@ -18,6 +18,7 @@ from core.types import (
     AppraisalFrame,
     DetectedEmotion,
     EmotionalEvent,
+    ImageAttachment,
     InnerDialogueTrace,
     LongTermEntry,
     PersonProfile,
@@ -262,6 +263,13 @@ class _TurnState:
     user_message: str
     user_id: str
     debug: DebugState
+    # The images that came with the message. The model is given them in this turn alone and they are let go
+    # when it ends: they are in no debug record, history, memory or log.
+    images: tuple[ImageAttachment, ...] = ()
+    # What is kept of them: how many, and what the reading said they show (``core.conversation_marks``).
+    image_marks: dict[str, Any] = field(default_factory=dict)
+    # Whether the reading of this message was given images, or told what those of a recent turn showed.
+    images_read: bool = False
     social_state: Any = None
     dynamics: RelationshipDynamics = field(default_factory=RelationshipDynamics)
     turn_decision: TurnDecision | None = None

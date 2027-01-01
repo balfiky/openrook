@@ -1,16 +1,30 @@
-"""Telegram channel — long-polling adapter with allowlist, dedupe, and typing."""
+"""Telegram channel — long-polling adapter with allowlist, dedupe, and typing.
+
+It takes text, photos and image files, voice messages and audio files. A photo goes to the character with
+its caption; what is said in a recording is transcribed (``runtime/stt.py``) and goes on as text. Neither
+file is kept. Anything else somebody sends is ignored.
+"""
 
 from __future__ import annotations
 
 import asyncio
+import base64
 import logging
 import os
 import time
 from dataclasses import dataclass, field
+from pathlib import PurePosixPath
+from typing import Any
+from urllib.parse import quote
 
 import httpx
 
-from interface.notices import empty_kind_for_error, status_notice_for
+from core.inference_errors import MultimodalNotSupportedError
+from core.types import IMAGE_MEDIA_TYPES, ImageAttachment
+from interface.notices import (
+    DOWNLOAD_FAILED, FILE_TOO_LARGE, IMAGE_NOT_ACCEPTED, NO_SPEECH_FOUND, SPEECH_NOT_SET_UP, TRANSCRIPT_TOO_LONG,
+    TRANSCRIPTION_FAILED, empty_kind_for_error, media_notice, status_notice_for,
+)
 from pipeline.pending_thought import schedule_session_thought
 from pipeline.types import EMPTY_BACKEND_FAILURE, EMPTY_EXPRESSION_FAILURE
 from runtime.debug.explain import explain_turn
@@ -25,7 +39,9 @@ from runtime.debug.mental_state import (
 from runtime.debug.persona_view import build_persona_view
 from runtime.debug.relationship_view import build_relationship_view
 from runtime.people import answered, owner_only_active, person_for, session_key_for
+from runtime.security import hide_bot_tokens, hide_bot_tokens_in_logs
 from runtime.sessions.manager import SessionManager
+from runtime.stt import TranscriptionError, transcribe_audio
 from runtime.unknown_accounts import UnknownAccountsStore
 from runtime.llm.diagnostics import diagnose_llm_error, record_llm_health
 
@@ -36,6 +52,13 @@ _TYPING_INTERVAL = 4.0
 
 # Telegram sendMessage caps text at 4096 chars; leave headroom for safety.
 _MAX_MESSAGE_LEN = 4000
+
+MAX_PHOTO_BYTES = 10 * 1024 * 1024
+MAX_AUDIO_BYTES = 25 * 1024 * 1024
+# A message is not longer than the chat page takes, however it was given.
+MAX_TRANSCRIPT_CHARS = 16_000
+# Updates are handled one after another, so a download may not hold up the next one for ever.
+_DOWNLOAD_SECONDS = 120.0
 
 
 def _chunk_text(text: str, limit: int = _MAX_MESSAGE_LEN) -> list[str]:
@@ -101,11 +124,22 @@ class DedupeCache:
 # Thin Telegram Bot API client
 # ---------------------------------------------------------------------------
 
+class TelegramFileTooLarge(Exception):
+    """A file is larger than was asked for."""
+
+
 class TelegramClient:
-    """Minimal async wrapper around the Telegram Bot API (httpx)."""
+    """Minimal async wrapper around the Telegram Bot API (httpx).
+
+    The bot's token is part of every URL, which ``httpx`` puts in its errors and its log. It is taken out
+    of both: an error raised here has the same type and status code and no request that leads to the token.
+    """
 
     def __init__(self, token: str, timeout: float = 60.0) -> None:
+        hide_bot_tokens_in_logs()
+        self._token = token
         self._base = f"https://api.telegram.org/bot{token}"
+        self._files = f"https://api.telegram.org/file/bot{token}"
         self._timeout = timeout
         self._http: httpx.AsyncClient | None = None
 
@@ -123,23 +157,38 @@ class TelegramClient:
         params: dict = {"timeout": timeout, "allowed_updates": '["message"]'}
         if offset is not None:
             params["offset"] = offset
-        resp = await self._http.get(
-            f"{self._base}/getUpdates", params=params,
-            timeout=timeout + 10,
-        )
-        resp.raise_for_status()
+        resp = await self._request("GET", "getUpdates", params=params, timeout=timeout + 10)
         return resp.json()["result"]
 
     async def send_message(self, chat_id: int, text: str) -> dict:
         result: dict = {}
         for chunk in _chunk_text(text):
-            resp = await self._http.post(
-                f"{self._base}/sendMessage",
-                json={"chat_id": chat_id, "text": chunk},
-            )
-            resp.raise_for_status()
+            resp = await self._request("POST", "sendMessage", json={"chat_id": chat_id, "text": chunk})
             result = resp.json().get("result", {})
         return result
+
+    async def download_file(self, file_id: str, *, max_bytes: int) -> tuple[bytes, str]:
+        """A file somebody sent, and the path Telegram has for it.
+
+        A file over ``max_bytes`` is :class:`TelegramFileTooLarge`: before the download where Telegram
+        says how large it is, and otherwise as soon as more than that has come in.
+        """
+        found = (await self._request("GET", "getFile", params={"file_id": file_id})).json()["result"]
+        if (found.get("file_size") or 0) > max_bytes:
+            raise TelegramFileTooLarge(f"More than {max_bytes} bytes")
+        path, data = str(found["file_path"]), bytearray()
+        try:
+            async with self._http.stream("GET", f"{self._files}/{quote(path)}", follow_redirects=False,
+                                         headers={"Accept-Encoding": "identity"}) as response:
+                response.raise_for_status()
+                async for part in response.aiter_bytes():
+                    data += part
+                    if len(data) > max_bytes:
+                        raise TelegramFileTooLarge(f"More than {max_bytes} bytes")
+            return bytes(data), path
+        except httpx.HTTPError as error:
+            failure = self._without_token(error)
+        raise failure
 
     async def send_typing(self, chat_id: int) -> None:
         try:
@@ -150,10 +199,69 @@ class TelegramClient:
         except Exception:
             pass  # typing indicator is best-effort
 
+    async def _request(self, method: str, name: str, **options: Any) -> httpx.Response:
+        """One call of the Bot API that succeeded."""
+        try:
+            response = await self._http.request(method, f"{self._base}/{name}", **options)
+            return response.raise_for_status()
+        except httpx.HTTPError as error:
+            failure = self._without_token(error)
+        # Out here the original is neither its cause nor its context, so no traceback shows that one.
+        raise failure
+
+    def _without_token(self, error: httpx.HTTPError) -> httpx.HTTPError:
+        """The same failure, without the URL that the token is part of."""
+        text = hide_bot_tokens(str(error))
+        if self._token:
+            text = text.replace(self._token, "[redacted]")
+        request = httpx.Request("GET", "https://api.telegram.org/")
+        if isinstance(error, httpx.HTTPStatusError):
+            return httpx.HTTPStatusError(
+                text, request=request, response=httpx.Response(error.response.status_code, request=request))
+        return type(error)(text, request=request)
+
 
 # ---------------------------------------------------------------------------
 # Telegram channel
 # ---------------------------------------------------------------------------
+
+@dataclass(frozen=True)
+class _Media:
+    """A photo or a recording in a message: the files it is offered as, the preferred one first."""
+    kind: str   # "image", "voice" or "audio"
+    files: tuple[dict, ...]
+    media_type: str
+    max_bytes: int
+
+
+class _MediaProblem(Exception):
+    """Why a photo or a recording led to no turn, as a kind of ``interface.notices.media_notice``."""
+
+    def __init__(self, kind: str) -> None:
+        super().__init__(kind)
+        self.kind = kind
+
+
+def _media_of(message: dict) -> _Media | None:
+    """The photo, image file or recording in a message, or None when it holds something else."""
+    if message.get("photo"):
+        # Telegram keeps a photo as JPEG in several sizes.
+        sizes = sorted(message["photo"], key=lambda size: size.get("width", 0) * size.get("height", 0), reverse=True)
+        return _Media("image", tuple(sizes), "image/jpeg", MAX_PHOTO_BYTES)
+    document = message.get("document") or {}
+    if document.get("mime_type") in IMAGE_MEDIA_TYPES:
+        return _Media("image", (document,), document["mime_type"], MAX_PHOTO_BYTES)
+    for kind in ("voice", "audio"):
+        if message.get(kind):
+            return _Media(kind, (message[kind],), message[kind].get("mime_type") or "audio/ogg", MAX_AUDIO_BYTES)
+    return None
+
+
+def _recording_name(kind: str, path: str) -> str:
+    """The name a recording is sent on with. Its ending tells the format; the person's own name for it is left out."""
+    ending = PurePosixPath(path).suffix.lower()
+    return kind + (".ogg" if ending in {"", ".oga"} else ending)
+
 
 @dataclass
 class TelegramConfig:
@@ -170,6 +278,7 @@ class TelegramChannel:
     Features:
     - Allowlist by numeric user ID (empty = allow all)
     - Per-update dedupe with TTL cache
+    - Photos, and recordings where speech-to-text is set up
     - Typing indicators resent every 4 s while OpenRook processes
     - Commands: /help, /status, /mental, /mood, /new, /reset, /debug
     """
@@ -210,7 +319,13 @@ class TelegramChannel:
                 for update in updates:
                     update_id = update["update_id"]
                     offset = update_id + 1
-                    await self.handle_update(update)
+                    try:
+                        await self.handle_update(update)
+                    except Exception:
+                        # It concerns this update alone. A person who has blocked the bot makes Telegram
+                        # answer 403 to the reply, which says nothing about the token.
+                        if self._running:
+                            log.exception("Telegram update %s could not be handled", update_id)
             except asyncio.CancelledError:
                 break
             except httpx.HTTPStatusError as exc:
@@ -253,8 +368,6 @@ class TelegramChannel:
         msg = update.get("message")
         if msg is None:
             return
-        if "text" not in msg:
-            return  # text messages only
 
         from_user = msg.get("from")
         if from_user is None:
@@ -263,8 +376,8 @@ class TelegramChannel:
         chat = msg["chat"]
         chat_id: int = chat["id"]
         chat_type: str = str(chat.get("type") or "").strip().lower()
-        text: str = msg["text"]
 
+        # Who is answered comes first: nothing a blocked sender sends is looked at any further.
         # Owner-only mode: private chats only, allowlist has no effect,
         # unknown private senders are dropped and recorded for Settings.
         config = self._manager.config
@@ -294,26 +407,39 @@ class TelegramChannel:
             log.debug("User %s not in allowlist, ignoring", user_id)
             return
 
-        # Commands
-        if text.startswith("/"):
-            await self._handle_command(text, user_id, chat_id, chat_type=chat_type)
+        if "text" in msg:
+            text: str = msg["text"]
+            if text.startswith("/"):
+                await self._handle_command(text, user_id, chat_id, chat_type=chat_type)
+                return
+            # Regular message — process with typing indicator
+            await self._process_message(user_id, chat_id, text)
             return
 
-        # Regular message — process with typing indicator
-        await self._process_message(user_id, chat_id, text)
+        # A caption is never a command, and neither is what somebody says. Research takes text alone.
+        media = None if config.research_mode else _media_of(msg)
+        if media is not None:
+            await self._process_message(user_id, chat_id, msg.get("caption") or "", media=media)
 
     # ------------------------------------------------------------------
     # Message processing with typing
     # ------------------------------------------------------------------
 
     async def _process_message(
-        self, user_id: str, chat_id: int, text: str,
+        self, user_id: str, chat_id: int, text: str, *, media: _Media | None = None,
     ) -> None:
         typing_task = asyncio.create_task(self._typing_loop(chat_id))
         session_key = session_key_for(self._manager.config, "telegram", user_id, str(chat_id))
         try:
+            given: dict[str, Any] = {}
+            if media is not None and media.kind == "image":
+                given["images"] = (await self._image(media),)
+            elif media is not None:
+                text = "\n\n".join(part for part in (text, await self._spoken(media)) if part)
+                if len(text) > MAX_TRANSCRIPT_CHARS:
+                    raise _MediaProblem(TRANSCRIPT_TOO_LONG)
             response = await self._manager.handle_message(
-                "telegram", user_id, str(chat_id), text,
+                "telegram", user_id, str(chat_id), text, **given,
             )
             # The typing sign stops before anything is sent, so it never shows after the reply.
             await self._stop_typing(typing_task)
@@ -323,7 +449,11 @@ class TelegramChannel:
             await self._stop_typing(typing_task)
             diagnosis = diagnose_llm_error(exc, self._manager.config)
             empty_kind = empty_kind_for_error(exc, has_backend_diagnosis=diagnosis is not None)
-            if empty_kind == EMPTY_EXPRESSION_FAILURE:
+            if isinstance(exc, _MediaProblem):
+                message = media_notice(exc.kind)
+            elif isinstance(exc, MultimodalNotSupportedError):
+                message = media_notice(IMAGE_NOT_ACCEPTED)
+            elif empty_kind == EMPTY_EXPRESSION_FAILURE:
                 message = f"[status] {status_notice_for(EMPTY_EXPRESSION_FAILURE)}"
             elif diagnosis:
                 record_llm_health(self._manager.config, diagnosis)
@@ -339,6 +469,48 @@ class TelegramChannel:
         finally:
             await self._stop_typing(typing_task)
             await schedule_session_thought(self._manager, session_key)
+
+    async def _image(self, media: _Media) -> ImageAttachment:
+        data, _ = await self._download(media)
+        return ImageAttachment(media.media_type, base64.b64encode(data).decode("ascii"))
+
+    async def _spoken(self, media: _Media) -> str:
+        """What is said in a recording, by the speech-to-text server the owner has set up."""
+        config = self._manager.config
+        if not (config.stt_base_url and config.stt_model):
+            raise _MediaProblem(SPEECH_NOT_SET_UP)
+        data, path = await self._download(media)
+        try:
+            transcript = await transcribe_audio(
+                data, filename=_recording_name(media.kind, path), content_type=media.media_type,
+                base_url=config.stt_base_url, model=config.stt_model, api_key=config.stt_api_key,
+                language=config.stt_language)
+        except Exception as error:
+            # Only its own kind of error is known to quote neither the key nor the address.
+            log.warning("A voice message was not transcribed. %s",
+                        error if isinstance(error, TranscriptionError) else type(error).__name__)
+            raise _MediaProblem(TRANSCRIPTION_FAILED) from None
+        if not transcript.strip():
+            raise _MediaProblem(NO_SPEECH_FOUND)
+        return transcript.strip()
+
+    async def _download(self, media: _Media) -> tuple[bytes, str]:
+        """The first of its files that is not too large, and its path."""
+        for file in media.files:
+            if (file.get("file_size") or 0) > media.max_bytes:
+                continue
+            try:
+                data, path = await asyncio.wait_for(
+                    self._client.download_file(file["file_id"], max_bytes=media.max_bytes), _DOWNLOAD_SECONDS)
+            except TelegramFileTooLarge:
+                continue
+            except Exception as error:
+                log.warning("A file was not downloaded from Telegram. %s: %s", type(error).__name__, error)
+                raise _MediaProblem(DOWNLOAD_FAILED) from None
+            if not data:
+                raise _MediaProblem(DOWNLOAD_FAILED)
+            return data, path
+        raise _MediaProblem(FILE_TOO_LARGE)
 
     @staticmethod
     async def _stop_typing(typing_task: asyncio.Task) -> None:

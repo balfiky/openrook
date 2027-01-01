@@ -20,6 +20,7 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Callable
 
 from config.loader import get_config
+from core.conversation_marks import image_note
 from core.inference import OptionalInferenceCooldown, WorkStopped, is_transport_failure
 from core.inference_errors import ResearchBudgetExceeded, ResearchStudyLimit
 from core.types import EmotionalEvent, EventType, LongTermEntry
@@ -199,6 +200,9 @@ def _llm_summarizer(
                 continue
             role = "User" if msg["role"] == "user" else agent_name
             conv_lines.append(f"{role}: {msg['content']}")
+            note = image_note(msg)   # of a person's message: the images that came with it, apart from their words
+            if note:
+                conv_lines.append(note)
         conv_str = "\n".join(conv_lines)
 
     prompt = template

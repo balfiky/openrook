@@ -522,6 +522,7 @@ def derive_semantic_entries(
     lasting_meanings: tuple[tuple[str, str, str], ...] = (),
     every_preference: bool = False,
     learned: bool = False,
+    images_note: str = "",
 ) -> list[SemanticMemoryEntry]:
     """Create canonical semantic-memory records from a completed turn.
 
@@ -535,10 +536,14 @@ def derive_semantic_entries(
     that in the span's place. ``every_preference`` keeps each preference the
     message states; without it only the first is kept, as research does.
     ``learned`` says whether the turn took in learning material.
+    ``images_note`` says that images came with the message and what they were
+    read to show (``core.conversation_marks.image_note``); it stands on a line
+    of its own, apart from what the person said.
     """
     entries: list[SemanticMemoryEntry] = []
     now = time.time()
-    raw_text = f"User: {user_message}\nAssistant: {assistant_response}"
+    raw_text = f"User: {user_message}\n" + (f"{images_note}\n" if images_note else "") + (
+        f"Assistant: {assistant_response}")
     base_salience = max(0.2, min(1.0, 0.35 + event_intensity * 0.5))
     if life_influence is not None:
         base_salience = min(1.0, base_salience + curiosity_salience_bonus(life_influence, learned))
@@ -550,7 +555,7 @@ def derive_semantic_entries(
                 kind="episode",
                 source_person=user_id,
                 topic=topic,
-                summary=_trim(user_message, limit=100),
+                summary=_trim(user_message if user_message.strip() or not images_note else images_note, limit=100),
                 content=raw_text,
                 source="conversation",
                 confidence=0.6,

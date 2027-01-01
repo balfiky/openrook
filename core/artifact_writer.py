@@ -13,9 +13,10 @@ from __future__ import annotations
 from dataclasses import dataclass
 import json
 import re
-from typing import Any
+from typing import Any, Sequence
 
 from core.inference import generate, primary_deadline
+from core.types import ImageAttachment
 
 
 @dataclass(frozen=True)
@@ -38,6 +39,8 @@ class ArtifactDraft:
 def generate_artifact_draft(
     backend: Any,
     request: ArtifactWriteRequest,
+    *,
+    images: Sequence[ImageAttachment] = (),
 ) -> ArtifactDraft:
     """Ask the LLM for one complete file payload as strict JSON.
 
@@ -48,6 +51,9 @@ def generate_artifact_draft(
     recorded in the turn's call telemetry as ``artifact_draft`` and held to
     the request deadline in force. It takes the granted task's one protected
     call, which the same task would otherwise spend on tool selection.
+
+    ``images`` came with the request. A file that says what a photo shows
+    cannot be written without it.
     """
     system_prompt = (
         "Generate one complete file for the user's request. "
@@ -58,7 +64,7 @@ def generate_artifact_draft(
         f"The file is stored at this path: {request.path!r}."
     )
     raw = generate(backend, "artifact_draft", system_prompt, request.request, primary_tool=True,
-                   limit_seconds=primary_deadline(backend))
+                   limit_seconds=primary_deadline(backend), images=images)
     payload = _parse_artifact_json(raw)
     content = _payload_content(payload)
     if not content.strip():

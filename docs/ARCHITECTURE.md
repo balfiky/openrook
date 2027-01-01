@@ -488,6 +488,45 @@ boundaries without an explicit conversational session end.
 - Features can be independently toggled off via `PipelineFeatures` (ablation-safe)
 - A single `DebugState` object accumulates every step's output; the admin console exposes it verbatim
 
+### Images and voice messages
+
+Outside research a message can come with images (`CognitivePipeline.process(text, user_id, images=...)`), and its text
+may then be empty. Nothing is put in its place. Telegram is the only channel that sends any.
+
+| | The images of this message | Their number | Of recent turns |
+|---|---|---|---|
+| The reading | Yes | Yes | Number and description |
+| Each draft of the reply | Yes, except where nothing of the message was undertaken openly, and after a reversal | Yes | Number and description |
+| The draft of a file | Yes | No | No |
+| The review | No | Yes | Number and description |
+| The private thought | No | Yes, with the description | Number and description |
+| Tool selection | No | Yes | No |
+| The digest of the conversation, the episode kept as a memory, the study log | No | Yes, with the description | Each turn has its own |
+
+The images live on the turn's internal state and are let go when it ends. They are in no debug record, database,
+transcript, error or log line. What stays is `images_attached`, their number, and `images_as_read`, the reading's own
+short description (`core/conversation_marks.py`), beside the text of the person's entry and never in it.
+
+Nothing in an image is the person's words ([reading contract](development/reading-contract.md), point 10). While the
+reader is given images, or what those of a recent turn showed, a task is described by the person's own words. So "search
+the web for this book", sent with a photo of its cover, does not hand the title on the cover to the search. The
+character can name the title in its reply, which the next request can build on. A plan step that runs in a later turn no
+longer has the image.
+
+A model that cannot be given images ends the turn with `MultimodalNotSupportedError`, so that no reply is made up about
+a picture nobody saw. Codex CLI and the legacy hosted client take none and are refused before anything changes. An
+OpenAI-compatible server is asked, and its own error says so (`runtime/llm/backend.py::_refused_images`): status 400 or
+422 when the error names the image part, 404, 415, 500 or 501 the same in an answer that is JSON, and 413 always. Any
+other failure stays an ordinary backend failure. A refused reading leaves nothing of the message behind. A server that
+drops the image and says nothing cannot be told from one that saw it.
+
+A voice message is transcribed before the turn by the speech-to-text server the owner has set up (`runtime/stt.py`), and
+goes on as the person's message. The character is not told that it was spoken.
+
+The Telegram channel decides who is answered before it looks at what was sent. Then one typing sign covers the download,
+the transcription and the turn. The updates are handled one after another, so a slow transcription holds up the next
+message as a slow reply does.
+
 ## Emotional State
 
 Six modulators, each a continuous value in [0, 1]:
@@ -797,7 +836,9 @@ Provider-neutral interface with runtime backend keys `provider`
 OpenAI-shape endpoints such as Ollama, LM Studio, vLLM), and `codex` (local
 Codex CLI through `codex exec` in read-only ephemeral mode), plus legacy `minimax`
 and `auto` (`openai_compatible` when URL and model are configured). Ollama uses
-`openai_compatible`; it is not a configuration key. Conversation and research
+`openai_compatible`; it is not a configuration key. `provider` and `openai_compatible`
+send the images of a message as `image_url` parts after its text, and a request without images is
+the same as before; the others take no images. Conversation and research
 runtimes require a real model. The checkout evaluation harness has a separate
 eval-only `mock` backend, used by the checked-in structural reports below. The LLM
 receives a rendered prompt containing current cognitive context. It does

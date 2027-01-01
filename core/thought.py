@@ -30,7 +30,7 @@ from dataclasses import asdict, dataclass
 import json
 from typing import Any, Protocol
 
-from core.conversation_marks import marks_of
+from core.conversation_marks import IMAGES_ATTACHED, marks_of
 from core.inference import generate, is_timeout, remaining_thought_calls, response_facts, thought_output_tokens
 from core.inference_errors import ResearchBudgetExceeded, ResearchStudyLimit
 from core.policy_versions import PolicyFeature, has_policy_feature
@@ -95,6 +95,14 @@ quotation marks around it, and none of the input's field names or numbers.
 """
 
 
+# Appended when the message, or a recent one, came with images.
+THOUGHT_IMAGES = """
+"images_attached" says how many images the person sent with a message, which may then be empty, and
+"images_as_read" what they were read to show, in words that are not the person's. The character saw
+them when the message came; they are not given here.
+"""
+
+
 @dataclass(frozen=True)
 class Thought:
     """One private thought, or the record that there is none.
@@ -145,12 +153,13 @@ def _leading(terms, count: int = 3) -> list[dict[str, Any]]:
 
 
 def thought_evidence(*, decision: Any, name: str = "", message: str = "", recent_context=(),
-                     own_activity: bool = False) -> dict[str, Any]:
+                     own_activity: bool = False, images: dict[str, Any] | None = None) -> dict[str, Any]:
     """Everything the thought is written from: the captured self, the state and the frozen decision.
 
     The self is the one the decision was made from, as the decision itself
     kept it (``Personality.self_state_json``), so the thought and the choice
-    rest on the same record.
+    rest on the same record. ``images`` is what the conversation keeps of the
+    images that came with the message (``core.conversation_marks``).
     """
     try:
         retained = json.loads(decision.personality.self_state_json) if decision.personality.self_state_json else {}
@@ -159,7 +168,7 @@ def thought_evidence(*, decision: Any, name: str = "", message: str = "", recent
     if not retained:
         retained = decision.personality.expression_projection()
     moment: dict[str, Any] = {"kind": "own_activity", "purpose": message} if own_activity \
-        else {"kind": "chat_turn", "message": message}
+        else {"kind": "chat_turn", "message": message, **(images or {})}
     if recent_context and not own_activity:
         moment["recent_context"] = [
             {"speaker": _speaker(item.get("role")), "text": str(item.get("content", ""))[:CONTEXT_CHARS],
@@ -220,12 +229,15 @@ def write_thought(*, backend: object, evidence: dict[str, Any]) -> Thought:
     if backend is None:
         return missing("no backend")
     request = json.dumps(evidence, ensure_ascii=False, default=str)
+    moment = evidence.get("moment") or {}
+    images = any(item.get(IMAGES_ATTACHED) for item in (moment, *moment.get("recent_context", ())))
+    prompt = THOUGHT_SYS_PROMPT + (THOUGHT_IMAGES if images else "")
     cut_off = False
     while True:
         if cut_off and not remaining_thought_calls():
             break
         try:
-            raw = generate(backend, PHASE, THOUGHT_SYS_PROMPT, request, thought=True,
+            raw = generate(backend, PHASE, prompt, request, thought=True,
                            output_tokens=thought_output_tokens(after_cut_off=cut_off))
         except (ResearchBudgetExceeded, ResearchStudyLimit):
             raise

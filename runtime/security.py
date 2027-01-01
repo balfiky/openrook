@@ -8,6 +8,7 @@ import json
 import logging
 import os
 from pathlib import Path
+import re
 import secrets
 import socket
 import threading
@@ -16,6 +17,35 @@ from urllib.parse import urlparse
 _log = logging.getLogger(__name__)
 _LOOPBACK_HOSTS = {"localhost", "127.0.0.1", "::1"}
 _OWNER_TOKEN_LOCK = threading.RLock()
+# A Telegram bot's token stands in every URL it is used with: /bot<id>:<secret>/… and /file/bot<id>:<secret>/….
+_BOT_TOKEN = re.compile(r"(api\.telegram\.org/(?:file/)?bot|/bot(?=\d+(?::|%3A)))[^/\s\"'<>]+", re.IGNORECASE)
+
+
+def hide_bot_tokens(text: str) -> str:
+    """The text, without the token in any Telegram bot URL it holds."""
+    return _BOT_TOKEN.sub(r"\1[redacted]", text)
+
+
+class _BotTokenFilter(logging.Filter):
+    """Rewrites a finished log line that holds such a URL."""
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        line = record.getMessage()
+        hidden = hide_bot_tokens(line)
+        if hidden != line:
+            record.msg, record.args = hidden, ()
+        return True
+
+
+_BOT_TOKEN_FILTER = _BotTokenFilter()
+
+
+def hide_bot_tokens_in_logs() -> None:
+    """Keep bot tokens out of what ``httpx`` logs, which is the URL of every request.
+
+    Whoever talks to Telegram calls this first. Calling it again changes nothing.
+    """
+    logging.getLogger("httpx").addFilter(_BOT_TOKEN_FILTER)
 
 
 def generate_owner_token() -> str:

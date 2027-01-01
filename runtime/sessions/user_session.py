@@ -10,8 +10,9 @@ from functools import partial
 import logging
 from core.clock import clock as time
 from dataclasses import dataclass
-from typing import Any, Awaitable, Callable, TypeVar
+from typing import Any, Awaitable, Callable, Sequence, TypeVar
 
+from core.types import ImageAttachment
 from pipeline import CognitivePipeline, DebugState
 from runtime.learning_intake import PendingLearningIntake
 from runtime.llm.lazy import LazyLLMBackend
@@ -263,8 +264,8 @@ class UserSession:
     # Message handling
     # ------------------------------------------------------------------
 
-    async def send(self, text: str) -> str:
-        """Serialize one message through the pipeline with bounded backlog.
+    async def send(self, text: str, *, images: Sequence[ImageAttachment] = ()) -> str:
+        """Serialize one message, with the images that came with it, through the pipeline with bounded backlog.
 
         `max_queue` still means "max queued behind the active turn", so total
         accepted concurrent sends is `max_queue + 1` including the in-flight one.
@@ -286,7 +287,7 @@ class UserSession:
         try:
             with self.live_chat.message():
                 result = await self._run_reliably(
-                    self._process_message_async(text),
+                    self._process_message_async(text, images),
                     name="session-send",
                 )
             return result
@@ -425,14 +426,14 @@ class UserSession:
         finally:
             self.mark_work_finished()
 
-    def _process_sync(self, text: str) -> Any:
+    def _process_sync(self, text: str, images: Sequence[ImageAttachment] = ()) -> Any:
         """Prepare inference after registering work, before changing turn state."""
         backend = self.pipeline._llm_backend
         if isinstance(backend, LazyLLMBackend):
             backend.initialize()
-        return self.pipeline.process(text, self.user_id)
+        return self.pipeline.process(text, self.user_id, **({"images": images} if images else {}))
 
-    async def _process_message_async(self, text: str) -> str:
+    async def _process_message_async(self, text: str, images: Sequence[ImageAttachment] = ()) -> str:
         """Worker-thread wrapper for a single message turn."""
         async with self._send_lock:
             self._active_message_count += 1
@@ -441,11 +442,11 @@ class UserSession:
                 if self._user_lock is not None:
                     async with self._user_lock:
                         result = await self._run_blocking(
-                            self._process_sync, text,
+                            self._process_sync, text, images,
                         )
                 else:
                     result = await self._run_blocking(
-                        self._process_sync, text,
+                        self._process_sync, text, images,
                     )
                 self.turn_index += 1
                 await self._run_blocking(self._save_hot_state)

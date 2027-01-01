@@ -98,6 +98,7 @@ from runtime.llm.backend import (  # noqa: F401
 from runtime.sessions.manager import SessionManager
 from runtime.sessions.persistence import load_conversation_history
 from runtime.sessions.user_session import UserSession
+from runtime.stt import check_speech_url
 from runtime.tools import create_tool_executor
 from interface.character_state import life_may_start
 
@@ -548,7 +549,7 @@ class ConfigUpdateRequest(BaseModel):
     """Partial config update — every field uses ``None = leave unchanged``.
 
     Sending a partial payload no longer wipes the rest of the config. Only
-    secrets (``telegram_token``, ``llm_api_key``, ``api_key``) have their
+    secrets (``telegram_token``, ``llm_api_key``, ``stt_api_key``, ``api_key``) have their
     own ``clear_*`` flags for explicit removal; blank-string for secrets
     still means "keep existing".
     """
@@ -562,6 +563,9 @@ class ConfigUpdateRequest(BaseModel):
     telegram_allowlist: list[str] | None = None
     telegram_poll_timeout: int | None = Field(default=None, ge=1)
     dedupe_ttl: float | None = Field(default=None, ge=0)
+    stt_base_url: str | None = None
+    stt_model: str | None = None
+    stt_language: str | None = None
     llm_backend: str | None = None
     llm_base_url: str | None = None
     llm_model: str | None = None
@@ -601,6 +605,7 @@ class ConfigUpdateRequest(BaseModel):
     pending_intake_ttl_turns: int | None = Field(default=None, ge=1, le=20)
     telegram_token: str = ""
     llm_api_key: str = ""
+    stt_api_key: str = ""
     api_key: str = ""
     owner_token: str = ""
     cors_origins: list[str] | None = None
@@ -616,6 +621,7 @@ class ConfigUpdateRequest(BaseModel):
     owner_accounts: list[str] | None = None
     clear_telegram_token: bool = False
     clear_llm_api_key: bool = False
+    clear_stt_api_key: bool = False
     clear_api_key: bool = False
 
 
@@ -1093,6 +1099,13 @@ async def update_config(req: ConfigUpdateRequest) -> dict:
     if execution_mode == "closed_loop" and feedback_mode != "receipts":
         raise HTTPException(status_code=422, detail="Closed-loop execution requires receipt feedback")
 
+    next_stt_base_url = _keep(req.stt_base_url, existing.stt_base_url).strip()
+    if next_stt_base_url and next_stt_base_url != existing.stt_base_url:
+        try:
+            await asyncio.to_thread(check_speech_url, next_stt_base_url)
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=f"stt_base_url: {exc}") from exc
+
     next_owner_chat_id = (
         existing.owner_chat_id if req.owner_chat_id is None
         else req.owner_chat_id.strip()
@@ -1121,6 +1134,10 @@ async def update_config(req: ConfigUpdateRequest) -> dict:
             ),
             telegram_poll_timeout=_keep(req.telegram_poll_timeout, existing.telegram_poll_timeout),
             dedupe_ttl=_keep(req.dedupe_ttl, existing.dedupe_ttl),
+            stt_base_url=next_stt_base_url,
+            stt_model=_keep(req.stt_model, existing.stt_model).strip(),
+            stt_api_key=existing.stt_api_key,
+            stt_language=_keep(req.stt_language, existing.stt_language).strip(),
             llm_backend=_keep(req.llm_backend, existing.llm_backend),
             llm_base_url=(
                 existing.llm_base_url if req.llm_base_url is None
@@ -1259,6 +1276,11 @@ async def update_config(req: ConfigUpdateRequest) -> dict:
         config.llm_api_key = ""
     elif req.llm_api_key.strip():
         config.llm_api_key = req.llm_api_key.strip()
+
+    if req.clear_stt_api_key:
+        config.stt_api_key = ""
+    elif req.stt_api_key.strip():
+        config.stt_api_key = req.stt_api_key.strip()
 
     if req.clear_api_key:
         config.api_key = ""
@@ -1405,7 +1427,7 @@ async def session_history(user_id: str = "default", chat_id: str = "default") ->
         history = await asyncio.to_thread(
             load_conversation_history, path, undecodable_is_damage=not config.research_mode,
         )
-    return {"history": history}
+    return {"history": [{"role": item["role"], "content": item["content"]} for item in history if item["content"]]}
 
 
 @app.get("/chat/inbox", dependencies=[Depends(_require_bearer)])
@@ -1894,6 +1916,7 @@ def _sync_owner_token_secrets(config: RuntimeConfig) -> None:
         config.api_key,
         config.owner_token,
         config.effective_llm_api_key,
+        config.stt_api_key,
         config.telegram_token,
     ]
     pipelines: list[object] = []
@@ -2078,6 +2101,7 @@ def _config_payload(
     public = config.to_public_dict()
     state = _read_admin_state(config)
     public["setup_completed"] = bool(state.get("setup_completed"))
+    public["stt_api_key_set"] = bool(config.stt_api_key)
     restart_required_fields = sorted(restart_required_fields or [])
     runtime_reload = runtime_reload or {}
     return {

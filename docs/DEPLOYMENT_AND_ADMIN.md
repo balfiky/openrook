@@ -321,7 +321,7 @@ contains the same ongoing configuration controls after setup.
 In ordinary mode, the settings workspace lets you:
 
 - Configure LLM provider, model, base URL, and API keys
-- Configure Telegram token, allowlist, polling, and dedupe settings
+- Configure Telegram token, allowlist, polling, and dedupe settings, and speech-to-text for voice messages
 - Configure character independence (currently informational only — see
   Known Gaps below), pending-intake behavior, bearer auth,
   CORS, tools, shell-tool opt-in, and workspace paths
@@ -438,7 +438,10 @@ Important fields:
 | `llm_reasoning_effort` | How much the model may think before it answers or selects a tool (**Thinking level** in Settings): `lowest` (default), `none`, `minimal`, `low`, `medium`, `high` or `default`. `lowest` uses the least the server accepts, and `default` leaves it to the server. A level the server rejects is left out. On servers that count thinking toward `max_tokens`, `medium` and `high` share the reply's output limit, so a reply can be cut short. Codex CLI, the legacy hosted client and research mode do not follow it. |
 | `llm_api_key` | Generic provider/gateway key. Prefer local-only YAML or environment injection. |
 | `telegram_token` | Enables the Telegram channel when set. |
-| `telegram_allowlist` | Numeric Telegram user IDs allowed to talk to the bot. |
+| `telegram_allowlist` | Numeric Telegram user IDs allowed to talk to the bot. Empty allows everybody, who can then also cause downloads and transcriptions. |
+| `stt_base_url` / `stt_model` | The OpenAI-compatible server that turns voice messages into text, and its model. Both are needed, and there is no default; for a server that ignores the model any value does. The URL is the base (`.../v1`) or the whole address ending in `/audio/transcriptions`. It follows the rules for model servers: this machine is allowed, another private address only with `OPENROOK_ALLOW_PRIVATE_LLM_URLS`. |
+| `stt_api_key` | Bearer key for that server. Optional for a local one. |
+| `stt_language` | A hint such as `en` or `ar`. Empty lets the server find the language. |
 | `cors_origins` | Browser origin allowlist. Empty means same-origin only. |
 | `data_dir` | Persistent data root; default is `data`. Once a character has lived, changing `data_dir` or `soul_path` via Settings/API is refused with 409; use Settings → Character → Create a new character so the current character is archived first. |
 | `tools_enabled` | Enables external tools; on by default (`true`) at `assisted` autonomy. Setting `tools_enabled: false` explicitly keeps external tools off while internal skill-registry tools remain available. |
@@ -479,6 +482,35 @@ Telegram keeps the active hot transcript under
 after idle eviction or runtime restart. The transcript is separate from
 relationship and semantic memory; `/new`, `/reset`, and explicit session-end
 operations clear it.
+
+## Telegram Photos And Voice Messages
+
+Besides text the bot takes photos, image files (JPEG, PNG, WebP or GIF, up to 10 MB), voice messages and audio
+files (up to 25 MB; Telegram's own server hands out no file over 20 MB). Anything else is ignored without a word,
+as is all of this in research mode.
+
+- **Photos** need a model that takes images. The model that reads the message and the one that writes the reply are
+  given the photo together with its caption. An album arrives as one message per picture and gets one reply for
+  each. A photo that is too large is replaced by the largest smaller size Telegram has of it.
+- **Voice messages** need speech-to-text (**Settings > Channels**). What was said goes on as an ordinary message,
+  after the caption if there is one, up to 16,000 characters. A download may take two minutes and a transcription
+  one.
+- A caption or a spoken word is never run as a command.
+
+When a photo or voice message gets no reply, the person is told why:
+
+| Notice | Meaning |
+|---|---|
+| Voice messages need speech-to-text, which is not set up. | `stt_base_url` or `stt_model` is empty. Nothing was downloaded. |
+| This file is too large to process. | It is over the limit above. |
+| The file could not be downloaded from Telegram. | The cause is in the log, without the bot's token. |
+| The voice message could not be transcribed. | The speech-to-text server could not be reached or refused. The log has the status code, and neither the key nor the address. |
+| No speech was found in the voice message. | The transcript was empty. |
+| This voice message is too long to process. | Its text is over 16,000 characters. |
+| The configured language model does not accept this image, so there is no reply to this message. | The model takes no images, or not this one. It is asked as the message is read, before anything of it is kept. |
+
+A server that drops an image without an error cannot be noticed: the model then answers without having seen the
+photo. To find out, send a photo and ask what is on it.
 
 ## Life History Admin
 

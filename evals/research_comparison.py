@@ -26,7 +26,7 @@ from evals.research_environment import (
     seed_environment,
     validate_environment,
 )
-from runtime.config import RuntimeConfig
+from runtime.config import SPEECH_FIELDS, RuntimeConfig
 from runtime.life_history import LifeHistoryStore
 from runtime.llm.backend import create_llm_backend
 from runtime.research_store import encode
@@ -359,6 +359,8 @@ async def run_comparison(
         values = config.to_yaml_dict()
         for secret in ("llm_api_key", "api_key", "telegram_token", "owner_token"):
             values[secret] = ""
+        for name in SPEECH_FIELDS:
+            values.pop(name)
         (root / "config.yaml").write_text(yaml.safe_dump(values), encoding="utf-8")
         environment = os.environ.copy()
         environment["LLM_API_KEY"] = config.effective_llm_api_key
