@@ -41,8 +41,10 @@ from core.types import (
 
 def _in_its_version(fields: list[tuple[str, Any]]) -> dict[str, Any]:
     """``dict_factory``: a relationship state is written without the fields its version does not have,
-    and a decision without later fields that say nothing."""
+    and a decision, or the reading of a message, without later fields that say nothing."""
     record = as_written(fields)
+    if record.get("lasting_meanings") == ():   # research reads none
+        del record["lasting_meanings"]
     if record.keys() >= set(POOL_FIELDS) and record["schema_version"] < POOL_STATE_VERSION:
         for name in POOL_FIELDS:
             del record[name]

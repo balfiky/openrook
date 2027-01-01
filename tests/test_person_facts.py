@@ -200,10 +200,12 @@ def test_a_length_wish_beside_another_preference_and_old_ones_leaves_the_slots_f
     keep(memory, "tell the time in words", kind="preference", message=WISH, at=20.0, reply_length="shorter")
     asked = dict(query="Which detailed answers do I prefer?", source_person="robin")
     found = memory.retrieve(**asked, limit=5)
-    assert [item.summary for item in found if item.kind == "preference"] == ["User preference: tell the time in words"]
+    assert [item.summary for item in found if item.kind == "preference"] == []
     assert [item.kind for item in found].count("episode") == 4 and "response_style" not in {item.topic for item in found}
     wish, = wishes(memory)                                             # the length has its one record, read by its tag
     assert memory.response_preference("robin").id == wish.id and wish.summary == "User preference: short answers."
+    other, = memory.standing_preferences("robin")                      # and the other one is read back by its kind
+    assert other.summary == "User preference: tell the time in words"
     # They are still there for the owner to find, and another person's search finds none either.
     assert [item.topic for item in memory.retrieve(**asked, limit=50, whole_store=True)].count("response_style") == 7
     assert memory.retrieve("detailed answers", source_person="wren") == []
@@ -223,8 +225,9 @@ def test_an_old_wish_does_not_reach_the_writer_beside_the_new_one(tmp_path):
         system, _ = shown_to(backend)
     finally:
         pipe.close()
-    assert told_section(system) == ["preference: User preference: short answers."]
-    assert "User preference: tell the time in words" in system and "detailed answers" not in system
+    assert told_section(system) == ["preference: User preference: short answers.",
+                                    "preference: User preference: tell the time in words"]
+    assert system.count("User preference: tell the time in words") == 1 and "detailed answers" not in system
 
 
 def test_research_keeps_the_store_it_had(tmp_path):
@@ -345,8 +348,12 @@ def served(monkeypatch, tmp_path):
 
 
 @pytest.mark.parametrize("via", ["admin", "v1"])
-def test_facts_outlive_a_session_and_not_a_memory_wipe(served, via):
+def test_facts_and_preferences_outlive_a_session_and_not_a_memory_wipe(served, via):
     client, backend, data_dir = served
+    introduction = backend.readings
+    wanted = reading(conversation(WISH), lasting=facts("tell the time in words", kind="preference"))
+    backend.readings = lambda text: wanted if text == WISH else introduction(text)
+    told = ["preference: User preference: tell the time in words", *(f"person fact: {span}" for span in FACTS)]
 
     def says(person, message):
         assert client.post("/v1/chat", json={"message": message, "user_id": person}).status_code == 200
@@ -357,8 +364,9 @@ def test_facts_outlive_a_session_and_not_a_memory_wipe(served, via):
 
     for person in ("alice", "bob"):
         says(person, INTRO)
+        says(person, WISH)
         ends(person)
-        assert says(person, LATER) == [f"person fact: {span}" for span in FACTS]
+        assert says(person, LATER) == told
     if via == "admin":
         response = client.post("/admin/users/delete", json={
             "platform": "web", "user_id": "alice", "confirmation": "DELETE web:alice"})
@@ -369,4 +377,4 @@ def test_facts_outlive_a_session_and_not_a_memory_wipe(served, via):
     assert says("alice", LATER) == []
     assert PERSON_FACT not in client.get("/v1/memory/semantic", params={"user_id": "alice", "query": "clocks"}).text
     assert PERSON_FACT in client.get("/v1/memory/semantic", params={"user_id": "bob", "query": "clocks"}).text
-    assert says("bob", LATER) == [f"person fact: {span}" for span in FACTS]
+    assert says("bob", LATER) == told

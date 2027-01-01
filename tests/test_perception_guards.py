@@ -61,7 +61,7 @@ import warnings
 import pytest
 
 import pipeline.core as pipeline_core
-from core.types import PERSON_FACT, TaskPlan, TaskStep, ToolCapability, ToolCategory, ToolResult
+from core.types import PERSON_FACT, PREFERENCE, TaskPlan, TaskStep, ToolCapability, ToolCategory, ToolResult
 from openrook_tools.executor import ToolExecutor
 from openrook_tools.native_orchestrator import NativeToolCallRunner
 from openrook_tools.registry import ToolRegistry
@@ -219,11 +219,15 @@ MESSAGE = f"Tell me about {MARKER} gardens, please?"
 
 
 def quoting(text):
-    """A reading that quotes the message in every place a reading can."""
+    """A reading that quotes the message in every place a reading can, and says what a wish in it refers to."""
     return reading(conversation(text), task(text, effort=0.1), role(text, MARKER, autonomy_cost=0.5),
                    target="character", move="attack", intent="harm", perception=hostility(text),
                    tone={"arousal": 0.7, "valence": 0.2, "certainty": 0.6, "intensity": 0.6},
-                   lasting=[{"kind": kind, "span": text} for kind in ("preference", "decision", PERSON_FACT)])
+                   lasting=[wish(text), *({"kind": kind, "span": text} for kind in ("decision", PERSON_FACT))])
+
+
+def wish(text):
+    return {"kind": PREFERENCE, "span": text, "span_meaning": f"the {MARKER} beds named one by one"}
 
 
 def fixture_executor(*, runner_responses=None):
@@ -328,6 +332,14 @@ def traced_turns(tmp_path) -> guard.TextTrace:
             pipe.process(MESSAGE, "guard")
         kept, = pipe.semantic_memory.person_facts("guard")
         assert kept.content == MESSAGE
+        # The wish stands inside the role it declined and is not kept. In talk alone it is, with what it refers to.
+        assert not pipe.semantic_memory.standing_preferences("guard")
+        pipe.close()
+        pipe = CognitivePipeline(ReadingBackend(lambda text: reading(conversation(text), lasting=[wish(text)])))
+        for _ in range(2):
+            pipe.process(MESSAGE, "guard")
+        kept, = pipe.semantic_memory.standing_preferences("guard")
+        assert MARKER in kept.summary and kept.content == MESSAGE
         pipe.close()
         pipe = CognitivePipeline(ReadingBackend(), tool_executor=ToolExecutor(ToolRegistry()),
                                  message_reader=ScriptedReader(reading(conversation(MESSAGE))))

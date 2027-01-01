@@ -95,7 +95,8 @@ def expression_memory_evidence(ctx: PipelineContext) -> tuple[dict, ...]:
 
 
 def person_facts_evidence(ctx: PipelineContext) -> tuple[dict, ...]:
-    """What the person has said about themselves, as review is given it: their words and when they last said them."""
+    """What the person has said about themselves, as review is given it: their words, or what these refer to,
+    and when they last said them."""
     return tuple({"said": _trim_prompt_text(memory.summary, 300), "last_said": when(memory.timestamp)}
                  for memory in ctx.standing_memories if memory.kind == PERSON_FACT)
 
@@ -1045,8 +1046,8 @@ def _build_semantic_memory_section(ctx: PipelineContext) -> str:
 
 # What the rows of the section below are. It says nothing about what to do with them.
 STANDING_MEMORY_LEGEND = (
-    "Kept from this conversation and earlier ones: what this person wants of replies to them, and what "
-    "they said about themselves in their own words, each with when they last said it. The latest comes last."
+    "Kept from this conversation and earlier ones: how this person wants things, replies to them included, and "
+    "what they said about themselves, each with when they last said it. The latest of each comes last."
 )
 
 

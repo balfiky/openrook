@@ -50,15 +50,15 @@ class TestSemanticMemory:
             for entry in entries:
                 memory.store(entry)
 
-            results = memory.retrieve(
-                "What kind of replies do I prefer?",
-                source_person="alice",
-                topic="style",
-                limit=5,
-            )
+            asked = dict(query="What kind of replies do I prefer?", source_person="alice", topic="style", limit=5)
 
-            assert any(item.kind == "preference" for item in results)
-            assert any("concise replies" in item.summary for item in results)
+            # It is read back by its kind, which leaves the places of a query to the rest of the turn.
+            kept, = memory.standing_preferences("alice")
+            assert kept.kind == "preference" and "concise replies" in kept.summary
+            assert [item.kind for item in memory.retrieve(**asked)] == ["episode"]
+            # A search of the whole store, which the owner's is, finds it as well.
+            results = memory.retrieve(**asked, whole_store=True)
+            assert any(item.kind == "preference" and "concise replies" in item.summary for item in results)
         finally:
             memory.close()
 
@@ -163,9 +163,11 @@ class TestSemanticMemory:
                 salience=0.8,
             ))
 
-            results = memory.retrieve("What style do I prefer?", source_person="bob", topic="style")
+            results = memory.retrieve("What style do I prefer?", source_person="bob", topic="style", whole_store=True)
 
             assert not any("terse" in item.summary for item in results)
+            assert memory.standing_preferences("bob") == []
+            assert [item.summary for item in memory.standing_preferences("alice")] == ["User preference: terse answers"]
         finally:
             memory.close()
 

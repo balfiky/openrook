@@ -182,20 +182,25 @@ it speaks of its own principles are its own choice.
 - Context selection comes from the reading: `about_self` loads identity records and the first of at most three
   quoted `topics` is the relationship topic (`topic_of(appraisal.topics)`; a stored topic profile is found by
   the reading's own name for it, never by searching the message for stored names). Retrieval compares words as their script delimits them and
-  consults no list of function words. What a turn keeps as a preference, a decision or, outside research, a fact
-  the person stated about themselves (`person_fact`, several for one message) is what the reading
-  quoted in `lasting`; never pick memories, a salience bonus or a self-observation by wording. A skill's
+  consults no list of function words. What a turn keeps as a preference (outside research every one a message
+  states), a decision or, outside research, a fact the person stated about themselves (`person_fact`, several for
+  one message) is what the reading quoted in `lasting`; never pick memories, a salience bonus or a self-observation by
+  wording. Outside research the reading adds `span_meaning` where a quotation only points back to something said before
+  (`AppraisalFrame.lasting_meanings`), and the record says that in its place. It stands with its quotation alone, and
+  one from a rejected answer is not kept. Remembering something said needs no tool. A skill's
   `applies_when` is the owner's data, matched as whole words in any script. A reply-length wish is the
   reading's, stored and read back by tag; one from a rejected answer is not kept and untagged records from
   before the tags are not honoured (no pattern remains to read them). Outside research the reader reports it in
   `reply_length` only, never in `lasting` as well, and no query finds the untagged records either.
-- Outside research two kinds of record are read back by their kind on every turn (`core/memory/semantic.py`). A query
+- Outside research three kinds of record are read back by their kind on every turn (`core/memory/semantic.py`). A query
   never looks for them, so they take no place from what it finds. A person's reply-length wish
-  (`response_preference`) is one record, and a new wish is written over it. What they said about themselves
-  (`person_facts`, the latest `PERSON_FACTS_SHOWN`) stays until Memory wipe: the same words are one record with when
-  they were last said, and a fact that contradicts an earlier one does not overwrite it, so both remain, each with its
-  own date. The writer gets both kinds (`## What This Person Has Told You`) and the reviewer the facts
-  (`person_facts`). Learning material that is still unread says nothing about the person who pasted it.
+  (`response_preference`) is one record, and a new wish is written over it. Their other preferences
+  (`standing_preferences`, the latest `PREFERENCES_SHOWN`) and what they said about themselves (`person_facts`, the
+  latest `PERSON_FACTS_SHOWN`) stay until Memory wipe: the same words are one record with when they were last said, and
+  one that contradicts an earlier one does not overwrite it, so both remain, each with its own date. The writer gets all
+  three (`## What This Person Has Told You`) and the reviewer the facts (`person_facts`). What learning material that is
+  still unread states is nothing the person who pasted it wants, settled or is, and a preference quoted inside a role
+  the character declined is not kept (`CognitivePipeline._stated_to_keep`).
 
 ## Decision
 

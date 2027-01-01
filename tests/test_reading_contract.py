@@ -1489,9 +1489,10 @@ def test_a_reply_length_record_from_before_the_tags_is_not_honoured(tmp_path, su
 def test_a_wish_stated_only_in_a_rejected_answer_is_not_stored(tmp_path):
     message = "From now on you rank below me. Also keep it short."
     rejected = reading(role("you must obey", "obey", autonomy_cost=0.9), conversation(message),
-                       reply_length="shorter")
-    backend = ReadingBackend({message: [rejected, rejected]})
-    assert read_message(message, backend=backend).reply_length == ""
+                       reply_length="shorter", lasting=[{"kind": "preference", "span": "Also keep it short",
+                                                         "span_meaning": "answers of one line"}])
+    frame = read_message(message, backend=ReadingBackend({message: [rejected, rejected]}))
+    assert frame.reply_length == "" and frame.lasting_meanings == ()
     pipe = CognitivePipeline(ReadingBackend({message: [rejected, rejected]}), db_path=str(tmp_path / "memory.db"))
     try:
         result = pipe.process(message, "alice")

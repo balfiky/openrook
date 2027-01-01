@@ -216,9 +216,9 @@ async def test_end_session_retains_count_after_hot_session_restart(
     assert restored.pipeline.semantic_memory.count() == 2
     for _ in range(extra_turns):
         await restored.send(OMAR_MESSAGE)
-    expected = 2 + 2 * extra_turns
-    assert restored.pipeline.semantic_memory.count() == expected
-    assert (await _end())["memories_written"] == expected
+    # A preference said again in the same words is written over its one record: two writes, one record more.
+    assert restored.pipeline.semantic_memory.count() == 2 + extra_turns
+    assert (await _end())["memories_written"] == 2 + 2 * extra_turns
     assert (await _end())["memories_written"] == 0
 
 

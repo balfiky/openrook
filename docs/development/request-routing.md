@@ -40,6 +40,10 @@ turn matches the user's text against wording. All of that code is deleted from t
    - **Telling the date or time needs no capability.** The writer is given the machine's local date and
      time, so the reader is told (outside research) that the reply does this by itself. Otherwise the
      question would be work that nothing on offer does, and be turned down as impossible.
+   - **Remembering is conversation.** Outside research the prompt says that being asked to remember
+     something from the conversation is no tool task: what is meant to last is reported in `lasting`
+     and kept as memory (point 16). A file or note capability is named only when the speaker asks to
+     write a file or a note.
    - An entry without a name (a tool entry, or an argument) states nothing and is passed over.
      A strict server makes a reader write such placeholders; they do not sink the reading.
 
@@ -350,20 +354,31 @@ turn matches the user's text against wording. All of that code is deleted from t
     - `lasting` lists what the message states that is meant to last, each quoted verbatim: a
       `preference` of the person, a `decision` or, outside research, a `person_fact`: something
       they state about themselves. A span that is not part of the message is dropped. Memory keeps
-      one preference and one decision for a turn, and every personal fact.
-    - **Personal facts stay until Memory wipe.** Each is kept in the person's own words and nothing
-      beside them. The same words, however they were typed, are one record, which takes the date they
-      were last said. A new fact does not overwrite or remove one it contradicts: both remain, each
-      with its own date, until Memory wipe removes them with the rest of the person's database. The
-      latest 24 (`PERSON_FACTS_SHOWN`) are read back by their kind on every turn, in every later
-      conversation with this person, whatever the message is about, the latest last: the writer gets
-      them under `## What This Person Has Told You`, the reviewer as `person_facts`. The setting that
-      covers preferences covers them too (`write_preferences`). Pasted learning material that is still
-      unread states no fact about the person who pasted it.
+      one decision for a turn, and every preference and personal fact (research: one preference).
+    - **A record says what was meant.** Each is kept in the person's own words, except where these
+      only point back to something said before ("this is the way I like it"). Outside research the
+      reading then says what they refer to (`span_meaning`), and the record says that in their place:
+      in its `summary`, and for a personal fact in its `content` too. The `content` of a preference or
+      a decision is the whole message, as before.
+    - **Preferences and personal facts stay until Memory wipe.** The same words, however they were
+      typed, are one record, which takes the date they were last said; the words of a preference are
+      those of its `summary`, since one message can state several. A new one does not overwrite or
+      remove one it contradicts: both remain, each with its own date, until Memory wipe removes them
+      with the rest of the person's database. The latest 16 preferences (`PREFERENCES_SHOWN`) and 24
+      facts (`PERSON_FACTS_SHOWN`) are read back by their kind on every turn, in every later
+      conversation with this person, whatever the message is about, the latest of each last: the
+      writer gets both under `## What This Person Has Told You`, the reviewer the facts as
+      `person_facts`. One setting covers both (`write_preferences`).
+    - **What only stands in their message is not theirs** (`CognitivePipeline._stated_to_keep`). Pasted
+      learning material that is still unread states no preference, decision or fact of the person who
+      pasted it. A preference quoted inside a role the character declined is not kept: read back on
+      every later turn, it would be asked again with no role left to decide on. Both are told by where
+      the quoted words stand, and research keeps all of them.
     - **One wish about reply length.** Outside research it is one record, written over in its place
       when the person states it again or changes it. The reading reports it in `reply_length` only, so
-      it is not kept a second time as an ordinary preference. Neither it nor a personal fact is among
-      what a query finds, so they take none of the places other memories have (`_READ_BY_KIND`).
+      it is not kept a second time as an ordinary preference. No query looks for a preference of
+      either sort or for a personal fact, so they take none of the places other memories have
+      (`_NOT_QUERIED`).
       Tagged rows that earlier versions stored for the same wish are removed when it is next stated.
       Rows from before the tags stay in the database, but no turn reads them back and no query finds
       them (`_UNTAGGED_WISH`); only the owner's view of the stored memory shows them.

@@ -26,7 +26,7 @@ from runtime.developing_self import birth_state, project_changes, project_self, 
 from core.inference_errors import ResearchBudgetExceeded, ResearchStudyLimit
 from core.inference import CallCapReached, InferencePreempted, Preemption, WorkStopped, call_telemetry, expression_retry, final_expression_attempt, generate, inference_phase, inference_turn, preemptible, primary_tool_inference, remaining_calls, reserve_expression_calls
 from core.types import (
-    PERSON_FACT,
+    PREFERENCE,
     AppraisalFrame,
     DetectedEmotion,
     EmotionalEvent,
@@ -1391,11 +1391,12 @@ class CognitivePipeline(OwnLifeMixin):
     def _standing_memories(self, user_id: str, preference: SemanticMemoryEntry | None) -> list[SemanticMemoryEntry]:
         """What is read back of a person by its kind, beside what a query finds (none in research).
 
-        Their standing wish about reply length, then what they have said about themselves.
+        Their standing wish about reply length, their other preferences, then what they have said about themselves.
         """
         if self._research_mode:
             return []
-        return [*([preference] if preference is not None else []), *self.semantic_memory.person_facts(user_id)]
+        return [*([preference] if preference is not None else []), *self.semantic_memory.standing_preferences(user_id),
+                *self.semantic_memory.person_facts(user_id)]
 
     def _check_turn_contradictions(self, st: _TurnState) -> None:
         debug = st.debug
@@ -3507,12 +3508,7 @@ class CognitivePipeline(OwnLifeMixin):
         )
 
         # ---- Semantic memory writes ----
-        # Pasted material not yet studied is not memory: the raw turn uses the chat around it,
-        # as episode digestion does. What it says of its author is no fact about the person either.
-        said, lasting = user_message, st.appraisal.lasting if st.appraisal else ()
-        if not self._research_mode and st.learning_episode_input is not None:
-            said = st.learning_episode_input
-            lasting = tuple(item for item in lasting if item[0] != PERSON_FACT or quoted_in(item[1], said))
+        said, lasting, lasting_meanings = self._stated_to_keep(st)
         salience_delta = self._record_semantic_memory(
             user_message=said,
             assistant_response=gen_result.response if chosen_reply else "",
@@ -3522,6 +3518,7 @@ class CognitivePipeline(OwnLifeMixin):
             life_influence=st.life_influence,
             reply_length=st.appraisal.reply_length if st.appraisal else "",
             lasting=lasting,
+            lasting_meanings=lasting_meanings,
             learned=any(receipt.tool_name == LEARNING and receipt.success
                         for receipt in (debug.tool_trace.executed_results if debug.tool_trace else ())),
         )
@@ -5013,6 +5010,34 @@ class CognitivePipeline(OwnLifeMixin):
             tool_context_summary=summary,
         )
 
+    def _stated_to_keep(
+        self, st: _TurnState,
+    ) -> tuple[str, tuple[tuple[str, str], ...], tuple[tuple[str, str, str], ...]]:
+        """The message as memory keeps it, and what the reading quoted from it as meant to last.
+
+        Pasted material not yet studied is not memory: the raw turn uses the chat around it, as
+        episode digestion does, and what it states is not what the person who pasted it wants,
+        settled or is. What somebody wants of the character as a role it declined is not kept as
+        their preference: read back on every later turn it would be asked again, with no role left
+        to decide on. Both are told by where the quoted words stand. Research keeps all of it.
+        """
+        said = st.user_message
+        lasting, meanings = (st.appraisal.lasting, st.appraisal.lasting_meanings) if st.appraisal else ((), ())
+        if self._research_mode:
+            return said, lasting, meanings
+        pasted = st.learning_episode_input is not None
+        if pasted:
+            said = st.learning_episode_input
+        refused = [part.component.source_span for part in (st.turn_decision.components if st.turn_decision else ())
+                   if part.component.kind == "role" and not part.granted]
+
+        def kept(item: tuple[str, ...]) -> bool:
+            if pasted and not quoted_in(item[1], said):
+                return False
+            return item[0] != PREFERENCE or not any(quoted_in(item[1], asked) for asked in refused)
+
+        return said, tuple(filter(kept, lasting)), tuple(filter(kept, meanings))
+
     def _record_semantic_memory(
         self,
         *,
@@ -5024,12 +5049,14 @@ class CognitivePipeline(OwnLifeMixin):
         life_influence: LifeInfluence | None = None,
         reply_length: str = "",
         lasting: tuple[tuple[str, str], ...] = (),
+        lasting_meanings: tuple[tuple[str, str, str], ...] = (),
         learned: bool = False,
     ) -> float:
         """Persist semantic memories derived from the completed turn.
 
         What is kept as a preference or a decision is what the reading quoted
-        as such (``lasting``); nothing is recognised by its wording.
+        as such (``lasting``); nothing is recognised by its wording. Research
+        keeps the first preference of a message, as it always did.
         """
         salience_delta = 0.0
         if life_influence is not None:
@@ -5044,6 +5071,8 @@ class CognitivePipeline(OwnLifeMixin):
             life_influence=life_influence,
             reply_length=reply_length,
             lasting=lasting,
+            lasting_meanings=lasting_meanings,
+            every_preference=not self._research_mode,
             learned=learned,
         ):
             self.semantic_memory.store(entry)

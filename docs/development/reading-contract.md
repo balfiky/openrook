@@ -174,12 +174,20 @@ none of it is on the path from the message to the decision and its execution.
    - **Topics and lasting statements.** A topic span that is not a verbatim part of the
      message is dropped, without a retry; at most three stand. The same holds for `lasting`:
      what the message states that is meant to last, each
-     `{kind: preference | decision | person_fact, span}` with the span quoted verbatim; at most
-     eight stand (`MAX_LASTING`). A `person_fact` is a lasting fact the speaker states about
-     themselves, such as their name, home, work or someone close to them: one entry for each, so
-     one message can bring several. Research has no `person_fact` and keeps at most four. Outside
-     research a wish about reply length is no `preference` here: it goes in `reply_length` only
-     (point 7).
+     `{kind: preference | decision | person_fact, span, span_meaning}` with the span quoted
+     verbatim; at most eight stand (`MAX_LASTING`). A `person_fact` is a lasting fact the speaker
+     states about themselves, such as their name, home, work or someone close to them: one entry
+     for each, so one message can bring several. Outside research a wish about reply length is no
+     `preference` here: it goes in `reply_length` only (point 7).
+   - **What a span points back to.** "This is the way I like it from now on" says nothing once the
+     chat is over. `span_meaning` then says what the span refers to, in a few words of the
+     reading's own; it is empty where the span says it already. No quotation can back it, so it
+     stands with its span alone: it is dropped with the span, the first one stated for a span
+     counts, and a rejected answer that is used all the same keeps its spans and loses its
+     meanings. Its white space is collapsed and it is cut at 200 characters
+     (`LASTING_MEANING_CHARS`). The frame keeps `lasting` as (kind, span) pairs and the meanings
+     beside them (`lasting_meanings`).
+   - **Research** has no `person_fact` and no `span_meaning`, and keeps at most four entries.
    - Every removal is recorded as evidence (`reading:role_unquoted:<id>`,
      `reading:hostility_unquoted`, `reading:repair_unquoted`,
      `reading:capability_unknown:<id>`, and the request removals listed in
@@ -400,7 +408,8 @@ of the reading stands, and the reading is not asked for again. So one slip canno
 what the same answer says about a role or about hostility. This covers:
 
 - `about_self` that is not true or false; `topics` or `lasting` that is not a list, and an
-  entry in them that is not of its kind;
+  entry in them that is not of its kind; a `span_meaning` that is not text (the words its entry
+  quotes still stand);
 - `tool` that is neither a list, an object nor a name; an entry in it that is no object;
   `arguments` that are no list, and an argument that is not a name and a value; `generate`
   that is not a list of names;
@@ -460,7 +469,8 @@ servers, which means every property is required and no other is allowed
 - **Long text is never copied whole.** It is given by its first and last words (point 4).
 - **New field names are their own.** The vocabulary guard excuses the reading's field names
   wherever they appear in the runtime, so a field is not given a name that is an ordinary
-  word (`role_identity`, `ends_of`, `last_words`, not "identity", "of" or "text").
+  word (`role_identity`, `ends_of`, `last_words`, `span_meaning`, not "identity", "of", "text"
+  or "meaning").
 - **`plan` is a field only while a plan is running**, and `self_proposals` only when asked
   for: the schema is built for the turn (`reading_schema(proposals=, plan=)`).
 - **Duplicates are merged.** One `expectation_violation`, one `affiliation` and one
@@ -552,7 +562,7 @@ the older paragraphs (value effects, apologies, tone) are as they were, and the 
 | `reply_length` | The standing reply-length wish and its memory record; outside research, the writer of the same turn as data (`reply_length` beside `message_language`, Round H4), and a wish about this one answer is `unspecified` |
 | `about_self` | Whether identity records are loaded for the turn |
 | `topics` | The relationship topic under which memory is looked up and filed |
-| `lasting` | The preference, decision and (outside research) personal-fact records memory keeps for the turn (`core/memory/semantic.py::derive_semantic_entries`) |
+| `lasting` | The preference, decision and (outside research) personal-fact records memory keeps for the turn (`core/memory/semantic.py::derive_semantic_entries`). `span_meaning` (outside research) is what such a record says in the place of its span |
 | `self_proposals` (only when requested): all seven fields | `core/self_intent.py::conversation_proposals`. An ordinary reader is asked only for `disagree`, `defer`, `redirect` and `close` (`READER_PROPOSAL_KINDS`, Round H4); the other kinds are built from the retained self, and an estimate of one is kept in the reading but not used (`reader_estimates`). Research keeps all eight |
 | `plan_offer` (`willingness-1.10`, non-research): `[{plan_goal, plan_basis, basis_quote, step_components}]` | `core/self_intent.py::conversation_plan_proposals`, `core/willingness.py::decide` (`accept_plan`), and `pipeline/core.py::_execute_accepted_plan`; `basis_quote` must quote the message verbatim (`backs_claim`), otherwise rejected/withdrawn (`reading:plan_offer_unquoted`). Empty list unless a multi-step offer applies; ignored in research mode |
 
@@ -606,8 +616,9 @@ of an episode (`runtime/life_history.py::_heuristic_digest`) are deleted
 - Nothing a turn keeps as memory is picked by wording any more. A preference, a decision or a
   fact the speaker states about themselves is kept when the reading quoted it (`lasting`); the
   patterns for "I prefer …", "we decided …" and "let's …" are deleted, and so are the word list
-  behind the curiosity salience bonus and the refusal pattern on the character's own reply. What
-  they said about themselves is read back by its kind, without looking at the new message.
+  behind the curiosity salience bonus and the refusal pattern on the character's own reply. How
+  they want things and what they said about themselves are read back by their kind, without looking
+  at the new message.
 - The life-history store digests an episode with the model. Without a model's digest the
   episode stays undigested and waits; there is no keyword fallback.
 - Session digestion (`core/memory/digestion.py`) no longer finds topics, commitments or their

@@ -93,8 +93,10 @@ holds *distilled emotional summaries*, not full conversation logs. The
 `semantic_memories` table quotes short user statements verbatim when the
 user states a preference, a decision or a lasting fact about themselves (e.g.,
 "I prefer concise replies", or where they live) — review it before sharing a
-database. The latest facts a person stated about themselves go into the prompt
-of every later turn with that person. `write_preferences: false` in
+database. Where the words only point back to something said before ("keep it like
+this"), the record holds what the model took them to refer to, in a few words of
+its own. The latest preferences and facts a person stated go into the prompt of
+every later turn with that person. `write_preferences: false` in
 `config/semantic_memory.yaml` stops both preferences and such facts from being
 stored, and deleting the user removes them with the rest of their database.
 

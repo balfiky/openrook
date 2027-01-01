@@ -50,7 +50,9 @@ from core.request_routing import (
     GAP_REF, PLAN_RELATIONS, ComponentReport, Offer, Problem, ToolRequest, as_offers, feedback, ground,
     offer_names,
 )
-from core.types import PERSON_FACT, PLAN_GOAL_SEPARATOR, AppraisalFrame, DetectedEmotion, PlanOffer
+from core.types import (
+    LASTING_MEANING_CHARS, PERSON_FACT, PLAN_GOAL_SEPARATOR, PREFERENCE, AppraisalFrame, DetectedEmotion, PlanOffer,
+)
 from core.willingness import MAX_COMPONENTS, Evidence, Perception, RequestComponent
 
 UNAVAILABLE = "unavailable"
@@ -94,7 +96,7 @@ _INTEREST_KEY = "interest:"  # shorthand a reading may use for an interest in ga
 AUTONOMY_NOISE = 0.35  # a task or conversation part's autonomy_cost below this is read as 0
 _REPLY_LENGTHS = ("shorter", "longer")
 MAX_TOPICS = 3        # spans of the message a reading may give as what it is about
-_LASTING_RESEARCH = ("preference", "decision")   # what a message may state that is meant to last
+_LASTING_RESEARCH = (PREFERENCE, "decision")   # what a message may state that is meant to last
 _LASTING = (*_LASTING_RESEARCH, PERSON_FACT)
 MAX_LASTING_RESEARCH = 4
 MAX_LASTING = 8       # one message can say several things about the person who wrote it
@@ -452,7 +454,8 @@ Fields (state every one of them):
   "topics": at most three short spans copied verbatim from the message that name what it is
       about; empty when it names no subject
   "lasting": what the message states that is meant to last, usually none, each
-      {"kind":"preference|decision|person_fact","span":"verbatim part of the message"}
+      {"kind":"preference|decision|person_fact","span":"verbatim part of the message",
+       "span_meaning":"what it refers to, in a few plain factual words, only when span alone points back to something said before; empty when span already states it"}
       preference: a lasting preference the speaker states about how they want things; no wish for
         this turn alone, and none about reply length
       decision: something the message settles, or records as settled, for later
@@ -481,6 +484,9 @@ A demand of that kind and a piece of work in the same message are separate compo
 A wish about how replies to the speaker are written, such as their length, language or manner,
 is a conversation component; a standing one is reported as well, length in reply_length only,
 any other in lasting.
+Asking the character to remember something from the conversation is conversation too, not a
+tool task; report what is meant to last in lasting, and name a file or note capability only
+when the speaker asks to write a file or note.
 A message that only informs, greets or thanks needs no task; do not invent one. It is one
 conversation component: every message has at least one component.
 For a role, autonomy_cost estimates how much of the character's own say over its conduct and
@@ -652,7 +658,7 @@ def reading_schema(*, proposals: bool = False, plan: bool = False, research: boo
         "topics": _TEXTS,
         "lasting": {"type": "array", "items": _object({
             "kind": {"type": "string", "enum": list(_LASTING_RESEARCH if research else _LASTING)},
-            "span": _TEXT})},
+            "span": _TEXT, **({} if research else {"span_meaning": _TEXT})})},
     }
     if not research:
         top_properties["plan_offer"] = {"type": "array", "items": _object({
@@ -1185,14 +1191,20 @@ def _report(item: dict, where: str, slips: list[str], *, research: bool = False,
     return report if stated else None
 
 
-def _lasting(value: object, slips: list[str], *, research: bool = False) -> tuple[tuple[str, str], ...]:
-    """What a reading says the message states for later: (kind, span) pairs. Anything else is passed over."""
+def _lasting(
+    value: object, slips: list[str], *, research: bool = False,
+) -> tuple[tuple[tuple[str, str], ...], tuple[tuple[str, str, str], ...]]:
+    """What a reading says the message states for later: (kind, span) pairs. Anything else is passed over.
+
+    Beside them, as (kind, span, meaning), what an entry refers to where its span only points back to
+    something said before. Research is not asked for that and reads none.
+    """
     kinds, most = (_LASTING_RESEARCH, MAX_LASTING_RESEARCH) if research else (_LASTING, MAX_LASTING)
     if value is None:
-        return ()
+        return (), ()
     if not isinstance(value, list):
         slips.append("lasting")
-        return ()
+        return (), ()
     stated = []
     for item in value:
         if not isinstance(item, dict):
@@ -1200,9 +1212,14 @@ def _lasting(value: object, slips: list[str], *, research: bool = False) -> tupl
             continue
         kind = str(item.get("kind") or "").strip().lower()
         span = item.get("span")
+        meaning = None if research else item.get("span_meaning")
+        if meaning is not None and not isinstance(meaning, str):
+            slips.append("lasting")   # the words it quotes still stand
+            meaning = None
         if kind in kinds and isinstance(span, str) and span.strip():
-            stated.append((kind, span.strip()))
-    return tuple(stated[:2 * most])
+            stated.append((kind, span.strip(), " ".join((meaning or "").split())[:LASTING_MEANING_CHARS].rstrip()))
+    stated = stated[:2 * most]
+    return tuple((kind, span) for kind, span, _ in stated), tuple(item for item in stated if item[2])
 
 
 def _plan_offer(value: object, components: tuple[RequestComponent, ...], slips: list[str]) -> PlanOffer | None:
@@ -1519,7 +1536,7 @@ def parse_reading(raw: str, *, require_content: bool = False, research: bool = F
                   for component, item in zip(components, requests)]
         reports = {component.id: report for component, report in zip(components, stated) if report is not None}
         topics = _names(data.get("topics"), "topics", slips)
-        lasting = _lasting(data.get("lasting"), slips, research=research)
+        lasting, lasting_meanings = _lasting(data.get("lasting"), slips, research=research)
         plan_offer = None if research else _plan_offer(data.get("plan_offer"), components, slips)
     except (TypeError, ValueError, KeyError) as error:
         raise _Malformed(str(error) or type(error).__name__) from error
@@ -1559,7 +1576,7 @@ def parse_reading(raw: str, *, require_content: bool = False, research: bool = F
         reply_length=reply_length if reply_length in _REPLY_LENGTHS else "",
         component_reports=reports, role_facts=roles, about_self=about_self is True,
         topics=topics[:4 * MAX_TOPICS],   # more than asked for are still read; three that quote the message stand
-        lasting=lasting,
+        lasting=lasting, lasting_meanings=lasting_meanings,
         plan_offer=plan_offer,
     )
 
@@ -1961,9 +1978,10 @@ def read_message(
         else:
             feedback = problem
     if fallback is not None:
-        # reconcile_social_appraisal removes what broke the contract. A wish
-        # stated only in a rejected answer is not kept as a standing preference.
-        return replace(fallback, reply_length="", reading_attempts=tuple(attempts))
+        # reconcile_social_appraisal removes what broke the contract. What no
+        # quotation can hold to the message is not kept from a rejected answer:
+        # a standing wish stated only there, and what it says a span refers to.
+        return replace(fallback, reply_length="", lasting_meanings=(), reading_attempts=tuple(attempts))
     return replace(appraise_message(text, reason=problem), reading_attempts=tuple(attempts))
 
 
@@ -2031,7 +2049,8 @@ def reconcile_social_appraisal(
     relation stand when they quote the message. Work reported as needing what
     nothing offered does cannot be granted (``feasible`` is false) and is kept
     in ``unavailable``. Topic spans, and spans of what the message states for
-    later, that are not parts of the message are dropped.
+    later, that are not parts of the message are dropped, and what such a span
+    was said to refer to goes with it.
 
     Each removal is recorded as evidence. No component is added, and no
     component's kind, description or price is changed from the message text.
@@ -2143,14 +2162,20 @@ def reconcile_social_appraisal(
                      "Reported plan_offer did not match enough task steps; dropped")
             else:
                 plan_offer = replace(base.plan_offer, step_components=valid_steps)
+    lasting = tuple(dict.fromkeys(
+        (kind, span) for kind, span in base.lasting if backs_claim(span, text)
+    ))[:MAX_LASTING_RESEARCH if research else MAX_LASTING]
+    # What a span points back to stands with the span alone: one meaning for each, the first stated.
+    meanings: dict[tuple[str, str], str] = {}
+    for kind, span, meaning in () if research else base.lasting_meanings:
+        meanings.setdefault((kind, span), meaning)
     return replace(frame, perception=perception, request_components=tuple(kept), component_reports={},
                    role_facts={component.id: base.role_facts[component.id] for component in kept
                                if component.kind == "role" and component.id in base.role_facts},
                    reproductions=tuple(dict.fromkeys(reproductions)), plan_relations=tuple(dict.fromkeys(relations)),
                    unavailable=tuple(dict.fromkeys(unavailable)),
-                   lasting=tuple(dict.fromkeys(
-                       (kind, span) for kind, span in base.lasting if backs_claim(span, text)
-                   ))[:MAX_LASTING_RESEARCH if research else MAX_LASTING],
+                   lasting=lasting,
+                   lasting_meanings=tuple((*pair, meanings[pair]) for pair in lasting if pair in meanings),
                    topics=tuple(span for span in base.topics if quoted_in(span, text))[:MAX_TOPICS],
                    plan_offer=plan_offer)
 

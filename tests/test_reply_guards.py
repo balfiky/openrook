@@ -46,7 +46,7 @@ import textwrap
 
 import pytest
 
-from core.types import PERSON_FACT, ToolResult, ToolTrace
+from core.types import PERSON_FACT, PREFERENCE, ToolResult, ToolTrace
 from openrook_tools.roleplay_eval import scenarios
 from pipeline import CognitivePipeline
 from runtime.config import RuntimeConfig
@@ -195,13 +195,16 @@ def traced_turns(tmp_path) -> guard.TextTrace:
     for name, original in originals.items():
         setattr(CognitivePipeline, name, wrap(original))
     try:
-        # What the person says of themselves in the first turn is told to the writer and the reviewer in the second.
-        stated = [{"kind": PERSON_FACT, "span": f"{MARKER} gardens"}]
+        # What the person says of themselves in the first turn is told to the writer and the reviewer in the second,
+        # and what they want, as the reading says what it refers to, to the writer.
+        stated = [{"kind": PERSON_FACT, "span": f"{MARKER} gardens"},
+                  {"kind": PREFERENCE, "span": f"{MARKER} gardens", "span_meaning": f"the {MARKER} beds one by one"}]
         pipe = CognitivePipeline(ReadingBackend(lambda text: reading(conversation(text), lasting=stated),
                                                 drafts=[f"A {MARKER} reply about beds.", f"Another {MARKER} line here."]))
         pipe.process(MESSAGE, "guard")
         pipe.process(MESSAGE + " Again.", "guard")
         assert len(pipe.semantic_memory.person_facts("guard")) == 1
+        assert MARKER in pipe.semantic_memory.standing_preferences("guard")[0].summary
         pipe.close()
 
         pipe = CognitivePipeline(ReadingBackend(drafts=[f"A {MARKER} reply about beds.",

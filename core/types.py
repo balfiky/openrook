@@ -113,8 +113,11 @@ class LongTermEntry:
     activation: float = 0.0  # ACT-R activation score (computed at retrieval)
 
 
-# A lasting fact a person stated about themselves, as the reading quoted it and as memory keeps it.
+# Kinds of what a message states that is meant to last, as the reading reports it and as memory keeps it:
+# a lasting preference of the person, and a lasting fact they stated about themselves.
+PREFERENCE = "preference"
 PERSON_FACT = "person_fact"
+LASTING_MEANING_CHARS = 200   # of what a reading says such a statement refers to
 
 
 @dataclass
@@ -412,6 +415,9 @@ class AppraisalFrame:
     about_self: bool = False                            # asks about the character's own past and development
     topics: tuple[str, ...] = ()                        # up to three spans of the message naming its subject
     plan_offer: PlanOffer | None = None                 # multi-step work reported as exceeding one turn (non-research)
+    # What an entry of ``lasting`` refers to where its own words only point back to something said
+    # before: (kind, span, meaning in the reading's words). Most entries have none; research has none.
+    lasting_meanings: tuple[tuple[str, str, str], ...] = ()
 
     def __post_init__(self) -> None:
         for field_name in (
@@ -453,6 +459,8 @@ class AppraisalFrame:
         }
         if not legacy and self.plan_offer is not None:
             data["plan_offer"] = self.plan_offer.to_dict()
+        if not legacy and self.lasting_meanings:
+            data["lasting_meanings"] = [list(item) for item in self.lasting_meanings]
         return data
 
 
@@ -592,7 +600,7 @@ class PipelineContext:
     retrieved_memories: list[LongTermEntry] = field(default_factory=list)
     semantic_memories: list[SemanticMemoryEntry] = field(default_factory=list)
     # What is kept of this person by its kind and not found by a query: their standing wish about
-    # reply length and what they have said about themselves (non-research only).
+    # reply length, their other preferences and what they have said about themselves (non-research only).
     standing_memories: list[SemanticMemoryEntry] = field(default_factory=list)
     life_history_context: dict[str, Any] = field(default_factory=dict)
     skill_context: dict[str, Any] = field(default_factory=dict)

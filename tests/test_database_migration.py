@@ -274,7 +274,7 @@ async def test_real_sessions_read_migrated_stores_and_research_copy(tmp_path, re
         for session in sessions:
             memory = session.pipeline.long_term.retrieve(ModulatorState(), source_person="alice")
             assert [item.summary for item in memory] == ["A memory from before the upgrade."]
-            semantic = session.pipeline.semantic_memory.retrieve("tea", source_person="alice")
+            semantic = session.pipeline.semantic_memory.retrieve("tea", source_person="alice", whole_store=True)
             assert [item.summary for item in semantic] == ["Alice prefers tea."]
             db = session.pipeline.long_term._conn.execute("PRAGMA database_list").fetchone()[2]
             assert Path(db).name == "openrook.db"

@@ -135,7 +135,7 @@ def test_the_reading_is_asked_about_it_only_beside_what_is_missing_and_never_in_
     assert entry["properties"]["detail_kind"]["enum"] == ["unavailable"]
     assert entry["properties"]["reply_suffices"] == {"type": "boolean"} and "reply_suffices" in entry["required"]
     assert json.dumps(reading_schema()).count('"reply_suffices"') == 2
-    assert '"reply_suffices"' in READING_SYS_PROMPT and len(READING_SYS_PROMPT) < 16_500
+    assert '"reply_suffices"' in READING_SYS_PROMPT and len(READING_SYS_PROMPT) < 16_950
     # Research is not asked, and does not read an answer it was not asked for.
     assert "reply_suffices" not in json.dumps(reading_schema(research=True)) + READING_SYS_PROMPT_RESEARCH
     for entry in (lacking(reply_suffices=True), lacking()):

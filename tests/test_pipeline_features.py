@@ -128,6 +128,7 @@ class TestSemanticMemoryToggle:
     def test_disabled_reads_return_empty(self):
         pipe = self._pipeline(enabled=False)
         assert pipe.semantic_memory.retrieve("anything", source_person="alice") == []
+        assert pipe.semantic_memory.standing_preferences("alice") == []
         pipe.close()
 
     def test_disabled_means_no_prompt_section(self):

@@ -4,6 +4,29 @@ All notable changes to OpenRook are documented here.
 
 ## Unreleased — OpenRook and experience-grounded autonomy
 
+### Standing preferences
+
+What a person wants from now on is kept with what they meant by it, and is known in every later conversation with them.
+This is ordinary mode: research keeps its prompt, its schema, its store and its records.
+
+- Say what a lasting statement refers to. "This is the way I like it from now on" was kept in those words, which say
+  nothing in a later chat. Where a quotation only points back to something said before, the reading now adds what it
+  refers to (`span_meaning` beside `span`, at most 200 characters), and the record says that in its place. Without a
+  quotation the message has, nothing is kept. From an answer that was rejected the quotation is kept, not its meaning.
+- Read every preference back by its kind, whatever the message is about: the latest 16 reach the writer on every turn
+  (`## What This Person Has Told You`). Until now each had to win one of the five places a query has, and talk about
+  something else could leave it out. A query no longer looks for preferences, so they take none of its places either.
+  The owner's search still finds them.
+- Keep every preference a message states, where only the first one was kept, and each one once, with the date it was last
+  said. One that contradicts an earlier one does not overwrite it: both remain, each with its date, until Memory wipe.
+  Rows an earlier version kept for every time a preference was stated are shown as one.
+- Do not take for the person's own what only stands in their message. Nothing that pasted study material states is kept
+  as their preference or decision while it is unread, as already held for facts. A preference quoted inside a role the
+  character declined is not kept either: it would be put to the character again on every later turn.
+- Tell the reader that asking the character to remember something from the conversation is conversation, not a tool task,
+  and that a file or note capability is named only when the person asks to write one. The length limit of the reading's
+  prompt goes from 16,500 to 16,950 characters for this and `span_meaning`.
+
 ### Leaner ordinary prompts
 
 What a character has lived through no longer makes its prompts grow with the store's own notes. The decision, its

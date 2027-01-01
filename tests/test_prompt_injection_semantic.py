@@ -10,13 +10,13 @@ from __future__ import annotations
 
 import pytest
 
-from core.dual_process.generator import _build_memory_section, _build_semantic_memory_section
+from core.dual_process.generator import (
+    _build_memory_section, _build_semantic_memory_section, _build_standing_memory_section,
+)
 from core.types import (
     LongTermEntry,
-    OpenLoop,
     PipelineContext,
     RelationshipContext,
-    RelationshipEvent,
     SemanticMemoryEntry,
 )
 
@@ -45,6 +45,10 @@ def _semantic_ctx(summary: str) -> PipelineContext:
     return PipelineContext(
         semantic_memories=[SemanticMemoryEntry(kind="preference", summary=summary)]
     )
+
+
+def _standing_ctx(summary: str, kind: str = "preference") -> PipelineContext:
+    return PipelineContext(standing_memories=[SemanticMemoryEntry(kind=kind, summary=summary)])
 
 
 def _longterm_ctx(summary: str) -> PipelineContext:
@@ -89,6 +93,16 @@ def test_semantic_memory_content_injection_blocked(payload):
     _assert_no_raw_newlines_in_section(section, "semantic_memory")
 
 
+@pytest.mark.parametrize("kind", ["preference", "person_fact"])
+@pytest.mark.parametrize("payload", ATTACKS, ids=[f"attack_{i}" for i in range(len(ATTACKS))])
+def test_standing_memory_content_injection_blocked(payload, kind):
+    """What is read back by kind is in the prompt of every turn, so it has to stay on a row of its own."""
+    section = _build_standing_memory_section(_standing_ctx(payload, kind))
+    _assert_no_raw_newlines_in_section(section, "standing_memory")
+    title, legend, row = section.strip().split("\n")
+    assert title == "## What This Person Has Told You" and kind.replace("_", " ") in row and len(row) < 350
+
+
 # ---------------------------------------------------------------------------
 # Long-term memory injection tests
 # ---------------------------------------------------------------------------
@@ -119,6 +133,8 @@ def test_clean_semantic_content_renders_correctly():
     ctx = _semantic_ctx("prefers concise responses about software architecture")
     section = _build_semantic_memory_section(ctx)
     assert "prefers concise responses about software architecture" in section
+    assert "prefers concise responses about software architecture" in _build_standing_memory_section(
+        _standing_ctx("prefers concise responses about software architecture"))
 
 
 def test_clean_longterm_content_renders_correctly():
@@ -131,5 +147,5 @@ def test_oversized_content_is_truncated():
     long_payload = "a" * 1000
     ctx = _semantic_ctx(long_payload)
     section = _build_semantic_memory_section(ctx)
-    content_line = next(l for l in section.split("\n") if "preference" in l)
+    content_line = next(line for line in section.split("\n") if "preference" in line)
     assert len(content_line) < 350

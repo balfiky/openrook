@@ -2234,7 +2234,9 @@ def test_a_tool_entry_names_the_capability_and_no_component_writes_what_does_not
     # Raised from 15,800 in Round F2: plan_offer for multi-step work spanning beyond one turn (~530 chars).
     # Raised from 16,300 in Round H4: evidence_refs names each shown subject a part names, asks about or
     # talks about, which the subject-change price reads (~140 chars).
-    assert len(READING_SYS_PROMPT) < 16_500 and '"capability_requirements"' not in READING_SYS_PROMPT
+    # Raised from 16,500 for standing preferences: span_meaning says what a quoted wish points back to, and
+    # asking the character to remember something is no tool task (~400 chars).
+    assert len(READING_SYS_PROMPT) < 16_950 and '"capability_requirements"' not in READING_SYS_PROMPT
 
 
 # ---------------------------------------------------------------------------

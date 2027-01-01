@@ -4,16 +4,17 @@ This layer complements emotional and relationship memory. It stores inspectable
 records and retrieves them with lightweight lexical scoring. When configured,
 it can also merge in external retrieval results from MemPalace.
 
-Two kinds of record are read back by their kind
+Three kinds of record are read back by their kind
 (:meth:`SQLiteSemanticMemory.response_preference`,
+:meth:`SQLiteSemanticMemory.standing_preferences`,
 :meth:`SQLiteSemanticMemory.person_facts`). A query does not look for them, so
 they take no place from what it finds. A person's wish about reply length is
-one record, and a new wish is written over it. What they have said about
-themselves stays until Memory wipe: the same words are one record, with the
-date they were last said, and a fact that contradicts an earlier one does not
-overwrite it, so both remain, each with its own date. Research keeps its
-earlier store: a row for every turn that states a wish, found by the same query
-as the rest.
+one record, and a new wish is written over it. Their other preferences, and
+what they have said about themselves, stay until Memory wipe: the same words
+are one record, with the date they were last said, and one that contradicts an
+earlier one does not overwrite it, so both remain, each with its own date.
+Research keeps its earlier store: a row for every turn that states a wish,
+found by the same query as the rest.
 """
 
 from __future__ import annotations
@@ -28,7 +29,7 @@ from config.loader import SemanticMemoryConfig
 from core.life_influence import LifeInfluence, curiosity_salience_bonus
 from core.schema import ensure_schema_version
 from core.perception import MIN_TELLING_TEXTS, retrieval_words, telling, tokens
-from core.types import PERSON_FACT, SemanticMemoryEntry
+from core.types import LASTING_MEANING_CHARS, PERSON_FACT, PREFERENCE, SemanticMemoryEntry
 
 
 # A standing wish about reply length, as the reading reported it. The record
@@ -37,12 +38,13 @@ BRIEF_REPLIES_TAG = "brief_replies"
 DETAILED_REPLIES_TAG = "detailed_replies"
 PERSON_FACTS_SHOWN = 24   # how many of the latest things a person said about themselves are read back
 PERSON_FACT_CHARS = 200   # of each
+PREFERENCES_SHOWN = 16    # how many of a person's latest preferences are, beside the wish about reply length
 
 # What a message states that is meant to last, as the reading quotes it
 # (``AppraisalFrame.lasting``): the kind of record each becomes, with the label
 # its summary opens with, its confidence and the least salience it is given.
 _LASTING_RECORDS = {
-    "preference": ("User preference: ", 0.85, 0.65),
+    PREFERENCE: ("User preference: ", 0.85, 0.65),
     "decision": ("Decision: ", 0.8, 0.7),
 }
 
@@ -104,6 +106,9 @@ class NullSemanticMemory:
     def response_preference(self, source_person: str) -> SemanticMemoryEntry | None:
         return None
 
+    def standing_preferences(self, source_person: str, *, limit: int = PREFERENCES_SHOWN) -> list[SemanticMemoryEntry]:
+        return []
+
     def person_facts(self, source_person: str, *, limit: int = PERSON_FACTS_SHOWN) -> list[SemanticMemoryEntry]:
         return []
 
@@ -137,13 +142,16 @@ class NullSemanticMemory:
         return None
 
 
-# Conditions on a row: it is the runtime's own tagged record of a wish about reply length, and it is
-# one of the records that are read back by their kind.
-_REPLY_LENGTH_WISH = "(kind = 'preference' AND (" + " OR ".join(
+# Conditions on a row. It is the runtime's own tagged record of a wish about reply length.
+_REPLY_LENGTH_WISH = f"(kind = '{PREFERENCE}' AND (" + " OR ".join(
     f"instr(tags_json, '{json.dumps(tag)}') > 0" for tag in (BRIEF_REPLIES_TAG, DETAILED_REPLIES_TAG)) + "))"
-_READ_BY_KIND = f"(kind = '{PERSON_FACT}' OR {_REPLY_LENGTH_WISH})"
-# The same wish as it was kept before it had a tag. Nobody reads back what it asked for.
-_UNTAGGED_WISH = "(kind = 'preference' AND topic = 'response_style')"
+# It is the same wish as it was kept before it had a tag. Nobody reads back what it asked for.
+_UNTAGGED_WISH = f"(kind = '{PREFERENCE}' AND topic = 'response_style')"
+# It is any other preference, and it is something a person said about themselves.
+_STANDING_PREFERENCE = f"(kind = '{PREFERENCE}' AND NOT {_REPLY_LENGTH_WISH} AND NOT {_UNTAGGED_WISH})"
+_PERSON_FACT = f"(kind = '{PERSON_FACT}')"
+# It is of a kind no query looks for.
+_NOT_QUERIED = f"(kind IN ('{PREFERENCE}', '{PERSON_FACT}'))"
 
 
 class SQLiteSemanticMemory:
@@ -224,18 +232,25 @@ class SQLiteSemanticMemory:
     def _standing(self, entry: SemanticMemoryEntry) -> list[int]:
         """The rows that hold what ``entry`` would say again, the latest first.
 
-        A person has one wish about reply length, whatever it says now. Something they said about
-        themselves is the same when it is the same words, however they were typed.
+        A person has one wish about reply length, whatever it says now. Any other preference, and
+        something they said about themselves, is the same when it is the same words, however they
+        were typed. The words of a preference are its summary's: its content is the whole message,
+        which can state several.
         """
-        wish = self._conn.execute(f"SELECT {_REPLY_LENGTH_WISH} FROM (SELECT ? AS kind, ? AS tags_json)",
-                                  (entry.kind, json.dumps(entry.tags))).fetchone()[0]
-        if not entry.source_person or not (wish or entry.kind == PERSON_FACT):
+        wish, preference, fact = self._conn.execute(
+            f"SELECT {_REPLY_LENGTH_WISH}, {_STANDING_PREFERENCE}, {_PERSON_FACT} "
+            "FROM (SELECT ? AS kind, ? AS topic, ? AS tags_json)",
+            (entry.kind, entry.topic, json.dumps(entry.tags))).fetchone()
+        if not entry.source_person or not (wish or preference or fact):
             return []
+        # Each is looked for among its own sort alone: a wish is written over every row that held one.
+        own_sort = _REPLY_LENGTH_WISH if wish else _STANDING_PREFERENCE if preference else _PERSON_FACT
         rows = self._conn.execute(
-            f"SELECT id, content FROM semantic_memories WHERE source_person = ? AND kind = ? AND {_READ_BY_KIND} "
-            "ORDER BY timestamp DESC, id DESC", (entry.source_person, entry.kind)).fetchall()
-        said = tokens(entry.content)
-        return [row["id"] for row in rows if wish or tokens(row["content"]) == said]
+            f"SELECT id, summary, content FROM semantic_memories WHERE source_person = ? AND {own_sort} "
+            "ORDER BY timestamp DESC, id DESC", (entry.source_person,)).fetchall()
+        said = tokens(entry.summary if preference else entry.content)
+        return [row["id"] for row in rows
+                if wish or tokens(row["summary"] if preference else row["content"]) == said]
 
     def _refresh(self, rows: list[int], entry: SemanticMemoryEntry) -> int:
         """Write ``entry`` over the first of these rows and remove the others, which said the same."""
@@ -269,7 +284,7 @@ class SQLiteSemanticMemory:
         the tags, unless the ``whole_store`` is asked for (the owner's search). Research always looks
         through all of it.
         """
-        found_by_query = "" if self._research or whole_store else f" AND NOT ({_READ_BY_KIND} OR {_UNTAGGED_WISH})"
+        found_by_query = "" if self._research or whole_store else f" AND NOT {_NOT_QUERIED}"
         rows = self._conn.execute(
             f"""
             SELECT *
@@ -332,6 +347,24 @@ class SQLiteSemanticMemory:
             "ORDER BY timestamp DESC, id DESC LIMIT 1", (source_person,),
         ).fetchone()
         return self._row_to_entry(row) if row is not None else None
+
+    def standing_preferences(self, source_person: str, *, limit: int = PREFERENCES_SHOWN) -> list[SemanticMemoryEntry]:
+        """How this person wants things, their wish about reply length aside: the latest ``limit``, the oldest first.
+
+        Read back by kind, as what they said about themselves is. An earlier version kept a row for
+        every time a preference was stated; the same words are given once, as they were last said.
+        """
+        if not source_person:
+            return []
+        rows = self._conn.execute(
+            f"SELECT * FROM semantic_memories WHERE source_person = ? AND {_STANDING_PREFERENCE} "
+            "ORDER BY timestamp DESC, id DESC", (source_person,)).fetchall()
+        latest: dict[tuple[str, ...], sqlite3.Row] = {}
+        for row in rows:
+            if len(latest) >= limit:
+                break
+            latest.setdefault(tokens(row["summary"]), row)
+        return [self._row_to_entry(row) for row in reversed(latest.values())]
 
     def person_facts(self, source_person: str, *, limit: int = PERSON_FACTS_SHOWN) -> list[SemanticMemoryEntry]:
         """What this person has said about themselves: the latest ``limit`` of it, the oldest first.
@@ -486,6 +519,8 @@ def derive_semantic_entries(
     life_influence: LifeInfluence | None = None,
     reply_length: str = "",
     lasting: tuple[tuple[str, str], ...] = (),
+    lasting_meanings: tuple[tuple[str, str, str], ...] = (),
+    every_preference: bool = False,
     learned: bool = False,
 ) -> list[SemanticMemoryEntry]:
     """Create canonical semantic-memory records from a completed turn.
@@ -495,6 +530,10 @@ def derive_semantic_entries(
     ("shorter", "longer" or nothing). ``lasting`` is what the reading says
     the message states for later, as (kind, verbatim span) pairs: a lasting
     preference of the person, something settled, or a fact about themselves.
+    ``lasting_meanings`` says what such a span refers to where it only points
+    back to something said before, as (kind, span, meaning); the record says
+    that in the span's place. ``every_preference`` keeps each preference the
+    message states; without it only the first is kept, as research does.
     ``learned`` says whether the turn took in learning material.
     """
     entries: list[SemanticMemoryEntry] = []
@@ -532,26 +571,31 @@ def derive_semantic_entries(
             salience=max(base_salience, 0.65),
             tags=["preference", "response_style", BRIEF_REPLIES_TAG if brief else DETAILED_REPLIES_TAG],
         ))
-    wanted = {"preference": config.write_preferences, "decision": config.write_decisions}
+    meanings: dict[tuple[str, str], str] = {}
+    for stated, said, meaning in lasting_meanings:
+        meanings.setdefault((stated, said), _trim(meaning, limit=LASTING_MEANING_CHARS))
+    wanted = {PREFERENCE: config.write_preferences, "decision": config.write_decisions}
+    # How many of each one turn keeps, in the order the reading gives them.
+    most = {PREFERENCE: len(lasting) if every_preference else 1, "decision": 1}
     quoted: list[tuple[int, SemanticMemoryEntry]] = []
     for kind, (label, confidence, salience) in _LASTING_RECORDS.items():
-        # One quoted record of each kind for one turn: the first the reading gives.
-        place, span = next(((index, said) for index, (stated, said) in enumerate(lasting)
-                            if stated == kind and said.strip()), (0, ""))
-        if span and wanted[kind]:
+        found = [(place, stated, said) for place, (stated, said) in enumerate(lasting)
+                 if stated == kind and said.strip()]
+        for place, stated, said in found[:most[kind]] if wanted[kind] else ():
             quoted.append((place, SemanticMemoryEntry(
                 timestamp=now, kind=kind, source_person=user_id, topic=topic,
-                summary=label + _trim(span, limit=120), content=user_message, source="conversation",
-                confidence=confidence, salience=max(base_salience, salience),
+                summary=label + (meanings.get((stated, said)) or _trim(said, limit=120)), content=user_message,
+                source="conversation", confidence=confidence, salience=max(base_salience, salience),
                 tags=[tag for tag in [topic, kind] if tag],
             )))
     entries += [entry for _, entry in sorted(quoted, key=lambda item: item[0])]   # in the order they were stated
     if config.write_preferences:
-        # As many as the message states, each in the person's own words and nothing beside them:
-        # the message they stood in is the episode's.
+        # As many as the message states, each in the person's own words (or what these refer to)
+        # and nothing beside them: the message they stood in is the episode's.
         entries += [SemanticMemoryEntry(
             timestamp=now, kind=PERSON_FACT, source_person=user_id,
-            summary=_trim(said, limit=PERSON_FACT_CHARS), content=said.strip(), source="conversation",
+            summary=meanings.get((stated, said)) or _trim(said, limit=PERSON_FACT_CHARS),
+            content=meanings.get((stated, said)) or said.strip(), source="conversation",
             confidence=0.9, salience=max(base_salience, 0.7), tags=[PERSON_FACT],
         ) for stated, said in lasting if stated == PERSON_FACT and said.strip()]
 

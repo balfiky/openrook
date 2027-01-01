@@ -546,11 +546,13 @@ boundary and may retain user-derived material.
 Within `openrook.db`, memory and semantic records sit alongside relationship
 events, open loops, and person/topic profiles. Semantic records are episodes,
 stated preferences and decisions and, outside research, what a person has said
-about themselves in their own words. The last kind and the wish about reply length
-are read back by kind on every turn; a search for the message's words finds the
-others. A new wish is written over the old one. Something a person said about
-themselves is one record however often it is said, and stays beside a later one
-that contradicts it, both dated, until their data is deleted. The shared self-model retains
+about themselves: in their own words, or in the reading's where these only point
+back to something said before. Outside research preferences and what a person said
+about themselves are read back by kind on every turn; a search for the message's
+words finds the others. A new wish about reply length is written over the old one.
+Any other preference, and something a person said about themselves, is one record
+however often it is said, and stays beside a later one that contradicts it, both
+dated, until their data is deleted. The shared self-model retains
 assistant observations and extracted traits; Life History
 retains formative experiences and belief/drive revisions. Research storage
 additionally holds goals, actions, outcomes, learning, and checkpoints.
